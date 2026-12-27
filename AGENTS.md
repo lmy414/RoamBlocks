@@ -2,6 +2,14 @@
 
 给在本仓库里干活的 Agent。读完这一页就够开工，细节去 `docs/产品需求.md`（要什么）、`TASKS.md`（下一件做什么）。
 
+这份文件每轮都进 Agent 的上下文，所以只放规则。改动怎么进仓库的细则在 `docs/工程规范.md`。
+
+## 最容易违反的三条
+
+1. 一次只做 `TASKS.md` 里当前这一条，不顺手做下一条。
+2. 不提交密钥、owner 登录链接、`.local/`、`node_modules/`、日志。仓库是公开的。
+3. 不把候选技术（Puck、Tailwind、某种布局）写成已定架构。
+
 ## 关键共识（不要自己改）
 
 1. **个人先用**。第一版只服务站长一个人，靠他亲手点、亲手改来找到好用和不好用的地方，然后小步优化。不要提前做多用户、账号、权限、云同步、商业化。
@@ -34,8 +42,16 @@
 - 插件改动后用 `pi-roam --dir .local\pi-roam apply` 热更新，别每次重启。
 - 依赖只装在需要它的子目录里（例如 `plugins/roamblocks-starter`），不装到仓库根，不动全局。
 - 只监听 `127.0.0.1`，不开远程、不发布、不往外部服务发数据。
+- 仓库公开（`lmy414/RoamBlocks`）：源码和文档进库，应用不部署。历史永久，提交前想清楚这条信息以后能不能被任何人看到。
 - 不提交：`.local/`、`node_modules/`、日志、密钥、owner 登录链接、个人数据。
 - 不写死绝对路径到源码里（除文档说明），路径用相对或读配置。
+
+## 提交与门禁
+
+- 提交信息用 Conventional Commits，一次提交一个可感知的改动。
+- 提交前自动跑 `node scripts/guard.mjs staged`，推送前跑 `all`，推送后 CI 跑类型、格式、测试和全量扫描。装 hooks 用 `node scripts/guard.mjs install-hooks`。
+- 门禁失败先修，不要 `--no-verify`。
+- 出了丢数据、Agent 改坏、泄露、门禁失效、同类问题第二次出现这五件事之一，写 `postmortem/`。改代码前先搜这个目录。
 
 ## Pi Roam 侧的硬限制（踩过）
 
@@ -44,6 +60,18 @@
 - 样式用组件旁边的 CSS module，颜色尺寸只取 Elanor 的 token。
 - Web facet 只能用 `/v1/web` 提供的导出；不要走 `/v1/web/kit`（那是给基座自己用的）。
 - Windows 上 `pi-roam plugin install <文件夹>` 会因符号链接 `EPERM` 失败；当前用目录联接把 `plugins\roamblocks-starter` 挂进 `.local\pi-roam\plugins\`。
+
+## 怎么改我
+
+站长要调 Agent 的行为，改这些文件。它们都在同一个仓库里，走同一套门禁，改错了能回退。
+
+| 想改什么 | 改哪里 |
+| --- | --- |
+| 每轮都要守的共识和流程 | `AGENTS.md` |
+| 改动怎么进仓库 | `docs/工程规范.md`、`CONTRIBUTING.md` |
+| 下一件做什么、验收怎么判 | `TASKS.md` |
+| 产品要什么、哪些还没定 | `docs/产品需求.md` |
+| 规则为什么是这样 | `docs/决策记录.md`、`postmortem/` |
 
 ## 别做的事
 

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: 门禁：密钥与禁入路径
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+      - run: node scripts/guard.mjs all
+
+  plugin:
+    name: 插件：类型、格式、测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: plugins/roamblocks-starter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.1
+          cache: npm
+          cache-dependency-path: plugins/roamblocks-starter/package-lock.json
+      - name: 安装依赖
+        # 跳过 install 脚本：Pi Roam 的 postinstall 不需要在 CI 里跑。
+        run: npm ci --ignore-scripts
+      - name: 类型检查
+        run: npx tsc -p .
+      - name: 格式与静态检查
+        run: npx biome check --error-on-warnings .
+      - name: 服务端测试
+        run: npm test
+      - name: 页面测试
+        run: npm run test:page
+      - name: 插件构建检查
+        run: npx pi-roam plugin check .

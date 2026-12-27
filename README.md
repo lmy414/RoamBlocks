@@ -73,10 +73,15 @@ node .local\roam\node_modules\@earendil-works\pi-roam\dist\pi-roam.js --dir .loc
 | `README.md` | 这里：入口、环境、接手步骤、起步指令 |
 | `AGENTS.md` | Agent 每轮必须遵守的共识和步进流程 |
 | `docs/产品需求.md` | 已对齐的需求与显式未决项 |
+| `docs/工程规范.md` | 改动怎么进仓库：门禁、提交、测试、事后分析 |
+| `docs/决策记录.md` | 定了或推翻了一个做法，记一条 |
 | `docs/体验记录.md` | 站长实际点出来的好用/不好用，逐条累积 |
+| `postmortem/` | 出事之后的事后分析，改代码前先搜 |
 | `TASKS.md` | 短任务、先后顺序、验收、当前进展 |
+| `CONTRIBUTING.md`、`SECURITY.md` | 参与规则、安全漏洞怎么报 |
 | `plugins/roamblocks-starter/` | 官方插件骨架，用来验证「插件能加东西」这条路 |
-| `scripts/` | 启动入口 |
+| `scripts/` | 启动入口 `start-pi-roam.cmd`，门禁 `guard.mjs` 和 `git-hooks/` |
+| `.github/` | CI、PR 模板、issue 模板 |
 | `.local/` | 运行时：隔离 Node、隔离 Pi Roam、Pi 数据。**不进库** |
 
 ## 现在能做什么、还差什么
@@ -97,4 +102,8 @@ node .local\roam\node_modules\@earendil-works\pi-roam\dist\pi-roam.js --dir .loc
 
 ## 约束（本仓库适用）
 
-仅本机；不改全局 Node/Pi/Orca 配置，不动其他项目；不发布、不联网付费、不起额外 AI 请求之外的自动化；密钥、owner 链接、个人数据不进库。
+- 仓库公开（`lmy414/RoamBlocks`）：源码和文档进库。应用不部署、不上线。
+- 仅本机运行；不改全局 Node/Pi/Orca 配置，不动其他项目；不联网付费、不起额外 AI 请求之外的自动化。
+- 密钥、owner 链接、个人数据不进库。
+- 许可证未定，见 `docs/决策记录.md`。
+- 新克隆要装一次提交门禁：`node scripts/guard.mjs install-hooks`。

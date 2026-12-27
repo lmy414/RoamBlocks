@@ -1,0 +1,18 @@
+#!/bin/sh
+# RoamBlocks 推送前门禁：把全部已跟踪文件再扫一遍。
+# 提交时用了 --no-verify 的话，这里会兜住。
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if command -v node >/dev/null 2>&1; then
+	NODE=node
+elif [ -x "$ROOT/.local/node26/node.exe" ]; then
+	NODE="$ROOT/.local/node26/node.exe"
+else
+	echo "[guard] 找不到 node。把 Node 放进 PATH，或先运行 scripts\\start-pi-roam.cmd 用的 .local\\node26。" >&2
+	exit 1
+fi
+
+"$NODE" scripts/guard.mjs all

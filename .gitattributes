@@ -1,0 +1,17 @@
+# 仓库里统一存 LF，检出也用 LF（Biome 的 endOfLine 是 lf）。
+* text=auto eol=lf
+
+# Windows 批处理在 CRLF 下最稳。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制不做行尾转换，也不参与 diff 和合并。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.pdf binary

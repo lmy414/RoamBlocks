@@ -1,0 +1,18 @@
+#!/bin/sh
+# RoamBlocks 提交前门禁。零依赖：只要 node 和 git。
+# 规则在 scripts/guard.mjs，细则在 docs/工程规范.md。
+set -e
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if command -v node >/dev/null 2>&1; then
+	NODE=node
+elif [ -x "$ROOT/.local/node26/node.exe" ]; then
+	NODE="$ROOT/.local/node26/node.exe"
+else
+	echo "[guard] 找不到 node。把 Node 放进 PATH，或先运行 scripts\\start-pi-roam.cmd 用的 .local\\node26。" >&2
+	exit 1
+fi
+
+"$NODE" scripts/guard.mjs staged
