@@ -1,7 +1,6 @@
 /*
- * The window's shell without a title bar (web.tsx): the page's top row, the side bar that takes the bar's place, and
- * the pill that switches the side bar's candidates. The chosen candidate is `data-shell-side` on the root. Elanor's
- * tokens only, and the host bridge's `--titlebar-area-*` where the host's titlebar area is meant.
+ * The window's shell without a title bar (web.tsx): the page's top row, and the side bar that takes the bar's place.
+ * Elanor's tokens only, and the host bridge's `--titlebar-area-*` where the host's titlebar area is meant.
  */
 
 :root {
@@ -10,14 +9,9 @@
 	--shell-side-width: 48px;
 }
 
-/* Every page leaves room for the side bar at the window's start (its end in candidate c). */
+/* Every page leaves room for the side bar at the window's start. */
 [data-area="main"] > main {
 	padding-inline-start: var(--shell-side-width);
-}
-
-html[data-shell-side="c"] [data-area="main"] > main {
-	padding-inline-start: 0;
-	padding-inline-end: var(--shell-side-width);
 }
 
 /*
@@ -31,17 +25,12 @@ html[data-shell-side="c"] [data-area="main"] > main {
 
 /*
  * A view inset by the frame: the row and the side bar, then the frame's own inset. The frame computes that inset
- * with a more specific selector (`.frame[data-area="main"][data-inset] > .main`), which the selectors here match
- * and outrank by one element: `[data-frame]` is on the same element as the frame's other attributes.
+ * with a more specific selector (`.frame[data-area="main"][data-inset] > .main`), which the selector here matches
+ * and outranks by one element: `[data-frame]` is on the same element as the frame's other attributes.
  */
 [data-area="main"][data-inset][data-frame] > main {
 	padding-block-start: calc(var(--shell-row) + var(--semantic-dimension-space-padding-x-large));
 	padding-inline-start: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-x-large));
-}
-
-html[data-shell-side="c"] [data-area="main"][data-inset][data-frame] > main {
-	padding-inline-start: var(--semantic-dimension-space-padding-x-large);
-	padding-inline-end: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-x-large));
 }
 
 /*
@@ -97,20 +86,6 @@ html[data-shell-side="c"] [data-area="main"][data-inset][data-frame] > main {
 	background: var(--semantic-color-background-canvas);
 }
 
-/* b: the account at the head of the bar, Home at its foot. */
-html[data-shell-side="b"] .shell-side {
-	flex-direction: column-reverse;
-}
-
-/* c: the bar at the window's end, under the window's buttons. */
-html[data-shell-side="c"] .shell-side {
-	inset-inline-start: auto;
-	inset-inline-end: 0;
-	padding-block-start: calc(var(--shell-row) + var(--semantic-dimension-space-padding-small));
-	border-inline-end: none;
-	border-inline-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-}
-
 .shell-side-group {
 	display: flex;
 	flex-direction: column;
@@ -136,54 +111,34 @@ html[data-shell-side="c"] .shell-side {
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
 
-/* The pill that switches the candidates, at the window's bottom end. */
-.shell-switcher {
-	position: fixed;
-	inset-block-end: var(--semantic-dimension-space-padding-medium);
-	inset-inline-end: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-medium));
-	z-index: 10;
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-small);
-	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+/*
+ * The account at the foot of the bar: a round container as large as the person's initial. The chrome's own account
+ * link fills it unseen, so the press, the hover and the address are the bar's own; the initial is drawn over it.
+ */
+.shell-side-account {
+	position: relative;
+	display: grid;
+	place-items: center;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
 	border-radius: var(--semantic-dimension-radius-full);
-	background: var(--semantic-color-background-surface);
-	font: var(--semantic-typography-ui-label);
-	color: var(--semantic-color-text-secondary);
+	overflow: hidden;
 }
 
-.shell-switcher-label,
-.shell-switcher-title {
-	white-space: nowrap;
-}
-
-.shell-switcher-title {
-	color: var(--semantic-color-text-primary);
-}
-
-.shell-switcher-choice {
-	inline-size: 28px;
-	block-size: 28px;
+.shell-side .shell-side-account [data-account] {
+	position: absolute;
+	inset: 0;
+	min-inline-size: 0;
+	max-inline-size: none;
 	padding: 0;
-	border: none;
-	border-radius: var(--semantic-dimension-radius-full);
-	background: none;
-	font: inherit;
-	color: inherit;
-	cursor: pointer;
+	color: transparent;
 }
 
-.shell-switcher-choice:hover {
-	background: var(--semantic-color-background-fill-ghost-hover);
+.shell-side-account [data-person-initial] {
+	pointer-events: none;
 }
 
-.shell-switcher-choice[aria-pressed="true"] {
-	background: var(--semantic-color-background-fill-ghost-active);
-	color: var(--semantic-color-text-primary);
-}
-
-.shell-switcher-choice:focus-visible {
+.shell-side-account:focus-within {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
-	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+	outline-offset: var(--semantic-dimension-border-width-focus-halo);
 }

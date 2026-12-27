@@ -2,16 +2,8 @@
 //
 // The page's top row is the window's: the main area starts at the window's top, and a pane layout's top bands of tabs
 // fill the row, clear of the window's buttons. What the chrome put in its bar (the account, the Plugins status, the
-// connection) goes into a narrow side bar drawn here in place of the bar (`SideBar`, the `TitleBarView` token).
-//
-// Where the side bar sits and where the account is in it is a variation with three candidates, switched live by the
-// pill at the window's bottom end; the chosen one is `data-shell-side` on the root and `shell.css` draws it:
-//
-//   a  最左 · 账号在底  the bar at the window's start, the account at its foot
-//   b  最左 · 账号在顶  the bar at the window's start, the account at its head
-//   c  最右 · 账号在底  the bar at the window's end, under the window's buttons, the account at its foot
-//
-// A phone keeps its own bar.
+// connection) goes into a narrow side bar at the window's start, drawn here in place of the bar (`SideBar`, the
+// `TitleBarView` token). A phone keeps its own bar.
 
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import {
@@ -24,7 +16,7 @@ import {
 	useMe,
 } from "@earendil-works/pi-roam/v1/web";
 import { PersonInitial, TitleBarView, type TitleBarViewProps } from "@earendil-works/pi-roam/v1/web/chrome";
-import { Component, type ReactNode, useLayoutEffect, useSyncExternalStore } from "react";
+import { Component, type ReactNode, useLayoutEffect } from "react";
 import "./shell.css";
 
 export default defineFacet((_host, self) => {
@@ -32,53 +24,8 @@ export default defineFacet((_host, self) => {
 	pageHold(self, Shell);
 });
 
-// The candidates of the side bar, in the order the pill shows them.
-
-const CANDIDATES = [
-	{ id: "a", title: "最左 · 账号在底" },
-	{ id: "b", title: "最左 · 账号在顶" },
-	{ id: "c", title: "最右 · 账号在底" },
-] as const;
-
-type Choice = (typeof CANDIDATES)[number]["id"];
-
-const STORAGE = "dev.roamblocks.shell.side-bar";
-
-function read(): Choice {
-	try {
-		const value = localStorage.getItem(STORAGE);
-		return CANDIDATES.some((candidate) => candidate.id === value) ? (value as Choice) : "a";
-	} catch {
-		return "a";
-	}
-}
-
-let choice: Choice = read();
-const listeners = new Set<() => void>();
-
-function setChoice(next: Choice) {
-	choice = next;
-	try {
-		localStorage.setItem(STORAGE, next);
-	} catch {
-		// No storage: the choice lasts for this page only.
-	}
-	for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-
-function useChoice(): Choice {
-	return useSyncExternalStore(subscribe, () => choice);
-}
-
 /**
- * The side bar in place of the window's title bar: Home at one end, the account at the other, the statuses with
+ * The side bar in place of the window's title bar: Home at its head, the account at its foot, the statuses with
  * Home. The page's own bar items and title have no place here and are left out. A phone keeps its bar.
  */
 export function SideBar(model: TitleBarViewProps) {
@@ -101,8 +48,8 @@ export function SideBar(model: TitleBarViewProps) {
 }
 
 /**
- * What the page shows instead of the shell's own drawing when that throws: the built-in bar, or nothing. A failure
- * here must never take the page down with it.
+ * What the page shows instead of the shell's own drawing when that throws: the built-in bar. A failure here must
+ * never take the page down with it.
  */
 class Guard extends Component<{ readonly fallback: ReactNode; readonly children: ReactNode }, { failed: boolean }> {
 	state = { failed: false };
@@ -126,63 +73,26 @@ function Home() {
 	);
 }
 
-/** The person: their initial in a circle, a link to their own settings (the chrome's account link, read for its address). */
+/**
+ * The person at the foot of the bar: their initial in a round container. The chrome's own account link fills the
+ * container unseen (its name takes no colour), so a press opens their settings as it does in the bar.
+ */
 function Account({ account }: { readonly account: ReactNode }) {
 	const me = useMe();
 	const name = me?.kind === "person" ? me.name : undefined;
-	const href = hrefOf(account);
-	if (name === undefined || href === undefined) return <>{account}</>;
+	if (name === undefined) return null;
 	return (
-		<a aria-label={`${name} 的设置`} className="shell-side-link" href={href} title={name}>
+		<span className="shell-side-account">
+			{account}
 			<PersonInitial name={name} />
-		</a>
+		</span>
 	);
 }
 
-/** The address of the link `node` is, if it is a link. */
-function hrefOf(node: ReactNode): string | undefined {
-	if (typeof node !== "object" || node === null || !("props" in node)) return undefined;
-	const { href } = (node as { props: { href?: unknown } }).props;
-	return typeof href === "string" ? href : undefined;
-}
-
-/** The page's life: the chosen candidate on the root, the top bands kept clear of the window's buttons, the pill. */
+/** The page's life: the top bands kept clear of the window's buttons. */
 export function Shell() {
-	const picked = useChoice();
-	useLayoutEffect(() => {
-		document.documentElement.dataset.shellSide = picked;
-	}, [picked]);
 	useTopBands();
-	return (
-		<Guard fallback={null}>
-			<Switcher picked={picked} />
-		</Guard>
-	);
-}
-
-/** The pill: the variation's name, its candidates, the chosen one's title. */
-function Switcher({ picked }: { readonly picked: Choice }) {
-	return (
-		// biome-ignore lint/a11y/useSemanticElements: a fieldset lays its legend outside its flex row; these are buttons, not fields.
-		<div aria-label="侧栏布局候选" className="shell-switcher" role="group">
-			<span className="shell-switcher-label">侧栏</span>
-			{CANDIDATES.map((candidate) => (
-				<button
-					aria-pressed={candidate.id === picked}
-					className="shell-switcher-choice"
-					key={candidate.id}
-					onClick={() => setChoice(candidate.id)}
-					// A press switches the candidate without taking the focus from what the person is typing in.
-					onMouseDown={(event) => event.preventDefault()}
-					title={candidate.title}
-					type="button"
-				>
-					{candidate.id.toUpperCase()}
-				</button>
-			))}
-			<span className="shell-switcher-title">{CANDIDATES.find((candidate) => candidate.id === picked)?.title}</span>
-		</div>
-	);
+	return null;
 }
 
 // The top bands of a pane layout (`data-pane-tabs`): which of them sit in the window's top row, and how much of each
