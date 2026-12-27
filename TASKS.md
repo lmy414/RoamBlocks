@@ -4,7 +4,7 @@
 
 ## 当前进展（2026-12-27）
 
-- 本轮新增：工程规范和门禁建立，仓库公开到 `lmy414/RoamBlocks`。门禁在提交前、推送前、CI 三处都跑过，CI 首次运行全绿。许可证待站长定，见 `docs/决策记录.md`。
+- 本轮新增：工程规范和门禁建立，仓库公开到 `lmy414/RoamBlocks`。门禁在提交前、推送前、CI 三处都跑过，CI 首次运行全绿。许可证 MIT，`main` 不设保护。
 - 已完成（2026-12-24）：Orca 工作区 `E:\M_Workbench\RoamBlocks` 建立；隔离 Node 26.15.1 + 隔离 Pi Roam 1.11.0 装好；本地 Pi 起在 `127.0.0.1:8788`，页面 200；官方插件骨架 `dev.roamblocks.starter` 已加载（`plugin list` = on），`tsc`、`npm test`、`npm run test:page` 全过；`applied` 热更新可用；一键启动入口 `scripts\start-pi-roam.cmd`。
 - 未验证：浏览器里 owner 登录、Coding 的 New project、任何编辑器界面（本轮不写业务代码）。
 - 下一步：站长按 README「在 Pi Roam 里接手」进一次，然后开工 T1。

@@ -105,5 +105,5 @@ node .local\roam\node_modules\@earendil-works\pi-roam\dist\pi-roam.js --dir .loc
 - 仓库公开（`lmy414/RoamBlocks`）：源码和文档进库。应用不部署、不上线。
 - 仅本机运行；不改全局 Node/Pi/Orca 配置，不动其他项目；不联网付费、不起额外 AI 请求之外的自动化。
 - 密钥、owner 链接、个人数据不进库。
-- 许可证未定，见 `docs/决策记录.md`。
+- 许可证：MIT，见 `LICENSE`。只覆盖本仓库自己的代码。
 - 新克隆要装一次提交门禁：`node scripts/guard.mjs install-hooks`。

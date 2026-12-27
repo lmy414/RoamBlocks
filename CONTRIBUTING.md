@@ -29,4 +29,4 @@ node scripts/guard.mjs install-hooks   # 装提交前和推送前的门禁
 
 ## 许可证
 
-还没定，见 `docs/决策记录.md`。定下来之前，PR 里只放你愿意公开的代码。
+MIT，见 `LICENSE`。提交 PR 即表示你同意你的贡献按 MIT 授权。
