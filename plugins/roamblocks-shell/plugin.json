@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.shell",
+	"version": "0.1.0",
+	"title": "Shell",
+	"description": "Pi Roam 窗口外壳的改造：标题栏不再单独占一条，账号和状态放进窗口自己的侧栏。",
+	"requires": ["pi.chrome"]
+}

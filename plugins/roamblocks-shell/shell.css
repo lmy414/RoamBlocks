@@ -1,0 +1,189 @@
+/*
+ * The window's shell without a title bar (web.tsx): the page's top row, the side bar that takes the bar's place, and
+ * the pill that switches the side bar's candidates. The chosen candidate is `data-shell-side` on the root. Elanor's
+ * tokens only, and the host bridge's `--titlebar-area-*` where the host's titlebar area is meant.
+ */
+
+:root {
+	/* The row's height: the host's titlebar area, at least a touch target; a large control's height without a host. */
+	--shell-row: max(var(--titlebar-area-height, var(--semantic-dimension-size-large)), 44px);
+	--shell-side-width: 48px;
+}
+
+/* Every page leaves room for the side bar at the window's start (its end in candidate c). */
+[data-area="main"] > main {
+	padding-inline-start: var(--shell-side-width);
+}
+
+html[data-shell-side="c"] [data-area="main"] > main {
+	padding-inline-start: 0;
+	padding-inline-end: var(--shell-side-width);
+}
+
+/*
+ * A page with no band of its own in the row keeps the row clear above it: the page's canvas shows, and the window
+ * drags from it. The coding app lays the row out itself (below).
+ */
+[data-area="main"] > main:not(:has([data-coding-app])) {
+	--app-region: drag;
+	padding-block-start: var(--shell-row);
+}
+
+/*
+ * A view inset by the frame: the row and the side bar, then the frame's own inset. The frame computes that inset
+ * with a more specific selector (`.frame[data-area="main"][data-inset] > .main`), which the selectors here match
+ * and outrank by one element: `[data-frame]` is on the same element as the frame's other attributes.
+ */
+[data-area="main"][data-inset][data-frame] > main {
+	padding-block-start: calc(var(--shell-row) + var(--semantic-dimension-space-padding-x-large));
+	padding-inline-start: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-x-large));
+}
+
+html[data-shell-side="c"] [data-area="main"][data-inset][data-frame] > main {
+	padding-inline-start: var(--semantic-dimension-space-padding-x-large);
+	padding-inline-end: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-x-large));
+}
+
+/*
+ * The coding app: its main area keeps the row clear unless a band of its own fills it, and its rail starts at the
+ * window's top when one does (the rail's strip of the row's height drags the window; it stays where no band is in
+ * the row).
+ */
+[data-coding-app="desktop"] > main {
+	--app-region: drag;
+	padding-block-start: var(--shell-row);
+}
+
+[data-coding-app="desktop"] > main:has([data-shell-top]) {
+	padding-block-start: 0;
+}
+
+[data-coding-app="desktop"] > aside[data-coding-sidebar] {
+	--title-row-block-size: var(--shell-row);
+}
+
+[data-coding-app="desktop"] > aside[data-coding-sidebar]:has(~ main [data-shell-top]) {
+	--title-row-block-size: 0px;
+	--app-region: drag;
+}
+
+/* A pane band's place in the row: as tall as the row, its tabs at its foot, its empty parts drag the window, and
+ * the room the window's buttons take from it at the window's end. */
+[data-shell-top] {
+	--app-region: drag;
+
+	box-sizing: border-box;
+	block-size: var(--shell-row);
+	padding-block-start: max(0px, var(--shell-row) - var(--tab-height));
+	padding-right: var(--shell-clear-right, 0px);
+}
+
+/* The side bar: the window's own column at its start, the whole window's height. */
+.shell-side {
+	--app-region: drag;
+
+	position: fixed;
+	inset-block: 0;
+	inset-inline-start: 0;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: space-between;
+	box-sizing: border-box;
+	inline-size: var(--shell-side-width);
+	padding: var(--semantic-dimension-space-padding-small) 0;
+	border-inline-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-canvas);
+}
+
+/* b: the account at the head of the bar, Home at its foot. */
+html[data-shell-side="b"] .shell-side {
+	flex-direction: column-reverse;
+}
+
+/* c: the bar at the window's end, under the window's buttons. */
+html[data-shell-side="c"] .shell-side {
+	inset-inline-start: auto;
+	inset-inline-end: 0;
+	padding-block-start: calc(var(--shell-row) + var(--semantic-dimension-space-padding-small));
+	border-inline-end: none;
+	border-inline-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.shell-side-group {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.shell-side-link {
+	display: grid;
+	place-items: center;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-icon-primary);
+}
+
+.shell-side-link:hover {
+	background: var(--semantic-color-background-fill-ghost-hover);
+}
+
+.shell-side-link:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+/* The pill that switches the candidates, at the window's bottom end. */
+.shell-switcher {
+	position: fixed;
+	inset-block-end: var(--semantic-dimension-space-padding-medium);
+	inset-inline-end: calc(var(--shell-side-width) + var(--semantic-dimension-space-padding-medium));
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-surface);
+	font: var(--semantic-typography-ui-label);
+	color: var(--semantic-color-text-secondary);
+}
+
+.shell-switcher-label,
+.shell-switcher-title {
+	white-space: nowrap;
+}
+
+.shell-switcher-title {
+	color: var(--semantic-color-text-primary);
+}
+
+.shell-switcher-choice {
+	inline-size: 28px;
+	block-size: 28px;
+	padding: 0;
+	border: none;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: none;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+}
+
+.shell-switcher-choice:hover {
+	background: var(--semantic-color-background-fill-ghost-hover);
+}
+
+.shell-switcher-choice[aria-pressed="true"] {
+	background: var(--semantic-color-background-fill-ghost-active);
+	color: var(--semantic-color-text-primary);
+}
+
+.shell-switcher-choice:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
