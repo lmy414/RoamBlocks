@@ -259,3 +259,14 @@ html[data-shell-strip="c"] .shell-side {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
+
+/* The right side bar's control: the dock icon mirrored, a press in the session's composer footer (invisible). */
+.shell-strip-toggle-end > svg {
+	transform: scaleX(-1);
+}
+
+.shell-here {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+}

@@ -10,13 +10,14 @@
 // How far the strip reaches is a variation with three candidates, switched live by the pill at the window's bottom
 // end; the chosen one is `data-shell-strip` on the root and `shell.css` draws it:
 //
-//   a  整条保护区      the strip is the window's own row, clear of the page: the collapse control and the Pi mark at
-//                      its start, the window's buttons at its end; the page's tab bands sit in a row below it
+//   a  整条保护区      the strip is the window's own row, clear of the page: the Pi mark and the collapse control
+//                      at its start, the window's buttons at its end; the page's tab bands sit in a row below it
 //   b  标签在保护区里  the side bar runs the window's height; the strip is the row's start (the collapse control),
 //                      the page's tab bands fill the row, clear of the strip and of the window's buttons
-//   c  参考图          the strip runs the window's width with the page's tab bands inside it: the collapse control
-//                      and the Pi mark at its start, a second collapse control before the window's buttons; the
-//                      side bar starts below the strip
+//   c  参考图          the strip runs the window's width with the page's tab bands inside it: the Pi mark and the
+//                      collapse control at its start; the side bar starts below the strip
+//
+// The strip's end holds the right side bar's control (the session's side views) in every candidate.
 //
 // A phone keeps its own bar and the rail's drawer.
 
@@ -38,15 +39,24 @@ import {
 	useMe,
 } from "@earendil-works/pi-roam/v1/web";
 import { PersonInitial, TitleBarView, type TitleBarViewProps } from "@earendil-works/pi-roam/v1/web/chrome";
-import { type RailFootModel, RailFootView } from "@earendil-works/pi-roam/v1/web/coding";
+import {
+	type RailFootModel,
+	RailFootView,
+	type SessionTab,
+	type SessionTabPick,
+	type SessionTabs,
+	useSessionTabs,
+} from "@earendil-works/pi-roam/v1/web/coding";
 import { CommandMenuButton } from "@earendil-works/pi-roam/v1/web/commands";
-import { Component, type ReactNode, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { ComposerFooterView, type ComposerFooterViewProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Component, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import "./shell.css";
 
 export default defineFacet((_host, self) => {
 	self.contribute(Components, [
 		componentOf(TitleBarView, SideBar, { replaces: true }),
 		componentOf(RailFootView, ShellFoot, { replaces: true }),
+		componentOf(ComposerFooterView, ShellFooter, { replaces: true }),
 	]);
 	pageHold(self, Shell);
 });
@@ -142,14 +152,12 @@ export function SideBar(model: TitleBarViewProps) {
 	return (
 		<Guard fallback={<BuiltIn {...model} />}>
 			<div className="shell-strip">
-				<span className="shell-strip-slot" ref={(element) => setPlace("start", element)} />
 				{picked === "b" ? null : mark}
+				<span className="shell-strip-slot" ref={(element) => setPlace("start", element)} />
 			</div>
-			{picked === "c" ? (
-				<div className="shell-strip shell-strip-end">
-					<span className="shell-strip-slot" ref={(element) => setPlace("end", element)} />
-				</div>
-			) : null}
+			<div className="shell-strip shell-strip-end">
+				<span className="shell-strip-slot" ref={(element) => setPlace("end", element)} />
+			</div>
 			<nav aria-label="Pi" className="shell-side">
 				<div className="shell-side-group">
 					{picked === "b" ? mark : null}
@@ -168,11 +176,11 @@ export function SideBar(model: TitleBarViewProps) {
 }
 
 /**
- * In place of the rail's foot: its collapse control in the strip (both ends in candidate c), its Inbox and Settings
- * in the side bar's foot. The things switch has no place here. The phone's drawer keeps a control that closes it.
+ * In place of the rail's foot: its collapse control in the strip's start, its Inbox and Settings in the side
+ * bar's foot. The things switch has no place here. The phone's drawer keeps a control that closes it.
  */
 export function ShellFoot({ model }: { readonly model: RailFootModel }) {
-	const { start, end, foot } = usePlaces();
+	const { start, foot } = usePlaces();
 	const { frame, inbox, settings } = model;
 	if (frame.kind === "drawer") {
 		return (
@@ -197,7 +205,6 @@ export function ShellFoot({ model }: { readonly model: RailFootModel }) {
 	return (
 		<Guard fallback={null}>
 			{createPortal(trigger("start"), start)}
-			{end === null ? null : createPortal(trigger("end"), end)}
 			{createPortal(
 				<>
 					{inbox === undefined ? null : (
@@ -230,6 +237,72 @@ export function ShellFoot({ model }: { readonly model: RailFootModel }) {
 				foot,
 			)}
 		</Guard>
+	);
+}
+
+/**
+ * The session's composer footer as the page draws it, and the right side bar's control in the strip's end, drawn
+ * from here because the session's tabs are known only inside its area. Only the footer on screen draws the control.
+ */
+export function ShellFooter(props: ComposerFooterViewProps) {
+	const { BuiltIn } = props;
+	const tabs = useSessionTabs();
+	const { end } = usePlaces();
+	const here = useRef<HTMLSpanElement>(null);
+	const [onScreen, setOnScreen] = useState(false);
+	useLayoutEffect(() => {
+		const element = here.current;
+		if (element === null) return;
+		const seen = new IntersectionObserver((entries) => setOnScreen(entries.some((entry) => entry.isIntersecting)));
+		seen.observe(element);
+		return () => seen.disconnect();
+	}, []);
+	return (
+		<>
+			<BuiltIn {...props} />
+			<span className="shell-here" ref={here} />
+			{end === null || tabs === undefined || !onScreen ? null : createPortal(<RightToggle tabs={tabs} />, end)}
+		</>
+	);
+}
+
+/** The pick that opens `view` again: its entry's part where it has one, else what its pane is. */
+function pickOf(tabs: SessionTabs, view: SessionTab): SessionTabPick | undefined {
+	if (view.kind === "transcript") return undefined;
+	const entry = tabs.entries.find((candidate) => candidate.title === view.title);
+	if (entry !== undefined) return { kind: "part", part: entry.part };
+	return view.kind === "part"
+		? { kind: "part", part: view.pane }
+		: ({ kind: "thing", thing: view.pane } as unknown as SessionTabPick);
+}
+
+/** The side view closed last, to open again. */
+let lastPick: SessionTabPick | undefined;
+
+/** The right side bar's control: closes the session's side views, or opens the one closed last. */
+function RightToggle({ tabs }: { readonly tabs: SessionTabs }) {
+	const views = tabs.views.filter((view) => view.kind !== "transcript");
+	const open = views.length > 0;
+	const press = () => {
+		if (open) {
+			lastPick = pickOf(tabs, views[0]!);
+			tabs.close(views.map((view) => view.pane));
+			return;
+		}
+		const first = tabs.entries[0];
+		const pick = lastPick ?? (first === undefined ? undefined : { kind: "part" as const, part: first.part });
+		if (pick !== undefined) tabs.open(pick);
+	};
+	return (
+		<button
+			aria-expanded={open}
+			aria-label={open ? "收起右侧栏" : "展开右侧栏"}
+			className="shell-strip-toggle shell-strip-toggle-end"
+			onClick={press}
+			type="button"
+		>
+			<DockToRightIcon aria-hidden="true" />
+		</button>
 	);
 }
 
