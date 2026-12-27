@@ -57,16 +57,36 @@
 	display: none;
 }
 
-/* A pane band's place in the row: as tall as the row, its tabs at its foot, its empty parts drag the window, and
- * the room the strip and the window's buttons take from it. */
+/*
+ * The top row is one piece: its fill runs the window's width behind everything in the row, above the rail's own
+ * edge and below the bands. It is fixed to the window, so a page that scrolls keeps it.
+ */
+[data-area="main"] > main::before {
+	content: "";
+	position: fixed;
+	inset-block-start: 0;
+	inset-inline: 0;
+	z-index: 0;
+	block-size: var(--shell-row);
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-surface);
+}
+
+/* A pane band's place in the row: as tall as the row, its tabs level with the strip's controls, its empty parts
+ * drag the window, and the room the strip and the window's buttons take from it. */
 [data-shell-top] {
 	--app-region: drag;
 
 	box-sizing: border-box;
 	block-size: var(--shell-row);
-	padding-block-start: max(0px, var(--shell-row) - var(--tab-height));
+	padding-block: calc((var(--shell-row) - var(--tab-height)) / 2);
 	padding-left: var(--shell-clear-left, 0px);
 	padding-right: var(--shell-clear-right, 0px);
+}
+
+/* A divider between two bands of the row starts below it: the row has no vertical line in it. */
+[data-pane-divider][data-shell-row] {
+	margin-block-start: var(--shell-row);
 }
 
 /* The strip at the window's top: the Pi mark, then the rail's collapse control. */

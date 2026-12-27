@@ -347,8 +347,8 @@ function areaEnd(): number {
 /**
  * Marks the pane bands that sit in the window's top row (`data-shell-top`) and gives each the room the strip takes
  * from it at its start (`--shell-clear-left`) and the strip's end and the window's buttons take at its end
- * (`--shell-clear-right`). Runs before each paint that adds or removes a band, so the row never shows a band
- * unmarked.
+ * (`--shell-clear-right`). The dividers between those bands are marked too (`data-shell-row`): they start below
+ * the row. Runs before each paint that adds or removes a band, so the row never shows a band unmarked.
  *
  * A band is in the row when it starts where the highest band on the page starts, and the highest is near the window's
  * top. The place is read against the other bands, not against the window: the row's own room (the strips that keep
@@ -379,6 +379,10 @@ function useTopBands() {
 						`${top ? Math.max(0, Math.round(at.right - clearOfEnd)) : 0}px`,
 					);
 				}
+				// A divider between two bands of the row starts below it.
+				for (const divider of document.querySelectorAll<HTMLElement>("[data-pane-divider][data-direction='row']")) {
+					divider.toggleAttribute("data-shell-row", inRow && divider.getBoundingClientRect().top - highest < 2);
+				}
 			} catch {
 				// The row keeps whatever it had: a failure here must never take the page down.
 			}
@@ -395,6 +399,9 @@ function useTopBands() {
 				band.removeAttribute("data-shell-top");
 				band.style.removeProperty("--shell-clear-left");
 				band.style.removeProperty("--shell-clear-right");
+			}
+			for (const divider of document.querySelectorAll<HTMLElement>("[data-pane-divider][data-shell-row]")) {
+				divider.removeAttribute("data-shell-row");
 			}
 		};
 	}, []);
