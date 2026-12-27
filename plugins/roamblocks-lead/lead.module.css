@@ -1,0 +1,50 @@
+.pane {
+	box-sizing: border-box;
+	block-size: 100%;
+	min-block-size: 0;
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-medium);
+	color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-canvas);
+	overflow-wrap: anywhere;
+}
+.pane,
+.stack,
+.split {
+	display: grid;
+	align-content: start;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-small);
+}
+.split {
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: start;
+}
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+.pane details,
+.pane section {
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+.pane summary {
+	cursor: pointer;
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+}
+.pane summary:focus-visible {
+	outline: var(--semantic-dimension-border-width-small) solid currentColor;
+}
+.body {
+	white-space: pre-wrap;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.note {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

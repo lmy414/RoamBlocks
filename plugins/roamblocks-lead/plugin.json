@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.lead",
+	"version": "0.1.0",
+	"title": "个人总管",
+	"description": "回到指定的 Pi 会话，管理总管的人格、偏好、记忆和项目联系表。",
+	"requires": ["pi.prompt", "pi.transcript", "pi.things"]
+}
