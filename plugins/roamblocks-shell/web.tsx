@@ -1,28 +1,20 @@
 // Pi Roam's window shell, reworked: the page's top row is the window's, and one side bar holds what the chrome's bar
 // and the coding app's rail kept in bars of their own.
 //
-// In place of the chrome's title bar (`TitleBarView`) this draws the side bar at the window's start and a strip at
-// the very top for the controls that open and close the rail. In place of the rail's foot (`RailFootView`) it puts
-// the rail's Inbox and Settings into the side bar and the rail's collapse control into the strip. The rail's own
-// collapsed column is not drawn at all: its New is a press on the rail's own New control, its Search the command
-// menu's button.
+// In place of the chrome's title bar (`TitleBarView`) this draws a strip across the window's top and the side bar at
+// the window's start, below it. The strip holds the Pi mark and the rail's collapse control at its start, the page's
+// tab bands inside it, and the right side bar's control before the window's buttons. The side bar holds New, Search
+// and the statuses at its head, the rail's Inbox and Settings and the account at its foot.
 //
-// How far the strip reaches is a variation with three candidates, switched live by the pill at the window's bottom
-// end; the chosen one is `data-shell-strip` on the root and `shell.css` draws it:
-//
-//   a  整条保护区      the strip is the window's own row, clear of the page: the Pi mark and the collapse control
-//                      at its start, the window's buttons at its end; the page's tab bands sit in a row below it
-//   b  标签在保护区里  the side bar runs the window's height; the strip is the row's start (the collapse control),
-//                      the page's tab bands fill the row, clear of the strip and of the window's buttons
-//   c  参考图          the strip runs the window's width with the page's tab bands inside it: the Pi mark and the
-//                      collapse control at its start; the side bar starts below the strip
-//
-// The strip's end holds the right side bar's control (the session's side views) in every candidate.
+// In place of the rail's foot (`RailFootView`) it puts the rail's Inbox and Settings into the side bar and the rail's
+// collapse control into the strip. The rail's own collapsed column is not drawn at all: its New is a press on the
+// rail's own New control, its Search the command menu's button. The right side bar's control is drawn from inside
+// the session (`ComposerFooterView`), where its side views are known.
 //
 // A phone keeps its own bar and the rail's drawer.
 
 import { IconButton, Sidebar } from "@earendil-works/elanor-react";
-import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type ThingId } from "@earendil-works/pi-roam/v1";
 import {
 	AddIcon,
 	CloseIcon,
@@ -61,56 +53,9 @@ export default defineFacet((_host, self) => {
 	pageHold(self, Shell);
 });
 
-// The candidates of the strip, in the order the pill shows them.
-
-const CANDIDATES = [
-	{ id: "a", title: "整条保护区" },
-	{ id: "b", title: "标签在保护区里" },
-	{ id: "c", title: "参考图" },
-] as const;
-
-type Choice = (typeof CANDIDATES)[number]["id"];
-
-const STORAGE = "dev.roamblocks.shell.top-strip";
-
-/** The candidate a device without a stored choice sees. */
-const DEFAULT: Choice = "c";
-
-function read(): Choice {
-	try {
-		const value = localStorage.getItem(STORAGE);
-		return CANDIDATES.some((candidate) => candidate.id === value) ? (value as Choice) : DEFAULT;
-	} catch {
-		return DEFAULT;
-	}
-}
-
-let choice: Choice = read();
-const listeners = new Set<() => void>();
-
-function setChoice(next: Choice) {
-	choice = next;
-	try {
-		localStorage.setItem(STORAGE, next);
-	} catch {
-		// No storage: the choice lasts for this page only.
-	}
-	for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-
-function useChoice(): Choice {
-	return useSyncExternalStore(subscribe, () => choice);
-}
-
-// The places the rail's foot is drawn into: the strip's start, the strip's end (candidate c) and the side bar's
-// foot. The foot is drawn by the rail, the places by the side bar: each hears of the other's elements here.
+// The places the rail's foot and the session's footer are drawn into: the strip's start, the strip's end and the
+// side bar's foot. They are drawn by the rail and the session, the places by the side bar: each hears of the
+// other's elements here.
 
 type Places = {
 	readonly start: HTMLElement | null;
@@ -140,19 +85,16 @@ function usePlaces(): Places {
 }
 
 /**
- * In place of the window's title bar: the strip at the window's top with the rail's collapse control, and the side
- * bar at the window's start with Home, New, Search, the statuses and the account. The page's own bar items and title
- * have no place here and are left out. A phone keeps its bar.
+ * In place of the window's title bar: the strip at the window's top and the side bar at the window's start. The
+ * page's own bar items and title have no place here and are left out. A phone keeps its bar.
  */
 export function SideBar(model: TitleBarViewProps) {
 	const { BuiltIn } = model;
-	const picked = useChoice();
 	if (model.form === "phone") return <BuiltIn {...model} />;
-	const mark = <Home />;
 	return (
 		<Guard fallback={<BuiltIn {...model} />}>
 			<div className="shell-strip">
-				{picked === "b" ? null : mark}
+				<Home />
 				<span className="shell-strip-slot" ref={(element) => setPlace("start", element)} />
 			</div>
 			<div className="shell-strip shell-strip-end">
@@ -160,7 +102,6 @@ export function SideBar(model: TitleBarViewProps) {
 			</div>
 			<nav aria-label="Pi" className="shell-side">
 				<div className="shell-side-group">
-					{picked === "b" ? mark : null}
 					<New />
 					<CommandMenuButton tipSide="inline-end" />
 					{model.plugins}
@@ -176,8 +117,8 @@ export function SideBar(model: TitleBarViewProps) {
 }
 
 /**
- * In place of the rail's foot: its collapse control in the strip's start, its Inbox and Settings in the side
- * bar's foot. The things switch has no place here. The phone's drawer keeps a control that closes it.
+ * In place of the rail's foot: its collapse control in the strip's start, its Inbox and Settings in the side bar's
+ * foot. The things switch has no place here. The phone's drawer keeps a control that closes it.
  */
 export function ShellFoot({ model }: { readonly model: RailFootModel }) {
 	const { start, foot } = usePlaces();
@@ -190,21 +131,20 @@ export function ShellFoot({ model }: { readonly model: RailFootModel }) {
 		);
 	}
 	if (start === null || foot === null) return null;
-	const trigger = (key: string) => (
-		<Sidebar.Trigger
-			aria-expanded={!frame.collapsed}
-			aria-label={frame.collapsed ? "展开侧栏" : "收起侧栏"}
-			// biome-ignore lint/a11y/useValidAriaValues: omit Elanor's default toggle state; this disclosure announces aria-expanded instead.
-			aria-pressed={undefined}
-			className="shell-strip-toggle"
-			key={key}
-		>
-			<DockToRightIcon aria-hidden="true" />
-		</Sidebar.Trigger>
-	);
 	return (
 		<Guard fallback={null}>
-			{createPortal(trigger("start"), start)}
+			{createPortal(
+				<Sidebar.Trigger
+					aria-expanded={!frame.collapsed}
+					aria-label={frame.collapsed ? "展开侧栏" : "收起侧栏"}
+					// biome-ignore lint/a11y/useValidAriaValues: omit Elanor's default toggle state; this disclosure announces aria-expanded instead.
+					aria-pressed={undefined}
+					className="shell-strip-toggle"
+				>
+					<DockToRightIcon aria-hidden="true" />
+				</Sidebar.Trigger>,
+				start,
+			)}
 			{createPortal(
 				<>
 					{inbox === undefined ? null : (
@@ -266,14 +206,19 @@ export function ShellFooter(props: ComposerFooterViewProps) {
 	);
 }
 
-/** The pick that opens `view` again: its entry's part where it has one, else what its pane is. */
-function pickOf(tabs: SessionTabs, view: SessionTab): SessionTabPick | undefined {
-	if (view.kind === "transcript") return undefined;
-	const entry = tabs.entries.find((candidate) => candidate.title === view.title);
-	if (entry !== undefined) return { kind: "part", part: entry.part };
-	return view.kind === "part"
-		? { kind: "part", part: view.pane }
-		: ({ kind: "thing", thing: view.pane } as unknown as SessionTabPick);
+/**
+ * The pick that opens `view` again, read from its pane's name: a side view's pane is `side:<part>` or
+ * `side:<part>/<piece>…`, a thing's `thing:<id>`.
+ */
+function pickOf(view: SessionTab): SessionTabPick | undefined {
+	if (view.kind === "thing" && view.pane.startsWith("thing:")) {
+		return { kind: "thing", thing: view.pane.slice("thing:".length) as ThingId };
+	}
+	if (view.kind === "part" && view.pane.startsWith("side:")) {
+		const part = view.pane.slice("side:".length).split("/")[0];
+		return part === undefined || part === "" ? undefined : { kind: "part", part };
+	}
+	return undefined;
 }
 
 /** The side view closed last, to open again. */
@@ -285,7 +230,7 @@ function RightToggle({ tabs }: { readonly tabs: SessionTabs }) {
 	const open = views.length > 0;
 	const press = () => {
 		if (open) {
-			lastPick = pickOf(tabs, views[0]!);
+			lastPick = pickOf(views[0]!);
 			tabs.close(views.map((view) => view.pane));
 			return;
 		}
@@ -373,43 +318,14 @@ function Account({ account }: { readonly account: ReactNode }) {
 	);
 }
 
-/** The page's life: the top bands kept clear of the strip and the window's buttons, and the pill. */
+/** The page's life: the top bands kept clear of the strip and the window's buttons. */
 export function Shell() {
-	const picked = useChoice();
-	useLayoutEffect(() => {
-		document.documentElement.dataset.shellStrip = picked;
-	}, [picked]);
-	useTopBands(picked);
-	return <Switcher picked={picked} />;
+	useTopBands();
+	return null;
 }
 
-/** The pill: the variation's name, its candidates, the chosen one's title. */
-function Switcher({ picked }: { readonly picked: Choice }) {
-	return (
-		// biome-ignore lint/a11y/useSemanticElements: a fieldset lays its legend outside its flex row; these are buttons, not fields.
-		<div aria-label="顶栏布局候选" className="shell-switcher" role="group">
-			<span className="shell-switcher-label">顶栏</span>
-			{CANDIDATES.map((candidate) => (
-				<button
-					aria-pressed={candidate.id === picked}
-					className="shell-switcher-choice"
-					key={candidate.id}
-					onClick={() => setChoice(candidate.id)}
-					// A press switches the candidate without taking the focus from what the person is typing in.
-					onMouseDown={(event) => event.preventDefault()}
-					title={candidate.title}
-					type="button"
-				>
-					{candidate.id.toUpperCase()}
-				</button>
-			))}
-			<span className="shell-switcher-title">{CANDIDATES.find((candidate) => candidate.id === picked)?.title}</span>
-		</div>
-	);
-}
-
-// The top bands of a pane layout (`data-pane-tabs`): which of them sit in the window's top row (candidates b and c),
-// and how much of each the strip and the window's buttons take.
+// The top bands of a pane layout (`data-pane-tabs`): which of them sit in the window's top row, and how much of each
+// the strip and the window's buttons take.
 
 /** The room between a band's controls and the strip. */
 const ROOM = 12;
@@ -438,7 +354,7 @@ function areaEnd(): number {
  * top. The place is read against the other bands, not against the window: the row's own room (the strips that keep
  * it clear where no band is marked) moves every band down together until one is marked.
  */
-function useTopBands(picked: Choice) {
+function useTopBands() {
 	useLayoutEffect(() => {
 		const bands = () => document.querySelectorAll<HTMLElement>("[data-pane-tabs]");
 		const place = () => {
@@ -450,7 +366,7 @@ function useTopBands(picked: Choice) {
 				const clearOfEnd = end === null ? areaEnd() : Math.min(areaEnd(), end.getBoundingClientRect().left - ROOM);
 				const all = [...bands()].map((band) => ({ band, at: band.getBoundingClientRect() }));
 				const highest = Math.min(...all.map(({ at }) => at.top));
-				const inRow = picked !== "a" && Number.isFinite(highest) && highest < row * 2.5;
+				const inRow = Number.isFinite(highest) && highest < row * 2.5;
 				for (const { band, at } of all) {
 					const top = inRow && at.top - highest < 2;
 					if (top !== band.hasAttribute("data-shell-top")) band.toggleAttribute("data-shell-top", top);
@@ -481,5 +397,5 @@ function useTopBands(picked: Choice) {
 				band.style.removeProperty("--shell-clear-right");
 			}
 		};
-	}, [picked]);
+	}, []);
 }

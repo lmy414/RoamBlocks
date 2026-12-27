@@ -1,8 +1,7 @@
 /*
- * The window's shell without a title bar (web.tsx): the page's top row, the strip at the window's top, the side bar
- * that takes the bar's place, and the pill that switches the strip's candidates. The chosen candidate is
- * `data-shell-strip` on the root. Elanor's tokens only, and the host bridge's `--titlebar-area-*` where the host's
- * titlebar area is meant.
+ * The window's shell without a title bar (web.tsx): the strip across the window's top, the side bar below it at the
+ * window's start, and the page's top row between the strip's controls. Elanor's tokens only, and the host bridge's
+ * `--titlebar-area-*` where the host's titlebar area is meant.
  */
 
 :root {
@@ -36,9 +35,8 @@
 }
 
 /*
- * The coding app: its main area keeps the row clear unless a band of its own fills it (candidates b and c), and its
- * rail keeps a strip of the row's height at its top, which drags the window. In b the rail starts at the window's
- * top when a band fills the row.
+ * The coding app: its main area keeps the row clear unless a band of its own fills it, and its rail keeps a strip
+ * of the row's height at its top, which drags the window.
  */
 [data-coding-app="desktop"] > main {
 	--app-region: drag;
@@ -51,11 +49,6 @@
 
 [data-coding-app="desktop"] > aside[data-coding-sidebar] {
 	--title-row-block-size: var(--shell-row);
-}
-
-html[data-shell-strip="b"] [data-coding-app="desktop"] > aside[data-coding-sidebar]:has(~ main [data-shell-top]) {
-	--title-row-block-size: 0px;
-	--app-region: drag;
 }
 
 /* The rail's collapsed column is not drawn: its controls live in the side bar and the strip. */
@@ -76,7 +69,7 @@ html[data-shell-strip="b"] [data-coding-app="desktop"] > aside[data-coding-sideb
 	padding-right: var(--shell-clear-right, 0px);
 }
 
-/* The strip at the window's top: the rail's collapse control, and the Pi mark where the candidate puts it there. */
+/* The strip at the window's top: the Pi mark, then the rail's collapse control. */
 .shell-strip {
 	position: fixed;
 	inset-block-start: 0;
@@ -89,12 +82,7 @@ html[data-shell-strip="b"] [data-coding-app="desktop"] > aside[data-coding-sideb
 	padding-inline: var(--semantic-dimension-space-padding-x-small);
 }
 
-/* b: the strip is the row's start, beside the side bar, which runs the window's height. */
-html[data-shell-strip="b"] .shell-strip {
-	inset-inline-start: var(--shell-side-width);
-}
-
-/* c: a second collapse control before the window's buttons. */
+/* Its end, before the window's buttons: the right side bar's control. */
 .shell-strip-end {
 	inset-inline-start: auto;
 	inset-inline-end: calc(100% - var(--titlebar-area-x, 0px) - var(--titlebar-area-width, 100%));
@@ -126,12 +114,18 @@ html[data-shell-strip="b"] .shell-strip {
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
 
-/* The side bar: the window's own column at its start. */
+/* The right side bar's control: the dock icon mirrored. */
+.shell-strip-toggle-end > svg {
+	transform: scaleX(-1);
+}
+
+/* The side bar: the window's own column at its start, below the strip. */
 .shell-side {
 	--app-region: drag;
 
 	position: fixed;
-	inset-block: 0;
+	inset-block-start: var(--shell-row);
+	inset-block-end: 0;
 	inset-inline-start: 0;
 	z-index: 2;
 	display: flex;
@@ -143,12 +137,6 @@ html[data-shell-strip="b"] .shell-strip {
 	padding: var(--semantic-dimension-space-padding-small) 0;
 	border-inline-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 	background: var(--semantic-color-background-canvas);
-}
-
-/* a and c: the strip runs the window's width; the side bar starts below it. */
-html[data-shell-strip="a"] .shell-side,
-html[data-shell-strip="c"] .shell-side {
-	inset-block-start: var(--shell-row);
 }
 
 .shell-side-group {
@@ -208,63 +196,7 @@ html[data-shell-strip="c"] .shell-side {
 	outline-offset: var(--semantic-dimension-border-width-focus-halo);
 }
 
-/* The pill that switches the candidates, at the window's bottom end. */
-.shell-switcher {
-	position: fixed;
-	inset-block-end: var(--semantic-dimension-space-padding-medium);
-	inset-inline-end: var(--semantic-dimension-space-padding-medium);
-	z-index: 10;
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-small);
-	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	border-radius: var(--semantic-dimension-radius-full);
-	background: var(--semantic-color-background-surface);
-	font: var(--semantic-typography-ui-label);
-	color: var(--semantic-color-text-secondary);
-}
-
-.shell-switcher-label,
-.shell-switcher-title {
-	white-space: nowrap;
-}
-
-.shell-switcher-title {
-	color: var(--semantic-color-text-primary);
-}
-
-.shell-switcher-choice {
-	inline-size: 28px;
-	block-size: 28px;
-	padding: 0;
-	border: none;
-	border-radius: var(--semantic-dimension-radius-full);
-	background: none;
-	font: inherit;
-	color: inherit;
-	cursor: pointer;
-}
-
-.shell-switcher-choice:hover {
-	background: var(--semantic-color-background-fill-ghost-hover);
-}
-
-.shell-switcher-choice[aria-pressed="true"] {
-	background: var(--semantic-color-background-fill-ghost-active);
-	color: var(--semantic-color-text-primary);
-}
-
-.shell-switcher-choice:focus-visible {
-	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
-	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
-}
-
-/* The right side bar's control: the dock icon mirrored, a press in the session's composer footer (invisible). */
-.shell-strip-toggle-end > svg {
-	transform: scaleX(-1);
-}
-
+/* Where the session's composer footer says it is on screen (invisible). */
 .shell-here {
 	position: absolute;
 	inline-size: 1px;
