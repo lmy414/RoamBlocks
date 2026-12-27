@@ -3,6 +3,8 @@
 	"name": "dev.roamblocks.shell",
 	"version": "0.1.0",
 	"title": "Shell",
-	"description": "Pi Roam 窗口外壳的改造：标题栏不再单独占一条，账号和状态放进窗口自己的侧栏。",
-	"requires": ["pi.chrome"]
+	"description": "Pi Roam 窗口外壳的改造：标题栏不再单独占一条，账号、状态和第二栏的控件并进窗口最左的侧栏，折叠开关放到最顶部。",
+	"requires": [
+		"pi.chrome"
+	]
 }
