@@ -1,0 +1,41 @@
+# 运行时、依赖、Pi 数据、密钥、日志
+.local/
+node_modules/
+dist/
+build/
+out/
+coverage/
+
+# 依赖锁文件之外的安装痕迹
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 日志与临时
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# 密钥、凭据、个人数据
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+secrets/
+credentials*
+
+# 编辑器与系统
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# 平台的本地设置
+*.local

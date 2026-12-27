@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.starter",
+	"version": "0.1.0",
+	"title": "Starter",
+	"description": "RoamBlocks 的插件骨架：验证 Pi Roam 里自举编辑器的插件环"
+}
