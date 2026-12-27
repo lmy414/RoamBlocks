@@ -5,9 +5,26 @@
 ## 当前进展（2026-12-27）
 
 - 本轮新增：工程规范和门禁建立，仓库公开到 `lmy414/RoamBlocks`。门禁在提交前、推送前、CI 三处都跑过，CI 首次运行全绿。许可证 MIT，`main` 不设保护。
+- 站长 2026-12-27 指定：先重做 Pi Roam 自己的窗口外壳（U1），编辑器 T1 到 T4 暂缓。
 - 已完成（2026-12-24）：Orca 工作区 `E:\M_Workbench\RoamBlocks` 建立；隔离 Node 26.15.1 + 隔离 Pi Roam 1.11.0 装好；本地 Pi 起在 `127.0.0.1:8788`，页面 200；官方插件骨架 `dev.roamblocks.starter` 已加载（`plugin list` = on），`tsc`、`npm test`、`npm run test:page` 全过；`applied` 热更新可用；一键启动入口 `scripts\start-pi-roam.cmd`。
 - 未验证：浏览器里 owner 登录、Coding 的 New project、任何编辑器界面（本轮不写业务代码）。
 - 下一步：站长按 README「在 Pi Roam 里接手」进一次，然后开工 T1。
+
+## 当前任务：U1 窗口外壳（2026-12-27 起，站长指定先做）
+
+目标：重做 Pi Roam 自己的窗口外壳。第一刀：标题栏不再单独占一条，账号和状态放进窗口自己的竖向侧栏。
+
+做法：改动都在 `plugins/roamblocks-shell`，不改 Pi Roam 基座。每次调整先做三个能切换的候选，`apply` 后请站长看。
+
+验收：
+
+- 窗口顶部没有单独的黑条，页面顶到上沿。
+- 竖向侧栏里有账号，账号能点开设置。
+- 三个候选能切换，站长能说出选哪个。
+
+## 暂缓：编辑器 T1 到 T4
+
+等 U1 收尾后回到 T1。
 
 ## T1 独立预览跑起 ToneButton 与 ToneLocaleSwitcher
 

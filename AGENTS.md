@@ -53,6 +53,13 @@
 - 门禁失败先修，不要 `--no-verify`。
 - 出了丢数据、Agent 改坏、泄露、门禁失效、同类问题第二次出现这五件事之一，写 `postmortem/`。改代码前先搜这个目录。
 
+## 改插件和 UI
+
+- 改 `plugins/` 里的插件先测再 `apply`。站长正在用的窗口就是生产环境，一次渲染错误能把整页带走（`postmortem/001`）。
+- 插件自己的组件要有错误边界，出错时退回内置的样子。
+- 每次调整 UI，先做三个能切换的候选布局，`apply` 后请站长看，站长点过再定。
+- UI 改动写成插件放进仓库，不改 Pi Roam 基座。
+
 ## Pi Roam 侧的硬限制（踩过）
 
 - 宿主包只有 Pi Roam 自己那份：React、React DOM、Elanor、Marked、Elanor 的 Markdown，以及 `@base-ui/react/accordion|autocomplete|button|collapsible|context-menu|popover|tooltip`。**其他子路径（如 `@base-ui/react/menu`）会被构建直接拒绝**，不要试着在插件里 import。

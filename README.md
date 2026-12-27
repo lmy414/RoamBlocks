@@ -80,6 +80,7 @@ node .local\roam\node_modules\@earendil-works\pi-roam\dist\pi-roam.js --dir .loc
 | `TASKS.md` | 短任务、先后顺序、验收、当前进展 |
 | `CONTRIBUTING.md`、`SECURITY.md` | 参与规则、安全漏洞怎么报 |
 | `plugins/roamblocks-starter/` | 官方插件骨架，用来验证「插件能加东西」这条路 |
+| `plugins/roamblocks-shell/` | 窗口外壳改造：标题栏并入页面，账号和状态放进竖向侧栏 |
 | `scripts/` | 启动入口 `start-pi-roam.cmd`，门禁 `guard.mjs` 和 `git-hooks/` |
 | `.github/` | CI、PR 模板、issue 模板 |
 | `.local/` | 运行时：隔离 Node、隔离 Pi Roam、Pi 数据。**不进库** |
