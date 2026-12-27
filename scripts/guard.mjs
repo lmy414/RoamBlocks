@@ -5,7 +5,7 @@
 //   node scripts/guard.mjs all             推送前和 CI，检查全部已跟踪文件（从工作区读）
 //   node scripts/guard.mjs install-hooks   把 scripts/git-hooks 装成 git hooks
 //
-// 检查四类问题：禁入路径、密钥与 owner 登录链接、超过 1 MB 的文件、合并冲突标记。
+// 检查五类问题：禁入路径、密钥与 owner 登录链接、本机用户目录路径、超过 1 MB 的文件、合并冲突标记。
 // 命中时只报文件名、行号和规则名，不把命中内容打印出来。
 
 import { execFileSync } from 'node:child_process';
@@ -41,6 +41,8 @@ const CONTENT_RULES = [
 	// 文档里允许占位写法（#<一次性口令>、#……），只拦真实口令。
 	{ name: 'Pi Roam owner 登录链接', re: /_pi-roam\/sign-in\/owner\/#(?![<\s…])[^\s'"`)\]}]+/ },
 	{ name: '合并冲突标记', re: /^(?:<{7}|>{7}) /m },
+	// 本机用户名会随路径泄出去。占位写法（<用户名>）不算。
+	{ name: '本机用户目录路径', re: /(?<![A-Za-z0-9._/-])(?:[A-Za-z]:[\\/]Users[\\/]|\/(?:Users|home)\/)[^\s\\/'"<>)]+/i },
 ];
 
 // 形如 password = "…" 的赋值。占位值不算。
