@@ -228,6 +228,7 @@ export function operations(paths, ledger, wake) {
 			assert([1, 2].includes(job.round) && !job.merge);
 			const t = current(job);
 			assert(!t.delivery.merged && !t.delivery.released);
+			assert(t.delivery.pr === undefined || t.delivery.pr === job.pr);
 			const command = {
 				kind: "revise",
 				request: job.request + "-" + job.round,
@@ -240,13 +241,38 @@ export function operations(paths, ledger, wake) {
 				assert.equal(t.input, clean(command.text.trim()));
 			} else {
 				assert.equal(t.round, job.round);
-				if (job.feedback || job.verifyPr) {
-					const { folder } = await tree(job);
-					if (!(await confirmFeedback(shipping(job), network(paths, folder)))) {
-						assert(!job.verifyPr, "返工前需重新确认 PR");
+				if (job.pr !== undefined || job.feedback || job.verifyPr) {
+					// A blocked worker may have no new delivery, and a rejected local
+					// candidate has not passed shipping. Neither exempts the bound PR.
+					const actual = await trees.inspect(taskTreeId(t.id));
+					assert(actual.branch === job.branch && actual.base === job.base);
+					assert(
+						actual.head === t.delivery.head &&
+							(t.state === "blocked" || !actual.dirty),
+					);
+					const bound = job.feedback ? shipping(job) : job;
+					if (!(await confirmFeedback(bound, network(paths, actual.folder))))
 						return false;
-					}
-					shipping(job);
+					const latest = current(job);
+					assert(
+						latest.round === job.round &&
+							latest.state === t.state &&
+							(latest.state === "blocked" ||
+								(latest.state === "review" && !latest.failed)),
+					);
+					const d = latest.delivery;
+					assert(!d.merged && !d.released && (!d.pr || d.pr === job.pr));
+					assert(
+						d.head === actual.head &&
+							(!job.head || d.head === job.head) &&
+							d.base === job.base,
+					);
+					if (d.room)
+						assert(
+							d.room.session &&
+								d.room.session !== latest.botId &&
+								d.room.session !== ledger.root,
+						);
 					unchanged();
 				}
 			}
@@ -370,7 +396,10 @@ export function operations(paths, ledger, wake) {
 			assert(
 				pr.mergeCommit.oid === job.merge &&
 					pr.headRefOid === job.head &&
-					pr.number === job.pr,
+					pr.number === job.pr &&
+					pr.closingIssuesReferences?.length === 1 &&
+					pr.closingIssuesReferences[0].url ===
+						`https://github.com/${repoName}/issues/${job.issue}`,
 			);
 			await sync();
 			assert.equal(saveReceipt(home, pr), job.task);

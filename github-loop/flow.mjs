@@ -12,8 +12,11 @@ function persist(db, job) {
 		return job;
 	});
 }
+function noticeId({ request, round, phase, head, attempt }, kind) {
+	return [kind, request, round, phase, head, attempt].join(":");
+}
 function notice(db, job, kind) {
-	const { issue: number, round, head: sha, request, phase } = job;
+	const { issue: number, round, head: sha, phase } = job;
 	const data = {
 		round,
 		phase,
@@ -28,7 +31,7 @@ function notice(db, job, kind) {
 	};
 	db.store([
 		{
-			id: [kind, request, round, phase, sha, job.attempt].join(":"),
+			id: noticeId(job, kind),
 			kind,
 			number,
 			sha,
@@ -88,7 +91,7 @@ export async function decisions(db, ops) {
 				job.head === e.sha &&
 				job.phase === e.data.phase &&
 				job.request &&
-				e.id.split(":")[1] === job.request
+				e.id === noticeId(job, job.phase)
 			) {
 				if (d.action === "hold" && job.phase === "candidate")
 					block(db, job, d.note);
@@ -113,7 +116,16 @@ export async function decisions(db, ops) {
 					// A blocked shipment may already be merged or foreign, even on a manual retry.
 					const verifyPr =
 						job.phase === "blocked" && job.previous === "shipping";
-					retry(db, { ...job, verifyPr: job.verifyPr || verifyPr }, d.note);
+					retry(
+						db,
+						{
+							...job,
+							attempt: job.attempt + Number(job.phase === "blocked"),
+							errors: 0,
+							verifyPr: job.verifyPr || verifyPr,
+						},
+						d.note,
+					);
 				} else if (
 					d.action === "resume" &&
 					job.phase === "blocked" &&
@@ -122,6 +134,7 @@ export async function decisions(db, ops) {
 					persist(db, {
 						...job,
 						phase: job.previous,
+						ciFailure: job.previous === "revise" ? job.ciFailure : undefined,
 						attempt: job.attempt + 1,
 						reason: job.pendingReason,
 						pendingReason: undefined,
@@ -240,17 +253,23 @@ export async function step(db, job, ops) {
 				assert.deepEqual(db.job(job.issue), job),
 			);
 			if (!isDeepStrictEqual(db.job(job.issue), job)) return;
-			if (delivered === false)
+			if (delivered === false) {
+				if (!job.feedback || (job.verifyPr && !job.ciFailure))
+					return block(db, job, "返工前无法确认原 PR 与最近推送的提交");
 				return save({
 					phase: "shipping",
-					reason: "PR 已变化，重新核实",
-					feedback: undefined,
+					reason: "PR 或 CI 已变化，重新核实",
+					feedback: job.ciFailure ? job.feedback : undefined,
+					ciFailure: undefined,
 					verifyPr: undefined,
 				});
+			}
 			save({
 				phase: "working",
 				round: job.round + 1,
 				rejected: job.head ?? job.rejected,
+				pushedHead: job.pushedHead ?? job.feedback?.head,
+				ciFailure: undefined,
 				feedback: undefined,
 				opening: undefined,
 				verifyPr: undefined,
@@ -320,7 +339,13 @@ export async function step(db, job, ops) {
 				// Jobs already shipping at upgrade may predate the session field.
 				const session =
 					job.session === undefined ? feedback.session : job.session;
-				const reviewed = { ...job, session, feedback, errors: 0 };
+				const reviewed = {
+					...job,
+					session,
+					feedback,
+					pushedHead: job.head,
+					errors: 0,
+				};
 				checkFeedback(reviewed, feedback);
 				if (feedback.decision === "revise")
 					return retry(
@@ -330,22 +355,36 @@ export async function step(db, job, ops) {
 					);
 				if (feedback.decision === "hold")
 					return block(db, reviewed, feedback.note);
-				return save({ session, feedback, reason: feedback.note });
+				return save({
+					session,
+					feedback,
+					pushedHead: job.head,
+					reason: feedback.note,
+				});
 			}
 			const withPr = { ...job, pr: result.pr ?? job.pr };
 			if (result.state === "failed")
-				return retry(db, withPr, "PR 门禁失败 · " + result.reason);
+				return retry(
+					db,
+					{ ...withPr, ciFailure: result.ciFailure },
+					"PR 门禁失败 · " + result.reason,
+				);
 			if (result.state === "blocked") return block(db, withPr, result.reason);
 			if (result.state === "merged") {
 				assert(result.merge && withPr.pr);
 				save({ pr: withPr.pr, merge: result.merge, phase: "merged" });
 			} else if (
 				result.pr !== job.pr ||
+				result.pushedHead ||
 				job.errors ||
 				result.reason !== job.reason
 			)
 				save({
 					pr: withPr.pr,
+					pushedHead:
+						result.state === "opened" || result.pushedHead === job.head
+							? job.head
+							: job.pushedHead,
 					opening: withPr.pr ? undefined : job.opening,
 					reason: result.reason,
 				});

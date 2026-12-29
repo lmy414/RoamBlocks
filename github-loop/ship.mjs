@@ -23,10 +23,20 @@ class Stop extends Error {
 function check(ok, reason, state) {
 	if (!ok) throw new Stop(reason, state);
 }
-function validate({ branch, issue, base, head, pr, reviewed, tested, title, uiImage }) {
+class CiFailure extends Stop {
+	constructor(reason, source) {
+		super(reason, "failed");
+		this.source = source;
+	}
+}
+function validateTarget({ branch, issue, base, pr }, head) {
 	check(number(issue) && (pr === undefined || number(pr)), "Issue 或 PR 编号无效");
 	check(typeof branch === "string" && branchName.test(branch), "需要已登记的任务分支");
 	check(sha(base) && sha(head) && head !== base, "任务提交无效");
+}
+function validate(job) {
+	const { head, reviewed, tested, title, uiImage } = job;
+	validateTarget(job, head);
 	check(reviewed === head && tested === head, "独立审查和本机隔离测试必须覆盖当前提交");
 	check(typeof title === "string" && title.trim() && title.length <= 256 && !/\p{C}/u.test(title), "公开标题无效");
 	check(uiImage === undefined || (typeof uiImage === "string" && imageName.test(uiImage)), "截图路径无效");
@@ -70,7 +80,7 @@ const query = `query($issue:Int!, $branch:String!, $ref:String!) {
    nodes {
     number url state title body createdAt lastEditedAt headRepository { nameWithOwner } headRefName headRefOid baseRefName baseRefOid
     mergeCommit { oid } isDraft mergeable mergeStateStatus reviewDecision
-    closingIssuesReferences(first:100) { nodes { url } }
+    closingIssuesReferences(first:100) { pageInfo { hasNextPage } nodes { url } }
     reviewThreads(first:100) { pageInfo { hasNextPage } nodes {
      isResolved isOutdated comments(first:20) { pageInfo { hasNextPage } nodes {
       id state path body commit { oid } originalCommit { oid } pullRequestReview { state }
@@ -122,9 +132,11 @@ async function read(job, api) {
 				sha(pr.headRefOid),
 			"PR 来源、目标或提交不符",
 		);
+		const links = job.task ? complete(pr.closingIssuesReferences) : pr.closingIssuesReferences?.nodes;
 		check(
 			pr.body?.split(/\r?\n/).includes(`Closes #${job.issue}`) &&
-				pr.closingIssuesReferences?.nodes?.some((item) => item?.url === issue),
+				(!job.task || links.length === 1) &&
+				links?.some((item) => item?.url === issue),
 			"PR 未实际关联本仓库指定 Issue",
 		);
 		if (pr.state === "MERGED") {
@@ -154,7 +166,7 @@ function complete(connection) {
 // live, fully bound PR can supply material. Never infer a head from poll time or text.
 function snapshot(job, pr) {
 	check(
-		pr.state === "OPEN" &&
+		["OPEN", "MERGED"].includes(pr.state) &&
 			pr.isDraft === false &&
 			job.pr === pr.number &&
 			pr.headRefOid === job.head &&
@@ -196,10 +208,24 @@ function snapshot(job, pr) {
 	return { binding, id, material, count: items.length };
 }
 
+function passed(job, { binding, id, count }) {
+	const receipt = job.feedback;
+	return (
+		receipt?.id === id &&
+		receipt.count === count &&
+		receipt.decision === "pass" &&
+		receipt.reviewer === `pr-${id}` &&
+		receipt.reviewer !== job.worker &&
+		receipt.reviewer !== job.session &&
+		Object.entries(binding).every(([key, value]) => receipt[key] === value)
+	);
+}
+
 async function auditPull(job, pr, ops) {
 	if (!job.task) return; // Standalone gate checks have no worker or feedback route.
-	const { binding, id, material, count } = snapshot(job, pr);
-	if (job.feedback?.id === id && job.feedback.decision === "pass" && job.feedback.reviewer === `pr-${id}`) return;
+	const current = snapshot(job, pr);
+	if (passed(job, current)) return;
+	const { binding, id, material, count } = current;
 	const review = await ops.auditFeedback({ id, pr: job.pr, round: job.round, material });
 	check(
 		review.head === job.head && review.reviewer === `pr-${id}` && review.reviewer !== job.worker,
@@ -218,14 +244,55 @@ async function auditPull(job, pr, ops) {
 // Re-read immediately before returning a task. An edited/dismissed review or a
 // competing merge invalidates the pending delivery, even after a monitor restart.
 export async function confirmFeedback(job, ops) {
-	validate(job);
-	await local(job, (args) => ops.git(args));
-	const { pr, tip } = await read(job, async (...args) =>
-		JSON.parse(await ops.gh(["api", "--hostname", "github.com", ...args])),
+	// A later local round may have a different (or no) candidate. Its only
+	// remote authority is the last confirmed push, never the last rejected SHA.
+	const pushed = job.pushedHead ?? job.feedback?.head;
+	check(job.task && number(job.pr), "缺少任务 PR 登记");
+	validateTarget(job, pushed);
+	if (job.feedback) {
+		validate(job);
+		check(job.head === pushed, "反馈与最近推送的提交不符");
+		await local(job, (args) => ops.git(args));
+	}
+	const api = async (...args) => JSON.parse(await ops.gh(["api", "--hostname", "github.com", ...args]));
+	const { pr, tip } = await read(job, api);
+	if (tip !== pushed || pr?.state !== "OPEN" || pr.isDraft !== false || pr.commits?.nodes?.[0]?.commit?.oid !== pushed)
+		return false;
+	if (!job.feedback) return !job.ciFailure;
+	const current = snapshot(job, pr);
+	if (current.id !== job.feedback.id) return false;
+	if (!job.ciFailure) return true;
+	check(passed(job, current), "CI 返工缺少独立审查通过记录");
+	// Read-only recheck. The rollup can lag a rerun, so also verify the latest
+	// real workflow runs before spending a round. Never enter the merge path.
+	if (!canRetryCi(job, pr)) return false;
+	try {
+		await suites(job, api, pr);
+		return false;
+	} catch (error) {
+		if (error instanceof Stop && error.state === "waiting") return false;
+		if (!(error instanceof CiFailure)) throw error;
+	}
+	// Fetching Actions is another network round trip. Recheck the PR after it.
+	const latest = await read(job, api);
+	return (
+		latest.tip === pushed &&
+		latest.pr?.state === "OPEN" &&
+		passed(job, snapshot(job, latest.pr)) &&
+		canRetryCi(job, latest.pr)
 	);
-	if (!job.pr || tip !== job.head || pr?.state !== "OPEN") return false;
-	const { id } = snapshot(job, pr);
-	return job.feedback ? id === job.feedback.id : job.verifyPr === true;
+}
+
+function canRetryCi(job, pr) {
+	try {
+		ready(job, pr);
+		// A workflow failure can be visible in Actions before it appears in the rollup.
+		return job.ciFailure === "workflow";
+	} catch (error) {
+		if (error instanceof CiFailure) return true;
+		if (error instanceof Stop && error.state === "waiting") return false;
+		throw error;
+	}
 }
 
 function ready(job, pr) {
@@ -246,14 +313,14 @@ function ready(job, pr) {
 	const commit = pr.commits?.nodes?.[0]?.commit;
 	check(commit?.oid === job.head && pr.headRefOid === job.head, "PR 最新提交与已审查提交不符");
 	const checks = commit.statusCheckRollup;
-	check(!["ERROR", "FAILURE"].includes(checks?.state), "GitHub 检查失败", "failed");
+	if (["ERROR", "FAILURE"].includes(checks?.state)) throw new CiFailure("GitHub 检查失败", "checks");
 	check(checks?.state === "SUCCESS", "等待当前提交的检查", "waiting");
 	const runs = complete(checks.contexts);
 	for (const run of runs) {
 		if (run?.__typename === "StatusContext") check(run.state === "SUCCESS", "提交状态尚未成功", "waiting");
 		else {
 			check(run?.__typename === "CheckRun" && run.status === "COMPLETED", "检查尚未完成", "waiting");
-			check(run.conclusion === "SUCCESS", "检查失败、跳过或取消", "failed");
+			if (run.conclusion !== "SUCCESS") throw new CiFailure("检查失败、跳过或取消", "checks");
 		}
 	}
 	if (pr.state !== "MERGED") {
@@ -272,12 +339,13 @@ async function suites(job, api, pr) {
 	check(Array.isArray(workflow_runs) && workflow_runs.length === total_count, "工作流记录不完整");
 	const expected = new Map();
 	const ids = new Set();
+	let failed = false;
 	for (const workflow of required) {
 		// Pick the newest run before testing its PR association. A mismatched new run
 		// must never make an older success eligible. GitHub can return pull_requests: [].
 		const latest = workflow_runs
 			.filter((r) => r.path === workflow.path && r.event === "pull_request" && r.head_sha === job.head)
-			.sort((a, b) => b.run_number - a.run_number)[0];
+			.sort((a, b) => b.run_number - a.run_number || (b.run_attempt ?? 1) - (a.run_attempt ?? 1))[0];
 		check(
 			latest?.name === workflow.name &&
 				latest.head_branch === job.branch &&
@@ -291,7 +359,12 @@ async function suites(job, api, pr) {
 		);
 		const id = latest.check_suite_node_id;
 		check(
-			latest.status === "completed" && typeof id === "string" && id && !ids.has(id),
+			latest.status === "completed" &&
+				typeof latest.conclusion === "string" &&
+				latest.conclusion &&
+				typeof id === "string" &&
+				id &&
+				!ids.has(id),
 			"等待当前 PR 的 CI 和 issue-link",
 			"waiting",
 		);
@@ -299,9 +372,10 @@ async function suites(job, api, pr) {
 		if (pr.lastEditedAt && workflow.path === ".github/workflows/issue-link.yml") {
 			check(Date.parse(latest.created_at) >= Date.parse(pr.lastEditedAt), "等待 PR 编辑后的 issue-link", "waiting");
 		}
-		check(latest.conclusion === "success", "当前 PR 的工作流未通过", "failed");
+		if (latest.conclusion !== "success") failed = true;
 		for (const name of workflow.jobs) expected.set(name, id);
 	}
+	if (failed) throw new CiFailure("当前 PR 的工作流未通过", "workflow");
 	return expected;
 }
 
@@ -375,6 +449,9 @@ ${job.uiImage ? `\n## 改动后的界面截图\n\n${image(job)}\n` : ""}
 }
 
 async function verify(job, pr, git, api, expected) {
+	if (job.task) {
+		check(job.pr === pr.number && passed(job, snapshot(job, pr)), "已合并 PR 缺少对应当前材料的独立审查通过记录");
+	}
 	const merge = pr.mergeCommit.oid;
 	check(!expected || merge === expected, "GitHub 合并回执不一致");
 	// A manual merge or a lost response is no evidence that the PR passed its gates.
@@ -395,7 +472,8 @@ async function verify(job, pr, git, api, expected) {
 async function pushOrOpen(job, pr, tip, git, api, guard) {
 	if (tip && tip !== job.head) {
 		check(
-			tip !== job.base &&
+			(!job.task || job.pushedHead === tip) &&
+				tip !== job.base &&
 				(await git(["merge-base", job.base, tip])).trim() === job.base &&
 				(await git(["merge-base", tip, job.head])).trim() === tip,
 			"返工提交不能快进已绑定的 PR",
@@ -411,7 +489,12 @@ async function pushOrOpen(job, pr, tip, git, api, guard) {
 	check(current.tip === tip && current.pr?.number === pr?.number, "扫描期间远端分支或 PR 已变化");
 	if (tip !== job.head) {
 		await git(["push", "--no-follow-tags", "--recurse-submodules=no", remote, `${job.head}:refs/heads/${job.branch}`]);
-		return { state: "waiting", ...(pr ? { pr: pr.number } : {}), reason: "已推送任务分支，等待 GitHub 同步" };
+		return {
+			state: "waiting",
+			...(pr ? { pr: pr.number } : {}),
+			...(job.task && pr ? { pushedHead: job.head } : {}),
+			reason: "已推送任务分支，等待 GitHub 同步",
+		};
 	}
 	const created = await api(
 		`repos/${repo}/pulls`,
@@ -516,6 +599,7 @@ export async function deliver(input, ops) {
 		return await mergeWhenReady(job, pr, git, api, ops);
 	} catch (error) {
 		const saved = number(job.pr) ? { pr: job.pr } : {};
+		if (job.task && error instanceof CiFailure) saved.ciFailure = error.source;
 		if (error instanceof Stop) return { ...saved, state: error.state, reason: error.message };
 		// Never expose command output, local paths, credentials or PR contents to the caller.
 		return { ...saved, state: "waiting", reason: "Git 或 GitHub 操作未确认，重试时重新核实" };

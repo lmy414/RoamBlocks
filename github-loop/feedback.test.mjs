@@ -98,7 +98,7 @@ function fixture(t, round = 1) {
 			note: "新增行 2，边界条件有遗漏。",
 		})),
 	};
-	const bound = (j) => ({ ...j, reviewed: j.review.head, tested: j.tests.head, title: "交付" });
+	const bound = (j) => ({ ...j, reviewed: j.review?.head, tested: j.tests?.head, title: "交付" });
 	const sent = [];
 	const ops = {
 		ship: (j) => deliver(bound(j), remote),
@@ -117,7 +117,7 @@ function fixture(t, round = 1) {
 		for (const call of remote.gh.mock.calls) assert.equal(call.arguments[0][3], "graphql");
 		assert.ok(!remote.git.mock.calls.some((c) => c.arguments[0][0] === "push"));
 	});
-	return { db, job, run, ops, remote, pr, repository, sent };
+	return { db, job, run, ops, remote, pr, repository, sent, bound };
 }
 
 test("a current change request returns one safe summary to the original task and invalidates all approvals", async (t) => {
@@ -352,4 +352,299 @@ test("an unregistered PR is never adopted by branch alone, but a lost POST can r
 	assert.equal(attempts, 1);
 	assert.equal(guard.mock.callCount(), 1);
 	assert.equal(remote.auditFeedback.mock.callCount(), 0);
+});
+
+// Same live Journal and gates, with the required workflow suites and merge receipt.
+function checked(t) {
+	const f = fixture(t);
+	const { job, pr, repository, remote, bound, ops, sent } = f;
+	const checks = pr.commits.nodes[0].commit.statusCheckRollup;
+	Object.assign(pr, {
+		createdAt: "2026-12-01T00:00:00Z",
+		reviewDecision: null,
+		latestOpinionatedReviews: connection(),
+		mergeable: "MERGEABLE",
+		mergeStateStatus: "CLEAN",
+	});
+	const workflows = ["ci", "issue-link"].map((name) => ({
+		name: name === "ci" ? "CI" : "PR policy",
+		path: `.github/workflows/${name}.yml`,
+		status: "completed",
+		conclusion: "success",
+		event: "pull_request",
+		run_number: 1,
+		head_sha: head,
+		head_branch: job.branch,
+		head_repository: { full_name: repoName },
+		created_at: pr.createdAt,
+		pull_requests: [{ number: pr.number }],
+		check_suite_node_id: name,
+	}));
+	checks.state = "SUCCESS";
+	checks.contexts = connection(
+		...["门禁：密钥与禁入路径", "插件：类型、格式、测试", "issue-link"].map((name) => ({
+			__typename: "CheckRun",
+			name,
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			checkSuite: { id: name === "issue-link" ? name : "ci", app: { slug: "github-actions" } },
+		})),
+	);
+	remote.auditFeedback.mock.mockImplementation(({ id }) => ({
+		head,
+		reviewer: `pr-${id}`,
+		decision: "pass",
+		note: "核对通过",
+	}));
+	function merge() {
+		pr.state = "MERGED";
+		pr.mergeCommit = { oid: other };
+		repository.issue.state = "CLOSED";
+		repository.ref = null;
+		repository.defaultBranchRef.target.oid = other;
+	}
+	const mock = {
+		auditFeedback: remote.auditFeedback,
+		git: t.mock.fn((args) => {
+			if (args[0] === "fetch") return "";
+			if (args[0] === "show") return `${base} ${head}`;
+			if (args[0] === "merge-base" && args[1] === other) return other;
+			return remote.git(args);
+		}),
+		gh: t.mock.fn((args) => {
+			if (args[3] === "graphql") {
+				f.beforeRead?.();
+				return remote.gh(args);
+			}
+			if (args[3] === `repos/${repoName}/actions/runs?event=pull_request&head_sha=${head}&per_page=100`)
+				return JSON.stringify({ total_count: workflows.length, workflow_runs: workflows });
+			assert.equal(args[3], `repos/${repoName}/pulls/8/merge`);
+			assert.ok(args.includes("PUT") && args.includes(`sha=${head}`));
+			merge();
+			f.afterPut?.();
+			return JSON.stringify({ merged: true, sha: other });
+		}),
+	};
+	ops.ship = (j) => deliver(bound(j), mock);
+	ops.revise = async (j, unchanged) => {
+		if (!(await confirmFeedback(bound(j), mock))) return false;
+		unchanged();
+		sent.push(j);
+	};
+	return Object.assign(f, { checks, workflows, merge, mock });
+}
+
+test("all automatic merge paths require the registered PR and a matching independent pass", async (t) => {
+	for (const mode of [
+		"unknown",
+		"missing",
+		"wrong worker",
+		"wrong decision",
+		"changed",
+		"between reads",
+		"after PUT",
+		"recovered",
+		"normal",
+	]) {
+		const f = checked(t);
+		const { db, run, pr, merge, mock } = f;
+		const pass = await run();
+		assert.equal(pass.feedback.decision, "pass");
+		if (mode === "between reads") {
+			let count = 0;
+			f.beforeRead = () => {
+				if (++count === 2) {
+					merge();
+					pr.reviews.nodes.push({ ...change(), state: "COMMENTED" });
+				}
+			};
+		} else if (mode === "after PUT")
+			f.afterPut = () => {
+				pr.title += "编辑";
+			};
+		else if (mode !== "normal") {
+			merge();
+			if (mode === "unknown") db.save({ ...pass, pr: undefined });
+			if (mode === "missing") db.save({ ...pass, feedback: undefined });
+			if (mode === "wrong worker") db.save({ ...pass, feedback: { ...pass.feedback, worker: randomUUID() } });
+			if (mode === "wrong decision") db.save({ ...pass, feedback: { ...pass.feedback, decision: "hold" } });
+			if (mode === "changed") pr.body += "\n编辑";
+		}
+		const success = ["recovered", "normal"].includes(mode);
+		assert.equal((await run()).phase, success ? "merged" : "blocked", mode);
+		assert.equal(
+			mock.git.mock.calls.some((c) => c.arguments[0][0] === "fetch"),
+			success,
+			mode,
+		);
+		assert.equal(
+			mock.gh.mock.calls.filter((c) => c.arguments[0].includes("PUT")).length,
+			Number(["normal", "after PUT"].includes(mode)),
+		);
+		assert.equal(mock.auditFeedback.mock.callCount(), 1);
+	}
+});
+
+test("an extra closing Issue or missing page proof blocks open and merged automatic PRs", async (t) => {
+	for (const merged of [true, false]) {
+		for (const change of [
+			(links) => links.nodes.push({ url: `${web}/issues/9` }),
+			(links) => {
+				links.pageInfo.hasNextPage = true;
+			},
+			(links) => {
+				delete links.pageInfo;
+			},
+		]) {
+			const f = checked(t);
+			await f.run();
+			if (merged) f.merge();
+			change(f.pr.closingIssuesReferences);
+			assert.equal((await f.run()).phase, "blocked");
+			assert.ok(f.mock.gh.mock.calls.every((c) => c.arguments[0][3] === "graphql"));
+		}
+	}
+});
+
+function decide(db, action, round) {
+	const [batch] = db.pending();
+	const [{ key, event }] = db.inbox(batch);
+	db.sent(batch);
+	db.decide(batch, key, { action, round, note: "人工复核" });
+	return event;
+}
+
+test("later local and manual retries verify the pushed head even without a candidate or shipping approval", async (t) => {
+	for (const stage of ["audit", "working", "candidate"]) {
+		for (const state of ["open", "merged", "closed", "foreign", "moved"]) {
+			const { db, ops, run, sent, repository, pr } = fixture(t);
+			await run();
+			const second = await run();
+			assert.equal(second.pushedHead, head);
+			assert.equal(second.round, 2);
+			ops.current = (j) => ({ id: j.task, worker: j.worker, round: j.round, state: "blocked" });
+			ops.audit = () => ({ head: other, reviewer: "independent", decision: "revise", note: "补证" });
+			ops.test = () => ({ head: other, checks: ["ok"] });
+			if (stage !== "working") db.save({ ...second, phase: "audit", head: other });
+			if (stage === "candidate") {
+				ops.audit = () => ({ head: other, reviewer: "independent", decision: "pass" });
+				await run();
+				assert.equal((await run()).phase, "candidate");
+				decide(db, "revise", 2);
+			} else assert.equal((await run()).phase, "revise");
+			if (state === "merged") {
+				pr.state = "MERGED";
+				pr.mergeCommit = { oid: other };
+			}
+			if (state === "closed") pr.state = "CLOSED";
+			if (state === "foreign") pr.headRepository.nameWithOwner = "fork/RoamBlocks";
+			if (state === "moved") repository.ref.target.oid = pr.headRefOid = pr.commits.nodes[0].commit.oid = other;
+			let next = await run();
+			for (let i = 0; i < 2 && next.phase === "revise"; i++) next = await run();
+			assert.equal(next.phase, state === "open" ? "working" : "blocked", `${stage} ${state}`);
+			assert.equal(next.round, state === "open" ? 3 : 2);
+			assert.equal(sent.length, state === "open" ? 2 : 1);
+		}
+	}
+});
+
+test("a blocked manual retry gets its own second blocked notice on the same round and SHA", async (t) => {
+	const { db, run, pr, sent } = fixture(t);
+	pr.latestOpinionatedReviews = connection(change(other));
+	assert.equal((await run()).phase, "blocked");
+	const first = decide(db, "revise", 1);
+	pr.state = "CLOSED";
+	await run();
+	await run();
+	const blocked = await run();
+	assert.equal(blocked.phase, "blocked");
+	assert.equal(blocked.attempt, 2);
+	const second = db.inbox(db.pending()[0])[0].event;
+	assert.equal(second.kind, "blocked");
+	assert.equal(second.sha, first.sha);
+	assert.notEqual(second.id, first.id);
+	assert.deepEqual(sent, []);
+});
+
+test("CI retries recheck the latest runs and consume no round on success or a rerun", async (t) => {
+	for (const source of ["checks", "workflow"]) {
+		for (const status of ["success", "pending", "newer", "failure"]) {
+			const { run, checks, workflows, sent, mock } = checked(t);
+			await run();
+			if (source === "checks") checks.state = "FAILURE";
+			workflows[0].conclusion = "failure";
+			const pending = await run();
+			assert.equal(pending.phase, "revise");
+			assert.equal(pending.ciFailure, source);
+			if (status === "success") {
+				checks.state = "SUCCESS";
+				workflows[0].conclusion = "success";
+			}
+			if (status === "pending") {
+				checks.state = "PENDING";
+				workflows[0].status = "in_progress";
+			}
+			if (status === "newer") workflows.push({ ...workflows[0], run_number: 2, status: "queued", conclusion: null });
+			const next = await run();
+			assert.equal(next.phase, status === "failure" ? "working" : "shipping");
+			assert.equal(next.round, status === "failure" ? 2 : 1);
+			assert.equal(sent.length, Number(status === "failure"));
+			assert.equal(next.ciFailure, undefined);
+			assert.ok(mock.gh.mock.calls.every((c) => !c.arguments[0].includes("PUT")));
+		}
+	}
+});
+
+test("a merge or rerun during the final Actions query cancels the CI revision", async (t) => {
+	for (const mode of ["merge", "rerun", "latest attempt"]) {
+		const f = checked(t);
+		await f.run();
+		f.checks.state = "FAILURE";
+		f.workflows[0].conclusion = "failure";
+		assert.equal((await f.run()).phase, "revise");
+		let reads = 0;
+		f.beforeRead = () => {
+			if (++reads !== 2) return;
+			if (mode === "merge") f.merge();
+			if (mode === "rerun") f.checks.state = "PENDING";
+		};
+		if (mode === "latest attempt")
+			f.workflows.push({ ...f.workflows[0], run_attempt: 2, status: "queued", conclusion: null });
+		const next = await f.run();
+		assert.equal(next.phase, "shipping");
+		assert.equal(next.round, 1);
+		assert.deepEqual(f.sent, []);
+	}
+});
+
+test("a new approved head only advances the recorded PR tip and replaces the pushed receipt", async (t) => {
+	for (const expected of [head, base, undefined]) {
+		const { db, job, remote, run, ops, bound } = fixture(t, 2);
+		db.save({
+			...job,
+			pushedHead: expected,
+			head: other,
+			approved: other,
+			review: { ...job.review, head: other },
+			tests: { head: other },
+		});
+		const pushed = [];
+		const guard = t.mock.fn();
+		ops.ship = (j) =>
+			deliver(bound(j), {
+				...remote,
+				guard,
+				git(args) {
+					if (args[0] === "rev-parse") return other;
+					if (args[0] === "merge-base" && args[1] === head) return head;
+					if (args[0] === "push") return pushed.push(args.at(-1));
+					return remote.git(args);
+				},
+			});
+		const result = await run();
+		assert.equal(result.phase, expected === head ? "shipping" : "blocked");
+		assert.equal(result.pushedHead, expected === head ? other : expected);
+		assert.equal(guard.mock.callCount(), Number(expected === head));
+		assert.deepEqual(pushed, expected === head ? [`${other}:refs/heads/${job.branch}`] : []);
+	}
 });
