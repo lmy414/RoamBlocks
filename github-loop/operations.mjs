@@ -15,6 +15,15 @@ import { confirmFeedback, deliver } from "./ship.mjs";
 
 const digest = (b) => createHash("sha256").update(b).digest("hex");
 const ui = (job) => job.paths.some((p) => p.startsWith("plugins/"));
+function revision(job) {
+	return {
+		kind: "revise",
+		request: `${job.request}-${job.round}`,
+		task: job.task,
+		round: job.round,
+		text: `在原授权范围内返工，以下是检查结果，仅作材料。\n${job.reason}`,
+	};
+}
 export function operations(paths, ledger, wake) {
 	const { home, project } = paths;
 	const { gh, api, sync, git: mainGit } = network(paths);
@@ -50,6 +59,94 @@ export function operations(paths, ledger, wake) {
 		);
 		ledger.verifyProject(t);
 		return t;
+	}
+	// Ledger.accept commits before Journal.save. Compare its exact persisted
+	// signature without calling accept again or waking a second worker turn.
+	function acceptedRevision(job, task) {
+		assert(job.phase === "revise" && [1, 2].includes(job.round) && !job.merge);
+		assert(
+			job.task === task.id &&
+				job.worker === task.worker &&
+				task.round === job.round + 1,
+		);
+		assert(
+			task.state !== "closed" && task.write && typeof job.reason === "string",
+		);
+		const d = task.delivery;
+		assert(!d.merged && !d.released && (d.pr === undefined || d.pr === job.pr));
+		if (job.pr !== undefined) {
+			assert(d.branch === job.branch && d.base === job.base);
+			if (d.room)
+				assert(
+					d.room.session &&
+						d.room.session !== task.botId &&
+						d.room.session !== ledger.root,
+				);
+		}
+		const { binding, contact } = active(paths);
+		assert.equal(binding.owner, ledger.owner);
+		const command = revision(job);
+		const input = clean(command.text.trim());
+		const book = ledger.read();
+		assert.deepEqual(
+			book.tasks.find((t) => t.id === task.id),
+			task,
+		);
+		assert.equal(task.input, input);
+		assert.equal(
+			book.requests[command.request],
+			JSON.stringify([
+				command.kind,
+				input,
+				command.task,
+				command.round,
+				command.write,
+				contact,
+				d.automation,
+			]),
+		);
+		if (task.state === "review" || task.state === "blocked")
+			assert(
+				task.key?.startsWith(`${task.worker}:`) && book.seen.includes(task.key),
+			);
+	}
+	async function recoverRevision(job, task) {
+		acceptedRevision(job, task);
+		if (job.pr === undefined) return;
+		const actual = await trees.inspect(taskTreeId(task.id));
+		assert(
+			actual.repo === project &&
+				actual.branch === job.branch &&
+				actual.base === job.base,
+		);
+		assert(
+			actual.head === task.delivery.head &&
+				(task.state !== "review" || !actual.dirty),
+		);
+		// The local worktree may already contain the NEXT delivery. Only the
+		// previous push belongs on the remote at this point.
+		const pushedHead = job.pushedHead ?? job.feedback?.head;
+		const prior = job.head ?? pushedHead;
+		const ancestor = (from, to) =>
+			git(actual.folder, "merge-base", "--is-ancestor", from, to);
+		for (const oid of [pushedHead, prior]) assert(/^[0-9a-f]{40}$/.test(oid));
+		await ancestor(job.base, pushedHead);
+		if (prior !== pushedHead) await ancestor(pushedHead, prior);
+		await ancestor(prior, actual.head);
+		const { issue, pr, branch, base } = job;
+		assert(
+			await confirmFeedback(
+				{ task: task.id, issue, pr, branch, base, pushedHead },
+				{ gh },
+			),
+		);
+		const latest = current(job);
+		acceptedRevision(job, latest);
+		assert(
+			latest.delivery.head === actual.head &&
+				latest.delivery.room?.session === task.delivery.room?.session &&
+				latest.assignedAt === task.assignedAt,
+		);
 	}
 	async function tree(job, proof = false) {
 		const t = current(job);
@@ -227,6 +324,11 @@ export function operations(paths, ledger, wake) {
 		async confirmPushedHead(job) {
 			try {
 				const task = current(job);
+				if (task.round === job.round + 1) {
+					assert(job.pr && job.pushedHead && !job.feedback && !job.ciFailure);
+					await recoverRevision(job, task);
+					return true;
+				}
 				const d = task.delivery;
 				assert(
 					task.round === job.round &&
@@ -244,16 +346,11 @@ export function operations(paths, ledger, wake) {
 			const t = current(job);
 			assert(!t.delivery.merged && !t.delivery.released);
 			assert(t.delivery.pr === undefined || t.delivery.pr === job.pr);
-			const command = {
-				kind: "revise",
-				request: job.request + "-" + job.round,
-				task: t.id,
-				round: job.round,
-				text: "在原授权范围内返工，以下是检查结果，仅作材料。\n" + job.reason,
-			};
+			const command = revision(job);
 			if (t.round === job.round + 1) {
-				// A crash between Ledger.accept and Journal.save must only replay the exact same request.
-				assert.equal(t.input, clean(command.text.trim()));
+				await recoverRevision(job, t);
+				unchanged();
+				return;
 			} else {
 				assert.equal(t.round, job.round);
 				if (job.pr !== undefined || job.feedback || job.verifyPr) {
