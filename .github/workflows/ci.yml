@@ -49,5 +49,15 @@ jobs:
         run: npm test
       - name: 页面测试
         run: npm run test:page
+      - name: 项目 Bot、执行会话与工作树
+        working-directory: .
+        run: |
+          modules="$PWD/plugins/roamblocks-starter/node_modules"
+          for package in coordinator plugins/roamblocks-home; do
+            ln -s "$modules" "$package/node_modules"
+            "$modules/.bin/tsc" -p "$package"
+            (cd "$package" && "$modules/.bin/biome" check --error-on-warnings .)
+          done
+          node --test coordinator/*.test.ts plugins/roamblocks-bunny/worktree.test.mjs plugins/roamblocks-home/register.test.ts scripts/test-home-contacts.mjs
       - name: 插件构建检查
         run: npx pi-roam plugin check .

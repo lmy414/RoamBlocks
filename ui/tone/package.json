@@ -1,0 +1,15 @@
+{
+	"name": "roamblocks-tone-build",
+	"private": true,
+	"type": "module",
+	"devDependencies": {
+		"@tailwindcss/oxide": "4.3.5",
+		"@types/react": "19.3.0",
+		"clsx": "2.1.1",
+		"lucide-react": "1.91.0",
+		"motion": "15.0.2",
+		"postcss": "8.5.35",
+		"tailwind-merge": "3.7.3",
+		"tailwindcss": "4.3.5"
+	}
+}

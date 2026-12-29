@@ -2,6 +2,13 @@
 .local/
 node_modules/
 dist/
+# The Pi plugin ships this offline Tone UI module with its declarations and licenses.
+!/plugins/roamblocks-home/dist/
+/plugins/roamblocks-home/dist/*
+!/plugins/roamblocks-home/dist/tone.js
+!/plugins/roamblocks-home/dist/tone.d.ts
+!/plugins/roamblocks-home/dist/tone.module.css
+!/plugins/roamblocks-home/dist/THIRD_PARTY_LICENSES
 build/
 out/
 coverage/
