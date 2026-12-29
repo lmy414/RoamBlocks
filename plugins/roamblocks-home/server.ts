@@ -4,14 +4,21 @@ import { basename, join, relative, resolve } from "node:path";
 import {
 	allow,
 	type Context,
+	callerKeyOf,
 	constant,
 	contribute,
 	defineFacet,
 	deny,
 	forbidden,
+	type NativeWatchable,
+	NO_THING,
+	type PersonId,
+	type SessionId,
+	ShareList,
 	sessionOf,
 	until,
 	type WorkspaceId,
+	withAbortSignal,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -26,6 +33,7 @@ import {
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback, type View } from "./contract.ts";
 import { readDirectory } from "./directory.ts";
+import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.ts";
 import { supervise } from "./loop.ts";
 import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
@@ -34,6 +42,7 @@ import { release } from "./release.ts";
 import { TaskFiles } from "./task-contract.ts";
 import { IdleRooms, roomOperation } from "./task-rooms.ts";
 import type { ProjectCall, RoomRequest, RoomResult } from "./task-wire.ts";
+import { verifyProjectBot } from "./wake.ts";
 
 type TreeReply = TreeView & { move?: string };
 type Query = {
@@ -246,8 +255,151 @@ class Bridge {
 	}
 }
 
+// A fixed installed program with one IPC conversation. No command line, environment or path comes from the tool.
+async function projectTool(runtime: ServerRuntime, session: SessionId, nonce: string, ctx: Context) {
+	const timeout = AbortSignal.timeout(35_000);
+	const revoked = new AbortController();
+	const signal = AbortSignal.any([timeout, revoked.signal, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+	return runtime.host.root(
+		async (root) => {
+			const source = await root.get(DispatchInput, { session });
+			const proof = await source.verify({ nonce }, root);
+			if (proof.botId !== session || (proof.op === "dispatch") !== !!proof.order) throw forbidden("身份不符");
+			const callerKey = callerKeyOf({ kind: "person", person: proof.owner as PersonId });
+			const access = await root.get(SessionAccess, { session, callerKey });
+			const answer = await until(access.answer, (v) => v !== undefined, root);
+			if (!answer) throw forbidden("会话不可用");
+			const agent = await root.get(AgentKind.contract, { workspace: session, thing: answer.agentThing });
+			// Creating a task session can republish access rows. Cancel on lost authority, not on a refresh.
+			async function guard<T>(source: NativeWatchable<T>, valid: (value: T) => boolean) {
+				const watch = await source.watch(root);
+				if (!valid(watch.value)) throw forbidden("主对话或授权已变化");
+				watch.start(async (event) => {
+					if (event.kind === "failed" || !valid(event.value)) revoked.abort();
+				});
+				void watch.closed.then(() => {
+					if (!root.abortSignal?.aborted) revoked.abort();
+				});
+			}
+			await guard(agent.main, (main) => main === proof.conversation);
+			await guard(access.answer, (v) => v?.agentThing === answer.agentThing && v.ticks.includes("send"));
+			await guard((await root.get(OwnerAccess, { callerKey })).owner, Boolean);
+			for (const thing of [NO_THING, answer.agentThing]) {
+				const share = await root.get(ShareList, { workspace: session, thing });
+				await guard(
+					share.list,
+					({ rows }) =>
+						rows.some(({ owner, party }) => owner && party.kind === "person" && party.person === proof.owner) &&
+						rows.every(({ party }) =>
+							party.kind === "person"
+								? party.person === proof.owner
+								: party.kind === "agent" && party.session === session,
+						),
+				);
+			}
+			const device = (await root.get(OneThing, { kind: ThisDevice.name })).thing.value;
+			const settings = await agent.settings.watch(root);
+			const authorize = async () => {
+				await verifyProjectBot(runtime, proof, signal);
+				const current = await source.verify({ nonce }, root);
+				signal.throwIfAborted();
+				if (
+					JSON.stringify(proof) !== JSON.stringify(current) ||
+					!device ||
+					(
+						settings.value.rows.find((row) => row.conversation === proof.conversation)?.location ??
+						agent.location.value
+					)?.machine !== device ||
+					agent.main.value !== proof.conversation ||
+					access.answer.value?.agentThing !== answer.agentThing ||
+					!access.answer.value.ticks.includes("send")
+				)
+					throw forbidden("主对话或授权已变化");
+			};
+			await authorize();
+			const result = await installedTool(runtime.dataDir, proof, authorize, signal);
+			await authorize();
+			return result;
+		},
+		withAbortSignal(signal, ctx),
+	);
+}
+
+function installedTool(data: string, proof: DispatchProof, authorize: () => Promise<void>, signal: AbortSignal) {
+	const local = resolve(data, "..");
+	const cwd = join(local, "rb-releases", release.version, "github-loop");
+	const child = fork(join(cwd, "cli.mjs"), ["project-tool"], {
+		execPath: join(local, "node26", process.platform === "win32" ? "node.exe" : "node"),
+		cwd,
+		execArgv: [],
+		env: { SystemRoot: process.env.SystemRoot },
+		stdio: ["ignore", "ignore", "ignore", "ipc"],
+		signal,
+	});
+	return new Promise<string>((resolve, reject) => {
+		let stage: "ready" | "verify" | "checking" | "result" | "done" = "ready";
+		const fail = () => {
+			if (stage === "done") return;
+			stage = "done";
+			if (child.connected) child.kill();
+			reject(forbidden("监听回执未确认"));
+		};
+		const send = (data: DispatchProof | "confirm") =>
+			child.send(data, (error) => {
+				if (error) fail();
+			});
+		child.once("error", fail);
+		child.once("close", fail);
+		child.once("disconnect", fail);
+		child.on("message", async (message: unknown) => {
+			try {
+				if (stage === "ready" && message === "ready") {
+					stage = "verify";
+					send(proof);
+				} else if (stage === "verify" && message === "verify") {
+					stage = "checking";
+					await authorize();
+					signal.throwIfAborted();
+					stage = "result";
+					send("confirm");
+				} else if (
+					stage === "result" &&
+					message &&
+					typeof message === "object" &&
+					"answer" in message &&
+					typeof message.answer === "string" &&
+					message.answer.length <= 8192
+				) {
+					stage = "done";
+					resolve(message.answer);
+					// The child waits for this acknowledgement so exit cannot overtake its reply on Windows.
+					if (child.connected) child.disconnect();
+				} else fail();
+			} catch {
+				fail();
+			}
+		});
+	});
+}
+
 export default defineFacet((host) => {
 	let bridge: Bridge | undefined;
+	host.serve(
+		ProjectDispatch,
+		({ session }, _principal, _admitted, self) => {
+			const runtime = self.registry(ServerRuntime);
+			return {
+				invoke: async ({ nonce }, ctx) => {
+					if (!bridge || bridge.info().installing) throw forbidden("协调服务不可用");
+					return projectTool(runtime.value, session, nonce, ctx);
+				},
+			};
+		},
+		{
+			admit: ({ session }, principal) =>
+				constant(principal.kind === "worker" && principal.session === session ? allow({}) : deny("仅限本会话")),
+		},
+	);
 	serveSelections(host, [Projects, Bots]);
 	host.serve(
 		TaskFiles,

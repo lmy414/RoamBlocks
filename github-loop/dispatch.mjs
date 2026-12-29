@@ -1,0 +1,387 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { clean } from "../coordinator/ledger.ts";
+import { Journal, ordinary } from "./journal.mjs";
+import { active } from "./local.mjs";
+
+const hash = (...fields) =>
+	createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+const number = (n) => Number.isSafeInteger(n) && n > 0 && n <= 999999999;
+const fresh = (at, ms) =>
+	Number.isSafeInteger(at) && Date.now() >= at && Date.now() - at <= ms;
+const unavailable = "未登记新任务。监听或同步不可用，请恢复后查询任务。";
+const changed = "未登记新任务。Issue 或主线已变化，请核对最新状态后重新交办。";
+const conflict = "未登记新任务。该 Issue 已有任务或派单决定，请先查询任务。";
+const pending = "已登记派单决定，等待监听核验 Issue 和主线，尚未确认正式任务。";
+const phases = new Map(
+	Object.entries({
+		queued: "等待调度",
+		working: "开发中",
+		audit: "独立审查",
+		test: "验证中",
+		revise: "返工中",
+		candidate: "等待审查决定",
+		blocked: "等待处理阻塞",
+		evidence: "补充证据",
+		shipping: "PR 门禁",
+		merged: "核验合并",
+		stage: "准备发布",
+		activate: "启用版本",
+		finish: "核对回执",
+		done: "已完成",
+		cancelled: "已取消",
+	}),
+);
+const states = new Map(
+	Object.entries({
+		queued: "排队",
+		running: "执行中",
+		pending: "等待回报",
+		review: "等待验收",
+		blocked: "等待处理阻塞",
+		closed: "已结束",
+	}),
+);
+
+function validText(field) {
+	return (
+		typeof field === "string" &&
+		field.length > 0 &&
+		field === field.trim() &&
+		!/[\p{C}\p{Zl}\p{Zp}]/u.test(field) &&
+		clean(field) === field
+	);
+}
+
+function orderOf({ issue, paths, goal, acceptance }) {
+	if (!number(issue) || !validText(goal)) return;
+	if (paths === undefined && acceptance === undefined && goal.length <= 2000)
+		return { goal };
+	if (
+		!validText(acceptance) ||
+		!Array.isArray(paths) ||
+		!paths.length ||
+		paths.length > 12 ||
+		!paths.every((file) => ordinary(file) && file.length <= 240) ||
+		new Set(paths.map((file) => file.normalize().toLowerCase())).size !==
+			paths.length
+	)
+		return;
+	const note = `目标：${goal}\n验收：${acceptance}`;
+	if (note.length <= 4000) return { action: "assign", note, paths };
+}
+
+function available(db) {
+	return (
+		fresh(db.read("heartbeat"), 15_000) &&
+		fresh(db.read("lastPoll"), 150_000) &&
+		db.read("failures") === 0 &&
+		!db.read("error")
+	);
+}
+
+export function snapshot(db, issue) {
+	const cursor = db.read("cursor");
+	const event = cursor?.open?.[issue];
+	const main = cursor?.heads?.["ref:main"];
+	if (
+		!cursor?.ready ||
+		typeof main !== "string" ||
+		!/^[a-f0-9]{40}$/.test(main) ||
+		/^0+$/.test(main) ||
+		event?.kind !== "issue" ||
+		event.number !== issue ||
+		event.data?.number !== issue ||
+		event.data.pull_request ||
+		event.data.state !== "open" ||
+		typeof event.data.updated_at !== "string" ||
+		!Number.isFinite(Date.parse(event.data.updated_at)) ||
+		!event.id
+	)
+		return;
+	return { main, id: event.id, revision: event.data.updated_at };
+}
+
+function matches(task, proof) {
+	return task.botId === proof.botId && task.projectId === proof.projectId;
+}
+
+// The monitor marks a job working when the Ledger accepts it. A worker may still be queued.
+function phase(job, task) {
+	if (job.phase === "working" && task) {
+		if (task.state === "review") return "等待独立审查";
+		return states.get(task.state) ?? "状态待核对";
+	}
+	return phases.get(job.phase);
+}
+
+// A receipt always follows its own inbox key, even after a later job replaces jobs[issue].
+export function receipt(db, readTasks, proof, saved) {
+	const { issue, key, main } = saved;
+	let brief = saved.brief;
+	if (saved.review) {
+		const row = db.db
+			.prepare("SELECT decision,sent FROM inbox WHERE rowid=? AND id=?")
+			.get(key, saved.review);
+		if (!row) return "交办记录缺失，请核对监听记录。";
+		if (!row.decision)
+			return `#${issue} 交办已登记，${row.sent ? "已投递" : "等待投递"}，待监听会话核对验收和文件范围，尚未派单。`;
+		const decision = JSON.parse(row.decision);
+		if (decision.action !== "assign") return `#${issue} 已核对，未派单。`;
+		brief = hash(decision.note, decision.paths);
+	}
+	if (db.db.prepare("SELECT 1 FROM inbox WHERE rowid=? AND handled=0").get(key))
+		return pending;
+	const job = JSON.parse(
+		db.db
+			.prepare(
+				"SELECT value FROM history WHERE issue=? AND json_extract(value,'$.key')=? ORDER BY rowid DESC LIMIT 1",
+			)
+			.get(issue, key)?.value ?? "null",
+	);
+	if (!job) return "登记已结束，未确认正式任务，请核对监听记录。";
+	if (job.phase === "cancelled")
+		return `#${issue} 已取消，未派发新任务。请核对 Issue 和已有工作树。`;
+	if (!job.task)
+		return job.phase === "queued" && db.job(issue)?.key === key
+			? pending
+			: `#${issue} 监听受阻，未确认正式任务。`;
+	const task = readTasks().find((t) => t.id === job.task);
+	const automation = task?.delivery?.automation;
+	if (
+		!task ||
+		!matches(task, proof) ||
+		job.issue !== issue ||
+		job.key !== key ||
+		job.revision !== saved.revision ||
+		!job.request ||
+		!/^[a-f0-9]{40}$/.test(job.base) ||
+		!phases.has(job.phase) ||
+		task.worker !== job.worker ||
+		!task.brief?.endsWith(`\n${job.brief}`) ||
+		task.delivery?.issues?.length !== 1 ||
+		task.delivery.issues[0] !== issue ||
+		!automation ||
+		automation.request !== job.request ||
+		automation.base !== job.base ||
+		JSON.stringify(automation.paths) !== JSON.stringify(job.paths) ||
+		hash(job.brief, job.paths) !== brief
+	)
+		return "登记与正式任务不匹配，请核对监听记录。";
+	const moved =
+		main === job.base ? "" : "受理时同步的主线与交办时不同，请核对基线。";
+	return `#${issue} 正式任务已受理，${phase(job, task)}。${moved}`;
+}
+
+// Nothing supplied by an issue, a worker, or a reviewer belongs in the tool output.
+export function summary(db, tasks, proof) {
+	const rows = [];
+	const scoped = tasks.filter((t) => matches(t, proof));
+	const jobs = db.jobs();
+	for (const job of jobs) {
+		if (!number(job.issue) || !phases.has(job.phase)) continue;
+		const task = scoped.find(
+			(t) =>
+				t.id === job.task &&
+				t.delivery?.automation?.request === job.request &&
+				t.delivery?.issues?.[0] === job.issue,
+		);
+		if (job.task && !task) continue;
+		const round = number(job.round) ? `，第 ${job.round} 轮` : "";
+		rows.push(`#${job.issue} ${phase(job, task)}${round}`);
+	}
+	for (const t of scoped) {
+		if (t.delivery?.automation || !states.has(t.state)) continue;
+		const issues = t.delivery?.issues
+			?.filter(number)
+			.map((n) => `#${n}`)
+			.join("、");
+		if (issues) rows.push(`${issues} 页面交办，${states.get(t.state)}`);
+	}
+	for (const { event, decision } of db.commands()) {
+		if (decision.action === "assign" && number(event.number))
+			rows.push(`#${event.number} 等待监听受理`);
+	}
+	const decisions = db.db
+		.prepare(`SELECT id, json_extract(item,'$.kind') AS kind, json_extract(item,'$.number') AS issue
+		FROM inbox WHERE decision IS NULL AND handled=0 AND json_extract(item,'$.kind') IN ('issue','candidate','blocked','outage') ORDER BY rowid DESC LIMIT 40`)
+		.all();
+	const labels = new Map([
+		["issue", "Issue 待核对"],
+		["candidate", "等待审查决定"],
+		["blocked", "等待处理阻塞"],
+		["outage", "监听异常待核对"],
+	]);
+	for (const { id, kind, issue } of decisions) {
+		if (id.startsWith("owner-order:") && number(issue))
+			rows.push(`#${issue} 交办待核对验收和文件范围`);
+		else if (labels.has(kind))
+			rows.push((number(issue) ? `#${issue} ` : "") + labels.get(kind));
+	}
+	return (
+		[...new Set(rows)].slice(-50).join("\n") || "暂无项目任务或待决策事项。"
+	);
+}
+
+// The server attests a live owner turn again after observing a *new* monitor heartbeat.
+// Only explicit file grants decide their own private event. Short orders stay unsent and
+// undecided in the outbox for the existing review session. The monitor alone runs
+// decisions -> step -> operations.start -> Ledger.accept, including recovery after a crash.
+export function register(db, tasks, proof, before) {
+	assert(db.db.isTransaction && proof.op === "dispatch");
+	const decision = orderOf(proof.order);
+	if (!decision) return "未受理。请核对目标、验收和普通任务文件白名单。";
+	const { owner, botId, projectId, conversation, request, entry, submission } =
+		proof;
+	const { issue } = proof.order;
+	const id = `owner-order:${hash(owner, botId, conversation, request)}`;
+	const signature = hash(projectId, entry, submission, issue, decision);
+	const previous = db.read(id);
+	if (previous) {
+		if (previous.signature !== signature)
+			return "未受理。同一次输入的任务签名不一致。";
+		return previous;
+	}
+	if (!available(db)) return unavailable;
+	const current = snapshot(db, issue);
+	if (!current || !before || hash(current) !== hash(before)) return changed;
+	const prior = db.job(issue);
+	if (
+		prior &&
+		(!["done", "cancelled"].includes(prior.phase) ||
+			!(Date.parse(prior.revision) < Date.parse(current.revision)))
+	)
+		return conflict;
+	if (
+		tasks.some(
+			(t) => t.state !== "closed" && t.delivery?.issues?.includes(issue),
+		) ||
+		db
+			.commands()
+			.some((c) => c.event.number === issue && c.decision.action === "assign")
+	)
+		return conflict;
+	if (
+		db.db
+			.prepare(`SELECT 1 FROM inbox WHERE id GLOB 'owner-order:*' AND decision IS NULL
+		AND json_extract(item,'$.number')=? LIMIT 1`)
+			.get(issue)
+	)
+		return conflict;
+	const review = !decision.action;
+	const event = {
+		id,
+		kind: "issue",
+		number: issue,
+		data: { state: "open", updated_at: current.revision },
+	};
+	if (review) {
+		// Keep external fields under data. Only the verified owner's literal goal goes at the top level.
+		event.action = "owner-review";
+		event.ownerGoal = decision.goal;
+		event.data = db.read("cursor").open[issue].data;
+	}
+	const batch = db.store([event]);
+	const [{ key }] = db.inbox(batch);
+	if (!review) {
+		db.sent(batch);
+		db.decide(batch, key, decision);
+	}
+	const saved = {
+		signature,
+		issue,
+		key,
+		main: current.main,
+		revision: current.revision,
+		...(review
+			? { review: id }
+			: { brief: hash(decision.note, decision.paths) }),
+	};
+	db.set(id, saved);
+	return saved;
+}
+
+export async function projectTool(paths) {
+	assert(
+		process.send &&
+			process.connected &&
+			process.versions.node.startsWith("26."),
+	);
+	const input = once(process, "message");
+	process.send("ready");
+	const [proof] = await input;
+	const verify = () => {
+		const { binding } = active(paths);
+		assert(
+			process.connected &&
+				binding.owner === proof.owner &&
+				binding.botId === proof.botId &&
+				binding.projectId === proof.projectId,
+		);
+		assert(
+			proof.op === "dispatch"
+				? proof.order
+				: proof.op === "tasks" && !proof.order,
+		);
+		assert(
+			proof.request.startsWith(`sessions:${binding.owner}:`) &&
+				number(proof.entry) &&
+				number(proof.submission),
+		);
+	};
+	verify();
+	assert(existsSync(paths.file));
+	const db = new Journal(paths.file);
+	const ledger = new DatabaseSync(join(paths.home, "tasks.sqlite"), {
+		readOnly: true,
+		timeout: 3000,
+	});
+	const tasks = () => {
+		const book = JSON.parse(
+			ledger.prepare("SELECT data FROM book WHERE id=1").get().data,
+		);
+		assert(book.owner === proof.owner);
+		return book.tasks;
+	};
+	try {
+		const first = db.read("heartbeat");
+		const before = proof.order && snapshot(db, proof.order.issue);
+		const deadline = Date.now() + 8000;
+		while (
+			available(db) &&
+			db.read("heartbeat") === first &&
+			Date.now() < deadline
+		)
+			await delay(200);
+		const confirmation = once(process, "message");
+		process.send("verify");
+		assert((await confirmation)[0] === "confirm");
+		const result = db.tx(() => {
+			verify();
+			if (!available(db) || !(db.read("heartbeat") > first))
+				return proof.op === "tasks"
+					? "工程监听不可用，暂时无法确认任务状态。"
+					: unavailable;
+			if (proof.op === "tasks") return summary(db, tasks(), proof);
+			return register(db, tasks(), proof, before);
+		});
+		if (typeof result === "string") return result;
+		const wait = Date.now() + 12_000;
+		for (;;) {
+			verify();
+			// Never hold the Journal write lock while waiting for a worker's Ledger transaction.
+			const status = receipt(db, tasks, proof, result);
+			if (status !== pending || Date.now() >= wait || !available(db))
+				return status;
+			await delay(500);
+		}
+	} finally {
+		ledger.close();
+		db.close();
+	}
+}
