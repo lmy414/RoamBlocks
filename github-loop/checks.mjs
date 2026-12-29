@@ -27,7 +27,7 @@ function executable(name) {
 async function environment(lab, git, python) {
 	// Chrome requires its temporary Playwright profile to be distinct from the default profile.
 	const home = join(lab, "home"),
-		temp = join(lab, "tmp");
+		temp = join(home, "tmp");
 	const roaming = join(home, "AppData", "Roaming"),
 		local = join(home, "AppData", "Local");
 	for (const dir of [temp, roaming, local]) await mkdir(dir, { recursive: true });
@@ -35,6 +35,16 @@ async function environment(lab, git, python) {
 	const system = {};
 	if (windows) {
 		const root = process.env.SystemRoot;
+		// Pi's test worker runs its fixed queue barrier via Git Bash. Do not fall back to the Windows WSL launcher.
+		for (const up of ["..", "../.."]) {
+			const tools = join(dirname(git), up, "usr", "bin");
+			if (
+				statSync(join(tools, "bash.exe"), { throwIfNoEntry: false })?.isFile()
+			) {
+				path.push(tools);
+				break;
+			}
+		}
 		path.push(join(root, "System32"), root);
 		system.SystemRoot = system.WINDIR = root;
 		system.ComSpec = join(root, "System32", "cmd.exe");
