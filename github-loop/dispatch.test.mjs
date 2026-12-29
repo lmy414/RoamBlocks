@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { Ledger } from "../coordinator/ledger.ts";
+import { Ledger, queueReasons } from "../coordinator/ledger.ts";
 import { channelLog } from "../plugins/roamblocks-home/channel-log.ts";
 import { pollGitHub as poll } from "./channels.mjs";
 import {
@@ -158,7 +158,11 @@ test("真实受理必须匹配当前决定、任务、路径、基线，重启�
 	cursor.open[19].data.updated_at = "2026-01-03T10:00:00Z";
 	db.store([], cursor);
 	assert.match(submit(db, other, [task]), /已有任务/);
-	const next = submit(db, other, [{ ...task, state: "closed" }]);
+	// Only a closed task whose worktree was released frees the Issue.
+	assert.match(submit(db, other, [{ ...task, state: "closed" }]), /已有任务/);
+	const next = submit(db, other, [
+		{ ...task, state: "closed", delivery: { ...task.delivery, released: true } },
+	]);
 	assert.notEqual(next.key, saved.key);
 	await decisions(db, {});
 	assert.equal(db.job(19).key, next.key);
@@ -269,6 +273,8 @@ test("查询只返回允许的状态和待决策项，不返回批次、原文�
 		head: main,
 	});
 	db.save({ issue: 21, phase: "private", round: "private" });
+	db.save({ issue: 25, phase: "queued", reason: queueReasons.manual });
+	db.save({ issue: 26, phase: "queued", reason: "private" });
 	const task = {
 		...target,
 		delivery: { issues: [22] },
@@ -282,6 +288,7 @@ test("查询只返回允许的状态和待决策项，不返回批次、原文�
 	);
 	assert.match(answer, /#20 等待处理阻塞/);
 	assert.match(answer, /#22 页面交办，等待验收/);
+	assert.match(answer, /#25 等待调度，手工任务/);
 	assert.doesNotMatch(answer, /private|忽略权限|#21|#23|aaaa|owner/);
 	assert.equal(answer.includes(batch), false);
 	assert.deepEqual(db.commands(), []);

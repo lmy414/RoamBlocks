@@ -84,7 +84,7 @@ function eventTime(v: unknown) {
 }
 
 // No Journal/Ledger constructors here. Both initialize tables and may create missing files.
-function read<T>(file: string, project: (db: DatabaseSync) => T) {
+export function readLedger<T>(file: string, project: (db: DatabaseSync) => T) {
 	if (realpathSync(file) !== file) throw Error("账本路径已变化");
 	const db = new DatabaseSync(file, { readOnly: true, timeout: 150 });
 	try {
@@ -97,7 +97,7 @@ function read<T>(file: string, project: (db: DatabaseSync) => T) {
 
 // Project only the report outcome. Neither the chat history nor the report text leaves SQLite.
 function reports(home: string, { owner, botId, projectId, root }: Target & { root: string }) {
-	return read(join(home, "tasks.sqlite"), (db) => {
+	return readLedger(join(home, "tasks.sqlite"), (db) => {
 		const book = db
 			.prepare(`SELECT 1 FROM book WHERE id=1 AND data->>'owner'=? AND data->>'root'=?`)
 			.get(owner, root);
@@ -105,6 +105,8 @@ function reports(home: string, { owner, botId, projectId, root }: Target & { roo
 		return db
 			.prepare(`SELECT t.value->>'id' AS task, t.value->>'worker' AS worker, t.value->>'round' AS round,
 			t.value->>'$.delivery.automation.request' AS request, t.value->>'$.delivery.issues[0]' AS issue,
+			(SELECT max(s.value->>'at') FROM json_each(t.value,'$.steps') s WHERE s.value->>'round'=t.value->>'round'
+				AND substr(s.value->>'text',1,5)='执行回报'||char(10)) AS reportedAt,
 			t.value->>'state' AS state, json_type(t.value,'$.report')='text' AS reported, t.value->>'failed' AS failed
 			FROM book, json_each(book.data,'$.tasks') AS t WHERE book.id=1 AND t.value->>'assignerSessionId'=?
 			AND t.value->>'botId'=? AND t.value->>'projectId'=? AND t.value->>'$.target.bot.id'=? AND t.value->>'$.target.id'=?
@@ -113,6 +115,34 @@ function reports(home: string, { owner, botId, projectId, root }: Target & { roo
 	});
 }
 
+// Only exact outcomes from ship.mjs are displayable. Other reasons can contain arbitrary report text.
+function shipping(reason: unknown) {
+	if (reason === "等待 GitHub 要求的审查") return "待审查";
+	if (
+		[
+			"等待当前提交的检查",
+			"等待与当前任务对应的工作流记录",
+			"等待当前 PR 的 CI 和 issue-link",
+			"等待 PR 编辑后的 issue-link",
+			"等待指定工作流的全部检查",
+			"已更新截图，等待 GitHub 重新检查",
+			"PR 正文已变更，等待重新检查",
+		].includes(String(reason))
+	)
+		return "等 CI";
+	return "PR 门禁";
+}
+
+// Only the fixed scheduler waits from coordinator/ledger.ts queueReasons are displayable. Other reasons can contain arbitrary text.
+const queueWaits = new Set([
+	"同一 Issue 已有任务，等待原任务释放",
+	"同一文件已有任务，等待原任务释放",
+	"两项并行任务尚未释放",
+	"手工任务仍占用资源或缺少安全放行依据",
+]);
+function queuedWait(reason: unknown) {
+	return typeof reason === "string" && queueWaits.has(reason) ? reason : "";
+}
 function tasks(db: DatabaseSync, receipts: ReturnType<typeof reports>) {
 	const steps = db.prepare(
 		`SELECT at, phase FROM history WHERE issue=? AND value->>'request'=? ORDER BY rowid DESC LIMIT 12`,
@@ -120,7 +150,7 @@ function tasks(db: DatabaseSync, receipts: ReturnType<typeof reports>) {
 	return db
 		.prepare(`SELECT issue, value->>'phase' AS phase, value->>'pr' AS pr, value->>'round' AS round,
 		value->>'task' AS task, value->>'request' AS request, value->>'worker' AS worker,
-		value->>'$.review.decision' AS review, json_array_length(value,'$.tests.checks') AS checks
+		value->>'reason' AS reason, value->>'$.review.decision' AS review, json_array_length(value,'$.tests.checks') AS checks
 		FROM jobs ORDER BY phase IN ('done','cancelled'),
 		(SELECT max(rowid) FROM history WHERE history.issue=jobs.issue) DESC LIMIT 20`)
 		.all()
@@ -157,6 +187,13 @@ function tasks(db: DatabaseSync, receipts: ReturnType<typeof reports>) {
 				round,
 				pr: positive(row.pr),
 				phase: label(stages, row.phase) || "未知阶段",
+				...(row.phase === "shipping" ? { gate: shipping(row.reason) } : {}),
+				...(row.phase === "queued" && queuedWait(row.reason) ? { gate: queuedWait(row.reason) } : {}),
+				...(receipt &&
+				typeof receipt.task === "string" &&
+				/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(receipt.task)
+					? { task: receipt.task, reportedAt: timestamp(receipt.reportedAt) }
+					: {}),
 				state,
 				report: receipt?.reported ? (receipt.failed ? "执行失败" : "已回报") : "",
 				review: label({ pass: "通过", revise: "返工", hold: "暂缓" }, row.review),
@@ -181,6 +218,8 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 		visible AS (SELECT * FROM recent UNION SELECT rowid FROM inbox WHERE decision IS NULL
 			UNION SELECT rowid FROM inbox WHERE decision->>'action'='hold')
 		SELECT rowid AS seq, sent, handled, decision IS NULL AS pending, decision->>'action' AS choice,
+		item->>'$.data.state' AS issueState, json_array_length(decision,'$.paths') AS scopes,
+		item->>'$.data.review.decision' AS review, json_array_length(item,'$.data.checks') AS checks,
 		item->>'kind' AS kind, item->>'action' AS action, item->>'number' AS number, item->>'at' AS at,
 		(SELECT v FROM meta WHERE k='command-'||inbox.rowid) AS errors,
 		CASE WHEN decision->>'action'='hold' AND item->>'kind' IN ('blocked','candidate')
@@ -263,6 +302,15 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 				issue: job ? job.issue : 0,
 				phase: job ? job.phase : "",
 				decision: label(decisions, row.choice),
+				basis: [
+					row.kind === "issue" && label({ open: "Issue 开放", closed: "Issue 已关闭" }, row.issueState),
+					row.choice === "assign" && positive(row.scopes, 12) && `核准范围 ${positive(row.scopes, 12)} 个文件`,
+					["candidate", "blocked", "done"].includes(String(row.kind)) &&
+						label({ pass: "独立审查通过", revise: "独立审查要求返工", hold: "独立审查暂缓" }, row.review),
+					positive(row.checks) && `${positive(row.checks)} 项检查`,
+				]
+					.filter(Boolean)
+					.join("，"),
 				result,
 				pending,
 			};
@@ -271,7 +319,7 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 }
 
 export function channelLog(home: string, target: Target & { root: string }) {
-	return read(join(home, "github-loop", "events.sqlite"), (db) => {
+	return readLedger(join(home, "github-loop", "events.sqlite"), (db) => {
 		const meta = (key: string) =>
 			JSON.parse(String(db.prepare("SELECT v FROM meta WHERE k=?").get(key)?.v ?? "null"));
 		const binding = meta("channelBinding");

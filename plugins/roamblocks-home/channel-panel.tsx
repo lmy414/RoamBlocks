@@ -15,6 +15,7 @@ import {
 	ToneTimeline,
 	X,
 } from "./dist/tone.js";
+import { suspendedIssues } from "./navigation.tsx";
 
 const date = new Intl.DateTimeFormat("zh-CN", {
 	month: "2-digit",
@@ -27,7 +28,7 @@ const date = new Intl.DateTimeFormat("zh-CN", {
 const time = (value: number) => (value ? date.format(value) : "暂无时间");
 const views = ["最近事件", "待决策", "PR / CI", "任务报告"] as const;
 
-function Reports({ jobs }: Pick<ChannelLog, "jobs">) {
+function Reports({ jobs, held }: Pick<ChannelLog, "jobs"> & { held: Set<number> }) {
 	if (!jobs.length) return <p>暂无关联任务</p>;
 	return jobs.map((job) => (
 		<ToneCard key={job.issue} density="compact">
@@ -37,6 +38,7 @@ function Reports({ jobs }: Pick<ChannelLog, "jobs">) {
 						<strong>Issue #{job.issue}</strong>
 						{job.pr > 0 && <span>PR #{job.pr}</span>}
 						<ToneBadge tone={job.phase === "受阻" ? "destructive" : "neutral"}>{job.phase}</ToneBadge>
+						{held.has(job.issue) && <ToneBadge tone="warning">调度暂缓</ToneBadge>}
 					</span>
 				}
 			>
@@ -107,7 +109,7 @@ function ChannelView({ log }: { log: ChannelLog | null | undefined }) {
 			</div>
 			<div key={view} className={s.list}>
 				{view === "任务报告" ? (
-					<Reports jobs={log.jobs} />
+					<Reports jobs={log.jobs} held={suspendedIssues(log)} />
 				) : rows.length ? (
 					<ToneTimeline
 						aria-label={view}

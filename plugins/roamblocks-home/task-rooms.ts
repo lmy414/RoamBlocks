@@ -7,6 +7,7 @@ import {
 	type PersonId,
 	ShareList,
 	sessionOf,
+	ThingsList,
 	until,
 	Workspace,
 	type WorkspaceId,
@@ -23,7 +24,7 @@ import {
 	SessionAccess,
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
-import { AgentKind, SessionPresence, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentKind, ROOT_MAIN, SessionPresence, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { readDirectory } from "./directory.ts";
 import { TaskControl } from "./task-contract.ts";
 import type { Assignment, RoomRequest, RoomResult } from "./task-wire.ts";
@@ -95,7 +96,7 @@ export class IdleRooms {
 // A restart in the uncertain creation window must not create a second session or claim one by its display name.
 export async function roomOperation(
 	runtime: ServerRuntime,
-	job: RoomRequest,
+	job: Omit<RoomRequest, "op"> & { op: RoomRequest["op"] | "view" },
 	stop: AbortSignal,
 	tool = false,
 	idle?: IdleRooms,
@@ -209,7 +210,7 @@ export async function roomOperation(
 				clear();
 				return { archived: true };
 			}
-			if (!move || tool || !job.restore) throw Error("原会话不可用");
+			if (op === "view" || !move || tool || !job.restore) throw Error("原会话不可用");
 			writeFileSync(compensation, String(round), { mode: 0o600 });
 			await move.archiveWorkspace({ workspace: session, archived: false }, root);
 		}
@@ -262,6 +263,27 @@ export async function roomOperation(
 			const agent = await root.get(AgentKind.contract, { workspace: session, thing: answer.agentThing });
 			const location = agent.location.value;
 			if (location?.machine !== machine || resolve(location.folder) !== folder) throw Error("会话位置已变化");
+			// Navigation checks the live session through read-only watches. Never submit, move, restore or wake anything.
+			if (op === "view") {
+				const agents = await root.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+				const { rows } = (await agents.list.watch(root)).value;
+				const settings = (await agent.settings.watch(root)).value;
+				if (
+					rows.length !== 1 ||
+					rows[0].thing !== answer.agentThing ||
+					agent.main.value !== ROOT_MAIN ||
+					settings.rows.some(
+						(r) => r.location && (r.location.machine !== machine || resolve(r.location.folder) !== folder),
+					) ||
+					!access.answer.value?.ticks.includes("send") ||
+					!here.info.value.present ||
+					!here.info.value.private ||
+					here.info.value.parent !== parent ||
+					here.info.value.kind !== SessionWorkspace.name
+				)
+					throw Error("任务会话已变化");
+				return { session };
+			}
 			if (tool) return { session };
 			const control = await root.get(TaskControl, { session });
 			if (op === "archive") {

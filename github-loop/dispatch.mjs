@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { clean } from "../coordinator/ledger.ts";
+import { clean, queueReasons } from "../coordinator/ledger.ts";
 import * as flow from "./flow.mjs";
 import { Journal, ordinary, repoName } from "./journal.mjs";
 import { active, layout } from "./local.mjs";
@@ -167,6 +167,8 @@ function scopedTask(tasks, job) {
 
 // The monitor marks a job working when the Ledger accepts it. A worker may still be queued.
 function phase(job, task) {
+	if (job.phase === "queued" && Object.values(queueReasons).includes(job.reason))
+		return phases.get(job.phase) + "，" + job.reason;
 	if (job.phase === "working" && task) {
 		if (task.state === "review") return "等待独立审查";
 		return states.get(task.state) ?? "状态待核对";
@@ -436,7 +438,7 @@ export function register(
 		return conflict;
 	if (
 		tasks.some(
-			(t) => t.state !== "closed" && t.delivery?.issues?.includes(issue),
+			(t) => (t.state !== "closed" || !t.delivery?.released) && t.delivery?.issues?.includes(issue),
 		) ||
 		db
 			.commands()

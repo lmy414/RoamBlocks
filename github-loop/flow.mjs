@@ -1,9 +1,39 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { QueueBusy, queueReasons } from "../coordinator/ledger.ts";
 import { ordinary } from "./journal.mjs";
 
 const live = (job) => !["done", "cancelled"].includes(job.phase);
+const scope = (path) => {
+	if (typeof path !== "string" || !path || path !== path.trim()) return;
+	let value = path.replaceAll("\\", "/");
+	while (value.startsWith("./")) value = value.slice(2);
+	if (!value || value.startsWith("/") || /^[a-z]:/i.test(value)) return;
+	value = value.toLowerCase();
+	const parts = value.split("/");
+	if (!parts.every((part) => part && part !== "." && part !== "..")) return;
+	return value;
+};
+const touches = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+// The same journal criteria for the queued precheck and the locked recheck.
+export function queueWait(db, job) {
+	if (!Array.isArray(job.paths) || !job.paths.length) return queueReasons.manual;
+	const files = job.paths.map(scope);
+	if (files.some((file) => !file)) return queueReasons.manual;
+	const jobs = db.jobs().filter((j) => live(j) && j.phase !== "queued");
+	if (jobs.some((j) => j.issue === job.issue)) return queueReasons.issue;
+	const active = jobs.filter((j) => j.issue !== job.issue);
+	for (const j of active) {
+		if (!Array.isArray(j.paths) || !j.paths.length) return queueReasons.manual;
+		const scoped = j.paths.map(scope);
+		if (scoped.some((file) => !file)) return queueReasons.manual;
+		if (scoped.some((old) => files.some((file) => touches(old, file)))) return queueReasons.path;
+	}
+	// Paused jobs keep their file claim above, but must not occupy a parallel slot forever.
+	const working = active.filter((j) => !["blocked", "candidate"].includes(j.phase));
+	if (working.length >= 2) return queueReasons.capacity;
+}
 function persist(db, job) {
 	return db.tx(() => {
 		db.save(job);
@@ -451,28 +481,28 @@ export async function step(db, job, ops) {
 	}
 	switch (job.phase) {
 		case "queued": {
-			const active = db
-				.jobs()
-				.filter(
-					(j) => live(j) && j.phase !== "queued" && j.issue !== job.issue,
-				);
-			if (
-				active.length >= 2 ||
-				active.some((j) =>
-					j.paths.some((p) =>
-						job.paths.some((q) => q.toLowerCase() === p.toLowerCase()),
-					),
-				)
-			)
-				return;
-			const checked = await ops.start(job);
+			const wait = (reason) => {
+				// Keep the queued request retryable. Do not append history on every poll.
+				if (job.reason !== reason || job.errors) save({ reason });
+			};
+			const reason = queueWait(db, job);
+			if (reason) return wait(reason);
+			const unchanged = () => assert.deepEqual(db.job(job.issue), job);
+			const locked = () => {
+				// The journal can move during remote checks; recheck its latest phases under the Ledger lock.
+				const busy = queueWait(db, job);
+				if (busy) throw new QueueBusy(busy);
+			};
+			const checked = await ops.start(job, unchanged, locked);
+			unchanged();
 			if (checked === null) return;
+			if (checked.waiting) return wait(checked.waiting);
 			if (checked.reason) {
 				if (checked.stale)
 					return save({ phase: "cancelled", reason: checked.reason });
 				return block(db, job, checked.reason);
 			}
-			save({ ...checked, phase: "working" });
+			save({ ...checked, phase: "working", reason: undefined });
 			return;
 		}
 		case "working": {
@@ -482,7 +512,11 @@ export async function step(db, job, ops) {
 					task.round === job.round &&
 					task.id === job.task,
 			);
-			if (["queued", "running", "pending"].includes(task.state)) return;
+			if (["queued", "running", "pending"].includes(task.state)) {
+				// The coordinator may have exited after the ledger commit or missed the IPC wake.
+				ops.resume?.();
+				return;
+			}
 			if (task.state === "blocked")
 				return retry(db, job, task.report?.slice(0, 600) ?? "执行受阻");
 			assert(

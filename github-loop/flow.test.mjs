@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { queueReasons } from "../coordinator/ledger.ts";
 import { poll } from "./events.mjs";
 import { progress } from "./flow.mjs";
 import { Journal } from "./journal.mjs";
@@ -374,6 +375,21 @@ test("重复 Issue 只派一单，同文件含大小写差异互斥，独立任�
 		jobs(ops.start).map((j) => j.issue),
 		[1, 4, 2],
 	);
+});
+
+test("两个暂停的阻塞或候选单不占并行名额，同文件仍等待且无关任务可派", async (t) => {
+	const { db, ops } = setup(t);
+	db.save({ issue: 1, phase: "candidate", round: 1, paths: ["docs/paused.md"], errors: 0 });
+	db.save({ issue: 2, phase: "blocked", round: 1, paths: ["docs/hold.md"], errors: 0 });
+	queue(db, 3, "docs/free.md");
+	await progress(db, ops);
+	assert.equal(db.job(3).phase, "working");
+	assert.deepEqual(jobs(ops.start).map((j) => j.issue), [3]);
+	queue(db, 4, "docs/paused.md");
+	await progress(db, ops);
+	assert.equal(db.job(4).phase, "queued");
+	assert.equal(db.job(4).reason, queueReasons.path);
+	assert.deepEqual(jobs(ops.start).map((j) => j.issue), [3]);
 });
 
 test("越权决定不入账，评论、已关 Issue、危险文件和跨批次 key 均不能派单", async (t) => {

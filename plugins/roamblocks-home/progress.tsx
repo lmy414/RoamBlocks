@@ -53,12 +53,16 @@ export function Progress({
 	setOpen,
 	review,
 	disabled,
+	suspended = false,
+	scheduleUnknown = false,
 }: {
 	task: Task;
 	open: boolean;
 	setOpen: (open: boolean) => void;
 	review: (mode: "accept" | "revise") => void;
 	disabled: boolean;
+	suspended?: boolean;
+	scheduleUnknown?: boolean;
 }) {
 	const card = useRef<HTMLElement>(null);
 	useLayoutEffect(() => {
@@ -80,7 +84,7 @@ export function Progress({
 		<section
 			ref={card}
 			className={s.task}
-			id={"job-" + task.id}
+			id={`job-${task.id}`}
 			data-state={task.state}
 			onTransitionEnd={(e) => {
 				// Base Collapsible animates the panel after mount. Reveal its last step once it fits.
@@ -99,17 +103,27 @@ export function Progress({
 						<ToneBadge shape="pill" tone={status.tone} size="sm" icon={status.icon}>
 							{label}
 						</ToneBadge>
+						{suspended && (
+							<ToneBadge shape="pill" tone="warning" size="sm">
+								调度暂缓
+							</ToneBadge>
+						)}
+						{scheduleUnknown && !suspended && (
+							<ToneBadge shape="pill" tone="warning" size="sm">
+								调度未知
+							</ToneBadge>
+						)}
 					</span>
 				}
 			>
 				<p>
-					{task.projectName ?? "RoamBlocks"} · {task.botName ?? "执行者 " + task.worker.slice(0, 6)} · 第{" "}
+					{task.projectName ?? "RoamBlocks"} · {task.botName ?? `执行者 ${task.worker.slice(0, 6)}`} · 第{" "}
 					{task.round} 轮
 				</p>
 				{task.delivery && (
 					<div aria-live="polite">
 						<p>
-							Issue {task.delivery.issues.map((n) => "#" + n).join(" · ")}　执行会话{" "}
+							Issue {task.delivery.issues.map((n) => `#${n}`).join(" · ")}　执行会话{" "}
 							{(task.delivery.room?.session ?? task.worker).slice(-8)}
 						</p>
 						<p>
@@ -118,7 +132,7 @@ export function Progress({
 						<p>
 							{task.delivery.hold ??
 								(task.delivery.released
-									? "PR #" + task.delivery.pr + " 已合并 · 工作树已回收"
+									? `PR #${task.delivery.pr} 已合并 · 工作树已回收`
 									: task.delivery.merged
 										? "已合并 · 等待清理"
 										: task.delivery.head
@@ -133,7 +147,7 @@ export function Progress({
 				<ToneTimeline
 					aria-label="执行步骤"
 					items={task.steps.map((step, i) => ({
-						id: step.at + "-" + i,
+						id: `${step.at}-${i}`,
 						title: step.text,
 						time: time(step.at),
 						icon: stepIcon(step.text),
