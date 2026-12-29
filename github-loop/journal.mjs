@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import {
+	closeSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	realpathSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const repoName = "lmy414/RoamBlocks";
@@ -14,11 +21,98 @@ export const ordinary = (file) =>
 		file,
 	);
 
+// Reject linked files and directory junctions before opening the ledger or trusting a proof.
+function localFile(path) {
+	const stat = lstatSync(path, { bigint: true });
+	assert(
+		stat.isFile() && stat.nlink === 1n && realpathSync.native(path) === path,
+	);
+	return stat;
+}
+
+function localJSON(path) {
+	const stat = localFile(path);
+	const fd = openSync(path, "r");
+	try {
+		const opened = fstatSync(fd, { bigint: true });
+		assert(
+			opened.dev === stat.dev && opened.ino === stat.ino && opened.nlink === 1n,
+		);
+		return JSON.parse(readFileSync(fd, "utf8"));
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function legacyOwner(dir) {
+	// Match the installed layout in local.mjs. Never take a proof path from the channel config.
+	const { project } = localJSON(join(dirname(dir), "config.json"));
+	assert.equal(realpathSync.native(project), project);
+	assert.equal(
+		dir,
+		join(project, ".local", "pi-roam", "roamblocks", "github-loop"),
+	);
+	return localJSON(join(dir, "legacy-owner.json"));
+}
+
+function bindChannel(db, dir) {
+	const config = join(dir, "config.json");
+	const get = db.prepare("SELECT v FROM meta WHERE k=?");
+	const pinned = get.get("channelBinding");
+	const listener = get.get("privateListenerV1");
+	// Standalone, unconfigured journals have no channel to bind.
+	if (
+		!pinned &&
+		!listener &&
+		basename(dir) !== "github-loop" &&
+		!lstatSync(config, { throwIfNoEntry: false })
+	)
+		return;
+	const { owner, botId, projectId, repository } = localJSON(config);
+	assert(
+		repository === repoName &&
+			[owner, botId, projectId].every(
+				(v) => typeof v === "string" && v.trim() && v === v.trim(),
+			),
+	);
+	const binding = { owner, botId, projectId, repository };
+	// A malformed record is a conflict, never permission to try a weaker proof.
+	if (listener) assert.deepEqual(JSON.parse(listener.v), binding);
+	if (pinned) {
+		assert.deepEqual(JSON.parse(pinned.v), binding);
+		return;
+	}
+	const occupied = db
+		.prepare(`SELECT 1 FROM meta UNION ALL SELECT 1 FROM inbox
+			UNION ALL SELECT 1 FROM jobs UNION ALL SELECT 1 FROM history LIMIT 1`)
+		.get();
+	if (occupied) {
+		if (!listener) assert.deepEqual(legacyOwner(dir), binding);
+		// Older GitHub rows have no source fields. Reject explicit foreign sources even with a proof.
+		const foreign = db.prepare(`SELECT 1 FROM inbox WHERE
+			(json_type(item,'$.channel') IS NOT NULL OR json_type(item,'$.source') IS NOT NULL)
+			AND (item->>'channel' IS NOT 'github' OR item->>'source' IS NOT ?) LIMIT 1`);
+		assert(!foreign.get(repoName));
+	}
+	db.prepare("INSERT INTO meta(k,v) VALUES('channelBinding',?)").run(
+		JSON.stringify(binding),
+	);
+}
+
 // The cursor, inbox and durable outbox commit together. A retry always uses the same Pi request id.
 export class Journal {
 	constructor(file) {
-		this.db = new DatabaseSync(file);
-		this.db.exec(`PRAGMA busy_timeout=4000;
+		const channel = basename(file).toLowerCase() === "events.sqlite";
+		const path = resolve(file);
+		try {
+			if (channel) {
+				assert.equal(realpathSync.native(dirname(path)), dirname(path));
+				if (lstatSync(path, { throwIfNoEntry: false })) localFile(path);
+			}
+			this.db = new DatabaseSync(channel ? path : file, { timeout: 4000 });
+			// Schema changes and the first binding must both roll back on a failed migration.
+			this.tx(() => {
+				this.db.exec(`
    CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS inbox(id TEXT UNIQUE NOT NULL, batch TEXT NOT NULL, item TEXT NOT NULL,
        sent INTEGER NOT NULL DEFAULT 0, decision TEXT, handled INTEGER NOT NULL DEFAULT 0);
@@ -27,27 +121,13 @@ export class Journal {
    CREATE TABLE IF NOT EXISTS history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);
    CREATE INDEX IF NOT EXISTS pending_decision ON inbox(decision) WHERE decision IS NULL;
    CREATE INDEX IF NOT EXISTS job_history ON history(issue);`);
-		// 旧库沿用首次升级时的本机授权。暂停和恢复不会改变账本归属。
-		const config = join(dirname(file), "config.json");
-		if (basename(file) === "events.sqlite" && existsSync(config)) {
-			try {
-				const { owner, botId, projectId, repository } = JSON.parse(
-					readFileSync(config, "utf8"),
-				);
-				assert(
-					repository === repoName &&
-						[owner, botId, projectId].every((v) => typeof v === "string" && v),
-				);
-				const binding = { owner, botId, projectId, repository };
-				this.tx(() => {
-					const original = this.read("channelBinding");
-					if (!original) this.set("channelBinding", binding);
-					else assert.deepEqual(original, binding, "渠道归属已变化");
-				});
-			} catch {
-				this.close();
+				if (channel) bindChannel(this.db, dirname(path));
+			});
+		} catch (error) {
+			this.db?.close();
+			if (channel && error.code !== "ERR_SQLITE_ERROR")
 				throw Error("不能确认渠道归属");
-			}
+			throw error;
 		}
 	}
 	tx(fn) {
