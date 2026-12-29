@@ -149,28 +149,63 @@ def check_home(page, desk):
     # The installed plugin must work without the Tone build directory or an external icon service.
     assert desk.get_attribute("data-placement") == "inline"
     assert desk.locator("aside").count() == 1
-    assert desk.locator("[data-tone-input-root] .lucide-search").is_visible()
+    rail = desk.locator("aside")
+    main = desk.locator("main")
+    lead = rail.get_by_role("button", name="Bunny", exact=True)
+    find = rail.get_by_role("button", name="搜索项目 Bot")
+    assert find.locator(".lucide-search").is_visible() and lead.is_visible()
+    assert lead.bounding_box()["y"] < find.bounding_box()["y"]
+    find.click()
     assert desk.get_by_role("button", name="交办", exact=True).locator(".lucide-clipboard-list").is_visible()
     send = desk.get_by_role("button", name="发送", exact=True)
-    assert send.is_disabled() and send.locator(".lucide-send").is_visible()
+    assert send.is_disabled() and send.locator(".lucide-arrow-up").is_visible()
+    metrics = [rail.bounding_box()["width"], send.bounding_box()["width"], main.locator("footer").bounding_box()["height"]]
+    print("Desktop rail, send, composer", metrics, flush=True)
+    assert abs(metrics[0]-196) < 1 and abs(metrics[1]-26) < 1 and abs(metrics[2]-75) <= 2
     search = desk.get_by_role("searchbox", name="查找 Bot")
     search.fill("无此联系人")
     desk.get_by_text("未找到 Bot", exact=True).wait_for()
+    assert lead.is_visible()
     desk.get_by_role("button", name="清除", exact=True).click()
     assert search.input_value() == "" and search.evaluate("el => el === document.activeElement")
-    page.set_viewport_size({"width": 390, "height": 844})
+    search.press("Escape")
+    assert not search.count() and find.evaluate("el => el === document.activeElement")
+    page.set_viewport_size({"width": 768, "height": 844})
+    assert rail.is_visible() and rail.bounding_box()["width"] > 0
+    page.set_viewport_size({"width": 767, "height": 844})
     toggle = desk.get_by_role("button", name="切换侧栏")
+    assert not rail.is_visible() and toggle.is_visible()
+    toggle.click()
+    lead.wait_for()
+    page.set_viewport_size({"width": 768, "height": 844})
+    page.wait_for_function('document.querySelector("[data-rb-home]").dataset.drawer === "false"')
+    assert rail.is_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert not rail.is_visible() and send.bounding_box()["height"] >= 44
     toggle.press("Enter")
+    find.wait_for()
+    assert lead.evaluate("el => el === document.activeElement")
+    page.keyboard.press("Tab")
+    assert rail.evaluate("el => el.contains(document.activeElement)")
+    page.keyboard.press("Escape")
+    lead.wait_for(state="hidden")
+    assert toggle.evaluate("el => el === document.activeElement")
+    toggle.press("Enter")
+    find.wait_for()
+    assert find.bounding_box()["width"] >= 44
+    find.click()
     search.wait_for()
     assert toggle.get_attribute("aria-expanded") == "true"
     page.keyboard.press("Escape")
     search.wait_for(state="hidden")
     page.set_viewport_size({"width": 1370, "height": 960})
     textbox = desk.get_by_role("textbox", name="给 Bunny 写消息")
+    initial = textbox.bounding_box()["height"]
     textbox.fill("输入法选词")
     textbox.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
     textbox.press("Shift+Enter")
     assert textbox.input_value() == "输入法选词\n"
+    assert textbox.bounding_box()["height"] > initial
     desk.get_by_role("button", name="交办", exact=True).press("Space")
     consent = desk.get_by_role("checkbox", name="允许改源码")
     assert not consent.is_checked()
@@ -498,12 +533,15 @@ def check_engineering(page, desk, sample, server, errors):
     page.mouse.move(590,250)
     desk.screenshot(path=str(ROOT/".local/create.png"))
     click("创建 Bot")
-    desk.get_by_role("button",name="和"+name+"直聊").wait_for()
+    contact = desk.get_by_role("button",name=name,exact=True)
+    contact.wait_for()
+    assert abs(contact.bounding_box()["height"] - 32) < 1
+    # The live contact mark may arrive before the next directory poll supplies its profile.
+    desk.get_by_title(name + " · 维护工作台，验证改动", exact=True).get_by_role("button", name=name, exact=True).wait_for()
+    assert not desk.locator("aside nav section").count()
     desk.screenshot(path=str(ROOT/".local/created.png"))
     assert path.exists(), "registration failed"
     record=json.loads(path.read_text(encoding="utf-8"))["bots"][0]
-    direct="和"+name+"直聊"
-    desk.get_by_role("button",name=direct).wait_for()
     assert not desk.locator("[data-author]").count()
     click("新建 Bot")
     desk.get_by_label("名称",exact=True).fill(name)
@@ -614,7 +652,7 @@ def check_engineering(page, desk, sample, server, errors):
         desk.get_by_label("关联 Issue").fill("#2")
         desk.locator("textarea").fill("核对新建 Bot 表单，将职责示例中的核对改动改为验证改动，附差异。")
         click("确认交办")
-        desk.locator('section[data-state=review]').wait_for()
+        desk.locator('section[data-state=review]').wait_for(timeout=90000)
         assert len(server.worker_inputs)>=3
         assert all("桌面使用" in x and "每次验收" not in x and "验收先看" not in x for x in server.worker_inputs)
         assert not errors
@@ -631,7 +669,6 @@ def check_engineering(page, desk, sample, server, errors):
     draft.fill("Bunny 草稿")
     before=page.url
     click(name)
-    click(direct)
     frame=desk.locator('[data-rb-direct] [data-coding-session="'+record['id']+'"]')
     frame.wait_for()
     assert page.url == before and not draft.count()
@@ -762,9 +799,13 @@ def check_engineering(page, desk, sample, server, errors):
             page.wait_for_timeout(35000)
             assert field.text_content()=="独立任务草稿"
             left_at=time.time()
-    running.wait_for(state="detached")
+    # The worker must finish its Git checks, commit and report before the rail can retire the row.
+    running.wait_for(state="detached", timeout=90000)
     if native.count():
         page.get_by_role("button",name="返回 Bunny").click()
+    progress = task.locator("button[aria-expanded]").first
+    if progress.get_attribute("aria-expanded") == "false":
+        progress.click()
     desk.get_by_text(re.compile("esbuild tsx")).first.wait_for()
     page.wait_for_timeout(420)
     desk.locator('section[data-state=review]').wait_for()
@@ -784,6 +825,16 @@ def check_engineering(page, desk, sample, server, errors):
     task.evaluate("e=>e.scrollIntoView({block:'start'})")
     page.wait_for_timeout(450)
     desk.screenshot(path=str(ROOT/".local/task-summary.png"))
+    task.get_by_label("执行步骤").wait_for()
+    page.wait_for_timeout(350)
+    desk.screenshot(path=str(ROOT/".local/task-expanded.png"))
+    progress.click()
+    task.get_by_label("执行步骤").wait_for(state="hidden")
+    page.set_viewport_size({"width": 944, "height": 755})
+    page.mouse.move(1,1)
+    page.wait_for_timeout(350)
+    assert desk.evaluate("d=>d.scrollWidth <= d.clientWidth")
+    desk.screenshot(path=str(ROOT/".local/chat-compact.png"))
     assert "维护工作台，核对改动" in sample.read_text(encoding="utf8")
     modified=[t for t in QA.glob("bunny-*") if "维护工作台，验证改动" in (t/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")]
     assert len(modified)==1 and tree_select.count()==0
@@ -874,6 +925,8 @@ def check_engineering(page, desk, sample, server, errors):
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
     assert desk.evaluate("d=>d.scrollWidth<=d.clientWidth")
     desk.get_by_label("会话操作").click()
+    desk.locator("details[open]").get_by_text("维护工作台，验证改动", exact=True).wait_for()
+    desk.screenshot(path=str(shadow/"narrow-actions.png"))
     click("查看此 Bot 的任务")
     assert task.count()==1
     click("切换侧栏")
@@ -895,7 +948,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.9"
+    prior = "0.3.10"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
@@ -933,7 +986,7 @@ def exercise(browser, port):
     errors = []
     page.on("pageerror", lambda _: errors.append(1))
     page.goto(login.group(), wait_until="domcontentloaded")
-    page.wait_for_selector("html[data-rb-layout]")
+    page.wait_for_selector("html[data-rb-layout]", timeout=60000)
     if os.environ.get("RB_TEST_BOT") == "pilot":
         pilot_upgrade(page)
         assert not errors

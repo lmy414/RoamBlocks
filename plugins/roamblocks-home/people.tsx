@@ -6,12 +6,12 @@ import type { Contact } from "./contacts.ts";
 import { type Snapshot, type Task, unsafeRollback } from "./contract.ts";
 import { CreateBot } from "./create-bot.tsx";
 import {
-	ChevronDown,
 	Download,
 	Folder,
+	GitBranch,
 	History,
 	Layers,
-	MessageCircle,
+	Plus,
 	RotateCcw,
 	Search,
 	ToneAlert,
@@ -21,6 +21,7 @@ import {
 	ToneEmptyState,
 	ToneInput,
 	ToneListCell,
+	X,
 } from "./dist/tone.js";
 import s from "./home.module.css";
 import { MemoryPanel } from "./memory-panel.tsx";
@@ -51,14 +52,12 @@ export function ProjectLinks({ bot, leave }: { bot: Contact; leave: () => void }
 
 function Details({
 	bot,
-	chat,
 	id,
 	running,
 	focusTask,
 	current,
 }: {
 	bot: Contact;
-	chat: () => void;
 	id: string;
 	running: Task[];
 	focusTask: (task: Task) => void;
@@ -70,32 +69,23 @@ function Details({
 	}, []);
 	return (
 		<section ref={panel} id={id} className={s.details} aria-label={bot.name + " 的会话"}>
-			<button
-				type="button"
-				aria-current={current === bot.direct ? "page" : undefined}
-				aria-label={"和" + bot.name + "直聊"}
-				onClick={chat}
-			>
-				<MessageCircle />
-				<span>主聊天</span>
-			</button>
 			{running.map((t) => {
-				const branch = t.delivery?.branch ?? t.branch;
+				const branch = t.delivery?.branch ?? t.branch ?? t.brief;
+				const label = [...(t.delivery?.issues.map((n) => "#" + n) ?? []), branch].join(" ");
 				return (
-					<button
-						type="button"
+					<ToneButton
+						size="sm"
+						variant="ghost"
 						key={t.id}
-						title={branch + " · " + t.brief}
+						title={label + " · " + t.brief}
 						aria-current={current === t.delivery?.room?.session && current ? "page" : undefined}
-						aria-label={(t.delivery?.room?.session ? "进入任务会话 " : "查看工作树 ") + branch + " " + t.brief}
+						aria-label={(t.delivery?.room?.session ? "进入任务会话 " : "查看工作树 ") + label + " " + t.brief}
 						onClick={() => focusTask(t)}
 					>
-						<Layers />
-						<span>
-							{t.delivery?.issues.map((n) => "#" + n).join(" ")} {t.brief}
-						</span>
-						<small>{t.state === "pending" ? "回报暂存" : "执行中"}</small>
-					</button>
+						<GitBranch />
+						<span>{label}</span>
+						{t.state === "pending" && <small>回报暂存</small>}
+					</ToneButton>
 				);
 			})}
 		</section>
@@ -175,27 +165,60 @@ export function Rail({
 	loading: boolean;
 	id: string;
 }) {
-	const [collapsed, collapse] = useState<WorkspaceId>();
+	const searchToggle = useRef<HTMLButtonElement>(null);
 	const [creating, show] = useState(false);
-	const [filter, search] = useState("");
+	const [filter, search] = useState<string | null>(null);
+	const searching = filter !== null;
 	const navId = useId();
 	const detailsId = useId();
-	const found = list.filter((c) => c.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+	const found = list.filter((c) => c.name.toLocaleLowerCase().includes((filter ?? "").trim().toLocaleLowerCase()));
 	return (
 		<aside id={id} className={s.rail} aria-label="侧栏">
+			<ToneButton
+				className={s.lead}
+				variant="ghost"
+				aria-current={!direct ? "page" : undefined}
+				aria-label="Bunny"
+				onClick={() => {
+					search(null);
+					select();
+				}}
+			>
+				<span className={s.profile}>
+					<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />
+					<span>
+						Bunny <small>总管</small>
+					</span>
+				</span>
+			</ToneButton>
 			<div className={s.railTop}>
 				<div className={s.folderTitle}>
-					<h2>{creating ? "新建 Bot" : "联系人"}</h2>
-					{!creating && <MemoryPanel view={view} initial={active?.id} />}
+					<h2>{creating ? "新建 Bot" : "项目 Bot"}</h2>
 					{!creating && (
-						<ToneButton
-							size="sm"
-							variant="secondary"
-							disabled={!projects || loading || view.installing || view.directory.invalid}
-							onClick={() => show(true)}
-						>
-							新建 Bot
-						</ToneButton>
+						<>
+							<MemoryPanel view={view} initial={active?.id} />
+							<ToneButton
+								size="icon-sm"
+								variant="ghost"
+								title="新建 Bot"
+								aria-label="新建 Bot"
+								disabled={!projects || loading || view.installing || view.directory.invalid}
+								onClick={() => show(true)}
+							>
+								<Plus />
+							</ToneButton>
+							<ToneButton
+								ref={searchToggle}
+								size="icon-sm"
+								variant="ghost"
+								aria-expanded={searching}
+								aria-label={searching ? "关闭搜索" : "搜索项目 Bot"}
+								title={searching ? "关闭搜索" : "搜索项目 Bot"}
+								onClick={() => search(searching ? null : "")}
+							>
+								{searching ? <X /> : <Search />}
+							</ToneButton>
+						</>
 					)}
 				</div>
 				{creating ? (
@@ -206,45 +229,39 @@ export function Rail({
 						done={(id) => {
 							show(false);
 							if (id) {
-								search("");
+								search(null);
 								select(id);
 							}
 						}}
 					/>
 				) : (
-					<ToneInput
-						type="search"
-						locale="zh"
-						aria-label="查找 Bot"
-						aria-controls={navId}
-						placeholder="查找 Bot"
-						leadingIcon={<Search />}
-						value={filter}
-						clearable
-						onClear={() => search("")}
-						onChange={(e) => search(e.target.value)}
-					/>
+					searching && (
+						<ToneInput
+							autoFocus
+							size="sm"
+							type="search"
+							locale="zh"
+							aria-label="查找 Bot"
+							aria-controls={navId}
+							placeholder="查找 Bot"
+							onKeyDown={(event) => {
+								if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+								event.preventDefault();
+								event.stopPropagation();
+								search(null);
+								searchToggle.current?.focus();
+							}}
+							value={filter}
+							clearable
+							onClear={() => search("")}
+							onChange={(e) => search(e.target.value)}
+						/>
+					)
 				)}
 			</div>
-			<ToneListCell
-				className={s.contact}
-				aria-current={!direct ? "page" : undefined}
-				title="Bunny"
-				description="私人总管"
-				leadingIcon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
-				iconSurface={false}
-				showChevron={false}
-				haptic={false}
-				onClick={() => {
-					search("");
-					collapse(undefined);
-					select();
-				}}
-			/>
 			<nav id={navId} aria-label="项目 Bot">
 				{view.directory.invalid && <ToneAlert tone="destructive">联系人关联需要核对</ToneAlert>}
 				{found.map((c) => {
-					const isCurrent = active?.id === c.id;
 					const running = view.tasks.filter(
 						(t) =>
 							(t.state === "running" || (t.state === "pending" && !!t.delivery?.room)) &&
@@ -256,36 +273,23 @@ export function Rail({
 								: t.delivery?.branch || (t.treeId && t.branch)),
 					);
 
-					const selected = (isCurrent || running.length > 0) && collapsed !== c.id;
 					const groupId = detailsId + "-" + c.id;
 					return (
-						<div key={c.id} className={isCurrent && direct === c.direct ? "tone-nav-item-active" : undefined}>
+						<div key={c.id} title={c.note ? c.name + " · " + c.note : c.name}>
 							<ToneListCell
 								className={s.contact}
-								aria-current={!selected && direct === c.direct ? "page" : undefined}
-								aria-expanded={selected}
-								aria-controls={selected ? groupId : undefined}
+								density="compact"
+								aria-current={direct === c.direct ? "page" : undefined}
+								aria-controls={running.length ? groupId : undefined}
 								title={c.name}
-								description={running.length ? running.length + " 个任务待回报" : c.note}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
 								iconSurface={false}
 								showChevron={false}
-								value={<ChevronDown className={selected ? undefined : s.folded} />}
 								haptic={false}
-								onClick={() => {
-									collapse(selected && direct === c.direct ? c.id : undefined);
-									chat(c);
-								}}
+								onClick={() => chat(c)}
 							/>
-							{selected && (
-								<Details
-									bot={c}
-									current={direct}
-									running={running}
-									focusTask={focusTask}
-									chat={() => chat(c)}
-									id={groupId}
-								/>
+							{running.length > 0 && (
+								<Details bot={c} current={direct} running={running} focusTask={focusTask} id={groupId} />
 							)}
 						</div>
 					);
