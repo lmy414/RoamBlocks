@@ -1,24 +1,58 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Journal, repoName } from "./journal.mjs";
 import { atomic, installed, json, layout, target } from "./local.mjs";
 
+function verifyTarget(paths, config) {
+	const { current } = installed(paths);
+	assert.equal(basename(resolve(import.meta.dirname, "..")), current);
+	assert.equal(
+		import.meta.dirname,
+		join(paths.releases, current, "github-loop"),
+	);
+	target(paths, config);
+}
+
+function activate(paths, config) {
+	const verify = () => {
+		verifyTarget(paths, config);
+		assert.deepEqual(json(paths.config), config);
+	};
+	assert.equal(typeof config.enabled, "boolean");
+	verify();
+	const db = new Journal(paths.file);
+	try {
+		db.bindInbox(config);
+	} finally {
+		db.close();
+	}
+	// Waiting for SQLite may span a release or an authorization change. Fail closed.
+	verify();
+	if (!config.enabled) atomic(paths.config, { ...config, enabled: true });
+}
+
 function main([op, id, key]) {
 	const paths = layout(resolve(import.meta.dirname, "../../../pi-roam"));
 	if (op === "enable") {
-		assert(!existsSync(paths.config) && id && key);
+		assert(id && key);
 		const binding = {
 			owner: json(join(paths.home, "owner.json")).owner,
 			botId: id,
 			projectId: key,
 			repository: repoName,
-			enabled: true,
+			enabled: false,
 		};
-		target(paths, binding);
+		verifyTarget(paths, binding);
 		mkdirSync(paths.dir, { recursive: true });
-		atomic(paths.config, binding);
+		assert.equal(realpathSync.native(paths.dir), paths.dir);
+		// Never replace an existing grant. A failed first activation can only be retried with resume.
+		writeFileSync(paths.config, JSON.stringify(binding), {
+			flag: "wx",
+			mode: 0o600,
+		});
+		activate(paths, binding);
 		return "已绑定，等待首次同步";
 	}
 	const config = json(paths.config);
@@ -27,27 +61,7 @@ function main([op, id, key]) {
 		return op;
 	}
 	if (op === "resume") {
-		const verify = () => {
-			const { current } = installed(paths);
-			assert.equal(basename(resolve(import.meta.dirname, "..")), current);
-			assert.equal(
-				import.meta.dirname,
-				join(paths.releases, current, "github-loop"),
-			);
-			assert.deepEqual(json(paths.config), config);
-			target(paths, config);
-		};
-		assert.equal(typeof config.enabled, "boolean");
-		verify();
-		const db = new Journal(paths.file);
-		try {
-			db.bindInbox(config);
-		} finally {
-			db.close();
-		}
-		// Waiting for SQLite may span a release or an authorization change. Fail closed.
-		verify();
-		if (!config.enabled) atomic(paths.config, { ...config, enabled: true });
+		activate(paths, config);
 		return op;
 	}
 	const db = new Journal(paths.file);

@@ -21,6 +21,33 @@ export const ordinary = (file) =>
 		file,
 	);
 
+// Only the top-level source pair is authoritative. Legacy rows omit both keys.
+function trustedSource(event) {
+	return (
+		event !== null &&
+		typeof event === "object" &&
+		!Array.isArray(event) &&
+		((!Object.hasOwn(event, "channel") && !Object.hasOwn(event, "source")) ||
+			(event.channel === "github" && event.source === repoName))
+	);
+}
+
+// Use the same JSON parser for the source check and the eventual command. Never echo a malformed row.
+function trustedItem(item) {
+	try {
+		return Number(typeof item === "string" && trustedSource(JSON.parse(item)));
+	} catch {
+		return 0;
+	}
+}
+
+function verifyHistory(db) {
+	if (
+		db.prepare("SELECT 1 FROM inbox WHERE NOT trusted_item(item) LIMIT 1").get()
+	)
+		throw Error("渠道来源不符");
+}
+
 // Reject linked files and directory junctions before opening the ledger or trusting a proof.
 function localFile(path) {
 	const stat = lstatSync(path, { bigint: true });
@@ -78,6 +105,7 @@ function bindChannel(db, dir) {
 	const binding = { owner, botId, projectId, repository };
 	// A malformed record is a conflict, never permission to try a weaker proof.
 	if (listener) assert.deepEqual(JSON.parse(listener.v), binding);
+	verifyHistory(db);
 	if (pinned) {
 		assert.deepEqual(JSON.parse(pinned.v), binding);
 		return;
@@ -86,14 +114,7 @@ function bindChannel(db, dir) {
 		.prepare(`SELECT 1 FROM meta UNION ALL SELECT 1 FROM inbox
 			UNION ALL SELECT 1 FROM jobs UNION ALL SELECT 1 FROM history LIMIT 1`)
 		.get();
-	if (occupied) {
-		if (!listener) assert.deepEqual(legacyOwner(dir), binding);
-		// Older GitHub rows have no source fields. Reject explicit foreign sources even with a proof.
-		const foreign = db.prepare(`SELECT 1 FROM inbox WHERE
-			(json_type(item,'$.channel') IS NOT NULL OR json_type(item,'$.source') IS NOT NULL)
-			AND (item->>'channel' IS NOT 'github' OR item->>'source' IS NOT ?) LIMIT 1`);
-		assert(!foreign.get(repoName));
-	}
+	if (occupied && !listener) assert.deepEqual(legacyOwner(dir), binding);
 	db.prepare("INSERT INTO meta(k,v) VALUES('channelBinding',?)").run(
 		JSON.stringify(binding),
 	);
@@ -110,6 +131,11 @@ export class Journal {
 				if (lstatSync(path, { throwIfNoEntry: false })) localFile(path);
 			}
 			this.db = new DatabaseSync(channel ? path : file, { timeout: 4000 });
+			this.db.function(
+				"trusted_item",
+				{ deterministic: true, directOnly: true },
+				trustedItem,
+			);
 			// Schema changes and the first binding must both roll back on a failed migration.
 			this.tx(() => {
 				this.db.exec(`
@@ -159,6 +185,7 @@ export class Journal {
 				binding,
 				"事件账本绑定不匹配",
 			);
+			verifyHistory(this.db);
 			const key = "privateListenerV1";
 			const prior = this.db.prepare("SELECT v FROM meta WHERE k=?").get(key);
 			if (prior) {
@@ -181,12 +208,7 @@ export class Journal {
 			const batch = randomUUID();
 			for (const event of events) {
 				assert(event.id && event.kind);
-				// 此账本的决定会驱动 GitHub 操作，不能混入其他来源。旧事件没有渠道字段。
-				if (event.channel !== undefined || event.source !== undefined)
-					assert(
-						event.channel === "github" && event.source === repoName,
-						"渠道来源不符",
-					);
+				assert(trustedSource(event), "渠道来源不符");
 				this.db
 					.prepare("INSERT OR IGNORE INTO inbox(id,batch,item) VALUES(?,?,?)")
 					.run(event.id, batch, JSON.stringify(event));
@@ -202,18 +224,20 @@ export class Journal {
 	pending() {
 		return this.db
 			.prepare(
-				"SELECT DISTINCT batch FROM inbox WHERE sent=0 ORDER BY rowid LIMIT 8",
+				"SELECT DISTINCT batch FROM inbox WHERE sent=0 AND trusted_item(item) ORDER BY rowid LIMIT 8",
 			)
 			.all()
 			.map((x) => x.batch);
 	}
 	sent(batch) {
-		this.db.prepare("UPDATE inbox SET sent=1 WHERE batch=?").run(batch);
+		this.db
+			.prepare("UPDATE inbox SET sent=1 WHERE batch=? AND trusted_item(item)")
+			.run(batch);
 	}
 	inbox(batch) {
 		return this.db
 			.prepare(
-				"SELECT rowid AS key,item,decision FROM inbox WHERE batch=? ORDER BY rowid",
+				"SELECT rowid AS key,item,decision FROM inbox WHERE batch=? AND trusted_item(item) ORDER BY rowid",
 			)
 			.all(batch)
 			.map((r) => ({
@@ -226,7 +250,7 @@ export class Journal {
 		return this.tx(() => {
 			const row = this.db
 				.prepare(
-					"SELECT item,decision FROM inbox WHERE sent=1 AND batch=? AND rowid=?",
+					"SELECT item,decision FROM inbox WHERE sent=1 AND batch=? AND rowid=? AND trusted_item(item)",
 				)
 				.get(batch, key);
 			assert(row, "未知事件");
@@ -300,7 +324,7 @@ export class Journal {
 	commands() {
 		return this.db
 			.prepare(
-				"SELECT rowid AS key,item,decision FROM inbox WHERE decision IS NOT NULL AND handled=0 ORDER BY rowid",
+				"SELECT rowid AS key,item,decision FROM inbox WHERE decision IS NOT NULL AND handled=0 AND trusted_item(item) ORDER BY rowid",
 			)
 			.all()
 			.map((r) => ({
@@ -310,7 +334,11 @@ export class Journal {
 			}));
 	}
 	handled(key) {
-		this.db.prepare("UPDATE inbox SET handled=1 WHERE rowid=?").run(key);
+		this.db
+			.prepare(
+				"UPDATE inbox SET handled=1 WHERE rowid=? AND trusted_item(item)",
+			)
+			.run(key);
 	}
 	jobs() {
 		return this.db
@@ -344,7 +372,7 @@ export class Journal {
 			open: Object.keys(this.read("cursor")?.open ?? {}),
 			pending: this.db
 				.prepare(
-					"SELECT count(*) AS count,sent FROM inbox WHERE decision IS NULL GROUP BY batch ORDER BY rowid DESC LIMIT 40",
+					"SELECT count(*) AS count,sent FROM inbox WHERE decision IS NULL AND trusted_item(item) GROUP BY batch ORDER BY rowid DESC LIMIT 40",
 				)
 				.all(),
 			jobs: this.jobs().map(

@@ -24,6 +24,7 @@ import { Ledger } from "../coordinator/ledger.ts";
 import { channelLog } from "../plugins/roamblocks-home/channel-log.ts";
 import { defineChannel, pollGitHub } from "./channels.mjs";
 import { poll } from "./events.mjs";
+import { decisions } from "./flow.mjs";
 import { Journal, repoName } from "./journal.mjs";
 
 test("GitHub 兼容原始基线、游标和已决定的历史事件，重试保持处理标识", async (t) => {
@@ -146,7 +147,7 @@ function installation(t) {
 		withJournal((db) => db.read("channelBinding"), path);
 	const reject = (path = file) => {
 		const before = readFileSync(file);
-		assert.throws(() => open(path), /不能确认渠道归属/);
+		assert.throws(() => open(path), { message: "不能确认渠道归属" });
 		assert.deepEqual(readFileSync(file), before);
 	};
 	return {
@@ -207,47 +208,156 @@ function pausedInstallation(t) {
 	return { ...lab, dir, current, state, cli, read };
 }
 
-test("首次恢复在启动监听前轮换全部未决凭据，保留已决定项和后续投递", (t) => {
-	const { seed, binding, proof, write, cli, read, withJournal } =
+test("错误安装状态或联系人参数不会抢占首次绑定", (t) => {
+	const { folder, binding, state, current, write, cli, read, grant } =
 		pausedInstallation(t);
-	const { sent, unsent, key, kept } = seed((db) => {
-		const sent = db.store([
-			{ id: "sent", kind: "issue" },
-			{ id: "done", kind: "issue" },
-		]);
-		db.sent(sent);
-		const [open, done] = db.inbox(sent);
-		db.decide(sent, done.key, { action: "dismiss", note: "completed" });
-		const unsent = db.store([{ id: "unsent", kind: "issue" }]);
-		return { sent, unsent, key: open.key, kept: db.inbox(sent)[1] };
-	});
+	rmSync(folder, { recursive: true });
+	const { botId, projectId } = binding;
+	for (const patch of [
+		{ current: "0.3.11" },
+		{ installing: true },
+		{ problem: true },
+	]) {
+		write(state, { current, ...patch });
+		assert.equal(cli("enable", botId, projectId), 1);
+		assert.throws(read, { code: "ENOENT" });
+	}
+	write(state, { current });
+	assert.equal(cli("enable", "wrong-bot", projectId), 1);
+	assert.throws(read, { code: "ENOENT" });
+	assert.equal(cli("enable", botId, "wrong-project"), 1);
+	assert.throws(read, { code: "ENOENT" });
+	assert.equal(cli("enable", botId, projectId), 0);
+	assert.deepEqual(read(), grant);
+});
+
+test("首次启用独占创建暂停配置，账本核验失败只能用 resume 重试", (t) => {
+	const { config, grant, cli, read, seed, proof, write, withJournal, binding } =
+		pausedInstallation(t);
+	const enable = () => cli("enable", binding.botId, binding.projectId);
+	const unchanged = () => {
+		const before = readFileSync(config);
+		assert.equal(cli("enable", "other-bot", binding.projectId), 1);
+		assert.deepEqual(readFileSync(config), before);
+	};
+	unchanged();
+	seed((db) => db.set("lastPoll", 1));
+	unlinkSync(config);
+	assert.equal(enable(), 1);
+	assert.deepEqual(read(), { ...grant, enabled: false });
 	write(proof, binding);
+	unchanged();
 	assert.equal(cli("resume"), 0);
-	assert.equal(read().enabled, true);
-	// No monitor has started. The old decision command would still accept a sent row if it retained its batch.
-	assert.equal(cli("decide", sent, String(key)), 1);
-	const batches = withJournal((db) => {
-		assert.deepEqual(db.read("privateListenerV1"), binding);
-		assert.deepEqual(db.inbox(sent), [kept]);
-		assert.deepEqual(db.inbox(unsent), []);
-		const batches = db.pending();
-		assert.equal(batches.length, 2);
-		assert.equal(new Set([sent, unsent, ...batches]).size, 4);
-		assert.equal(db.inbox(batches[0])[0].key, key);
-		for (const batch of batches) db.sent(batch);
-		db.bindInbox(binding);
-		return batches;
-	});
-	assert.equal(cli("pause"), 0);
-	assert.equal(cli("resume"), 0);
+	assert.deepEqual(read(), grant);
+	unchanged();
+	withJournal((db) => assert.deepEqual(db.read("privateListenerV1"), binding));
+});
+
+test("全新启用在首次轮询之前已绑定空账本", (t) => {
+	const { folder, cli, binding, grant, read, withJournal } =
+		pausedInstallation(t);
+	rmSync(folder, { recursive: true });
+	assert.equal(cli("enable", binding.botId, binding.projectId), 0);
+	assert.deepEqual(read(), grant);
 	withJournal((db) => {
+		assert.deepEqual(db.read("channelBinding"), binding);
+		assert.deepEqual(db.read("privateListenerV1"), binding);
 		assert.deepEqual(db.pending(), []);
-		assert.deepEqual(
-			batches.map((batch) => db.inbox(batch)[0].event.id),
-			["sent", "unsent"],
-		);
+		assert.equal(db.read("lastPoll"), null);
 	});
 });
+
+test("配置遗失后 enable 不能绕过原授权证明，补证后可从暂停恢复", (t) => {
+	const { seed, config, proof, write, cli, read, binding, withJournal } =
+		pausedInstallation(t);
+	const old = seed((db) => {
+		const batch = db.store([{ id: "old", kind: "issue" }]);
+		db.sent(batch);
+		return batch;
+	});
+	unlinkSync(config);
+	assert.equal(cli("enable", binding.botId, binding.projectId), 1);
+	assert.equal(read().enabled, false);
+	write(proof, binding);
+	assert.equal(cli("resume"), 0);
+	withJournal((db) => {
+		assert.deepEqual(db.inbox(old), []);
+		assert.equal(db.pending().length, 1);
+	});
+});
+
+test("配置遗失后只有原授权能重新启用已绑定账本", (t) => {
+	const { config, binding, file, cli, read, withJournal } =
+		pausedInstallation(t);
+	const old = withJournal((db) => {
+		const batch = db.store([{ id: "old", kind: "issue" }]);
+		db.sent(batch);
+		return batch;
+	});
+	unlinkSync(config);
+	const before = readFileSync(file);
+	assert.equal(cli("enable", "other-bot", binding.projectId), 1);
+	assert.equal(read().enabled, false);
+	assert.equal(cli("resume"), 1);
+	assert.deepEqual(readFileSync(file), before);
+	// Simulate the operator recovering the original grant after removing the failed configuration.
+	unlinkSync(config);
+	assert.equal(cli("enable", binding.botId, binding.projectId), 0);
+	assert.equal(read().enabled, true);
+	withJournal((db) => {
+		assert.deepEqual(db.read("privateListenerV1"), binding);
+		assert.deepEqual(db.inbox(old), []);
+		assert.equal(db.pending().length, 1);
+	});
+});
+
+for (const op of ["resume", "enable"]) {
+	test(`${op} 在启动监听前轮换全部未决凭据，保留已决定项和后续投递`, (t) => {
+		const { seed, config, binding, proof, write, cli, read, withJournal } =
+			pausedInstallation(t);
+		const { sent, unsent, key, kept } = seed((db) => {
+			const sent = db.store([
+				{ id: "sent", kind: "issue" },
+				{ id: "done", kind: "issue" },
+			]);
+			db.sent(sent);
+			const [open, done] = db.inbox(sent);
+			db.decide(sent, done.key, { action: "dismiss", note: "completed" });
+			const unsent = db.store([{ id: "unsent", kind: "issue" }]);
+			return { sent, unsent, key: open.key, kept: db.inbox(sent)[1] };
+		});
+		write(proof, binding);
+		if (op === "enable") unlinkSync(config);
+		assert.equal(
+			op === "enable" ? cli(op, binding.botId, binding.projectId) : cli(op),
+			0,
+		);
+		assert.equal(read().enabled, true);
+		// No monitor has started. The old decision command would still accept a sent row if it retained its batch.
+		assert.equal(cli("decide", sent, String(key)), 1);
+		const batches = withJournal((db) => {
+			assert.deepEqual(db.read("privateListenerV1"), binding);
+			assert.deepEqual(db.inbox(sent), [kept]);
+			assert.deepEqual(db.inbox(unsent), []);
+			const batches = db.pending();
+			assert.equal(batches.length, 2);
+			assert.equal(new Set([sent, unsent, ...batches]).size, 4);
+			assert.equal(db.inbox(batches[0])[0].key, key);
+			for (const batch of batches) db.sent(batch);
+			db.bindInbox(binding);
+			return batches;
+		});
+		assert.equal(cli("pause"), 0);
+		assert.equal(cli("resume"), 0);
+		withJournal((db) => {
+			assert.deepEqual(db.pending(), []);
+			assert.deepEqual(
+				batches.map((batch) => db.inbox(batch)[0].event.id),
+				["sent", "unsent"],
+			);
+		});
+	});
+}
 
 test("安装异常、旧账本无证明、授权错配或轮换失败均保持暂停", (t) => {
 	const {
@@ -579,6 +689,133 @@ test("安装证明不能覆盖旧事件中的伪造来源或缺失的配对字�
 		write(proof, binding);
 		reject();
 	}
+});
+
+test("已绑定账本重开拒绝异常来源，保留历史记录且不输出正文或批次", (t) => {
+	for (const fields of [
+		{ channel: "github", source: "foreign" },
+		{ channel: "other", source: repoName },
+		{ source: repoName },
+		{ channel: "github" },
+		{ source: null },
+		{ channel: null, source: null },
+	]) {
+		const { withJournal, reject, binding } = installation(t);
+		withJournal((db) => {
+			db.bindInbox(binding);
+			db.db
+				.prepare(
+					"INSERT INTO inbox(id,batch,item,sent,decision) VALUES(?,?,?,1,?)",
+				)
+				.run(
+					"foreign",
+					"private-batch",
+					JSON.stringify({
+						id: "foreign",
+						kind: "issue",
+						number: 17,
+						...fields,
+						data: { body: "private-text" },
+					}),
+					JSON.stringify({
+						action: "assign",
+						note: "private-note",
+						paths: ["docs/example.md"],
+					}),
+				);
+		});
+		reject();
+	}
+});
+
+test("运行中写入的异源记录不能投递、决定或发单，同批正常记录仍可执行", async (t) => {
+	const { file, binding, withJournal, reject } = installation(t);
+	const issue = (number, origin = {}) => ({
+		id: `issue-${number}`,
+		kind: "issue",
+		number,
+		...origin,
+		data: { state: "open", updated_at: "v1", body: "private-text" },
+	});
+	const assign = {
+		action: "assign",
+		note: "reviewed",
+		paths: ["docs/example.md"],
+	};
+	const local = { channel: "github", source: repoName };
+	const batch = withJournal((db) => {
+		db.bindInbox(binding);
+		return db.store([issue(1), issue(2, local)]);
+	});
+	const db = new Journal(file);
+	try {
+		const writer = new DatabaseSync(file);
+		const foreign = "private-batch";
+		const evidence = () =>
+			db.db
+				.prepare(
+					"SELECT rowid,* FROM inbox WHERE id LIKE 'bad-%' ORDER BY rowid",
+				)
+				.all();
+		let key, command;
+		try {
+			const insert = writer.prepare(
+				"INSERT INTO inbox(id,batch,item,sent,decision) VALUES(?,?,?,?,?)",
+			);
+			const damaged = JSON.stringify(
+				issue(17, { channel: "github", source: "foreign" }),
+			);
+			insert.run("bad-only", foreign, damaged, 0, null);
+			insert.run(
+				"bad-mixed",
+				batch,
+				JSON.stringify(issue(18, { source: repoName })),
+				0,
+				null,
+			);
+			key = insert.run("bad-sent", foreign, damaged, 1, null).lastInsertRowid;
+			command = insert.run(
+				"bad-assign",
+				foreign,
+				damaged,
+				1,
+				JSON.stringify(assign),
+			).lastInsertRowid;
+		} finally {
+			writer.close();
+		}
+		const before = evidence();
+		assert.deepEqual(db.pending(), [batch]);
+		assert.deepEqual(db.inbox(foreign), []);
+		assert.deepEqual(
+			db.status().pending.map((row) => ({ ...row })),
+			[{ count: 2, sent: 0 }],
+		);
+		assert.throws(() => db.bindInbox(binding), /渠道来源不符/);
+		db.sent(foreign);
+		db.sent(batch);
+		assert.throws(() => db.decide(foreign, key, assign), /未知事件/);
+		assert.deepEqual(
+			db.inbox(batch).map((row) => row.event.number),
+			[1, 2],
+		);
+		for (const row of db.inbox(batch)) db.decide(batch, row.key, assign);
+		assert.deepEqual(
+			db.commands().map((row) => row.event.number),
+			[1, 2],
+		);
+		await decisions(db, {});
+		assert.deepEqual(
+			db.jobs().map((row) => row.issue),
+			[1, 2],
+		);
+		assert.deepEqual(db.commands(), []);
+		db.handled(command);
+		assert.deepEqual(evidence(), before);
+	} finally {
+		db.close();
+	}
+	reject();
 });
 
 test("只读投影保留处理结果、任务和阶段，屏蔽正文、私有标识及跨轮次回报", (t) => {
