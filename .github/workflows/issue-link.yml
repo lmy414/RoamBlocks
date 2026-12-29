@@ -1,0 +1,31 @@
+name: PR policy
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, ready_for_review]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+jobs:
+  issue-link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 核实 PR 至少关联一个本仓库 Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api graphql -f query='
+            query($owner:String!, $repo:String!, $number:Int!) {
+              repository(owner:$owner, name:$repo) {
+                pullRequest(number:$number) {
+                  closingIssuesReferences(first:100) { nodes { number repository { nameWithOwner } } }
+                }
+              }
+            }' -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" |
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .data.repository.pullRequest.closingIssuesReferences.nodes |
+            any(.repository.nameWithOwner == $repo and .number > 0)
+          ' || { echo "::error::请在 PR 正文填写本仓库的 Closes #编号"; exit 1; }
