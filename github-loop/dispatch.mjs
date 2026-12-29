@@ -136,15 +136,8 @@ function blockedId(job) {
 
 // Legacy rows in this repository's Journal have no source. Never infer a
 // channel or repository from the external payload under data.
-const localEvent = `(
-	(json_type(item,'$.channel') IS NULL OR json_extract(item,'$.channel')='github')
-	AND (json_type(item,'$.repository') IS NULL OR json_extract(item,'$.repository')=:repo)
-	AND (json_type(item,'$.repo') IS NULL OR json_extract(item,'$.repo')=:repo)
-	AND (json_type(item,'$.source') IS NULL
-		OR json_extract(item,'$.source') IN ('github', 'github:' || :repo)
-		OR (json_extract(item,'$.source.channel')='github'
-			AND json_extract(item,'$.source.repository')=:repo))
-)`;
+const localEvent = `((json_type(item,'$.channel') IS NULL AND json_type(item,'$.source') IS NULL)
+	OR (item->>'channel'='github' AND item->>'source'=:repo))`;
 
 export function heldNotice(db, job) {
 	if (

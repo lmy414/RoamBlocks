@@ -11,7 +11,7 @@ import {
 	snapshot,
 	summary,
 } from "./dispatch.mjs";
-import { poll } from "./events.mjs";
+import { pollGitHub as poll } from "./channels.mjs";
 import { block, decisions, progress } from "./flow.mjs";
 import { Journal, repoName } from "./journal.mjs";
 
@@ -445,12 +445,12 @@ test("无编号的真实提交事件暂缓后按类汇总，隐藏批次、提�
 	const batch = db.store(events);
 	assert.equal(await holdLatest(db), batch);
 	assert.equal(summary(db, [], proof), "另有 1 条提交审查待决策。");
-	const source = { channel: "github", repository: repoName };
+	const source = { channel: "github", source: repoName };
 	const more = db.store(
 		["commit", "ci", "pr", "outage"].map((kind) => ({
 			id: `private-${kind}`,
 			kind,
-			source,
+			...source,
 			data: { text: "private" },
 		})),
 	);
@@ -475,6 +475,10 @@ test("其他仓库或渠道的暂缓、待处理事件和结单都不能进入�
 	const db = setup(t);
 	await holdLatest(db);
 	for (const [i, origin] of [
+		{ channel: "github", source: "other/repo" },
+		{ channel: "other", source: repoName },
+		{ channel: "github" },
+		{ source: repoName },
 		{ source: { channel: "github", repository: "other/repo" } },
 		{ source: { channel: "other", repository: repoName } },
 		{ source: "github:other/repo" },
@@ -484,28 +488,21 @@ test("其他仓库或渠道的暂缓、待处理事件和结单都不能进入�
 		{ source: "github", repository: "other/repo" },
 		{ source: "github", repo: "other/repo" },
 	].entries()) {
-		const base = {
-			...origin,
-			data: { state: "open", source: "github", repository: repoName },
-		};
-		for (const kind of ["commit", "issue", "outage"])
-			record(
-				db,
-				{
-					...base,
-					id: `${kind}-${i}`,
-					kind,
-					number: kind === "issue" ? 25 : undefined,
-				},
-				{ action: "hold" },
-			);
-		record(db, { ...base, id: `pending-${i}`, kind: "issue", number: 26 });
-		record(
-			db,
-			{ ...base, id: `assign-${i}`, kind: "issue", number: 27 },
-			{ action: "assign", paths: order.paths },
-		);
-		record(db, { ...base, id: `end-${i}`, kind: "done" });
+		const data = { state: "open", source: "github", repository: repoName };
+		assert.throws(() => db.store([{ id: `foreign-${i}`, ...origin, kind: "issue", data }]), /渠道来源不符/);
+		// Simulate a damaged historical row, which the normal writer already rejects.
+		for (const [kind, number, action] of [
+			["commit", undefined, "hold"],
+			["issue", 25, "hold"],
+			["outage", undefined, "hold"],
+			["issue", 26, null],
+			["issue", 27, "assign"],
+			["done", 19, null],
+		]) {
+			const id = `${kind}-${number}-${i}`;
+			db.db.prepare("INSERT INTO inbox(id,batch,item,sent,decision,handled) VALUES(?,?,?,1,?,?)")
+				.run(id, id, JSON.stringify({ ...origin, kind, number, data }), action && JSON.stringify({ action }), Number(action === "hold"));
+		}
 	}
 	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
 });
@@ -525,7 +522,7 @@ test("聚合数量不受最近事件上限影响，历史候选和阻塞不重�
 	for (let i = 0; i < 60; i++) {
 		record(
 			db,
-			{ id: `commit-${i}`, kind: "commit", source: `github:${repoName}` },
+			{ id: `commit-${i}`, kind: "commit", channel: "github", source: repoName },
 			{ action: "hold" },
 		);
 		record(
