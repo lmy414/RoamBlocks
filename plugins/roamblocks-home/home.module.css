@@ -116,6 +116,34 @@
 	text-align: start;
 	background: var(--tone-bg-surface);
 }
+.opening {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--unit);
+	color: var(--tone-ink-muted);
+}
+.placeholder {
+	background: var(--tone-bg-subtle);
+	border-radius: var(--tone-radius-md);
+	block-size: var(--tone-control-h);
+}
+.identity .placeholder {
+	inline-size: 5em;
+	block-size: 1em;
+}
+:where(.home[data-rb-opening]) .menu {
+	inline-size: var(--tone-control-h);
+}
+:where(.home[data-rb-opening]) .portrait {
+	background: var(--tone-bg-subtle);
+	border-radius: var(--tone-radius-pill);
+}
+:where(.home[data-rb-opening]) .actions {
+	min-block-size: var(--tone-control-h);
+}
 .back {
 	position: fixed;
 	z-index: 120;
