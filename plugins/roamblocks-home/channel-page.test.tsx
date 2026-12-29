@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { allow, BACKGROUND_CONTEXT, constant, forbidden } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useState } from "react";
 import { taskFeed } from "./channel-feed.ts";
 import { ChannelPanel } from "./channel-panel.tsx";
-import { ChannelRecords } from "./contract.ts";
-import { TaskProgress } from "./web.tsx";
+import { Bots, type Change, ChannelRecords, Home, Projects } from "./contract.ts";
+import { Conversation, TaskProgress } from "./web.tsx";
+
+function stubDialog(t: TestContext) {
+	// jsdom has no top layer. Exercise the real panel with only dialog open/close stubbed.
+	const proto = window.HTMLDialogElement.prototype;
+	if (!proto.showModal) {
+		Object.assign(proto, {
+			showModal(this: HTMLDialogElement) {
+				this.open = true;
+			},
+			close(this: HTMLDialogElement) {
+				this.open = false;
+			},
+		});
+		t.after(() => {
+			Reflect.deleteProperty(proto, "showModal");
+			Reflect.deleteProperty(proto, "close");
+		});
+	}
+}
 
 function Demo() {
 	const [open, show] = useState(false);
@@ -92,22 +111,7 @@ test("按需查看渠道、切换任务与事件，撤权刷新清空结果，�
 		BACKGROUND_CONTEXT,
 	);
 	t.after(() => page.close(BACKGROUND_CONTEXT));
-	// jsdom has no top layer. Exercise the real panel with only dialog open/close stubbed.
-	const proto = window.HTMLDialogElement.prototype;
-	if (!proto.showModal) {
-		Object.assign(proto, {
-			showModal(this: HTMLDialogElement) {
-				this.open = true;
-			},
-			close(this: HTMLDialogElement) {
-				this.open = false;
-			},
-		});
-		t.after(() => {
-			Reflect.deleteProperty(proto, "showModal");
-			Reflect.deleteProperty(proto, "close");
-		});
-	}
+	stubDialog(t);
 	page.render(<Demo />);
 	const { screen, user } = page;
 	const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
@@ -203,3 +207,130 @@ for (const automatic of [false, true]) {
 		},
 	);
 }
+
+test("底部交办从空白开始，取消和提交成功恢复聊天草稿，重试不发送原私聊", { timeout: 15000 }, async (t) => {
+	const pi = ids.workspace("pi");
+	const project = ids.workspace("project");
+	const bot = ids.workspace("bot");
+	const unused = async () => assert.fail("未预期的工作台调用");
+	const page = await pageStandIns(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Test",
+				children: [
+					{
+						workspace: project,
+						kind: ids.kind("pi.coding.project"),
+						name: "Demo",
+						children: [{ workspace: bot, kind: ids.kind("pi.sessions.session"), name: "Bot" }],
+					},
+				],
+			},
+			selections: [
+				{ selection: Bots, workspace: pi, rows: [bot] },
+				{ selection: Projects, workspace: pi, rows: [project] },
+			],
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							Home,
+							() => ({
+								tree: async () => ({ rows: [] }),
+								read: unused,
+								create: unused,
+								memory: unused,
+								ready: unused,
+								send: unused,
+								install: unused,
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+		},
+		BACKGROUND_CONTEXT,
+	);
+	t.after(() => page.close(BACKGROUND_CONTEXT));
+	stubDialog(t);
+	const key = "roamblocks:desk";
+	const chat = { kind: "chat", request: "original", text: "仅供私聊\n> 引用\n" };
+	sessionStorage.setItem(key, JSON.stringify(chat));
+	const stored = () => JSON.parse(sessionStorage.getItem(key)!);
+	const sent: Change[] = [];
+	const mount = (id: string) =>
+		page.render(
+			<Conversation
+				key={id}
+				pi={pi}
+				leave={() => {}}
+				install={() => {}}
+				error=""
+				send={async (command) => sent.push(command) === 2}
+				view={{
+					root: "desk",
+					busy: false,
+					messages: [],
+					tasks: [],
+					folder: "Demo",
+					version: "test",
+					notes: "",
+					errors: 0,
+					directory: {
+						bots: [
+							{ id: bot, sessions: [], engineering: true, name: "Bot", folders: [{ project, label: "Demo" }] },
+						],
+					},
+				}}
+			/>,
+		);
+	mount("chat");
+	const { screen, user } = page;
+	const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+	const field = (await screen.findByRole("textbox", { name: "给 Bunny 写消息" })) as HTMLTextAreaElement;
+	assert.equal(field.value, chat.text);
+	await screen.findByText("Bot");
+	await click("交办");
+	assert.equal(field.value, "");
+	assert.deepEqual(stored().previous, chat);
+	assert.equal(((await screen.findByLabelText("交办给")) as HTMLSelectElement).value, bot);
+	await user.type(field, "取消任务");
+	await click("交办 · RoamBlocks");
+	assert.equal(field.value, chat.text);
+	assert.deepEqual(stored(), chat);
+	assert.equal(sent.length, 0);
+	await click("交办");
+	await screen.findByLabelText("交办工作树");
+	assert.equal(field.value, "");
+	await user.type(field, "测试任务");
+	await click("确认交办");
+	assert.equal(field.value, "测试任务");
+	assert.deepEqual(stored().previous, chat);
+	await click("确认交办");
+	assert.equal(sent.length, 2);
+	assert.deepEqual(sent[0], sent[1]);
+	assert.deepEqual(sent[0], {
+		kind: "assign",
+		request: sent[0].request,
+		text: "测试任务",
+		treeId: "default",
+		botId: bot,
+		projectId: project,
+	});
+	assert.notEqual(sent[0].request, chat.request);
+	assert.equal(field.value, chat.text);
+	assert.deepEqual(stored(), chat);
+
+	// Before separate drafts, cancelling returned the existing task text to the composer.
+	const legacy = { kind: "assign", request: "old", text: "未完成的旧草稿" };
+	sessionStorage.setItem(key, JSON.stringify(legacy));
+	mount("legacy");
+	await screen.findByDisplayValue(legacy.text);
+	await click("交办 · RoamBlocks");
+	assert.equal(stored().kind, "chat");
+	assert.equal(stored().text, legacy.text);
+	assert.equal(sent.length, 2);
+	assert.deepEqual(page.errors, []);
+});

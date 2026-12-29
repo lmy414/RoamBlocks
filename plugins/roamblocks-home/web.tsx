@@ -271,7 +271,7 @@ function recentChat(key: string) {
 			return ids as { person: WorkspaceId; direct: WorkspaceId };
 	} catch {}
 }
-function Conversation({
+export function Conversation({
 	pi,
 	view,
 	leave,
@@ -320,6 +320,15 @@ function Conversation({
 		},
 		[storage],
 	);
+	function beginAssignment(target?: Contact) {
+		change({
+			...blank(),
+			kind: "assign",
+			previous: latest.current,
+			botId: target?.id,
+			projectId: target?.folders[0].project,
+		});
+	}
 	const filePicker = useRef<HTMLInputElement>(null);
 	const [fileError, fileProblem] = useState("");
 	async function attach(file: File) {
@@ -734,13 +743,7 @@ function Conversation({
 													disabled={saving || draft.kind !== "chat"}
 													onClick={() => {
 														select();
-														change({
-															...blank(),
-															kind: "assign",
-															previous: latest.current,
-															botId: projectBot.id,
-															projectId: projectBot.folders[0].project,
-														});
+														beginAssignment(projectBot);
 													}}
 												>
 													交办给此 Bot
@@ -1021,28 +1024,17 @@ function Conversation({
 												variant={draft.kind === "assign" ? "secondary" : "ghost"}
 												disabled={saving}
 												aria-pressed={draft.kind === "assign"}
-												onClick={() =>
-													draft.kind === "assign" && saved
-														? change(saved)
-														: change({
-																...blank(),
-																text: draft.text,
-																kind: draft.kind === "chat" ? "assign" : "chat",
-																...(draft.kind === "chat"
-																	? {
-																			botId:
-																				targets.find((t) => t.id === active?.id)?.id ??
-																				(targets.length === 1 ? targets[0].id : undefined),
-																			projectId:
-																				targets.find((t) => t.id === active?.id)?.folders[0]
-																					.project ??
-																				(targets.length === 1
-																					? targets[0].folders[0].project
-																					: undefined),
-																		}
-																	: {}),
-															})
-												}
+												onClick={() => {
+													if (draft.kind === "assign") {
+														// Older saved assignments had no separate chat draft.
+														change(saved ?? { ...blank(), text: draft.text });
+														return;
+													}
+													beginAssignment(
+														targets.find((t) => t.id === active?.id) ??
+															(targets.length === 1 ? targets[0] : undefined),
+													);
+												}}
 											>
 												<ClipboardList />
 												{draft.kind === "assign" ? "交办 · RoamBlocks" : "交办"}
