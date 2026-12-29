@@ -4,6 +4,8 @@
 
 ## 动手前
 
+遇到问题或需求，先开本仓库 GitHub Issue，再建独立分支开发。每个 PR 至少关联一个 Issue，可关联多个。所有代码经 PR 审查和门禁通过后合入 `main`。禁止直接提交、合并或推送到主干。在 PR 正文中给每个 Issue 单独写一行 `Closes #编号`。
+
 - `AGENTS.md`：共识和每轮流程，Agent 每轮都会读。
 - `docs/产品需求.md`：要做什么、哪些还没定。
 - `docs/工程规范.md`：改动怎么进仓库。
@@ -30,3 +32,5 @@ node scripts/guard.mjs install-hooks   # 装提交前和推送前的门禁
 ## 许可证
 
 MIT，见 `LICENSE`。提交 PR 即表示你同意你的贡献按 MIT 授权。
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

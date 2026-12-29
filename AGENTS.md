@@ -48,6 +48,8 @@
 
 ## 提交与门禁
 
+遇到问题或需求，先开本仓库 GitHub Issue，再建独立分支开发。每个 PR 至少关联一个 Issue，可关联多个。所有代码经 PR 审查和门禁通过后合入 `main`。禁止直接提交、合并或推送到主干。
+
 - 提交信息用 Conventional Commits，一次提交一个可感知的改动。
 - 提交前自动跑 `node scripts/guard.mjs staged`，推送前跑 `all`，推送后 CI 跑类型、格式、测试和全量扫描。装 hooks 用 `node scripts/guard.mjs install-hooks`。
 - 门禁失败先修，不要 `--no-verify`。
@@ -86,3 +88,5 @@
 - 不要为了演示去伪造组件外观或假数据预览。
 - 不要在没有验收标准的情况下顺手重构。
 - 不要在文档里贴 owner 登录链接或任何密钥。
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

@@ -3,6 +3,11 @@
 # 规则在 scripts/guard.mjs，细则在 docs/工程规范.md。
 set -e
 
+if [ "$(git symbolic-ref -q HEAD || true)" = refs/heads/main ]; then
+	echo "禁止直接提交到 main，请使用 Issue 分支和 PR。" >&2
+	exit 1
+fi
+
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 

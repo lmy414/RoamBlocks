@@ -125,7 +125,7 @@ function check(mode) {
 	if (problems.length > 0) {
 		console.error(`guard：发现 ${problems.length} 个问题（${mode === 'staged' ? '已暂存' : '已跟踪'}文件）`);
 		for (const p of problems) console.error(`  ${p}`);
-		console.error('处理完再提交。确实要绕过，用 git commit --no-verify。');
+		console.error('修复上述问题并重新检查后再提交。');
 		return 1;
 	}
 	console.log(`guard：通过（${scanned} 个文件，${mode === 'staged' ? '已暂存' : '已跟踪'}）`);
