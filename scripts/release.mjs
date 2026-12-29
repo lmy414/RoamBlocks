@@ -265,6 +265,13 @@ function prepare() {
 			"contacts.ts",
 			"directory.ts",
 			"wake.ts",
+			"listener.ts",
+			"dispatch.ts",
+			"channel-feed.ts",
+			"channel-log.ts",
+			"channel-panel.tsx",
+			"channel-server.ts",
+			"channel.module.css",
 			"loop.ts",
 			"portrait.tsx",
 			"package.json",
@@ -295,7 +302,7 @@ function prepare() {
 			"sessions.ts",
 		],
 		scripts: ["release.mjs", "home-junction.cjs","guard.mjs","sync-task-pr.mjs"],
-		"github-loop": ["events.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
+		"github-loop": ["events.mjs","channels.mjs","dispatch.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
 	};
 	for (const [folder, files] of Object.entries(groups)) {
 		mkdirSync(join(temporary, folder), { recursive: true });

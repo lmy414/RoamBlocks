@@ -9,11 +9,20 @@ import subprocess
 import tempfile
 import time
 
-from playwright.sync_api import sync_playwright
-
 ROOT = Path(__file__).resolve().parents[1]
 NODE = ROOT / ".local/node26/node.exe"
 PI = ROOT / ".local/roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
+# Run only the GitHub listener regression with a disposable native Pi and a loopback model.
+# Exit before the upgrade fixture links any installed plugins or launches a browser.
+if __name__ == "__main__" and os.environ.get("RB_TEST_BOT") == "listener":
+    subprocess.run(
+        [NODE, "--test", "plugins/roamblocks-home/wake.test.ts"], cwd=ROOT, check=True,
+        env={**os.environ, "PATH": str(NODE.parent) + os.pathsep + os.environ["PATH"]},
+    )
+    raise SystemExit(0)
+
+from playwright.sync_api import sync_playwright
+
 shadow = Path(tempfile.mkdtemp(prefix="update-", dir=ROOT / ".local"))
 QA = shadow / ".local/lab"
 DATA = QA / "pi-roam"
@@ -895,7 +904,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.9"
+    prior = "0.3.10"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}

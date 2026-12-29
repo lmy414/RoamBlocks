@@ -247,9 +247,8 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 			"--test",
 			"coordinator/*.test.ts",
 			"plugins/roamblocks-bunny/worktree.test.mjs",
-			"plugins/roamblocks-home/register.test.ts",
+			"plugins/roamblocks-home/*.test.ts",
 			"scripts/test-home-contacts.mjs",
-			"plugins/roamblocks-home/wake.test.ts",
 			"github-loop/*.test.mjs",
 		]);
 		step = "隔离 Pi 构建与浏览器回退";

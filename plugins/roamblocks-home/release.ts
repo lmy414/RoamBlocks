@@ -1,4 +1,4 @@
 export const release = {
-	version: "0.3.10",
-	notes: "打开首页时直接显示工作台布局，等待连接时可按 Esc 进入原工作台。",
+	version: "0.3.11",
+	notes: "项目事件由独立的私人监听会话处理，工程 Bot 主聊不再接收后台通知。",
 } as const;

@@ -1,44 +1,49 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join } from "node:path";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { release } from "./release.ts";
-import { verifyProjectBot, wakeProjectBot } from "./wake.ts";
+import { grantFor, installedLoop } from "./listener.ts";
+import { prepareListenerForWork, verifyProjectBot, wakeListener } from "./wake.ts";
 
 // Optional sidecar. Disabling the loop never tears down the owner-facing bridge.
 export function supervise(runtime: ServerRuntime, resume: () => void) {
 	const data = runtime.dataDir;
-	const file = resolve(data, "roamblocks", "github-loop", "config.json");
-	const entry = resolve(data, "..", "rb-releases", release.version, "github-loop", "monitor.mjs");
+	const file = join(data, "roamblocks", "github-loop", "config.json");
 	let child: ChildProcess | undefined;
 	const controller = new AbortController();
-	const target = () => JSON.parse(readFileSync(file, "utf8"));
 	function start() {
 		try {
-			if (child || !existsSync(file) || target().enabled !== true || !existsSync(entry)) return;
+			if (child || !existsSync(file)) return;
+			const target = grantFor(data, JSON.parse(readFileSync(file, "utf8")));
+			const entry = join(installedLoop(data).dir, "monitor.mjs");
 			const current = fork(entry, [data], { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
 			child = current;
+			const lifetime = new AbortController();
+			const signal = AbortSignal.any([controller.signal, lifetime.signal]);
 			const end = () => {
+				lifetime.abort();
 				if (child === current) child = undefined;
 			};
+			current.once("disconnect", end);
 			current.once("exit", end);
 			current.once("error", end);
-			current.on("message", async ({ type, batch }: { type: string; batch: string }) => {
-				if (current !== child || controller.signal.aborted) return;
+			current.on("message", async ({ type, batch, request }: { type: string; batch: string; request: number }) => {
+				if (current !== child || signal.aborted) return;
 				if (type === "tasks") {
 					resume();
 					return;
 				}
-				if (type !== "batch" && type !== "verify") return;
+				if ((type !== "batch" && type !== "verify" && type !== "work") || !Number.isSafeInteger(request)) return;
 				let ok = false;
 				try {
-					if (type === "verify") await verifyProjectBot(runtime, target(), controller.signal);
-					else await wakeProjectBot(runtime, target(), batch, controller.signal);
+					if (type === "verify") await verifyProjectBot(runtime, target, signal);
+					else if (type === "work") await prepareListenerForWork(runtime, target, signal);
+					else await wakeListener(runtime, target, batch, signal);
 					ok = true;
 				} catch {
 					/* Keep the outbox pending until Pi acknowledges the same request. */
 				}
-				if (current.connected) current.send({ batch, ok }, () => {});
+				if (current.connected && !signal.aborted) current.send({ request, ok }, () => {});
 			});
 		} catch {
 			/* Missing or invalid local config leaves automation off. */
