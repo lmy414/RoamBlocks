@@ -328,7 +328,7 @@ async function projectTool(runtime: ServerRuntime, session: SessionId, nonce: st
 function installedTool(data: string, proof: DispatchProof, authorize: () => Promise<void>, signal: AbortSignal) {
 	const local = resolve(data, "..");
 	const cwd = join(local, "rb-releases", release.version, "github-loop");
-	const child = fork(join(cwd, "cli.mjs"), ["project-tool"], {
+	const child = fork(join(cwd, "dispatch.mjs"), ["project-tool"], {
 		execPath: join(local, "node26", process.platform === "win32" ? "node.exe" : "node"),
 		cwd,
 		execArgv: [],

@@ -52,6 +52,21 @@ test("简短交办仅接受单独一条明确命令，聊天、引用和无编�
 	])
 		assert.equal(orderFrom(message), undefined);
 });
+test("重新核对只识别精确命令，拒绝引用、附加操作及模糊编号", () => {
+	assert.deepEqual(orderFrom("重新核对 #19"), { issue: 19, recheck: true });
+	for (const text of [
+		"重新核对 #0",
+		"重新核对 #019",
+		"重新核对 19",
+		"重新核对 #19 #21",
+		"重新核对 #19\n恢复",
+		"请重新核对 #19",
+		"“重新核对 #19”",
+		"重新核对 #19？",
+		"重新核对 #19 ",
+	])
+		assert.equal(orderFrom(text), undefined);
+});
 test("精确派单必须来自完整、单独、带目标验收与明确文件的原文", () => {
 	for (const value of [
 		"先看看\n" + text,
@@ -119,6 +134,7 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 		"coordinator/routing.ts",
 		"github-loop/cli.mjs",
 		"github-loop/dispatch.mjs",
+		"github-loop/flow.mjs",
 		"github-loop/journal.mjs",
 		"github-loop/local.mjs",
 	]) {
@@ -183,6 +199,10 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 				"review",
 				callAnswer("rb_tasks", {}),
 				"review-status",
+				callAnswer("rb_tasks", {}),
+				"held",
+				callAnswer("rb_dispatch", {}),
+				"recheck",
 				callAnswer("rb_dispatch", {}),
 				"six",
 				callAnswer("rb_dispatch", {}),
@@ -341,6 +361,29 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 	const pending = await result("review-status");
 	assert.match(pending, /#123 交办待核对/);
 	assert.doesNotMatch(pending, /修复页面|private/);
+	const flow = load("../../github-loop/flow.mjs");
+	flow.block(db, db.job(19), "private reason");
+	const batch = db.pending().at(-1);
+	db.sent(batch);
+	const [{ key }] = db.inbox(batch);
+	const decisionHold = { action: "hold", note: "private note" };
+	db.decide(batch, key, decisionHold);
+	await flow.decisions(db, {});
+	await send("查询待决策任务");
+	const held = await result("held");
+	assert.match(held, /重新核对 #19/);
+	assert.doesNotMatch(held, /private/);
+	await send("重新核对 #19");
+	const answer = await result("recheck");
+	if (flow.recheckBlocked) {
+		assert.match(answer, /已登记重新核对提醒/);
+		assert.equal(db.job(19).attempt, 2);
+	} else {
+		assert.match(answer, /暂不支持重新核对/);
+		assert.equal(db.job(19).attempt, 1);
+	}
+	assert.equal(db.job(19).phase, "blocked");
+	assert.deepEqual(db.inbox(batch)[0].decision, decisionHold);
 	clearInterval(tick);
 	db.set("heartbeat", 0);
 	await send(next);

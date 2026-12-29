@@ -192,7 +192,7 @@ export default defineFacet((host) => {
 				replay: "safe",
 				description:
 					op === "dispatch"
-						? `仅在站长本轮明确交办已有开放 Issue 时直接调用。普通聊天、引文和插件提醒不触发。不能审批。没有编号时由协调者按已有授权先建 Issue，再走事件流程。${instructions}`
+						? `仅在站长本轮明确交办已有开放 Issue 或单独发送“重新核对 #编号”时直接调用。普通聊天、引文和插件提醒不触发。不能审批。没有编号时由协调者按已有授权先建 Issue，再走事件流程。${instructions}`
 						: "直接查询本项目任务状态与待决策事项。只读。",
 				parameters: obj({}),
 				execute: async (_args, api, ctx) => {

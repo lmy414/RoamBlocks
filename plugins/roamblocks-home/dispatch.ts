@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import {
 	arr,
 	int,
+	lit,
 	method,
 	obj,
 	oneOf,
@@ -12,6 +13,7 @@ import {
 	SessionId,
 	type Static,
 	str,
+	union,
 } from "@earendil-works/pi-roam/v1";
 import { homePlugin } from "./plugin.ts";
 
@@ -61,11 +63,13 @@ export function engineeringContact(home: string, session: string) {
 }
 
 export const instructions =
-	"站长可单独发送“交办 #123 修复页面，保留草稿”，由监听会话核对验收和文件范围。也可指定普通文件，按四行发送。\n交办 #123\n目标：修正任务说明\n验收：说明与实际操作一致\n文件：docs/任务工作树.md";
+	"站长可单独发送“重新核对 #123”提醒监听重审暂缓的阻塞任务，不授权或恢复。也可发送“交办 #123 修复页面，保留草稿”，由监听会话核对验收和文件范围。也可指定普通文件，按四行发送。\n交办 #123\n目标：修正任务说明\n验收：说明与实际操作一致\n文件：docs/任务工作树.md";
 
 // Parse only the current person's entire message. No field, including the brief, comes from tool arguments.
 export function orderFrom(text: string) {
 	if (!text.isWellFormed() || text.length > 6000) return;
+	const recheck = /^重新核对 #([1-9]\d{0,8})$/.exec(text);
+	if (recheck) return { issue: Number(recheck[1]), recheck: true as const };
 	const lines = text.trim().split(/\r?\n/);
 	if (lines.some((line) => /[\p{C}\p{Zl}\p{Zp}]/u.test(line))) return;
 	if (lines.length === 1) {
@@ -94,7 +98,12 @@ const proof = obj({
 	entry: int(),
 	submission: int(),
 	request: str(),
-	order: opt(obj({ issue: int(), goal: str(), acceptance: opt(str()), paths: opt(arr(str())) })),
+	order: opt(
+		union([
+			obj({ issue: int(), recheck: lit(true) }),
+			obj({ issue: int(), goal: str(), acceptance: opt(str()), paths: opt(arr(str())) }),
+		]),
+	),
 });
 export type DispatchProof = Static<typeof proof>;
 const challenge = obj({ nonce: str({ min: 36, max: 36 }) });

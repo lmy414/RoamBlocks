@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+	heldNotice,
 	receipt as readReceipt,
 	register,
 	snapshot,
 	summary,
 } from "./dispatch.mjs";
-import { decisions, progress } from "./flow.mjs";
+import { block, decisions, progress } from "./flow.mjs";
 import { Journal } from "./journal.mjs";
 
 const receipt = (db, tasks, proof, saved) =>
@@ -280,7 +281,7 @@ test("查询只返回允许的状态和待决策项，不返回批次、原文�
 test("子进程专用入口拒绝命令行及标准输入伪造", () => {
 	const run = spawnSync(
 		process.execPath,
-		[join(import.meta.dirname, "cli.mjs"), "project-tool"],
+		[join(import.meta.dirname, "dispatch.mjs"), "project-tool"],
 		{ input: JSON.stringify(proof), encoding: "utf8", windowsHide: true },
 	);
 	assert.equal(run.status, 1);
@@ -379,4 +380,125 @@ test("简短交办不接受残缺文件授权、关闭的 Issue 或插件自行�
 	db.store([], cursor);
 	assert.match(submit(db, { ...proof, order: short }), /未登记/);
 	assert.equal(db.pending().length, 1);
+});
+
+const recheck = { ...proof, order: { issue: 19, recheck: true } };
+// Exercise #21's synchronous contract with the real Journal and the existing blocked notice writer.
+function remind(db, issue) {
+	assert.equal(db.db.isTransaction, true);
+	const job = db.job(issue);
+	block(
+		db,
+		{ ...job, phase: job.previous, attempt: job.attempt + 1 },
+		job.reason,
+	);
+}
+async function holdLatest(db) {
+	const batch = db.pending().at(-1);
+	db.sent(batch);
+	const [{ key }] = db.inbox(batch);
+	db.decide(batch, key, { action: "hold", note: "private hold note" });
+	await decisions(db, {});
+	return batch;
+}
+
+test("重审提醒和输入签名原子入账，重启重试及再次暂缓均不重复投递", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-hold-"));
+	const file = join(dir, "events.sqlite");
+	let db = new Journal(file);
+	t.after(() => {
+		db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	seed(db);
+	block(
+		db,
+		{
+			issue: 19,
+			request: "private-request",
+			round: 2,
+			phase: "audit",
+			head: main,
+			attempt: 3,
+		},
+		"private reason",
+	);
+	const old = await holdLatest(db);
+	const original = db.inbox(old);
+	const current = db.job(19);
+	const held = heldNotice(db, current);
+	assert.ok(held);
+	const report = summary(db, [], proof);
+	assert.match(report, /待决策.*重新核对 #19/);
+	assert.doesNotMatch(report, /private|aaaaa/);
+	const callback = t.mock.fn(remind);
+	const send = (input = recheck, before = heldNotice(db, db.job(19))) =>
+		db.tx(() => register(db, [], input, before, callback));
+	assert.match(send(), /已登记重新核对提醒/);
+	assert.deepEqual(db.job(19), { ...current, attempt: 4 });
+	assert.deepEqual(db.inbox(old), original);
+	assert.doesNotMatch(summary(db, [], proof), /重新核对 #19/);
+	const pending = db.pending();
+	const next = pending.at(-1);
+	assert.notEqual(next, old);
+	assert.equal(db.inbox(next)[0].decision, null);
+	assert.deepEqual(db.commands(), []);
+	db.close();
+	db = new Journal(file);
+	assert.match(send(), /未重复/);
+	assert.match(send({ ...other, order: recheck.order }), /未发送/);
+	assert.deepEqual(db.pending(), pending);
+	await holdLatest(db);
+	assert.match(send(), /未重复/);
+	assert.match(send({ ...other, order: recheck.order }, held), /未发送/);
+	assert.match(send({ ...proof, order }), /签名不一致/);
+	assert.equal(callback.mock.callCount(), 1);
+	assert.match(send({ ...other, order: recheck.order }), /已登记重新核对提醒/);
+	assert.equal(db.job(19).attempt, 5);
+	assert.equal(callback.mock.callCount(), 2);
+});
+
+test("未暂缓、跨项目或提醒失败都不能改变原决定或恢复任务", async (t) => {
+	const db = setup(t);
+	block(
+		db,
+		{
+			issue: 19,
+			phase: "working",
+			request: "r",
+			round: 1,
+			attempt: 1,
+			task: "task",
+		},
+		"reason",
+	);
+	const job = db.job(19);
+	const task = {
+		...target,
+		id: "task",
+		delivery: { issues: [19], automation: { request: "r" } },
+	};
+	const send = (callback, tasks = [task]) =>
+		db.tx(() =>
+			register(db, tasks, recheck, heldNotice(db, db.job(19)), callback),
+		);
+	const never = () => assert.fail("unauthorized");
+	assert.match(send(never), /未发送/);
+	const old = await holdLatest(db);
+	const before = db.pending();
+	assert.match(send(never, [{ ...task, projectId: "wrong" }]), /未发送/);
+	assert.throws(
+		() =>
+			send((db, issue) => {
+				remind(db, issue);
+				throw Error("interrupted");
+			}),
+		/interrupted/,
+	);
+	assert.throws(() => send((db) => db.save({ ...job, phase: "working" })));
+	assert.deepEqual(db.job(19), job);
+	assert.deepEqual(db.pending(), before);
+	assert.equal(db.inbox(old)[0].decision.action, "hold");
+	assert.match(send(remind), /已登记重新核对提醒/);
+	assert.equal(db.job(19).phase, "blocked");
 });
