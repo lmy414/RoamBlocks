@@ -132,6 +132,7 @@ export function TreeMenu({ trees }: { trees: Trees }) {
 				aria-expanded={open}
 				aria-controls={panel}
 				aria-label="管理工作树"
+				title={active?.label ?? "管理工作树"}
 				onClick={() => {
 					show(!open);
 					ask(undefined);
@@ -140,7 +141,7 @@ export function TreeMenu({ trees }: { trees: Trees }) {
 			>
 				<Layers />
 				<span className={s.treeLabel}>{active ? active.label : pending ? "准备工作树…" : "选择工作树"}</span>
-				{status && <span>{status.count ? `${status.count} 项改动` : "干净"}</span>}
+				{status && <span className={s.treeState}>{status.count ? `${status.count} 项改动` : "干净"}</span>}
 				<ChevronDown />
 			</ToneButton>
 			{!open && error && (

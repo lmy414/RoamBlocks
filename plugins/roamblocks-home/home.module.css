@@ -98,7 +98,10 @@
 	border: 0 solid transparent;
 }
 .home[open] {
-	--head: var(--semantic-dimension-size-top-navigation);
+	--head: max(var(--semantic-dimension-size-top-navigation), var(--titlebar-area-height, 0px));
+	--desk-edge: var(--pad);
+	--measure: var(--semantic-dimension-size-max-width-content-medium);
+	--window-end: max(0px, calc(100vw - var(--titlebar-area-x, 0px) - var(--titlebar-area-width, 100vw)));
 	display: flex;
 	position: fixed;
 	inset: 0;
@@ -282,7 +285,6 @@
 	display: flex;
 	gap: var(--unit);
 	align-items: center;
-	margin-inline-start: auto;
 	min-width: 0;
 }
 .treeLabel {
@@ -349,7 +351,7 @@
 	min-height: 0;
 	min-width: 0;
 	overflow: hidden;
-	font: var(--semantic-typography-ui-primary);
+	font: inherit;
 }
 .main {
 	display: flex;
@@ -358,7 +360,8 @@
 	min-width: 0;
 }
 .main > header {
-	padding-inline: var(--pad);
+	--app-region: drag;
+	padding-inline: var(--desk-edge) calc(var(--desk-edge) + var(--window-end));
 	min-height: var(--head);
 	border-bottom: var(--hairline) solid var(--tone-border);
 	flex: none;
@@ -391,7 +394,7 @@
 	padding-block: var(--unit);
 }
 .column {
-	width: min(var(--semantic-dimension-size-max-width-content-medium), calc(100% - 2 * var(--pad)));
+	width: min(var(--measure), calc(100% - 2 * var(--desk-edge)));
 	margin-inline: auto;
 }
 .message {
@@ -501,10 +504,167 @@
 	padding: var(--unit);
 	font-size: var(--tone-text-caption);
 }
+/* Keep window controls clear on native hosts. The bridge reads --app-region at the hit target. */
+.railTop > .folderTitle {
+	--app-region: drag;
+	padding-inline-start: var(--titlebar-area-x, 0px);
+}
+.main > header :is(button, select, .trees),
+.railTop > .folderTitle button {
+	--app-region: no-drag;
+}
+.identity {
+	display: flex;
+	align-items: center;
+	gap: var(--inset);
+	flex: 1;
+	min-inline-size: 0;
+	padding-inline-start: var(--unit);
+}
+.identity h2 {
+	margin: 0;
+	font: inherit;
+	color: var(--tone-ink);
+	font-size: var(--semantic-typography-ui-primary-font-size);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.home .identity .portrait {
+	flex: none;
+	inline-size: var(--tone-control-h-sm);
+	block-size: var(--tone-control-h-sm);
+}
+.views {
+	margin-inline-start: auto;
+}
+.main .views[aria-expanded="true"] {
+	background: var(--tone-bg-selected);
+	color: var(--tone-accent-ink);
+}
+
+/* Pi 1.11 PlacedSessionFrame: the desk supplies the identity and the views toggle.
+   Keep multi-tab strips, secondary panes and header actions available. */
+.direct [data-coding-session] > :has(> [data-coding-session-header]):not(:has(button, a, [role="button"])),
+.direct[data-views="false"] [data-coding-session] > :has(> [data-coding-session-header]),
+.direct[data-views="false"] [data-pane-tabs][data-pane-solo="transcript"],
+.direct[data-views="false"] [data-coding-strip]:has([data-coding-strip-views]:empty) {
+	display: none;
+}
+.direct [data-coding-session-header] :has(> h2) {
+	display: none;
+}
+
+/* Same measure and keylines for Bunny's ToneCard, the native message list and its dock.
+   Pi still owns measuring rows, scrolling, command chips and the editable content. */
+.home[open] .direct [data-coding-session] [data-transcript] [data-transcript-scroller] > [data-selectable],
+.home[open] .direct [data-coding-session] [data-attach-drop] :has(> [data-main-foot]) {
+	--transcript-column-padding: var(--desk-edge);
+	--transcript-composer-hang: 0;
+	--transcript-composer-hang-inset: 0px;
+	max-inline-size: calc(var(--measure) + 2 * var(--desk-edge));
+	margin-inline: auto;
+	padding-inline: var(--desk-edge);
+}
+.home .direct [data-transcript] [data-transcript-scroller] > [data-selectable] {
+	--rb-reading-text: var(--tone-text-base);
+	--rb-reading-code: var(--tone-text-caption);
+	--rb-turn-space: var(--pad);
+	--rb-block-space: var(--unit);
+	--rb-line-height: 1.65;
+	--rb-bubble-width: 85%;
+	font-family: var(--tone-font-sans);
+}
+.home[open]
+	.direct
+	[data-coding-session]
+	[data-transcript]
+	[data-transcript-scroller]
+	> [data-selectable]
+	> [data-row-key]
+	> article[data-transcript-answer] {
+	margin-inline: 0;
+}
+.home .direct [data-transcript] [data-transcript-markdown] {
+	font-family: var(--tone-font-sans);
+	font-weight: 400;
+	overflow-wrap: anywhere;
+}
+.home .direct [data-transcript] [data-transcript-markdown] :is(p, li, th, td) {
+	font-family: inherit;
+}
+.home .direct [data-transcript-markdown] :is(h1, h2, h3, h4, strong) {
+	font-weight: 600;
+}
+.home .direct [data-transcript] [data-transcript-markdown] :is(th, td) {
+	border-color: var(--tone-border);
+	padding: var(--unit) var(--inset);
+}
+.home .direct [data-transcript] [data-transcript-markdown] th {
+	background: var(--tone-bg-subtle);
+	text-align: start;
+	font-weight: 600;
+}
+.home .direct [data-main-foot]:has(> [data-composer]:not([data-keyboard-up])) {
+	padding-block-end: max(var(--desk-edge), var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+.home .direct [data-main-foot] > [data-composer] {
+	--radius: var(--tone-radius-lg);
+	--line: var(--hairline) solid var(--tone-border);
+	--body-size: var(--tone-text-base);
+	--label-size: var(--tone-text-sm);
+	margin: 0;
+	padding-block-end: 0;
+	background-color: var(--tone-bg-card);
+	border-radius: var(--tone-radius-lg);
+	box-shadow: var(--tone-shadow-card);
+}
+.home .direct [data-main-foot] > [data-composer] > [data-composer-field] {
+	background: var(--tone-bg-card);
+	border: var(--hairline) solid var(--tone-border);
+	border-radius: var(--tone-radius-lg);
+}
+.home .direct [data-composer-field] [data-message] {
+	font-family: var(--tone-font-sans);
+	font-size: var(--tone-text-base);
+	font-weight: 400;
+}
+.home .direct [data-main-foot] > [data-composer]:focus-within > [data-composer-field] {
+	border-color: var(--tone-border-strong);
+	box-shadow: var(--tone-shadow-input-focus);
+}
+.home .direct [data-composer] [data-composer-send] {
+	border-radius: var(--tone-radius-md);
+}
 @media (max-width: 48rem) {
+	.home[open] {
+		--desk-edge: var(--inset);
+	}
 	.main > header {
-		padding-inline: var(--unit);
+		padding-inline: calc(var(--unit) + var(--titlebar-area-x, 0px)) calc(var(--unit) + var(--window-end));
 		gap: var(--semantic-dimension-space-gap-x-small);
+	}
+	.identity {
+		gap: var(--unit);
+		padding-inline-start: 0;
+	}
+	.identity h2 {
+		font-size: var(--tone-text-base);
+	}
+	.main .views .viewLabel,
+	.treeState {
+		display: none;
+	}
+	.main .views {
+		padding-inline: var(--unit);
+	}
+	.home .trees > button {
+		gap: var(--semantic-dimension-space-gap-x-small);
+		padding-inline: var(--unit);
+	}
+	.treeLabel {
+		max-width: 21vw;
 	}
 	.main > header .menu {
 		display: inline-flex;
@@ -537,6 +697,12 @@
 	}
 	.actions label {
 		min-height: var(--tone-control-h-lg);
+	}
+}
+@media (max-width: 27rem) {
+	.home .identity .portrait,
+	.treeLabel {
+		display: none;
 	}
 }
 @media (prefers-reduced-motion: reduce) {

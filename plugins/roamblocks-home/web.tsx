@@ -1,13 +1,25 @@
 import { BACKGROUND_CONTEXT, defineFacet, PI_WORKSPACE, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { createPortal, pageHold, useHost, useMe, useSelection, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { SessionFrame } from "@earendil-works/pi-roam/v1/web/coding";
-import { Component, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+	Component,
+	memo,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { type Contact, contacts } from "./contacts.ts";
 import { Bots, type Change, Home, Projects, type Snapshot, type Task } from "./contract.ts";
 import {
 	ArrowLeft,
 	ClipboardCheck,
 	ClipboardList,
+	FileText,
 	LucideProvider,
 	Menu,
 	RotateCcw,
@@ -33,6 +45,13 @@ import { Portrait } from "./portrait.tsx";
 import { Progress, time } from "./progress.tsx";
 import { release } from "./release.ts";
 import { TreeMenu, TreePicker, useTrees } from "./trees.tsx";
+import { bindWriting } from "./writing.ts";
+
+// Pi owns the conversation, subscriptions, composer and attachments. Bunny's polling
+// and the menu's Git status should not refresh the whole frame.
+const DirectChat = memo(function DirectChat({ id }: { id: WorkspaceId }) {
+	return <SessionFrame session={sessionOf(id)} />;
+});
 
 export default defineFacet((_host, self) => pageHold(self, Entry));
 class Guard extends Component<{ children: ReactNode; fallback?: ReactNode }, { failed: boolean }> {
@@ -133,36 +152,68 @@ function Conversation({
 	const host = useHost();
 	const saved = draft.previous;
 	const reviewing = draft.kind === "accept" || draft.kind === "revise";
-	function change(next: Draft) {
-		set(next);
-		try {
-			sessionStorage.setItem(storage, JSON.stringify(next));
-			warn(false);
-		} catch {
-			warn(true);
-		}
-	}
+	const latest = useRef(draft);
+	const change = useCallback(
+		(next: Draft) => {
+			latest.current = next;
+			set(next);
+			try {
+				sessionStorage.setItem(storage, JSON.stringify(next));
+				warn(false);
+			} catch {
+				warn(true);
+			}
+		},
+		[storage],
+	);
+	const chatKey = storage + ":direct";
+	const [recent] = useState(() => recentChat(chatKey));
+	const [person, pick] = useState<WorkspaceId | undefined>(recent?.person);
+	// Pin both identities. A newly preferred alias must not retarget a conversation.
+	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
+	const [views, showViews] = useState(false);
+	const chatting = !!direct;
 	useLayoutEffect(() => {
 		const d = dialog.current;
 		if (!d) return;
-		d.showModal();
-		input.current?.focus({ preventScroll: true });
-		return () => d.close();
-	}, []);
+		// Pi mounts the model menu, suggestions and file pickers beside the app root.
+		// A modal dialog would put all of those portals behind its inert backdrop.
+		const app = d.ownerDocument.getElementById("root");
+		const isolate = chatting && app && !app.contains(d) && !app.inert ? app : undefined;
+		if (chatting) d.show();
+		else {
+			d.showModal();
+			input.current?.focus({ preventScroll: true });
+		}
+		const unbind = bindWriting(d);
+		if (isolate) isolate.inert = true;
+		return () => {
+			unbind();
+			if (isolate) isolate.inert = false;
+			d.close();
+		};
+	}, [chatting]);
 	useEffect(() => {
 		const activation = view.activation;
 		if (!activation) return;
-		const timer = window.setTimeout(() => {
-			if (!dialog.current?.open || !input.current?.isConnected || !dialog.current.querySelector("aside nav")) return;
+		const timer = window.setInterval(() => {
+			const panel = dialog.current;
+			if (!panel?.open || !panel.querySelector("aside nav")) return;
+			if (
+				!input.current?.isConnected &&
+				!panel.querySelector("[data-rb-direct] [data-coding-session] [data-composer-field] [data-message]")
+			)
+				return;
 			void host
 				.root(
 					async (ctx) =>
 						(await ctx.get(Home, {})).ready({ root: view.root, version: release.version, activation }, ctx),
 					BACKGROUND_CONTEXT,
 				)
+				.then(() => window.clearInterval(timer))
 				.catch(() => {});
 		}, 600);
-		return () => window.clearTimeout(timer);
+		return () => window.clearInterval(timer);
 	}, [host, view.activation, view.root]);
 	const count = view.messages.length;
 	const pinned = useRef(true);
@@ -193,11 +244,6 @@ function Conversation({
 	}
 	const marked = useSelection(Bots, { workspace: pi });
 	const projects = useSelection(Projects, { workspace: pi });
-	const chatKey = storage + ":direct";
-	const [recent] = useState(() => (!view.activation ? recentChat(chatKey) : undefined));
-	const [person, pick] = useState<WorkspaceId | undefined>(recent?.person);
-	// Pin both identities. An alias becoming the preferred contact must never retarget a chat.
-	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
 	useEffect(() => {
 		try {
 			if (person && direct) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct }));
@@ -207,6 +253,7 @@ function Conversation({
 	function chat(bot: Contact) {
 		pick(bot.id);
 		talk(bot.direct);
+		showViews(false);
 		toggle(false);
 		ask(undefined);
 	}
@@ -259,34 +306,90 @@ function Conversation({
 		input.current?.focus();
 	}
 	const [expanded, expand] = useState<Record<string, boolean>>({});
-	const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
-	const anchor = new Map<string, number>();
-	view.messages.forEach((m, i) => {
-		if (m.task && m.author !== "bunny") anchor.set(m.task, i);
-	});
-	function progress(task: Task) {
+	const feed = useMemo(() => {
+		if (direct) return null;
+		const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
+		const anchor = new Map<string, number>();
+		view.messages.forEach((m, i) => {
+			if (m.task && m.author !== "bunny") anchor.set(m.task, i);
+		});
+		function progress(task: Task) {
+			return (
+				<Progress
+					key={task.id}
+					task={task}
+					open={!!expanded[task.id]}
+					setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
+					disabled={reviewing || saving}
+					review={(kind) => {
+						if (reviewing || saving) return;
+						pick(undefined);
+						change({
+							previous: latest.current,
+							...blank(),
+							kind,
+							task: task.id,
+							round: task.round,
+						});
+						input.current?.focus();
+					}}
+				/>
+			);
+		}
 		return (
-			<Progress
-				key={task.id}
-				task={task}
-				open={!!expanded[task.id]}
-				setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
-				disabled={reviewing || saving}
-				review={(kind) => {
-					if (reviewing || saving) return;
-					pick(undefined);
-					change({
-						previous: draft,
-						...blank(),
-						kind,
-						task: task.id,
-						round: task.round,
-					});
-					input.current?.focus();
+			<div
+				className={s.feed}
+				onScroll={(e) => {
+					const el = e.currentTarget;
+					pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
 				}}
-			/>
+			>
+				<div className={s.column}>
+					{!count && (
+						<ToneEmptyState
+							className={s.welcome}
+							icon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
+							title="你好，站长"
+							headingAs="h2"
+							description="想聊些什么，或是有事交给我跟进？"
+						/>
+					)}
+					{view.messages.map((m, i) => {
+						const task = m.task ? taskMap.get(m.task) : undefined;
+						if (
+							scope &&
+							(!task || (scope !== "all" && scope !== "b" + task.botId && scope !== "p" + task.projectId))
+						)
+							return null;
+						const owner = m.author === "owner";
+						const bunny = m.author === "bunny";
+						const show = task && anchor.get(task.id) === i;
+						return (
+							<div key={String(m.at) + "-" + String(i)} className={s.message} data-author={m.author}>
+								<ToneChatMessage
+									role={owner ? "user" : "assistant"}
+									locale="zh"
+									author={
+										!owner && (
+											<span className={s.byline}>
+												{bunny ? "Bunny" : "执行者 " + (task?.worker.slice(0, 6) ?? "")}
+												{m.round ? " · 第 " + m.round + " 轮" : ""}
+												<time>{time(m.at)}</time>
+											</span>
+										)
+									}
+									avatar={bunny && <Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
+									content={<span className={s.text}>{m.text}</span>}
+								/>
+								{show && progress(task)}
+							</div>
+						);
+					})}
+					<div ref={bottom} />
+				</div>
+			</div>
 		);
-	}
+	}, [view, count, direct, scope, expanded, reviewing, saving, change]);
 	return (
 		<dialog
 			className={tone.scope + " " + s.home}
@@ -299,6 +402,13 @@ function Conversation({
 				if (drawer) menu.current?.focus();
 			}}
 			data-placement="inline"
+			onKeyDown={(e) => {
+				if (chatting && drawer && e.key === "Escape") {
+					e.preventDefault();
+					toggle(false);
+					menu.current?.focus();
+				}
+			}}
 			data-rb-home={view.version}
 			data-page-errors={view.errors}
 			data-drawer={drawer}
@@ -342,9 +452,32 @@ function Conversation({
 					</ToneButton>
 					{direct ? (
 						<>
-							<ToneButton size="sm" variant="ghost" onClick={() => select()}>
+							<ToneButton
+								size="icon"
+								variant="ghost"
+								aria-label="返回 Bunny"
+								title="返回 Bunny"
+								onClick={() => select()}
+							>
 								<ArrowLeft />
-								返回 Bunny
+							</ToneButton>
+							{active?.direct === direct && (
+								<div className={s.identity}>
+									<Portrait id={active.face ?? active.id} src={active.avatar} />
+									<h2 title={active.name}>{active.name}</h2>
+								</div>
+							)}
+							<ToneButton
+								className={s.views}
+								size="sm"
+								variant="ghost"
+								aria-label="会话视图"
+								title="会话视图"
+								aria-expanded={views}
+								onClick={() => showViews(!views)}
+							>
+								<FileText />
+								<span className={s.viewLabel}>视图</span>
 							</ToneButton>
 							{projectBot && <TreeMenu key={direct} trees={trees} />}
 						</>
@@ -386,10 +519,11 @@ function Conversation({
 						className={s.direct}
 						aria-label="Bot 直聊"
 						data-rb-direct={direct}
+						data-views={views}
 					>
 						{active?.direct === direct ? (
 							<Guard fallback={<ToneAlert tone="destructive">直聊加载失败，请返回 Bunny 后重试。</ToneAlert>}>
-								<SessionFrame session={sessionOf(direct)} />
+								<DirectChat id={direct} />
 							</Guard>
 						) : marked.kind === "loading" ? (
 							<ToneSpinner label="正在打开会话…" />
@@ -399,58 +533,7 @@ function Conversation({
 					</section>
 				) : (
 					<>
-						<div
-							className={s.feed}
-							onScroll={(e) => {
-								const el = e.currentTarget;
-								pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
-							}}
-						>
-							<div className={s.column}>
-								{!count && (
-									<ToneEmptyState
-										className={s.welcome}
-										icon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
-										title="你好，站长"
-										headingAs="h2"
-										description="想聊些什么，或是有事交给我跟进？"
-									/>
-								)}
-								{view.messages.map((m, i) => {
-									const task = m.task ? taskMap.get(m.task) : undefined;
-									if (
-										scope &&
-										(!task ||
-											(scope !== "all" && scope !== "b" + task.botId && scope !== "p" + task.projectId))
-									)
-										return null;
-									const owner = m.author === "owner";
-									const bunny = m.author === "bunny";
-									const show = task && anchor.get(task.id) === i;
-									return (
-										<div key={String(m.at) + "-" + String(i)} className={s.message} data-author={m.author}>
-											<ToneChatMessage
-												role={owner ? "user" : "assistant"}
-												locale="zh"
-												author={
-													!owner && (
-														<span className={s.byline}>
-															{bunny ? "Bunny" : "执行者 " + (task?.worker.slice(0, 6) ?? "")}
-															{m.round ? " · 第 " + m.round + " 轮" : ""}
-															<time>{time(m.at)}</time>
-														</span>
-													)
-												}
-												avatar={bunny && <Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
-												content={<span className={s.text}>{m.text}</span>}
-											/>
-											{show && progress(task)}
-										</div>
-									);
-								})}
-								<div ref={bottom} />
-							</div>
-						</div>
+						{feed}
 						<footer className={s.column}>
 							{(error || view.problem || warning) && (
 								<ToneAlert tone="destructive">
@@ -559,6 +642,7 @@ function Conversation({
 									<ToneTextarea
 										surface="ghost"
 										className={s.draft}
+										data-rb-draft=""
 										rows={2}
 										maxLength={16000}
 										aria-label="给 Bunny 写消息"
