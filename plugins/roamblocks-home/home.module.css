@@ -177,6 +177,70 @@
 .home header select.scope {
 	max-width: 40%;
 }
+.memory {
+	position: fixed;
+	inset: 0;
+	margin: auto;
+	padding: var(--gutter);
+	max-height: 85dvh;
+	width: min(40rem, 92vw);
+	box-sizing: border-box;
+	background: var(--tone-bg-surface);
+	color: var(--tone-ink);
+	border: var(--hairline) solid var(--tone-border);
+	border-radius: var(--tone-radius-lg);
+	box-shadow: var(--semantic-shadow-popup);
+}
+.memory::backdrop {
+	background: color-mix(in oklab, var(--tone-ink) 24%, transparent);
+}
+.memory strong {
+	font-size: var(--tone-text-base);
+	white-space: nowrap;
+}
+@media (max-width: 30rem) {
+	:where(.memory) .folderTitle {
+		flex-wrap: wrap;
+	}
+	.memory select.scope {
+		order: 1;
+		width: 100%;
+	}
+}
+.memory article strong {
+	white-space: normal;
+}
+.notebook {
+	display: grid;
+	gap: var(--inset);
+	border: none;
+	min-width: 0;
+	padding: var(--unit);
+	margin: 0;
+	font-size: var(--tone-text-caption);
+	overflow-wrap: anywhere;
+}
+.notebook article {
+	border-top: var(--hairline) solid var(--tone-border);
+	padding-block: var(--inset);
+}
+.notebook :is(label, summary) {
+	cursor: pointer;
+	display: block;
+	padding-block: var(--unit);
+}
+.notebook summary {
+	display: list-item;
+}
+.notebook small {
+	display: block;
+	margin-block: var(--unit);
+	color: var(--tone-ink-muted);
+}
+.notebook p {
+	white-space: pre-wrap;
+	user-select: text;
+}
 .railTop {
 	padding: 0 var(--unit) var(--inset);
 }

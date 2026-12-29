@@ -279,9 +279,13 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if os.environ.get("RB_MEMORY"):
+            self.server.inputs.append(json.dumps(payload["messages"],ensure_ascii=False))
         names=[t["function"]["name"] for t in payload.get("tools",[])]
         q=sum(m["role"]=="tool" for m in payload["messages"])
         worker="change" in names
+        if worker and os.environ.get("RB_MEMORY"):
+            self.server.worker_inputs.append(json.dumps(payload["messages"],ensure_ascii=False))
         tool=worker and q<2
         if worker and not tool:
             time.sleep(6)
@@ -333,6 +337,112 @@ def check_engineering(page, desk, sample, server, errors):
     assert json.loads(path.read_text(encoding="utf-8"))["bots"]==[record]
     page.reload()
     draft=desk.get_by_role("textbox",name="给 Bunny 写消息")
+    if os.environ.get("RB_MEMORY"):
+        click("记忆")
+        panel=desk.get_by_role("dialog",name="长期记忆")
+        def add(title,content):
+            panel.get_by_label("记忆标题").fill(title)
+            panel.get_by_label("记忆正文").fill(content)
+            click("添加记忆")
+            panel.get_by_text(content,exact=True).wait_for()
+        add("验收规范","验收先看界面，单独检查窄屏。")
+        click("置顶")
+        panel.get_by_text("取消置顶").wait_for()
+        panel.screenshot(path=str(ROOT/".local/bunny-memory.png"))
+        scope=panel.get_by_label("记忆范围")
+        scope.select_option(label=name+" · 私有")
+        add("验收规范","交付前保留可回退版本。")
+        click("置顶")
+        panel.get_by_text("取消置顶").wait_for()
+        scope.select_option(label="RoamBlocks · 项目共享")
+        add("测试约定","桌面使用模拟数据。")
+        click("置顶")
+        panel.get_by_text("取消置顶").wait_for()
+        panel.get_by_text("项目资料与读取权限").click()
+        panel.get_by_label(name+" · 主聊天").click()
+        panel.locator("input[type=checkbox]:checked").nth(1).wait_for()
+        assert panel.get_by_label(name+" · 主聊天").is_checked()
+        panel.screenshot(path=str(ROOT/".local/grant.png"))
+        click("关闭")
+        draft.fill("验收规范是什么")
+        draft.press("Enter")
+        desk.get_by_text("等待站长确认。",exact=True).first.wait_for()
+        x=server.inputs[-1]
+        assert "验收先看界面" in x and "交付前保留" not in x and "桌面使用" not in x
+        print("Bunny private recall verified",flush=True)
+        click(name)
+        frame=desk.locator("[data-rb-direct]")
+        tx=frame.get_by_role("textbox",name="消息",exact=True)
+        tx.fill("记住：每次验收都要记录版本号")
+        tx.press("Enter")
+        frame.get_by_text("等待站长确认。",exact=True).first.wait_for()
+        x=server.inputs[-1]
+        print("bot recall", "交付前保留" in x,"桌面使用" in x,flush=True)
+        assert "验收先看界面" not in x and "交付前保留" in x and "桌面使用" in x
+        click("记忆")
+        panel.get_by_text("每次验收都要记录版本号",exact=True).first.wait_for()
+        scope.select_option(label="RoamBlocks · 项目共享")
+        panel.get_by_text("项目资料与读取权限").click()
+        panel.get_by_label(name+" · 主聊天").click()
+        panel.locator("input[type=checkbox]:checked").nth(1).wait_for(state="detached")
+        panel.locator("fieldset:enabled").wait_for()
+        assert not panel.get_by_label(name+" · 主聊天").is_checked()
+        click("关闭")
+        page.reload()
+        tx.fill("验收版本号")
+        tx.press("Enter")
+        frame.get_by_text("等待站长确认。",exact=True).nth(1).wait_for()
+        x=server.inputs[-1]
+        assert "桌面使用" not in x and "交付前保留" in x
+        assert not errors
+        print("direct capture, project grant, revocation and refresh verified",flush=True)
+        click("记忆")
+        panel.locator("article").filter(has_text="交付前保留").get_by_text("遗忘", exact=True).click()
+        click("确认永久遗忘")
+        panel.get_by_text("交付前保留可回退版本。",exact=True).wait_for(state="detached")
+        click("关闭")
+        page.set_viewport_size({"width":375,"height":760})
+        click("切换侧栏")
+        click("记忆")
+        panel.get_by_text("每次验收都要记录版本号",exact=True).first.wait_for()
+        assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+        panel.screenshot(path=str(ROOT/".local/mobile-memory.png"))
+        click("关闭")
+        click("切换侧栏")
+        page.set_viewport_size({"width":1370,"height":960})
+        tx.fill("验收版本号")
+        tx.press("Enter")
+        frame.get_by_text("等待站长确认。",exact=True).nth(2).wait_for()
+        assert "交付前保留" not in server.inputs[-1]
+        click("管理工作树")
+        desk.get_by_label("工作树名称").fill("版本验收")
+        click("新建并切换")
+        desk.get_by_role("button",name="管理工作树").get_by_text("版本验收",exact=True).wait_for()
+        tx=desk.locator("[data-rb-direct]").get_by_role("textbox",name="消息",exact=True)
+        tx.fill("验收版本号")
+        tx.press("Enter")
+        desk.locator("[data-rb-direct]").get_by_text("等待站长确认。",exact=True).first.wait_for()
+        assert "每次验收都要记录版本号" in server.inputs[-1] and "交付前保留" not in server.inputs[-1]
+        click("记忆")
+        scope.select_option(label="RoamBlocks · 项目共享")
+        panel.get_by_text("项目资料与读取权限").click()
+        panel.get_by_label(name+" · 执行任务").click()
+        panel.locator("input[type=checkbox]:checked").nth(1).wait_for()
+        click("关闭")
+        desk.get_by_label("会话操作").click()
+        click("交办给此 Bot")
+        desk.get_by_role("checkbox",name="允许改源码").click()
+        desk.get_by_label("关联 Issue").fill("#2")
+        desk.locator("textarea").fill("核对新建 Bot 表单，将职责示例中的核对改动改为验证改动，附差异。")
+        click("确认交办")
+        desk.locator('section[data-state=review]').wait_for()
+        assert len(server.worker_inputs)>=3
+        assert all("桌面使用" in x and "每次验收" not in x and "验收先看" not in x for x in server.worker_inputs)
+        assert not errors
+        print("forget, new session and scoped worker requests verified",flush=True)
+        server.shutdown()
+        server.server_close()
+        return
     draft.fill("原文")
     with page.expect_file_chooser() as chooser:
         click("插入文本文件")
@@ -477,7 +587,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.5"
+    prior = "0.3.6"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
@@ -545,6 +655,8 @@ def exercise(browser, port):
         git("add",".")
         git("-c","user.email=test@example.invalid","-c","user.name=Test","commit","-qm","base")
         server=ThreadingHTTPServer(("127.0.0.1",0),Model)
+        server.inputs=[]
+        server.worker_inputs=[]
         threading.Thread(target=server.serve_forever,daemon=True).start()
         models=DATA/"models.json"
         models.write_text(models.read_text().replace("127.0.0.1:1/v1","127.0.0.1:"+str(server.server_port)+"/v1"))

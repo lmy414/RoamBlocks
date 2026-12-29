@@ -23,6 +23,7 @@ import {
 	ToneListCell,
 } from "./dist/tone.js";
 import s from "./home.module.css";
+import { MemoryPanel } from "./memory-panel.tsx";
 import { Portrait } from "./portrait.tsx";
 
 export function ProjectLinks({ bot, leave }: { bot: Contact; leave: () => void }) {
@@ -184,6 +185,7 @@ export function Rail({
 			<div className={s.railTop}>
 				<div className={s.folderTitle}>
 					<h2>{creating ? "新建 Bot" : "联系人"}</h2>
+					{!creating && <MemoryPanel view={view} initial={active?.id} />}
 					{!creating && (
 						<ToneButton
 							size="sm"

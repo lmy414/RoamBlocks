@@ -17,6 +17,7 @@ import {
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { Directory } from "./contacts.ts";
+import type { Page } from "./memory.ts";
 
 import { homePlugin as home } from "./plugin.ts";
 export { home };
@@ -121,6 +122,21 @@ export const Home = home.remote("coordinator", {
 	admission: obj({}),
 	methods: {
 		read: method(obj({}), snapshot),
+		memory: method(
+			obj({
+				root: id,
+				kind: union([lit("bunny"), lit("bot"), lit("project")]),
+				scope: id,
+				op: id,
+				id: opt(str({ max: 160 })),
+				text: opt(str({ max: 16000 })),
+				title: opt(str({ max: 200 })),
+				revision: opt(int({ min: 1 })),
+				request: opt(id),
+				flag: opt(bool()),
+			}),
+			unknown() as Schema<Page>,
+		),
 		tree: method(
 			obj({
 				root: id,
