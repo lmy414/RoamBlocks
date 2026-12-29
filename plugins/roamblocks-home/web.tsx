@@ -402,14 +402,42 @@ function Conversation({
 	}
 	const [expanded, expand] = useState<Record<string, boolean>>({});
 	const focused = scope.startsWith("t") ? view.tasks.find((t) => scope === "t" + t.id) : undefined;
+	const openedTask =
+		direct && active && active.id === person && active.direct === person
+			? view.tasks.find(
+					(t) =>
+						t.botId === person &&
+						t.delivery?.room?.session === direct &&
+						active.folders.some((f) => f.project === t.projectId),
+				)
+			: undefined;
 	function focusTask(task: Task) {
 		pick(task.botId as WorkspaceId);
-		talk(undefined);
+		talk(
+			task.state === "running" && task.delivery?.room?.phase === "active"
+				? (task.delivery.room.session as WorkspaceId)
+				: undefined,
+		);
+		showViews(false);
 		toggle(false);
 		ask(undefined);
 		filterTasks("t" + task.id);
 		expand((prev) => ({ ...prev, [task.id]: true }));
 	}
+	// Never replace a different chat, or unmount a composer while someone is writing.
+	useLayoutEffect(() => {
+		if (!openedTask || openedTask.state === "running" || openedTask.state === "queued") return;
+		const field = dialog.current?.querySelector<HTMLElement>("[data-rb-direct] [data-message]");
+		if (
+			field?.textContent?.trim() ||
+			field?.querySelector("img") ||
+			field?.closest("[data-composer]")?.querySelector("[data-chip-kind], [data-mention-copy]")
+		)
+			return;
+		talk(undefined);
+		filterTasks("t" + openedTask.id);
+		expand((prev) => ({ ...prev, [openedTask.id]: true }));
+	}, [openedTask]);
 	const feed = useMemo(() => {
 		if (direct) return null;
 		const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
@@ -572,11 +600,18 @@ function Conversation({
 					)}
 					<div className={s.identity}>
 						{direct ? (
-							active?.direct === direct && (
-								<>
-									<Portrait id={active.face ?? active.id} src={active.avatar} />
-									<h2 title={active.name}>{active.name}</h2>
-								</>
+							openedTask ? (
+								<h2 title={openedTask.brief}>
+									任务 {openedTask.delivery?.issues.map((n) => "#" + n).join(" ")} ·{" "}
+									{openedTask.state === "running" ? "执行中" : "已回报"}
+								</h2>
+							) : (
+								active?.direct === direct && (
+									<>
+										<Portrait id={active.face ?? active.id} src={active.avatar} />
+										<h2 title={active.name}>{active.name}</h2>
+									</>
+								)
 							)
 						) : (
 							<>
@@ -703,7 +738,7 @@ function Conversation({
 						data-rb-direct={direct}
 						data-views={views}
 					>
-						{active?.direct === direct ? (
+						{openedTask || active?.direct === direct ? (
 							<Guard fallback={<ToneAlert tone="destructive">直聊加载失败，请返回 Bunny 后重试。</ToneAlert>}>
 								<DirectChat id={direct} />
 							</Guard>

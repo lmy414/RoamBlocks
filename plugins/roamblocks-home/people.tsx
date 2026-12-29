@@ -86,7 +86,8 @@ function Details({
 						type="button"
 						key={t.id}
 						title={branch + " · " + t.brief}
-						aria-label={"查看工作树 " + branch + " " + t.brief}
+						aria-current={current === t.delivery?.room?.session && current ? "page" : undefined}
+						aria-label={(t.delivery?.room?.session ? "进入任务会话 " : "查看工作树 ") + branch + " " + t.brief}
 						onClick={() => focusTask(t)}
 					>
 						<Layers />
@@ -250,7 +251,9 @@ export function Rail({
 							t.usesContact &&
 							t.botId === c.id &&
 							c.folders.some((f) => f.project === t.projectId) &&
-							(t.delivery?.branch || (t.treeId && t.branch)),
+							(t.delivery?.room
+								? t.delivery.room.phase === "active" && !!t.delivery.room.session
+								: t.delivery?.branch || (t.treeId && t.branch)),
 					);
 
 					const selected = (isCurrent || running.length > 0) && collapsed !== c.id;

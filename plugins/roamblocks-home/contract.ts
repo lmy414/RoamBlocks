@@ -43,6 +43,7 @@ export type TreeView = {
 };
 export type Task = {
 	delivery?: {
+		room?: { phase: string; session?: string };
 		issues: number[];
 		branch?: string;
 		head?: string;

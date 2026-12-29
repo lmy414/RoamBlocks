@@ -1,5 +1,5 @@
 // RoamBlocks 63891f7 memory-tools.ts: require a live, exclusive, owner-authored Pi submission.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
 	type Context,
@@ -26,6 +26,7 @@ import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { remember } from "./memory.ts";
 import { homePlugin } from "./plugin.ts";
+import { taskExecutor } from "./task-executor.ts";
 
 type Request = Pick<HookApi, "conversationId"> &
 	Partial<Pick<HookApi, "entry">> &
@@ -117,7 +118,8 @@ export async function privateInput(
 	const source = { entryId, submissionId: input.id, timestamp: message.timestamp, text: words.text };
 	return { person: author.person, query, source };
 }
-export default defineFacet((host) =>
+export default defineFacet((host) => {
+	taskExecutor(host);
 	contribute(host, homePlugin.id("recall"), (self) => {
 		const runtime = self.registry(WorkerRuntime).value;
 		const settings = self.registry(SessionSettings);
@@ -132,6 +134,7 @@ export default defineFacet((host) =>
 								const session = String(runtime.session);
 								if (basename(runtime.dir) !== session || basename(dirname(runtime.dir)) !== "workers") return;
 								const dir = join(dirname(dirname(runtime.dir)), "roamblocks");
+								if (existsSync(join(dir, "task-sessions", session + ".json"))) return;
 								const book = JSON.parse(readFileSync(join(dir, "contacts.json"), "utf8")) as {
 									owner: string;
 									bots: { id: string; sessions?: string[]; projects?: { id: string }[] }[];
@@ -182,5 +185,5 @@ export default defineFacet((host) =>
 				],
 			}),
 		]);
-	}),
-);
+	});
+});

@@ -1,10 +1,12 @@
 import { join } from "node:path";
 import { maintain, remember, type Scope } from "../plugins/roamblocks-home/memory.ts";
+import type { RoomPort } from "../plugins/roamblocks-home/task-wire.ts";
 import { openActor, type Source } from "./agent.ts";
 import { BotTrees } from "./bot-trees.ts";
 import { Deliveries } from "./delivery.ts";
 import { type Command, Ledger, ProjectUnavailable, type Task } from "./ledger.ts";
 import { Serial } from "./routing.ts";
+import { Sessions } from "./sessions.ts";
 
 export class Service {
 	ledger: Ledger;
@@ -19,13 +21,15 @@ export class Service {
 	active = new Set<string>();
 	stopping = false;
 	running = new Set<Promise<void>>();
-	constructor(dir: string, project: string, owner: string, source: Source) {
+	readonly sessions?: Sessions;
+	constructor(dir: string, project: string, owner: string, source: Source, port?: RoomPort) {
 		this.dir = dir;
 		this.project = project;
 		this.source = source;
 		this.ledger = new Ledger(join(dir, "tasks.sqlite"), owner, project, true);
 		this.trees = new BotTrees(this.ledger, project);
 		this.deliveries = new Deliveries(this.ledger, project, dir);
+		if (port) this.sessions = new Sessions(this.ledger, this.deliveries, port, dir);
 		this.timer = setInterval(() => this.collect(), 30000);
 		this.sweep = setInterval(() => {
 			try {
@@ -82,11 +86,32 @@ export class Service {
 	}
 	collect() {
 		if (this.stopping) return;
-		const pending = this.ledger.read().tasks.filter((t) => this.deliveries.canCheck(t) && !this.active.has(t.worker));
+		const pending = this.ledger
+			.read()
+			.tasks.filter(
+				(t) => !this.active.has(t.worker) && (t.delivery?.room?.phase === "resting" || this.deliveries.canCheck(t)),
+			);
 		if (pending.length)
 			this.launch("cleanup", async () => {
-				for (const task of pending) await this.deliveries.reconcile(task);
+				for (const task of pending) {
+					if (!task.delivery?.room) {
+						await this.deliveries.reconcile(task);
+						continue;
+					}
+					if (this.active.has(task.worker)) continue;
+					await this.launchRoomCleanup(task);
+				}
 			});
+	}
+	private async launchRoomCleanup(task: Task) {
+		this.active.add(task.worker);
+		try {
+			await this.sessions?.collect(task);
+		} catch {
+			/* Never release an unverified session. Retry on the next sweep. */
+		} finally {
+			this.active.delete(task.worker);
+		}
 	}
 	wake() {
 		if (this.stopping) return;
@@ -121,9 +146,11 @@ export class Service {
 				: ticket
 					? await this.deliveries.prepare(ticket)
 					: this.project;
-			const a = await openActor(this.dir, folder, this.ledger, this.source, ticket);
+			if (ticket?.delivery?.room && !this.sessions) throw Error("没有原生会话服务");
+			const native = ticket?.delivery?.room && this.sessions;
+			const a = native ? undefined : await openActor(this.dir, folder, this.ledger, this.source, ticket);
 			try {
-				const result = await a.run(id, input);
+				const result = native && ticket ? await native.run(ticket, folder, input) : await a!.run(id, input);
 				if (ticket?.delivery && !result.failed) {
 					try {
 						await this.deliveries.submit(ticket, folder);
@@ -137,7 +164,7 @@ export class Service {
 				}
 				return { ...result, submission: id + ":" + String(result.submission) };
 			} finally {
-				await a.close();
+				await a?.close();
 			}
 		} catch (error) {
 			return {

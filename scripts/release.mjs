@@ -250,6 +250,10 @@ function prepare() {
 			"web.tsx",
 			"people.tsx",
 			"worker.ts",
+			"task-executor.ts",
+			"task-wire.ts",
+			"task-contract.ts",
+			"task-rooms.ts",
 			"memory.ts",
 			"memory-panel.tsx",
 			"trees.tsx",
@@ -288,6 +292,7 @@ function prepare() {
 			"project.ts",
 			"routing.ts",
 			"service.ts",
+			"sessions.ts",
 		],
 		scripts: ["release.mjs", "home-junction.cjs","guard.mjs","sync-task-pr.mjs"],
 		"github-loop": ["events.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
@@ -396,6 +401,7 @@ async function switchTo() {
 			const record = db.prepare("SELECT data FROM book WHERE id=1").get();
 			const book=JSON.parse(record.data);
 			assert(!book.turns.length && !book.tasks.some(t=>["queued","running","pending"].includes(t.state)), "有任务或会话正在执行");
+			assert(!book.tasks.some(t=>t.delivery?.room && !t.delivery.released && !next?.files["coordinator/sessions.ts"]), "开发会话尚未回收，旧版不能安全接管");
 			assert(!book.tasks.some(t=>t.delivery && !t.delivery.released && !next?.files["coordinator/delivery.ts"]), "任务工作树尚未回收，无法切回旧版");
 			assert(!book.tasks.some((task) => task.checkout && task.state !== "closed" && !next?.files["coordinator/bot-trees.ts"]),
 				"工作树任务尚未结束，旧版无法安全补证");

@@ -31,6 +31,10 @@ import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
+import { TaskFiles } from "./task-contract.ts";
+import { IdleRooms, roomOperation } from "./task-rooms.ts";
+import type { ProjectCall, RoomRequest, RoomResult } from "./task-wire.ts";
+
 type TreeReply = TreeView & { move?: string };
 type Query = {
 	op: string;
@@ -45,11 +49,59 @@ const changing = new Set<string>();
 class Bridge {
 	private child?: ChildProcess;
 	private seq = 0;
+	private runtime: ServerRuntime;
+	private abort = new AbortController();
+	private idle = new IdleRooms();
+	private jobs = new Map<string, RoomRequest>();
+	private tools = new Map<number, (output?: string) => void>();
+	private async handle(child: ChildProcess, id: number, room: RoomRequest) {
+		let result: RoomResult | undefined;
+		const session = room.op === "run" ? room.session : undefined;
+		if (session) {
+			this.jobs.set(session, room);
+			this.idle.clear(session);
+		}
+		try {
+			result = await roomOperation(this.runtime, room, this.abort.signal, false, this.idle);
+			if (result.archived && room.session) this.idle.clear(room.session);
+		} catch {
+			/* Unknown or revoked assignment. The coordinator retains its checkout. */
+		} finally {
+			if (session && this.jobs.get(session) === room) {
+				this.jobs.delete(session);
+				if (child === this.child && child.connected && !this.abort.signal.aborted)
+					this.idle.observe(this.runtime, session);
+			}
+			if (child.connected) child.send({ id, result }, () => {});
+		}
+	}
+	async act(session: string, round: number, tool: ProjectCall) {
+		const job = this.jobs.get(session);
+		const child = this.child;
+		if (!job || job.round !== round || !child?.connected) throw forbidden("本轮任务未授权");
+		await roomOperation(this.runtime, job, this.abort.signal, true);
+		if (this.jobs.get(session) !== job || this.child !== child) throw forbidden("本轮已结束");
+		return new Promise<string>((resolve, reject) => {
+			const seq = ++this.seq;
+			const timer = setTimeout(() => finish(), 30000);
+			const finish = (value?: string) => {
+				clearTimeout(timer);
+				this.tools.delete(seq);
+				if (value !== undefined) resolve(value);
+				else reject(forbidden("请核对任务授权和路径"));
+			};
+			this.tools.set(seq, finish);
+			child.send({ seq, session, round, tool }, (e) => {
+				if (e) finish();
+			});
+		});
+	}
 	private pending = new Map<number, { done: (v: View | TreeReply) => void; fail: () => void }>();
 	private data: string;
 	private base: string;
 	private stop: () => void;
 	constructor(runtime: ServerRuntime) {
+		this.runtime = runtime;
 		const data = runtime.dataDir;
 		this.stop = supervise(runtime, () => {
 			if (!this.child?.connected) this.start();
@@ -67,14 +119,46 @@ class Bridge {
 			stdio: ["ignore", "ignore", "ignore", "ipc"],
 		});
 		this.child = child;
-		child.on("message", ({ seq, error, view }: { seq: number; error?: boolean; view: View | TreeReply }) => {
-			const p = this.pending.get(seq);
-			if (error) p?.fail();
-			else p?.done(view);
-		});
+		this.abort.abort();
+		this.abort = new AbortController();
+		child.on(
+			"message",
+			({
+				seq,
+				error,
+				view,
+				room,
+				id,
+				output,
+			}: {
+				seq: number;
+				error?: boolean;
+				view: View | TreeReply;
+				room?: RoomRequest;
+				id: number;
+				output?: string;
+			}) => {
+				if (this.child !== child) return;
+				if (room) {
+					void this.handle(child, id, room);
+					return;
+				}
+				if (this.tools.has(seq)) {
+					this.tools.get(seq)?.(output);
+					return;
+				}
+				const p = this.pending.get(seq);
+				if (error) p?.fail();
+				else p?.done(view);
+			},
+		);
 		const end = () => {
 			if (this.child !== child) return;
 			this.child = undefined;
+			this.abort.abort();
+			this.idle.clear();
+			this.jobs.clear();
+			for (const finish of this.tools.values()) finish();
 			for (const p of this.pending.values()) p.fail();
 		};
 		child.once("exit", end);
@@ -147,6 +231,8 @@ class Bridge {
 	}
 	async close() {
 		this.stop();
+		this.idle.clear();
+		this.abort.abort();
 		const child = this.child;
 		if (!child || !child.connected) return;
 		await new Promise<void>((done) => {
@@ -163,6 +249,19 @@ class Bridge {
 export default defineFacet((host) => {
 	let bridge: Bridge | undefined;
 	serveSelections(host, [Projects, Bots]);
+	host.serve(
+		TaskFiles,
+		({ session }) => ({
+			act: async ({ round, ...call }) => {
+				if (!bridge) throw forbidden("协调服务不可用");
+				return bridge.act(session, round, call);
+			},
+		}),
+		{
+			admit: ({ session }, principal) =>
+				constant(principal.kind === "worker" && principal.session === session ? allow({}) : deny("仅限本会话")),
+		},
+	);
 	contribute(host, home.id("runtime"), (self) => {
 		const runtime = self.registry(ServerRuntime);
 		self.open(

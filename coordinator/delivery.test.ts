@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { Deliveries } from "./delivery.ts";
 import { Ledger } from "./ledger.ts";
 import { projectAction } from "./project.ts";
+import { Sessions } from "./sessions.ts";
 
 test("parallel task checkouts survive restart, revision, stale PR proof and interrupted cleanup", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "rb-issue-")),
@@ -64,6 +65,53 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	runtime = new Deliveries(ledger, repo, dir);
 	assert.equal(await runtime.prepare(ledger.read().tasks[0]), x);
 	const path = "docs/sample.md";
+	const bindings = new Map<string, string>();
+	let busy = false;
+	let checks = 0,
+		reopened = false;
+	let archives = 0;
+	const sessions = new Sessions(
+		ledger,
+		runtime,
+		async (req) => {
+			if (req.op === "recover") return { session: bindings.get(req.worker) };
+			if (req.op === "create") {
+				const session = randomUUID();
+				assert(!bindings.has(req.worker));
+				bindings.set(req.worker, session);
+				if (req.worker === b.worker) throw Error("lost creation reply");
+				return { session };
+			}
+			assert.equal(req.session, bindings.get(req.worker));
+			if (req.op === "run") {
+				const read = { op: "read" as const, path };
+				const session = req.session!;
+				assert.throws(() => sessions.action(session, req.round - 1, read));
+				assert.throws(() => sessions.action(session, req.round, { ...read, path: "../README.md" }));
+				assert.throws(() => sessions.action(req.bot, req.round, read));
+				assert.equal(sessions.action(session, req.round, read).trim(), req.round === 1 ? "base" : "left");
+				return { report: { text: "ready", failed: false, submission: randomUUID() } };
+			}
+			if (req.op === "check") {
+				checks++;
+				return { archived: !(reopened && checks === 2) };
+			}
+			assert.equal(req.op, "archive");
+			archives++;
+			return { archived: !busy };
+		},
+		dir,
+	);
+	await Promise.all([sessions.run(a, x, a.input), assert.rejects(sessions.run(b, y, b.input), /lost creation reply/)]);
+	const recover = ledger.read().tasks.find((t) => t.id === b.id)!;
+	assert.equal(recover.delivery?.room?.phase, "creating");
+	await sessions.run(recover, y, b.input);
+	assert.equal(ledger.read().tasks.find((t) => t.id === b.id)?.delivery?.room?.session, bindings.get(b.worker));
+	assert.equal(bindings.size, 2);
+	const session = bindings.get(a.worker)!;
+	assert.notEqual(session, bindings.get(b.worker));
+	assert.throws(() => sessions.action(session, 1, { op: "read", path }));
+
 	for (const [task, folder, after] of [
 		[a, x, "left"],
 		[b, y, "right"],
@@ -77,14 +125,32 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.equal(readFileSync(file, "utf8"), "active session\n");
 	const settle = (task: typeof a) => {
 		ledger.settle(task, { failed: false, text: "ready", submission: randomUUID() });
+		assert.equal(ledger.read().tasks.find((t) => t.id === task.id)?.delivery?.room?.after, undefined);
 		ledger.flush();
 		ledger.answer(ledger.read().turns[0].id, "review");
 	};
 	settle(a);
+	const initial = ledger.read().tasks[0];
+	const deadline = initial.delivery!.room!.after!;
+	assert.equal(initial.delivery!.room!.phase, "resting");
+	await sessions.collect(initial, deadline - 1);
+	assert.equal(archives, 0);
+	busy = true;
+	await sessions.collect(initial, deadline);
+	const waiting = ledger.read().tasks[0];
+	assert.equal(waiting.delivery!.room!.after, deadline + 120000);
+	busy = false;
+	await sessions.collect(waiting, deadline + 120000);
+	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "archived");
+	assert(existsSync(x));
 	ledger.accept("owner", root, { kind: "revise", request: randomUUID(), task: a.id, round: 1, target, text: "again" });
 	const again = ledger.claim()!;
 	assert.equal(again.worker, a.worker);
 	assert.equal(await runtime.prepare(again), x);
+	await sessions.run(again, x, again.input);
+	ledger.retire(initial, true, deadline + 121000);
+	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "active");
+	assert.equal(ledger.read().tasks[0].delivery?.room?.session, session);
 	projectAction(ledger, again, x, "change", { path, before: "left", after: "revised" });
 	await runtime.submit(again, x);
 	settle(again);
@@ -107,6 +173,12 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 		closingIssuesReferences: [2, 7].map((i) => ({ url: "https://github.com/lmy414/RoamBlocks/issues/" + i })),
 	};
 	git("update-ref", "refs/remotes/origin/main", d.head);
+	writeFileSync(receipt, JSON.stringify(pr));
+	await runtime.reconcile(current());
+	assert(existsSync(x));
+	ledger.retire(current(), true, d.room!.after!);
+	await runtime.reconcile(current());
+	assert(existsSync(x));
 	for (const bad of [
 		{ state: "OPEN" },
 		{ headRefOid: again.delivery?.head },
@@ -115,17 +187,23 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 		{ mergeCommit: { oid: d.base } },
 	]) {
 		writeFileSync(receipt, JSON.stringify({ ...pr, ...bad }));
-		await runtime.reconcile(current());
+		await sessions.collect(current());
 		assert.ok(existsSync(x));
 		assert.equal(current().delivery?.merged, undefined);
 	}
 	writeFileSync(receipt, JSON.stringify(pr));
 	writeFileSync(join(x, "manual.txt"), "keep");
-	await runtime.reconcile(current());
+	await sessions.collect(current());
 	assert.equal(current().delivery?.merged, d.head);
 	assert.ok(existsSync(x));
 	rmSync(join(x, "manual.txt"));
-	await runtime.reconcile(current());
+	checks = 0;
+	reopened = true;
+	await sessions.collect(current());
+	assert.equal(checks, 2);
+	assert(existsSync(x));
+	reopened = false;
+	await sessions.collect(current());
 	assert.equal(current().delivery?.released, true);
 	assert.ok(!existsSync(x) && existsSync(y));
 	assert.equal(readFileSync(file, "utf8"), "active session\n");

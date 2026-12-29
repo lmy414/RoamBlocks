@@ -75,6 +75,7 @@ export class Deliveries {
 		if (!d) return;
 		const state = await this.trees.inspect(taskTreeId(task.id));
 		const prior = d.head ?? state.base;
+		let expected = state.head;
 		const paths = (state.changes ?? []).map((row) => row.slice(3));
 		const message = "feat(task): 交付 " + d.issues.map((i) => "#" + i).join(" ") + " 第 " + task.round + " 轮改动";
 		const trailer = "Powered-by: Alma <https://alma.now>";
@@ -102,6 +103,26 @@ export class Deliveries {
 			await git(folder, "add", "--", ...paths);
 			await git(folder, "diff", "--cached", "--check");
 			const tree = (await git(folder, "write-tree")).trim();
+			// Compare immutable staged blobs with the worker receipts. A concurrent edit during git add must not slip in.
+			const staged = (
+				await git(folder, "diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-only", "-z", prior, tree)
+			)
+				.split("\0")
+				.filter(Boolean);
+			if (staged.length !== paths.length || staged.some((p) => !paths.includes(p)))
+				throw Error("unexpected staged paths");
+			for (const path of staged) {
+				const entry = await git(folder, "ls-tree", "-z", tree, "--", path);
+				const priorMode = (await git(folder, "ls-tree", "-z", prior, "--", path)).slice(0, 6) || "100644";
+				if (
+					entry.slice(0, 6) !== priorMode ||
+					!/^100(?:644|755) blob /.test(entry) ||
+					createHash("sha256")
+						.update(await git(folder, "cat-file", "blob", tree + ":" + path))
+						.digest("hex") !== current.writes?.[path]
+				)
+					throw Error("staged content changed");
+			}
 			await guard(folder);
 			const ready = await this.trees.inspect(taskTreeId(task.id));
 			if (ready.head !== prior || ready.branch !== d.branch || (await git(folder, "write-tree")).trim() !== tree)
@@ -112,10 +133,17 @@ export class Deliveries {
 				await git(folder, ...actor, "commit-tree", tree, "-p", prior, "-m", message, "-m", trailer)
 			).trim();
 			if (!oid.test(commit)) throw Error("commit");
+			expected = commit;
 			await git(folder, "update-ref", "--no-deref", "refs/heads/" + state.branch, commit, prior);
 		}
 		const result = await this.trees.inspect(taskTreeId(task.id));
-		if (!result.head || result.dirty || result.head === state.base || result.branch !== d.branch)
+		if (
+			!result.head ||
+			result.head !== expected ||
+			result.dirty ||
+			result.head === state.base ||
+			result.branch !== d.branch
+		)
 			throw Error("no clean commit");
 		this.ledger.updateDelivery(
 			task,
@@ -131,8 +159,9 @@ export class Deliveries {
 			task.state === "closed" && task.delivery?.head && !task.delivery.released && existsSync(this.receipt(task))
 		);
 	}
-	async reconcile(task: Task) {
-		if (!this.canCheck(task)) return;
+	async reconcile(task: Task, beforeRemove?: () => Promise<void>) {
+		if (!this.canCheck(task) || (task.delivery?.room && (task.delivery.room.phase !== "archived" || !beforeRemove)))
+			return;
 		const d = task.delivery!;
 		try {
 			this.ledger.verifyProject(task);
@@ -172,7 +201,7 @@ export class Deliveries {
 					{ pr: pr.number, merged, hold: undefined },
 					"已核验合并 · PR #" + pr.number,
 				);
-			await this.trees.release(taskTreeId(task.id), d.head);
+			await this.trees.release(taskTreeId(task.id), d.head, beforeRemove);
 			this.ledger.updateDelivery(task, { released: true, hold: undefined }, "工作树已回收 · 保留分支和执行记录");
 		} catch {
 			const status = this.ledger.read().tasks.find((t) => t.id === task.id)?.delivery;
