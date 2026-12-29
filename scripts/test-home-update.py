@@ -740,7 +740,6 @@ def check_engineering(page, desk, sample, server, errors):
     native.get_by_role("textbox",name="消息",exact=True).wait_for()
     page.mouse.move(1,1)
     desk.screenshot(path=str(ROOT/".local/native.png"))
-    left_at=None
     if os.environ.get("RB_STEER"):
         field=native.get_by_role("textbox",name="消息",exact=True)
         field.fill("补充验证，请保留工作树。")
@@ -758,10 +757,9 @@ def check_engineering(page, desk, sample, server, errors):
         assert field.text_content()=="独立任务草稿" and server.steered
         print("steer, blocked shell and draft verified",flush=True)
         if os.environ.get("RB_ARCHIVE"):
-            # Stay on the draft past one cleanup sweep. The grace period must start again on departure.
+            # A viewer and a draft must survive a cleanup sweep.
             page.wait_for_timeout(35000)
             assert field.text_content()=="独立任务草稿"
-            left_at=time.time()
     running.wait_for(state="detached")
     if native.count():
         page.get_by_role("button",name="返回 Bunny").click()
@@ -770,14 +768,18 @@ def check_engineering(page, desk, sample, server, errors):
     desk.locator('section[data-state=review]').wait_for()
     running.wait_for(state="detached")
     desk.get_by_text(re.compile("任务分支已提交")).first.wait_for()
+    report="已核对新建 Bot 职责字段。"
+    task.get_by_text(report, exact=True).first.wait_for()
+    assert not desk.locator('[data-author="worker"]').count()
+    assert draft.input_value()=="Bunny 草稿"
     with page.expect_download() as download:
-        desk.get_by_role("button", name="下载 Markdown", exact=True).first.click()
-    assert download.value.path().read_text(encoding="utf-8")=="已核对新建 Bot 职责字段。"
-    desk.get_by_role("button", name="复制回答", exact=True).first.click()
-    desk.get_by_text("已复制", exact=True).first.wait_for()
-    desk.get_by_role("button", name="引用", exact=True).first.click()
-    assert "> " in draft.input_value()
-    draft.fill("")
+        task.get_by_role("button", name="下载 Markdown", exact=True).first.click()
+    assert download.value.path().read_text(encoding="utf-8")==report
+    task.get_by_role("button", name="复制回答", exact=True).first.click()
+    task.get_by_text("已复制", exact=True).first.wait_for()
+    task.get_by_role("button", name="引用", exact=True).first.click()
+    assert draft.input_value().strip()=="Bunny 草稿\n\n> "+report
+    draft.fill("Bunny 草稿")
     page.mouse.move(1,1)
     page.wait_for_timeout(500)
     desk.screenshot(path=str(ROOT/".local/task.png"))
@@ -792,19 +794,20 @@ def check_engineering(page, desk, sample, server, errors):
         def state():
             with sqlite3.connect(DATA/"roamblocks/tasks.sqlite") as db:
                 row=db.execute("SELECT data FROM book WHERE id=1").fetchone()
-            return json.loads(row[0])["tasks"][0]
+            book=json.loads(row[0])
+            assert not book["turns"] and not any(m.get("task") and m["author"]!="owner" for m in book["messages"])
+            return book["tasks"][0]
         current=state()
         room=current["delivery"]["room"]
-        assert room["session"]==session and room["phase"]=="resting"
-        assert (45 if left_at else 90) < room["after"]/1000-time.time() <=120
-        print("waiting for idle archive",flush=True)
-        while state()["delivery"]["room"]["phase"]!="archived":
-            assert time.time()<room["after"]/1000+100, "archive missed"
-            page.wait_for_timeout(1000)
-        assert time.time()>=room["after"]/1000
-        assert not left_at or time.time()-left_at>=120, "archived too soon after leaving"
+        assert room["session"]==session and room["phase"]=="resting" and "after" not in room
+        assert current["report"]==report
+        assert any(step["text"]=="执行回报\n"+report for step in current["steps"])
+        # Let the old idle deadline and the next 30-second sweep pass with no viewer.
+        page.wait_for_timeout(155000)
+        waiting=state()
+        assert waiting["state"]=="review" and waiting["delivery"]["room"]==room
         assert modified[0].is_dir()
-        print("idle archive confirmed",flush=True)
+        print("unmerged task retained beyond idle deadline",flush=True)
         click("退回补证")
         desk.locator("textarea").fill("第二轮核验，改成核验改动。")
         click("请原执行者补证")
@@ -818,9 +821,8 @@ def check_engineering(page, desk, sample, server, errors):
             editor.fill("保留本轮草稿")
             grant=path.read_bytes()
             task_binding=DATA/"roamblocks/task-sessions"/(session+".restore")
-            assert task_binding.read_text()=="2"
-            # readDirectory requires a registered engineering profile. Keep its chat and
-            # project visible so SessionPresence still reports a viewer during compensation.
+            assert not task_binding.exists()
+            # Keep the project visible while revoking the engineering grant.
             revoked=json.loads(grant)
             assert revoked["bots"][0].pop("face")
             path.write_text(json.dumps(revoked))
@@ -831,19 +833,16 @@ def check_engineering(page, desk, sample, server, errors):
                     page.wait_for_timeout(300)
             finally:
                 path.write_bytes(grant)
-            assert task_binding.read_text()=="2"
             assert editor.text_content()=="保留本轮草稿"
-            # Model a restart after a newer assignment failed before adopting the prior restore.
-            task_binding.write_text("1")
             click("返回 Bunny")
-            assert state()["delivery"]["head"]==current["delivery"]["head"]
-            assert modified[0].is_dir()
-            deadline=time.monotonic()+180
-            while state()["delivery"]["room"]["phase"]!="archived":
-                assert time.monotonic()<deadline
-                page.wait_for_timeout(500)
-            assert not task_binding.exists()
-            print("lost authorization blocked delivery and failed restore was archived",flush=True)
+            page.wait_for_timeout(35000)
+            blocked=state()
+            assert blocked["state"]=="blocked" and blocked["failed"]
+            assert blocked["delivery"]["head"]==current["delivery"]["head"]
+            assert blocked["delivery"]["room"]==room
+            assert blocked["delivery"]["branch"]==current["delivery"]["branch"]
+            assert modified[0].is_dir() and not task_binding.exists()
+            print("lost authorization blocked delivery and preserved the session and checkout",flush=True)
             server.shutdown()
             server.server_close()
             return
@@ -854,11 +853,12 @@ def check_engineering(page, desk, sample, server, errors):
         again=state()
         assert again["round"]==2 and again["worker"]==current["worker"]
         assert not (DATA/"roamblocks/task-sessions"/(session+".restore")).exists()
-        assert again["delivery"]["room"]["session"]==session
+        assert again["delivery"]["room"]==room
+        assert [step["round"] for step in again["steps"] if current["report"] in step["text"]]==[1,2]
         assert again["delivery"]["branch"]==current["delivery"]["branch"]
         assert "维护工作台，核验改动" in (modified[0]/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")
         assert not errors
-        print("same private session and tree resumed after automatic archive",flush=True)
+        print("same private session and tree resumed without premature archive",flush=True)
         server.shutdown()
         server.server_close()
         return

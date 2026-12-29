@@ -106,7 +106,7 @@ test("RoamBlocks keeps one project Bot across restarts and opens a separate conv
 		rmSync(path, { recursive: true });
 	});
 	const root = s.ledger.root;
-	const first = { kind: "assign" as const, request: randomUUID(), text: "核对排期", write: true };
+	const first = { kind: "assign" as const, request: randomUUID(), text: "核对排期", write: false };
 	s.wake();
 	assert.throws(() => s.command("other", root, first));
 	assert.throws(() => s.command("owner", "old", first));
@@ -151,7 +151,7 @@ test("RoamBlocks keeps one project Bot across restarts and opens a separate conv
 	assert.equal(b.botId, a.botId);
 	assert.equal(b.projectId, a.projectId);
 	assert.notEqual(b.worker, a.worker);
-	assert.equal(a.write, true);
+	assert.equal(a.write, false);
 	assert.equal(b.write, false);
 	assert.ok(existsSync(join(path, b.worker + ".sqlite")));
 	assert.equal(existsSync(join(path, project.bot.id + ".sqlite")), false);
@@ -304,17 +304,51 @@ test("Pi Durable coordinator has no direct or nested project tools, even after r
 	l.db.close();
 	rmSync(path, { recursive: true });
 });
-test("real isolated Pi read and write, read-only progress, same executor, manual evidence-based close", async () => {
-	const { path, source, faux } = fixture();
-	let s = new Service(path, path, "owner", source);
-	const root = s.ledger.root;
-	faux.setResponses([call("read", { path: "docs/排期.md" }), words("冲突"), words("缺时间依据")]);
-	s.command("owner", root, {
-		kind: "assign",
-		text: "核对排期，附依据",
-		request: randomUUID(),
-		write: true,
+test("managed development rejects missing targets and borrowed checkouts without consuming the request", (t) => {
+	const path = dir();
+	const ledger = new Ledger(join(path, "tasks.sqlite"), "owner", path, true);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(path, { recursive: true, force: true });
 	});
+	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	const request = randomUUID();
+	const order = { kind: "assign" as const, text: "edit", request, write: true, issues: "18" };
+	const checkout = { id: "default", branch: "other", identity: "1:2" };
+	const job = { request, base: "a".repeat(40), paths: ["docs/sample.md"] };
+	const before = ledger.read();
+	for (const automation of [undefined, job]) {
+		for (const command of [
+			order,
+			{ ...order, checkout },
+			{ ...order, target, checkout },
+			{ ...order, target: { ...target, bot: { ...target.bot, id: "" } } },
+		])
+			assert.throws(() => ledger.accept("owner", ledger.root, command, automation));
+	}
+	assert.throws(() => ledger.accept("owner", ledger.root, { ...order, target, write: false }, job));
+	assert.deepEqual(ledger.read(), before);
+	assert.equal(ledger.claim(), undefined);
+	ledger.accept("owner", ledger.root, { ...order, target });
+	const task = ledger.claim()!;
+	assert.equal(task.delivery?.room?.phase, "new");
+	assert.equal(task.checkout, undefined);
+	assert.throws(() => ledger.accept("owner", ledger.root, { ...order, request: randomUUID(), issues: "19" }));
+});
+
+test("managed service resumes a legacy write order with the same executor and manual evidence-based close", async () => {
+	const { path, source, faux } = fixture();
+	const old = new Ledger(join(path, "tasks.sqlite"), "owner", path);
+	const root = old.root;
+	const order = { kind: "assign" as const, text: "核对排期，附依据", request: randomUUID(), write: true };
+	old.accept("owner", root, order);
+	const original = old.read().tasks[0];
+	old.db.close();
+	let s = new Service(path, path, "owner", source);
+	faux.setResponses([call("read", { path: "docs/排期.md" }), words("冲突"), words("缺时间依据")]);
+	s.command("owner", root, order);
+	assert.equal(s.ledger.read().tasks.length, 1);
+	assert.equal(s.ledger.read().tasks[0].worker, original.worker);
 	await until(() => !s.ledger.view().busy && s.ledger.view().tasks[0]?.state === "review" && !s.active.size);
 	const t = s.ledger.view().tasks[0];
 	assert.ok(t.steps.some((x) => x.text.startsWith("读取")));
