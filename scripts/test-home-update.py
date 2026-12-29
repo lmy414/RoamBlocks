@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE = ROOT / ".local/node26/node.exe"
 PI = ROOT / ".local/roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
 shadow = Path(tempfile.mkdtemp(prefix="update-", dir=ROOT / ".local"))
-QA = shadow / ".local/lab"
+# The loop CLI requires <project>/.local/pi-roam, while release fixtures live under shadow/.local.
+LOOP = os.environ.get("RB_TEST_BOT") == "loop"
+QA = shadow / (".local/.local" if LOOP else ".local/lab")
 DATA = QA / "pi-roam"
 RELEASE = shadow / "scripts/release.mjs"
 STORE = QA / "rb-releases"
@@ -434,6 +436,8 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if LOOP:
+            return self.respond(self.server.loop.reply(payload))
         if os.environ.get("RB_MEMORY"):
             self.server.inputs.append(json.dumps(payload["messages"],ensure_ascii=False))
         names=[t["function"]["name"] for t in payload.get("tools",[])]
@@ -468,6 +472,10 @@ class Model(BaseHTTPRequestHandler):
             delta["tool_calls"]=[dict(index=0,id="call"+str(time.time_ns()),type="function",function=dict(name="rb_change" if q else "rb_read",arguments=json.dumps(args)))]
         if probe and q==2:
             delta["tool_calls"][0]["function"]=dict(name="bash",arguments=json.dumps({"command":"echo denied"}))
+        self.respond(delta)
+
+    def respond(self, delta):
+        tool=bool(delta.get("tool_calls"))
         block=dict(id="reply",object="chat.completion.chunk",created=int(time.time()),model="test",choices=[dict(index=0,delta=delta,finish_reason=None)])
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
@@ -496,12 +504,16 @@ def check_engineering(page, desk, sample, server, errors):
     click("头像 3")
     desk.get_by_role("checkbox").click()
     page.mouse.move(590,250)
-    desk.screenshot(path=str(ROOT/".local/create.png"))
+    if not LOOP:
+        desk.screenshot(path=str(ROOT/".local/create.png"))
     click("创建 Bot")
     desk.get_by_role("button",name="和"+name+"直聊").wait_for()
-    desk.screenshot(path=str(ROOT/".local/created.png"))
+    if not LOOP:
+        desk.screenshot(path=str(ROOT/".local/created.png"))
     assert path.exists(), "registration failed"
     record=json.loads(path.read_text(encoding="utf-8"))["bots"][0]
+    if LOOP:
+        return server.loop.check(page, desk, record, errors)
     direct="和"+name+"直聊"
     desk.get_by_role("button",name=direct).wait_for()
     assert not desk.locator("[data-author]").count()
@@ -769,17 +781,22 @@ def check_engineering(page, desk, sample, server, errors):
     running.wait_for(state="detached")
     desk.get_by_text(re.compile("任务分支已提交")).first.wait_for()
     report="已核对新建 Bot 职责字段。"
-    task.get_by_text(report, exact=True).first.wait_for()
-    assert not desk.locator('[data-author="worker"]').count()
-    assert draft.input_value()=="Bunny 草稿"
-    with page.expect_download() as download:
-        task.get_by_role("button", name="下载 Markdown", exact=True).first.click()
-    assert download.value.path().read_text(encoding="utf-8")==report
-    task.get_by_role("button", name="复制回答", exact=True).first.click()
-    task.get_by_text("已复制", exact=True).first.wait_for()
-    task.get_by_role("button", name="引用", exact=True).first.click()
-    assert draft.input_value().strip()=="Bunny 草稿\n\n> "+report
-    draft.fill("Bunny 草稿")
+    def check_report(round_number):
+        # Each round is rendered beside the progress section. Both rounds may have identical text.
+        label=task.locator("xpath=following-sibling::div").get_by_text(re.compile(rf"第\s*{round_number}\s*轮回报"))
+        answer=label.locator('xpath=ancestor-or-self::div[.//button[@aria-label="下载 Markdown"]][1]')
+        answer.get_by_text(report, exact=True).wait_for()
+        assert not desk.locator('[data-author="worker"]').count()
+        assert draft.input_value()=="Bunny 草稿"
+        with page.expect_download() as download:
+            answer.get_by_role("button", name="下载 Markdown", exact=True).click()
+        assert download.value.path().read_text(encoding="utf-8")==report
+        answer.get_by_role("button", name="复制回答", exact=True).click()
+        answer.get_by_text("已复制", exact=True).wait_for()
+        answer.get_by_role("button", name="引用", exact=True).click()
+        assert draft.input_value().strip()=="Bunny 草稿\n\n> "+report
+        draft.fill("Bunny 草稿")
+    check_report(1)
     page.mouse.move(1,1)
     page.wait_for_timeout(500)
     desk.screenshot(path=str(ROOT/".local/task.png"))
@@ -850,6 +867,7 @@ def check_engineering(page, desk, sample, server, errors):
         if native.count():
             click("返回 Bunny")
         desk.locator('section[data-state=review]').wait_for()
+        check_report(2)
         again=state()
         assert again["round"]==2 and again["worker"]==current["worker"]
         assert not (DATA/"roamblocks/task-sessions"/(session+".restore")).exists()
@@ -950,8 +968,8 @@ def exercise(browser, port):
     assert status()["current"] == "v12"
     ready.write_bytes(original)
     print("rejected damaged candidate", flush=True)
-    if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
-        repo=QA/"RoamBlocks"
+    if LOOP or os.environ.get("RB_TEST_BOT") in ("1", "chat"):
+        repo=QA.parent if LOOP else QA/"RoamBlocks"
         sample=repo/"plugins/roamblocks-home/create-bot.tsx"
         sample.parent.mkdir(parents=True)
         sample.write_bytes((ROOT/"plugins/roamblocks-home/create-bot.tsx").read_bytes())
@@ -960,9 +978,16 @@ def exercise(browser, port):
         (repo/"scripts").mkdir()
         (repo/"scripts/guard.mjs").write_bytes((ROOT/"scripts/guard.mjs").read_bytes())
         git("init","-q","-b","main")
-        git("add",".")
+        if LOOP:
+            loop.seed(repo)
+            git("add","plugins","scripts","docs")
+        else:
+            git("add",".")
         git("-c","user.email=test@example.invalid","-c","user.name=Test","commit","-qm","base")
         server=ThreadingHTTPServer(("127.0.0.1",0),Model)
+        if LOOP:
+            git("update-ref","refs/remotes/origin/main","HEAD")
+            server.loop=loop
         server.steered=False
         server.inputs=[]
         server.worker_inputs=[]
@@ -978,6 +1003,13 @@ def exercise(browser, port):
     desk.wait_for()
     assert desk.get_attribute("data-rb-home") == version
     assert desk.get_attribute("data-page-errors") == "0"
+    if LOOP:
+        try:
+            check_engineering(page, desk, sample, server, errors)
+        finally:
+            server.shutdown()
+            server.server_close()
+        return
     if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
         check_engineering(page, desk, sample, server, errors)
         return
@@ -1024,6 +1056,10 @@ def exercise(browser, port):
 if __name__ == "__main__":
     print(shadow.name, flush=True)
     test_port = init()
+    if LOOP:
+        from importlib import import_module
+        loop = import_module("test-project-loop").ProjectLoop(ROOT, shadow, QA)
+        loop.prepare(run)
     try:
         with sync_playwright() as pw:
             chrome = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_BIN",
