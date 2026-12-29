@@ -224,6 +224,21 @@ export function operations(paths, ledger, wake) {
 			wake();
 			return { task: t.id, worker: t.worker, base: t.delivery.automation.base };
 		},
+		async confirmPushedHead(job) {
+			try {
+				const task = current(job);
+				const d = task.delivery;
+				assert(
+					task.round === job.round &&
+						d.branch === job.branch &&
+						d.base === job.base,
+				);
+				assert(!d.merged && !d.released && (!d.pr || d.pr === job.pr));
+				return await confirmFeedback(job, { gh });
+			} catch {
+				return false;
+			}
+		},
 		async revise(job, unchanged) {
 			assert([1, 2].includes(job.round) && !job.merge);
 			const t = current(job);

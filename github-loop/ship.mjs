@@ -372,7 +372,13 @@ async function suites(job, api, pr) {
 		if (pr.lastEditedAt && workflow.path === ".github/workflows/issue-link.yml") {
 			check(Date.parse(latest.created_at) >= Date.parse(pr.lastEditedAt), "等待 PR 编辑后的 issue-link", "waiting");
 		}
-		if (latest.conclusion !== "success") failed = true;
+		if (latest.conclusion !== "success") {
+			check(
+				!job.task || latest.conclusion === "failure",
+				"指定工作流未正常结束，请核对并重跑 CI 和 issue-link 后恢复门禁",
+			);
+			failed = true;
+		}
 		for (const name of workflow.jobs) expected.set(name, id);
 	}
 	if (failed) throw new CiFailure("当前 PR 的工作流未通过", "workflow");
@@ -539,10 +545,41 @@ function verifySuites(checks, expected) {
 	}
 }
 
+// A red rollup is not proof that either required workflow failed. Resolve the
+// discrepancy here, before queuing a revision (including on the pre-merge read).
+async function openChecks(job, pr, api) {
+	try {
+		return ready(job, pr);
+	} catch (error) {
+		if (!job.task || !(error instanceof CiFailure)) throw error;
+		try {
+			await suites(job, api, pr);
+		} catch (workflow) {
+			if (workflow instanceof CiFailure) throw error;
+			throw workflow;
+		}
+		const latest = await read(job, api);
+		check(
+			latest.tip === job.head && latest.pr?.state === "OPEN" && passed(job, snapshot(job, latest.pr)),
+			"PR 已变化，等待重新核对",
+			"waiting",
+		);
+		try {
+			ready(job, latest.pr);
+		} catch (again) {
+			if (!(again instanceof CiFailure)) throw again;
+			throw new Stop(
+				"CI 和 issue-link 已通过，仍有额外检查失败、取消或跳过。请在 PR 的 Checks 核对并重跑异常检查，全部通过后恢复门禁",
+			);
+		}
+		throw new Stop("检查已更新，等待重新核对", "waiting");
+	}
+}
+
 async function mergeWhenReady(job, pr, git, api, ops) {
 	const feedback = await auditPull(job, pr, ops);
 	if (feedback) return feedback;
-	const checks = ready(job, pr);
+	const checks = await openChecks(job, pr, api);
 	const expected = await suites(job, api, pr);
 	verifySuites(checks, expected);
 	await local(job, git);
@@ -555,7 +592,7 @@ async function mergeWhenReady(job, pr, git, api, ops) {
 	);
 	const update = await auditPull(job, current.pr, ops);
 	if (update) return update;
-	verifySuites(ready(job, current.pr), expected);
+	verifySuites(await openChecks(job, current.pr, api), expected);
 	const result = await api(
 		`repos/${repo}/pulls/${job.pr}/merge`,
 		"--method",
