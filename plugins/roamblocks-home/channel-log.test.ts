@@ -63,6 +63,22 @@ test("真实 Ledger 的 book.data 归属及自动任务回报与运行记录一�
 	assert.throws(read, /归属/);
 });
 
+test("同号 Issue 后续处理不能替评论或其他独立审查解除暂缓", (t) => {
+	const { event, job, read } = fixture(t);
+	for (const kind of ["comment", "pr", "review", "commit", "ci", "outage"]) event(20, "hold", kind);
+	event(20, "hold");
+	assert.equal(read().pending, 7);
+	event(20, "dismiss");
+	assert.equal(read().pending, 6);
+	event(20, "assign");
+	job(20, { phase: "working", key: 10 });
+	assert.equal(read().pending, 6);
+	for (const row of read().events.filter((row) => row.pending)) {
+		assert.notEqual(row.kind, "Issue");
+		assert.equal(row.result, "待人工决策");
+	}
+});
+
 test("暂缓需人工决策，保留最近 30 条之外的所有未解事项，后续有效决定才解除", (t) => {
 	const { db, event, job, read } = fixture(t);
 	event(20, "hold");
@@ -81,6 +97,10 @@ test("暂缓需人工决策，保留最近 30 条之外的所有未解事项，�
 	assert.equal(read().pending, 12);
 	event(21, "hold");
 	job(21, { phase: "queued", key: 100 });
+	assert.equal(read().pending, 13);
+	job(21, { phase: "working" });
+	assert.equal(read().pending, 13);
+	job(21, { phase: "working", key: 100 });
 	assert.equal(read().pending, 12);
 	event(22, "hold", "blocked");
 	assert.equal(read().pending, 13);

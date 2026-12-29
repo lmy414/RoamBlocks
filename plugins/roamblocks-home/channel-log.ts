@@ -173,8 +173,8 @@ function tasks(db: DatabaseSync, receipts: ReturnType<typeof reports>) {
 const fromGitHub = `((json_type(item,'$.channel') IS NULL AND json_type(item,'$.source') IS NULL)
 	OR (item->>'channel'='github' AND item->>'source'=:repository))`;
 
-// handled acknowledges the command, not a human resolution. Only a later decision or progress on the
-// same Issue can clear a hold. An unrelated comment, a failed command or an older job cannot clear it.
+// Match the main chat's heldIssues and otherHolds. A comment can raise a separate
+// risk even when the Issue gets assigned. Only task notices follow Issue progress.
 function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 	const rows = db
 		.prepare(`WITH recent AS (SELECT rowid FROM inbox WHERE ${fromGitHub} ORDER BY rowid DESC LIMIT 30),
@@ -183,8 +183,10 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 		SELECT rowid AS seq, sent, handled, decision IS NULL AS pending, decision->>'action' AS choice,
 		item->>'kind' AS kind, item->>'action' AS action, item->>'number' AS number, item->>'at' AS at,
 		(SELECT v FROM meta WHERE k='command-'||inbox.rowid) AS errors,
-		CASE WHEN decision->>'action'='hold' THEN (SELECT value->>'phase' FROM jobs WHERE issue=item->>'number'
-			AND (value->>'key' IS NULL OR value->>'key'>inbox.rowid OR item->>'kind' IN ('candidate','blocked'))) END AS stage
+		CASE WHEN decision->>'action'='hold' AND item->>'kind' IN ('issue','candidate','blocked')
+			THEN (SELECT value->>'phase' FROM jobs WHERE issue=item->>'number'
+			AND ((json_type(value,'$.key')='integer' AND value->>'key'>inbox.rowid)
+			OR item->>'kind' IN ('candidate','blocked'))) END AS stage
 		FROM inbox WHERE rowid IN visible AND ${fromGitHub} ORDER BY rowid DESC`)
 		.all({ repository });
 	const oldest = rows.findLast((row) => row.choice === "hold");
@@ -193,7 +195,8 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 		const later = db
 			.prepare(`SELECT item->>'number' AS issue, max(rowid) AS seq FROM inbox
 			WHERE rowid>:after AND ${fromGitHub} AND (
-				item->>'kind' IN ('done','cancelled') OR (item->>'kind'='issue' AND item->>'action'='closed') OR
+				item->>'kind' IN ('done','cancelled') OR (item->>'kind'='issue'
+				AND (item->>'action'='closed' OR item->>'$.data.state'='closed')) OR
 				(item->>'kind' IN ('issue','candidate','blocked') AND handled=1
 				AND decision->>'action' IN ('assign','approve','resume','revise','dismiss','hold')
 				AND COALESCE((SELECT CAST(v AS INTEGER) FROM meta WHERE k='command-'||inbox.rowid),0)<3))
@@ -216,9 +219,11 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 			const held = row.choice === "hold";
 			const moved =
 				label(stages, row.stage) &&
-				row.stage !== "blocked" &&
-				(row.stage !== "candidate" || row.kind !== "candidate");
-			const released = held && !pr && (!!moved || (resolved.get(number) ?? 0) > seq);
+				(row.kind === "issue"
+					? row.stage !== "queued"
+					: row.stage !== "blocked" && (row.stage !== "candidate" || row.kind !== "candidate"));
+			const followsIssue = row.kind === "issue" || row.kind === "candidate" || row.kind === "blocked";
+			const released = held && followsIssue && (!!moved || (resolved.get(number) ?? 0) > seq);
 			const pending = !!row.pending || (held && !released);
 			const result = held
 				? released
