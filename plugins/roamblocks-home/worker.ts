@@ -1,11 +1,17 @@
 // RoamBlocks 63891f7 memory-tools.ts: require a live, exclusive, owner-authored Pi submission.
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+	allow,
 	type Context,
+	constant,
 	contribute,
 	defineFacet,
+	deny,
+	forbidden,
 	NO_THING,
+	obj,
 	type SessionId,
 	ShareList,
 	type ThingId,
@@ -20,10 +26,19 @@ import {
 	type HookApi,
 	hook,
 	type ToolExecutionApi,
+	ToolTask,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
-import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	DispatchInput,
+	type DispatchProof,
+	engineeringContact,
+	instructions,
+	orderFrom,
+	ProjectDispatch,
+} from "./dispatch.ts";
 import { remember } from "./memory.ts";
 import { homePlugin } from "./plugin.ts";
 import { taskExecutor } from "./task-executor.ts";
@@ -102,7 +117,7 @@ export async function privateInput(
 		message.content[0]?.type === "text" &&
 		parts.length === 1 &&
 		parts[0] === words;
-	if (!direct || !api.entry) return { person: author.person, query };
+	if (!direct) return { person: author.person, query };
 	const latest = await harness.durable.inspect(context);
 	const placed = latest.submissions.filter(
 		(item) => item.conversationId === api.conversationId && item.status === "placed",
@@ -112,14 +127,151 @@ export async function privateInput(
 		context.abortSignal?.aborted ||
 		placed.length !== 1 ||
 		placed[0]?.id !== input.id ||
-		placed[0]?.entry !== entryId
+		placed[0]?.entry !== entryId ||
+		placed[0]?.requestId !== input.requestId
 	)
 		return;
-	const source = { entryId, submissionId: input.id, timestamp: message.timestamp, text: words.text };
+	const source = {
+		entryId,
+		submissionId: input.id,
+		request: input.requestId,
+		timestamp: message.timestamp,
+		text: words.text,
+	};
 	return { person: author.person, query, source };
 }
 export default defineFacet((host) => {
 	taskExecutor(host);
+	const calls = new Map<string, () => Promise<DispatchProof>>();
+	host.serve(
+		DispatchInput,
+		() => ({
+			verify: async ({ nonce }) => {
+				const check = calls.get(nonce);
+				if (!check) throw forbidden("本次工具调用已结束");
+				return check();
+			},
+		}),
+		{
+			admit: ({ session }, principal, self) =>
+				constant(
+					principal.kind === "server" && self.registry(WorkerRuntime).value.session === session
+						? allow({})
+						: deny("仅限协调服务"),
+				),
+		},
+	);
+	contribute(host, homePlugin.id("dispatch"), (self) => {
+		const runtime = self.registry(WorkerRuntime).value;
+		const { session, dir } = runtime;
+		if (basename(dir) !== session || basename(dirname(dir)) !== "workers") return;
+		const home = join(dirname(dirname(dir)), "roamblocks");
+		if (!engineeringContact(home, session)) return;
+		const binding = () => {
+			const contact = engineeringContact(home, session);
+			if (!contact) return;
+			const grant = JSON.parse(readFileSync(join(home, "github-loop", "config.json"), "utf8"));
+			if (
+				grant.enabled === true &&
+				grant.botId === session &&
+				grant.repository === "lmy414/RoamBlocks" &&
+				grant.owner === contact.owner &&
+				grant.projectId === contact.projectId
+			)
+				return contact;
+		};
+		const settings = self.registry(SessionSettings);
+		const harness = self.registry(SessionHarness);
+		const names = ["rb_dispatch", "rb_tasks"];
+		const tools = (["dispatch", "tasks"] as const).map((op) =>
+			defineTool({
+				name: `rb_${op}`,
+				direct: true,
+				callers: ["model"],
+				scope: "main",
+				replay: "safe",
+				description:
+					op === "dispatch"
+						? `仅在站长本轮明确交办已有开放 Issue 时直接调用。普通聊天、引文和插件提醒不触发。不能审批。没有编号时由协调者按已有授权先建 Issue，再走事件流程。${instructions}`
+						: "直接查询本项目任务状态与待决策事项。只读。",
+				parameters: obj({}),
+				execute: async (_args, api, ctx) => {
+					const output = (text: string) => ({ output: [{ type: "text" as const, text }] });
+					const nonce = randomUUID();
+					const open = harness.value;
+					const check = async (): Promise<DispatchProof> => {
+						const conversation = String(api.conversationId);
+						const main = () =>
+							!runtime.ending &&
+							open &&
+							open === harness.value &&
+							!open.closing &&
+							settings.value?.known &&
+							!settings.value.ended &&
+							settings.value.main === conversation;
+						if (!main()) throw Error();
+						const input = await privateInput(session, open, api, ctx, true);
+						const grant = binding();
+						const source = input?.source;
+						const prefix = `sessions:${input?.person}:`;
+						if (
+							!main() ||
+							!grant ||
+							!source?.request?.startsWith(prefix) ||
+							source.request.length <= prefix.length ||
+							!input ||
+							input.person !== grant.owner ||
+							open?.objects?.here.info.value.parent !== grant.projectId
+						)
+							throw Error();
+						return {
+							op,
+							owner: input.person,
+							botId: session,
+							projectId: grant.projectId,
+							conversation,
+							entry: source.entryId,
+							submission: source.submissionId,
+							request: source.request,
+							...(op === "dispatch" ? { order: orderFrom(source.text) } : {}),
+						};
+					};
+					try {
+						const first = await check();
+						if (op === "dispatch" && !first.order) return output(`未受理。${instructions}`);
+						calls.set(nonce, async () => {
+							if (JSON.stringify(await check()) !== JSON.stringify(first)) throw forbidden("本轮输入已变化");
+							return first;
+						});
+						const text = await chord(
+							async (c) => (await c.get(ProjectDispatch, { session })).invoke({ nonce }, c),
+							ctx,
+						);
+						await calls.get(nonce)?.();
+						return output(text);
+					} catch {
+						if (!calls.has(nonce))
+							return output("未受理。仅限已启用监听的项目 Bot 主对话和站长本人的独占直聊输入。");
+						return output("无法确认，请核对站长直聊授权和工程监听状态，再查询任务。禁止改走其他入口派单。");
+					} finally {
+						calls.delete(nonce);
+					}
+				},
+			}),
+		);
+		self.contribute(HarnessPlugins, [
+			defineExtension({
+				name: homePlugin.id("project-tools"),
+				tools,
+				hooks: [
+					hook(ToolTask, {
+						beforeTool: (call) =>
+							call.parent && names.includes(call.name) ? { block: "仅允许直接调用" } : undefined,
+					}),
+				],
+			}),
+		]);
+	});
 	contribute(host, homePlugin.id("recall"), (self) => {
 		const runtime = self.registry(WorkerRuntime).value;
 		const settings = self.registry(SessionSettings);
