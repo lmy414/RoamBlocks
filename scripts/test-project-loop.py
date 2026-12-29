@@ -174,7 +174,7 @@ class ProjectLoop:
 
         invoke("enable", record["id"], project["id"])
         try:
-            desk.get_by_role("button", name="和RoamBlocks 工程 Bot直聊", exact=True).click()
+            desk.get_by_role("button", name="RoamBlocks 工程 Bot", exact=True).click()
             direct = desk.locator('[data-rb-direct]')
             editor = direct.get_by_role("textbox", name="消息", exact=True)
             editor.wait_for()

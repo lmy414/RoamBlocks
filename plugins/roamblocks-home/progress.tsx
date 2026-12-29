@@ -7,11 +7,11 @@ import {
 	ClipboardList,
 	Clock,
 	FileText,
+	GitBranch,
 	Inbox,
 	TONE_ICON_SIZES,
 	ToneBadge,
 	ToneButton,
-	ToneCard,
 	ToneCollapsible,
 	ToneSpinner,
 	ToneTimeline,
@@ -23,7 +23,6 @@ export function time(at: number) {
 	return new Date(at).toLocaleTimeString("zh-CN", {
 		hour: "2-digit",
 		minute: "2-digit",
-		second: "2-digit",
 	});
 }
 
@@ -65,7 +64,6 @@ export function Progress({
 	useLayoutEffect(() => {
 		if (open) card.current?.scrollIntoView({ block: "nearest" });
 	}, [open]);
-	const last = task.steps.at(-1);
 	const status = statuses[task.state];
 	const delivery = task.delivery;
 	const label =
@@ -89,77 +87,73 @@ export function Progress({
 				if (open && e.propertyName === "grid-template-rows") e.currentTarget.scrollIntoView({ block: "nearest" });
 			}}
 		>
-			<ToneCard>
-				<ToneCollapsible
-					open={open}
-					onOpenChange={setOpen}
-					trigger={
-						<span className={s.taskHeading}>
-							<ToneBadge tone={status.tone} size="md" icon={status.icon}>
-								{label}
-							</ToneBadge>
-							<span>
-								{task.projectName ?? "RoamBlocks"} · {task.botName ?? "执行者 " + task.worker.slice(0, 6)} · 第{" "}
-								{task.round} 轮{delivery && " · " + delivery.issues.map((n) => "#" + n).join(" ")}
-							</span>
-						</span>
-					}
-				>
-					<p>{task.brief}</p>
-					{task.delivery && (
-						<div aria-live="polite">
-							<p>
-								Issue {task.delivery.issues.map((n) => "#" + n).join(" · ")}　执行会话{" "}
-								{(task.delivery.room?.session ?? task.worker).slice(-8)}
-							</p>
-							<p>
-								{task.delivery.branch ?? "准备独立工作树"} {task.delivery.head?.slice(0, 10)}
-							</p>
-							<p>
-								{task.delivery.hold ??
-									(task.delivery.released
-										? "PR #" + task.delivery.pr + " 已合并 · 工作树已回收"
-										: task.delivery.merged
-											? "已合并 · 等待清理"
-											: task.delivery.head
-												? task.state === "closed"
-													? "验收通过 · 等待 PR 合并"
-													: "等待 PR 合并 · 验收后核验"
-												: "仅在任务分支修改")}
-							</p>
-						</div>
-					)}
-					<p>{task.write ? "本单含补证可改源码" : "本单只读"}</p>
-					<ToneTimeline
-						aria-label="执行步骤"
-						items={task.steps.map((step, i) => ({
-							id: step.at + "-" + i,
-							title: step.text,
-							time: time(step.at),
-							icon: stepIcon(step.text),
-						}))}
-					/>
-				</ToneCollapsible>
-				{!open && last && (
-					<p className={s.last}>
-						{time(last.at)}　{last.text}
-					</p>
-				)}
-				{!delivery?.automation && (task.state === "review" || task.state === "blocked") && (
-					<div className={s.decide}>
-						<ToneButton variant="secondary" size="sm" disabled={disabled} onClick={() => review("revise")}>
-							<Undo2 />
-							退回补证
-						</ToneButton>
-						{task.state === "review" && (
-							<ToneButton size="sm" disabled={disabled} onClick={() => review("accept")}>
-								<ClipboardCheck />
-								验收
-							</ToneButton>
-						)}
+			<ToneCollapsible
+				variant="plain"
+				chevronSide="end"
+				open={open}
+				onOpenChange={setOpen}
+				trigger={
+					<span className={s.taskHeading}>
+						<GitBranch size={TONE_ICON_SIZES.sm} />
+						<span>{task.brief}</span>
+						<ToneBadge shape="pill" tone={status.tone} size="sm" icon={status.icon}>
+							{label}
+						</ToneBadge>
+					</span>
+				}
+			>
+				<p>
+					{task.projectName ?? "RoamBlocks"} · {task.botName ?? "执行者 " + task.worker.slice(0, 6)} · 第{" "}
+					{task.round} 轮
+				</p>
+				{task.delivery && (
+					<div aria-live="polite">
+						<p>
+							Issue {task.delivery.issues.map((n) => "#" + n).join(" · ")}　执行会话{" "}
+							{(task.delivery.room?.session ?? task.worker).slice(-8)}
+						</p>
+						<p>
+							{task.delivery.branch ?? "准备独立工作树"} {task.delivery.head?.slice(0, 10)}
+						</p>
+						<p>
+							{task.delivery.hold ??
+								(task.delivery.released
+									? "PR #" + task.delivery.pr + " 已合并 · 工作树已回收"
+									: task.delivery.merged
+										? "已合并 · 等待清理"
+										: task.delivery.head
+											? task.state === "closed"
+												? "验收通过 · 等待 PR 合并"
+												: "等待 PR 合并 · 验收后核验"
+											: "仅在任务分支修改")}
+						</p>
 					</div>
 				)}
-			</ToneCard>
+				<p>{task.write ? "本单含补证可改源码" : "本单只读"}</p>
+				<ToneTimeline
+					aria-label="执行步骤"
+					items={task.steps.map((step, i) => ({
+						id: step.at + "-" + i,
+						title: step.text,
+						time: time(step.at),
+						icon: stepIcon(step.text),
+					}))}
+				/>
+			</ToneCollapsible>
+			{!delivery?.automation && (task.state === "review" || task.state === "blocked") && (
+				<div className={s.decide}>
+					<ToneButton variant="secondary" size="sm" disabled={disabled} onClick={() => review("revise")}>
+						<Undo2 />
+						退回补证
+					</ToneButton>
+					{task.state === "review" && (
+						<ToneButton size="sm" disabled={disabled} onClick={() => review("accept")}>
+							<ClipboardCheck />
+							验收
+						</ToneButton>
+					)}
+				</div>
+			)}
 		</section>
 	);
 }

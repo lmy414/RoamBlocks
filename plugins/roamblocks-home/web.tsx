@@ -27,19 +27,21 @@ import { type Contact, contacts } from "./contacts.ts";
 import { Bots, type Change, Home, Projects, type Snapshot, type Task } from "./contract.ts";
 import {
 	ArrowLeft,
+	ArrowUp,
 	ClipboardCheck,
 	ClipboardList,
+	Copy,
 	Download,
 	FileText,
 	LucideProvider,
 	Menu,
 	RotateCcw,
-	Send,
 	TONE_ICON_SIZES,
 	TONE_ICON_STROKE,
 	ToneAlert,
 	ToneButton,
 	ToneCard,
+	ToneChatMessage,
 	ToneCheckbox,
 	ToneEmptyState,
 	ToneSpinner,
@@ -116,18 +118,28 @@ const Answer = memo(function Answer({
 				</div>
 			</Guard>
 			<div className={s.tools}>
-				<button type="button" aria-label="复制回答" title="复制回答" onClick={copy}>
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-						<rect x="8" y="8" width="13" height="13" rx="2" />
-						<path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1" />
-					</svg>
-				</button>
-				<button type="button" aria-label="引用" title="引用" disabled={disabled} onClick={() => quote(text)}>
+				<ToneButton size="icon-sm" variant="ghost" aria-label="复制回答" title="复制回答" onClick={copy}>
+					<Copy />
+				</ToneButton>
+				<ToneButton
+					size="icon-sm"
+					variant="ghost"
+					aria-label="引用"
+					title="引用"
+					disabled={disabled}
+					onClick={() => quote(text)}
+				>
 					<Undo2 />
-				</button>
-				<button type="button" aria-label="下载 Markdown" title="下载 Markdown" onClick={download}>
+				</ToneButton>
+				<ToneButton
+					size="icon-sm"
+					variant="ghost"
+					aria-label="下载 Markdown"
+					title="下载 Markdown"
+					onClick={download}
+				>
 					<Download />
-				</button>
+				</ToneButton>
 				<time>{time(at)}</time>
 				<output>{result}</output>
 			</div>
@@ -203,9 +215,12 @@ function Opening({ leave }: { leave: () => void }) {
 			onCancel={leave}
 		>
 			<aside className={s.rail} aria-hidden="true">
+				<div className={s.lead}>
+					<span className={s.placeholder} />
+				</div>
 				<div className={s.railTop}>
 					<div className={s.folderTitle}>
-						<h2>联系人</h2>
+						<h2>项目 Bot</h2>
 					</div>
 					<div className={s.placeholder} />
 				</div>
@@ -225,9 +240,8 @@ function Opening({ leave }: { leave: () => void }) {
 					</ToneButton>
 				</div>
 				<footer className={s.column} aria-hidden="true">
-					<ToneCard className={s.composer}>
+					<ToneCard density="compact" radius="lg" className={s.composer}>
 						<div className={s.draft} />
-						<div className={s.actions} />
 					</ToneCard>
 				</footer>
 			</main>
@@ -235,7 +249,7 @@ function Opening({ leave }: { leave: () => void }) {
 	);
 }
 const submitActions = {
-	chat: { text: "发送", icon: <Send /> },
+	chat: { text: "发送", icon: <ArrowUp /> },
 	assign: { text: "确认交办", icon: <ClipboardList /> },
 	accept: { text: "确认验收", icon: <ClipboardCheck /> },
 	revise: { text: "请原执行者补证", icon: <Undo2 /> },
@@ -292,11 +306,18 @@ export function Conversation({
 	const storage = "roamblocks:" + view.root;
 	const [draft, set] = useState(() => draftAt(storage));
 	const [drawer, toggle] = useState(false);
+	useEffect(() => {
+		const wide = window.matchMedia("(width >= 48rem)");
+		const close = () => toggle(false);
+		wide.addEventListener("change", close);
+		return () => wide.removeEventListener("change", close);
+	}, []);
 	const railId = useId();
 	const menu = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		if (drawer && menu.current?.matches(":focus-visible")) {
-			dialog.current?.querySelector<HTMLInputElement>("aside input[type=search]")?.focus();
+			const rail = dialog.current?.querySelector("aside");
+			(rail?.querySelector<HTMLInputElement>("input[type=search]") ?? rail?.querySelector("button"))?.focus();
 		}
 	}, [drawer]);
 	const action = submitActions[draft.kind];
@@ -591,22 +612,26 @@ export function Conversation({
 					)}
 					{rows.map(({ key, message: m, task, card }) => (
 						<div key={key} className={s.message} data-author={m?.author}>
-							{m &&
-								(m.author === "owner" ? (
-									<div className={s.bubble}>
-										<span className={s.text}>{m.text}</span>
-										<time>{time(m.at)}</time>
-									</div>
-								) : (
-									<>
-										{m.author === "worker" && (
+							{m && (
+								<ToneChatMessage
+									role={m.author === "owner" ? "user" : "assistant"}
+									timestamp={m.author === "owner" ? time(m.at) : undefined}
+									author={
+										m.author === "worker" && (
 											<span className={s.byline}>
 												{task?.botName ?? "执行者 " + (task?.worker.slice(0, 6) ?? "")} · 第 {m.round} 轮
 											</span>
-										)}
-										<Answer text={m.text} at={m.at} quote={quote} disabled={saving} />
-									</>
-								))}
+										)
+									}
+									content={
+										m.author === "owner" ? (
+											<span className={s.text}>{m.text}</span>
+										) : (
+											<Answer text={m.text} at={m.at} quote={quote} disabled={saving} />
+										)
+									}
+								/>
+							)}
 							{card && progress(card)}
 						</div>
 					))}
@@ -716,7 +741,8 @@ export function Conversation({
 					{direct ? (
 						<>
 							{active?.direct === direct &&
-								(active.folders.length > 0 ||
+								(active.note ||
+									active.folders.length > 0 ||
 									view.tasks.some((t) => t.usesContact && t.botId === active.id)) && (
 									<details
 										key={"actions-" + direct}
@@ -736,6 +762,7 @@ export function Conversation({
 											<span className={s.viewLabel}>任务</span>
 										</summary>
 										<div className={s.treePanel}>
+											{active.note && <span>{active.note}</span>}
 											{projectBot && (
 												<ToneButton
 													variant="ghost"
@@ -880,8 +907,9 @@ export function Conversation({
 									</ToneButton>
 								</div>
 							)}
-							<ToneCard className={s.composer}>
+							<ToneCard className={s.composer} density="compact" radius="lg">
 								<form
+									data-mode={draft.kind}
 									onSubmit={(e) => {
 										e.preventDefault();
 										void submit();
@@ -964,7 +992,7 @@ export function Conversation({
 										surface="ghost"
 										className={s.draft}
 										data-rb-draft=""
-										rows={2}
+										rows={1}
 										maxLength={16000}
 										aria-label="给 Bunny 写消息"
 										ref={input}
@@ -1010,7 +1038,7 @@ export function Conversation({
 											}}
 										/>
 										<ToneButton
-											size="icon"
+											size="icon-sm"
 											variant="ghost"
 											disabled={saving}
 											aria-label="插入文本文件"
@@ -1021,6 +1049,8 @@ export function Conversation({
 										</ToneButton>
 										{!reviewing && (
 											<ToneButton
+												size={draft.kind === "assign" ? "sm" : "icon-sm"}
+												title="交办"
 												variant={draft.kind === "assign" ? "secondary" : "ghost"}
 												disabled={saving}
 												aria-pressed={draft.kind === "assign"}
@@ -1037,7 +1067,7 @@ export function Conversation({
 												}}
 											>
 												<ClipboardList />
-												{draft.kind === "assign" ? "交办 · RoamBlocks" : "交办"}
+												{draft.kind === "assign" ? "交办 · RoamBlocks" : <span className={s.sr}>交办</span>}
 											</ToneButton>
 										)}
 										{draft.kind === "assign" && (
@@ -1055,7 +1085,7 @@ export function Conversation({
 										<ToneButton
 											className={s.submit}
 											title={action.text}
-											size={draft.kind === "chat" ? "icon" : "sm"}
+											size={draft.kind === "chat" ? "icon-sm" : "sm"}
 											type="submit"
 											disabled={saving || view.installing || !draft.text.trim() || missing}
 										>
