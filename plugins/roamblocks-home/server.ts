@@ -31,6 +31,7 @@ import {
 	serveSelections,
 } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
+import { serveChannels } from "./channel-server.ts";
 import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback, type View } from "./contract.ts";
 import { readDirectory } from "./directory.ts";
 import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.ts";
@@ -401,6 +402,7 @@ export default defineFacet((host) => {
 		},
 	);
 	serveSelections(host, [Projects, Bots]);
+	serveChannels(host);
 	host.serve(
 		TaskFiles,
 		({ session }) => ({

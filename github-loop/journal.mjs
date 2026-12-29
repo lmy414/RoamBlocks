@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const repoName = "lmy414/RoamBlocks";
@@ -22,7 +24,31 @@ export class Journal {
        sent INTEGER NOT NULL DEFAULT 0, decision TEXT, handled INTEGER NOT NULL DEFAULT 0);
    CREATE INDEX IF NOT EXISTS todo ON inbox(sent,handled);
    CREATE TABLE IF NOT EXISTS jobs(issue INTEGER PRIMARY KEY, value TEXT NOT NULL);
-   CREATE TABLE IF NOT EXISTS history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);`);
+   CREATE TABLE IF NOT EXISTS history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);
+   CREATE INDEX IF NOT EXISTS pending_decision ON inbox(decision) WHERE decision IS NULL;
+   CREATE INDEX IF NOT EXISTS job_history ON history(issue);`);
+		// 旧库沿用首次升级时的本机授权。暂停和恢复不会改变账本归属。
+		const config = join(dirname(file), "config.json");
+		if (basename(file) === "events.sqlite" && existsSync(config)) {
+			try {
+				const { owner, botId, projectId, repository } = JSON.parse(
+					readFileSync(config, "utf8"),
+				);
+				assert(
+					repository === repoName &&
+						[owner, botId, projectId].every((v) => typeof v === "string" && v),
+				);
+				const binding = { owner, botId, projectId, repository };
+				this.tx(() => {
+					const original = this.read("channelBinding");
+					if (!original) this.set("channelBinding", binding);
+					else assert.deepEqual(original, binding, "渠道归属已变化");
+				});
+			} catch {
+				this.close();
+				throw Error("不能确认渠道归属");
+			}
+		}
 	}
 	tx(fn) {
 		if (this.db.isTransaction) return fn();
@@ -49,6 +75,12 @@ export class Journal {
 			const batch = randomUUID();
 			for (const event of events) {
 				assert(event.id && event.kind);
+				// 此账本的决定会驱动 GitHub 操作，不能混入其他来源。旧事件没有渠道字段。
+				if (event.channel !== undefined || event.source !== undefined)
+					assert(
+						event.channel === "github" && event.source === repoName,
+						"渠道来源不符",
+					);
 				this.db
 					.prepare("INSERT OR IGNORE INTO inbox(id,batch,item) VALUES(?,?,?)")
 					.run(event.id, batch, JSON.stringify(event));

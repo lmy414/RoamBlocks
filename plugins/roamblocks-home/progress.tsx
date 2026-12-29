@@ -145,7 +145,7 @@ export function Progress({
 						{time(last.at)}　{last.text}
 					</p>
 				)}
-				{(task.state === "review" || task.state === "blocked") && (
+				{!delivery?.automation && (task.state === "review" || task.state === "blocked") && (
 					<div className={s.decide}>
 						<ToneButton variant="secondary" size="sm" disabled={disabled} onClick={() => review("revise")}>
 							<Undo2 />
