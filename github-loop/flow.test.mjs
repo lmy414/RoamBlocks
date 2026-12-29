@@ -101,6 +101,21 @@ function setup(t) {
 	return { db, ops, advance };
 }
 
+test("缺少可核验的浏览器回执时保留候选和轮次，不要求执行者修改门禁", async (t) => {
+	const { db, ops, advance } = setup(t);
+	queue(db);
+	ops.test.mock.mockImplementation(() => {
+		throw Object.assign(Error("missing"), { code: "RB_BROWSER_RECEIPT" });
+	});
+	await advance("working", "audit", "test", "blocked", "blocked");
+	const job = db.job(7);
+	assert.equal(job.round, 1);
+	assert.equal(job.previous, "test");
+	assert.equal(job.head, sha(2));
+	assert.match(receive(db, "blocked").event.data.reason, /浏览器回执/);
+	assert.equal(ops.revise.mock.callCount(), 0);
+});
+
 test("空轮询不投递，重放同批使用同一请求，重启后只执行一次派单", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "rb-loop-"));
 	const file = join(dir, "events.sqlite");

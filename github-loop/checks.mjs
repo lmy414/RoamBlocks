@@ -13,6 +13,7 @@ const devNull = windows ? "NUL" : "/dev/null";
 const starter = "plugins/roamblocks-starter/node_modules";
 const packages = ["coordinator", "plugins/roamblocks-home"];
 const timedOut = Symbol("timeout");
+const missingReceipt = Symbol("missing browser receipt");
 
 // Resolve tools in the trusted parent, never by searching the checkout's cwd.
 function executable(name) {
@@ -147,6 +148,31 @@ async function chatImage(local, before) {
 	return bytes;
 }
 
+// Only the two reviewed pre-migration script blobs can use their original receipts.
+// Both print the last line after the rollback assertions, and still have to exit successfully.
+export function completedBrowser(blob, mode, output) {
+	const lines = output.split(/\r?\n/);
+	if (lines.at(-1) === `browser checks completed: ${mode}`) return true;
+	if (
+		blob !== "e282ed6ff8fd4ecec074897a24295d8b9cb809c1" && // 0.3.11
+		blob !== "fdea94dc4a55922fb14d0ca5296939a7d57e629e" // 0.3.10
+	)
+		return false;
+	if (!lines.includes("rejected damaged candidate")) return false;
+	if (mode === "chat")
+		return (
+			lines.includes("chat layout, title bar, views, IME, model picker, attachment and drafts passed") &&
+			lines.at(-1) === "toolbar selector restored on unload"
+		);
+	return (
+		mode === "default" &&
+		lines.includes("Tone controls, mobile drawer, composition and consent passed") &&
+		lines.includes("rollback and draft recovery passed") &&
+		lines.some((line) => /^isolated upgrade click \d+\.\d+\.\d+ errors 0$/.test(line)) &&
+		lines.at(-1) === "unacknowledged switch reverted"
+	);
+}
+
 // The caller owns the single synthetic PNG on success. No other output leaves the lab.
 export async function checkCandidate({ repo, folder, head, ui = false }) {
 	let step = "核对提交与工作树";
@@ -260,11 +286,13 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		);
 		step = "隔离 Pi 构建与浏览器回退";
 		const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
+		const entry = files.split("\0").find((row) => row.endsWith("\tscripts/test-home-update.py"));
+		const blob = entry?.split(" ")[1];
 		// A truncated script can still exit successfully after defining only its helpers.
 		const browser = async (mode) => {
 			const vars = mode === "default" ? env : { ...env, RB_TEST_BOT: mode };
 			const output = await run(python, script, root, vars, 360_000, true);
-			assert.equal(output.split("\n").at(-1), `browser checks completed: ${mode}`);
+			if (!completedBrowser(blob, mode, output)) throw missingReceipt;
 		};
 		await browser("default");
 		checks.push(step);
@@ -280,7 +308,9 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		await verify();
 		checks.push(step);
 	} catch (error) {
-		throw Error(`${step}${error === timedOut ? "超时" : "失败"}，已阻止发布`);
+		const failure = Error(`${step}${error === timedOut ? "超时" : "失败"}，已阻止发布`);
+		if (error === missingReceipt) failure.code = "RB_BROWSER_RECEIPT";
+		throw failure;
 	} finally {
 		if (lab)
 			await rm(lab, { recursive: true, force: true, maxRetries: 3 }).catch(() => {

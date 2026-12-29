@@ -461,6 +461,8 @@ export async function step(db, job, ops) {
 			try {
 				tests = await ops.test(job);
 			} catch (error) {
+				if (error?.code === "RB_BROWSER_RECEIPT")
+					return block(db, job, "缺少可核验的浏览器回执，请核对测试脚本与主线版本后再恢复");
 				return retry(db, job, "隔离验证未通过 · " + ops.failure(error));
 			}
 			assert(tests.head === job.head && tests.checks.length > 0);
