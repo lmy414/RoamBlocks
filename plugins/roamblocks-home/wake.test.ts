@@ -275,7 +275,9 @@ for (const work of ["job", "decision"]) {
 			const runtime = (await s.host.registry(ServerRuntime, ctx)).value;
 			await verifyProjectBot(runtime, target, t.signal);
 			assert.deepEqual(status().pending, []);
-			const db = new DatabaseSync(join(s.dataDir, "roamblocks/github-loop/events.sqlite"));
+			// The monitor commits migration and progress from a separate process. As in Journal,
+			// allow SQLite to wait for that writer instead of failing on a transient SQLITE_BUSY.
+			const db = new DatabaseSync(join(s.dataDir, "roamblocks/github-loop/events.sqlite"), { timeout: 4000 });
 			try {
 				if (work === "job")
 					db.prepare("INSERT INTO jobs(issue,value) VALUES(?,?)").run(
@@ -289,15 +291,17 @@ for (const work of ["job", "decision"]) {
 						JSON.stringify({ kind: "issue", number: 17 }),
 						JSON.stringify({ action: "assign", note: "owner decision", paths: ["docs/example.md"] }),
 					);
+				const read = db.prepare("SELECT v FROM meta WHERE k='progressSeen'");
 				const stop = lab.monitor(runtime);
 				try {
-					const read = db.prepare("SELECT v FROM meta WHERE k='progressSeen'");
 					const deadline = Date.now() + 25000;
-					while (!read.get()) {
+					let progress = read.get();
+					while (!progress) {
 						assert.ok(Date.now() < deadline, `Monitor did not progress the ${work}`);
 						await delay(100, undefined, { signal: t.signal });
+						progress = read.get();
 					}
-					assert.deepEqual(JSON.parse(String(read.get()?.v)), {
+					assert.deepEqual(JSON.parse(String(progress.v)), {
 						commands: Number(work === "decision"),
 						jobs: Number(work === "job"),
 						pending: 0,
