@@ -166,7 +166,7 @@
 	border-inline-end: var(--hairline) solid var(--tone-border);
 	display: flex;
 	flex-direction: column;
-	width: 12.25rem;
+	width: 16rem;
 	padding: 0 var(--tone-space-2) var(--unit);
 	background: color-mix(in oklab, var(--tone-bg-surface) 50%, var(--tone-bg-subtle));
 }
@@ -386,7 +386,17 @@
 	object-fit: cover;
 }
 .rail .details {
+	display: flex;
+	flex-direction: column;
+	gap: var(--tone-space-1-5);
 	margin: 0 0 var(--tone-space-1) var(--tone-space-6);
+	padding: 0;
+	list-style: none;
+}
+.rail .details > li {
+	margin: 0;
+	padding: 0;
+	list-style: none;
 }
 .details button,
 .tools button,
@@ -404,22 +414,14 @@
 }
 .rail .details button {
 	width: 100%;
-	min-height: var(--tone-space-8);
+	height: auto;
+	min-block-size: 2.75rem;
+	align-items: flex-start;
 	justify-content: flex-start;
-	padding-inline: var(--tone-space-2);
+	padding: var(--tone-space-1-5) var(--tone-space-2);
 	font-size: var(--tone-text-caption);
+	line-height: 1.4;
 	text-align: start;
-}
-.details button span {
-	min-width: 0;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	flex: 1;
-}
-.details button small {
-	color: var(--tone-accent-ink);
-	font-size: var(--tone-text-xs);
 }
 .details button:is(:hover, [aria-current]),
 .tools button:hover,
@@ -1057,83 +1059,102 @@
 	font-size: var(--tone-text-sm);
 	color: var(--tone-ink-muted);
 }
+/* Sidebar navigation rows: two readable lines (name + status, source + activity), no native list chrome. */
 .rail .details .treeRow,
+.rail .details .isolatedRow,
 .rail .details .linkedRow {
-	display: flex;
-	align-items: center;
-	gap: var(--unit);
+	display: block;
 	width: 100%;
-	min-height: var(--tone-space-8);
+	min-block-size: 2.75rem;
 	margin: 0;
-	padding: var(--unit) var(--tone-space-2);
+	padding: var(--tone-space-1-5) var(--tone-space-2);
 	border-radius: var(--tone-radius-md);
 	color: var(--tone-ink-muted);
 	font-size: var(--tone-text-caption);
+	line-height: 1.4;
 }
-.rail .details .treeRow span,
-.rail .details .linkedRow span {
+.rail .details .navRow {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--tone-space-2);
+	width: 100%;
 	min-width: 0;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	flex: 1;
+	text-align: start;
 }
-.rail .details .treeRow small,
-.rail .details .linkedRow small {
+.rail .details .navRow > svg {
+	width: var(--semantic-dimension-size-icon);
+	height: var(--semantic-dimension-size-icon);
+	flex: none;
+	margin-block-start: 0.125rem;
+}
+.rail .details .navBody {
+	display: flex;
+	flex-direction: column;
+	gap: var(--tone-space-1);
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.rail .details .navTop {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--tone-space-2);
+	min-width: 0;
+}
+.rail .details .navName {
+	display: -webkit-box;
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: normal;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	color: var(--tone-ink);
+	font-size: var(--tone-text-caption);
+	font-weight: 500;
+}
+.rail .details .navStatus {
+	flex: none;
 	color: var(--tone-accent-ink);
 	font-size: var(--tone-text-xs);
+	line-height: 1.4;
+	white-space: nowrap;
 }
-.rail .details .treeRow svg,
-.rail .details .linkedRow svg {
-	width: var(--semantic-dimension-size-icon);
-	height: var(--semantic-dimension-size-icon);
-	flex: none;
+.rail .details .navStatus[data-quiet="true"],
+.rail .details [data-disabled="true"] .navStatus {
+	color: var(--tone-ink-muted);
 }
-.details button time,
-.rail .details .linkedRow time {
+.rail .details .navMeta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 var(--unit);
+	min-width: 0;
 	color: var(--tone-ink-muted);
 	font-size: var(--tone-text-xs);
-	font-variant-numeric: tabular-nums;
+	line-height: 1.4;
 }
-
-/* Isolated instance rows: separate source, disabled reason instead of a dead click. */
-.rail .details .isolatedRow {
-	display: flex;
-	align-items: center;
-	gap: var(--unit);
-	width: 100%;
-	min-height: var(--tone-space-8);
-	margin: 0;
-	padding: var(--unit) var(--tone-space-2);
-	border-radius: var(--tone-radius-md);
-	color: var(--tone-ink-muted);
-	font-size: var(--tone-text-caption);
-}
-.rail .details .isolatedRow span {
+.rail .details .navMeta time,
+.rail .details .navMeta span {
 	min-width: 0;
 	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	flex: 1;
 }
-.rail .details .isolatedRow small {
+.rail .details .navMeta time {
+	font-variant-numeric: tabular-nums;
+}
+.rail .details .navReason {
 	color: var(--tone-ink-muted);
 	font-size: var(--tone-text-xs);
-}
-.rail .details .isolatedRow svg {
-	width: var(--semantic-dimension-size-icon);
-	height: var(--semantic-dimension-size-icon);
-	flex: none;
-}
-.rail .details .runSource {
-	flex: none;
-	font-style: normal;
-	font-size: var(--tone-text-xs);
-	color: var(--tone-ink-muted);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
 }
 .rail .details .runNote {
 	margin: 0;
-	padding: var(--unit) var(--tone-space-2);
+	padding: var(--tone-space-1-5) var(--tone-space-2);
+	border-radius: var(--tone-radius-md);
 	font-size: var(--tone-text-xs);
 	color: var(--tone-ink-muted);
+	overflow-wrap: anywhere;
 }

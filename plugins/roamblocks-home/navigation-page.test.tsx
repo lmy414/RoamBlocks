@@ -425,12 +425,20 @@ test("侧栏固定监听行显示真实状态和最近活动，任务行覆盖�
 	assert.ok(labels.some((name) => /工作树 #14 待决任务 · 待决策/.test(name)));
 	// Archived trees stay visible as waiting for reclamation, without a session click target.
 	assert.equal(within(list).queryByRole("button", { name: /工作树 #15/ }), null);
-	const archived = within(list).getByText(/工作树 #15 已归档待回收/);
-	assert.match(archived.closest("p")?.textContent ?? "", /待回收/);
+	const archived = within(list).getByText("已归档待回收");
+	const archivedRow = archived.closest("p");
+	assert.match(archivedRow?.textContent ?? "", /本机工作树 #15/);
+	assert.match(archivedRow?.textContent ?? "", /待回收/);
+	// Visible task rows prefer the brief, put the linked issue in the source line once, and keep a full title.
+	const reviewTitle = buttons.find((b) => /工作树 #10/.test(b.getAttribute("aria-label") ?? ""))!;
+	assert.match(reviewTitle.textContent ?? "", /修复侧栏监听/);
+	assert.match(reviewTitle.textContent ?? "", /本机工作树 #10/);
+	assert.equal((reviewTitle.textContent?.match(/#10/g) ?? []).length, 1);
 	// Legacy running worktree stays visible; released and other-project tasks stay hidden.
-	assert.ok(within(list).getByText(/工作树 旧工作树/));
-	assert.equal(within(list).queryByText(/工作树 #16/), null);
-	assert.equal(within(list).queryByText(/工作树 #17/), null);
+	const legacyRow = within(list).getByText("旧工作树").closest("p");
+	assert.match(legacyRow?.textContent ?? "", /本机工作树/);
+	assert.equal(within(list).queryByText(/#16/), null);
+	assert.equal(within(list).queryByText(/#17/), null);
 	await user.click(listener);
 	assert.deepEqual(
 		listened.map((c) => c.id),
@@ -853,18 +861,23 @@ test("隔离执行按会话分行显示真实短名、状态、最近活动、�
 	assert.ok(within(list).getByRole("button", { name: /隔离会话 隔离丙 · Issue #21 · 待决策 · 来源 隔离 Pi/ }));
 	assert.ok(within(list).getByRole("button", { name: /隔离会话 隔离己 · Issue #24 · 失败 · 来源 隔离 Pi/ }));
 	assert.ok(first.querySelector("time"));
+	assert.match(first.textContent ?? "", /隔离甲/);
+	assert.match(first.textContent ?? "", /隔离 Pi #20/);
+	assert.equal((first.textContent?.match(/#20/g) ?? []).length, 1);
 	// Offline and unknown rows are disabled with the real reason, never a clickable dead end.
 	assert.equal(within(list).queryByRole("button", { name: /隔离丁/ }), null);
 	const offline = within(list)
-		.getByText(/离线 · 心跳过期，无法打开/)
+		.getByText(/心跳过期，无法打开/)
 		.closest("p");
 	assert.match(offline?.textContent ?? "", /隔离丁/);
+	assert.match(offline?.textContent ?? "", /离线/);
 	assert.match(offline?.textContent ?? "", /隔离 Pi/);
 	assert.equal(within(list).queryByRole("button", { name: /隔离戊/ }), null);
 	const unknown = within(list)
-		.getByText(/状态未知 · 无有效状态，无法打开/)
+		.getByText(/无有效状态，无法打开/)
 		.closest("p");
 	assert.match(unknown?.textContent ?? "", /隔离戊/);
+	assert.match(unknown?.textContent ?? "", /状态未知/);
 	// The listener row stays above every other row.
 	assert.match(within(list).getAllByRole("button")[0].getAttribute("aria-label") ?? "", /^项目监听/);
 	// Clicking asks for a fresh decision, then opens the isolated address with noopener noreferrer.
@@ -1114,11 +1127,16 @@ test("监听不可用时侧栏自动单保留本地执行状态并明确调度�
 	page.render(rail());
 	const { screen } = page;
 	const list = await screen.findByRole("list", { name: "工程 Bot 的会话" });
+	// The listener row keeps its full title, status, source and a readable missing-activity default.
+	const listener = await within(list).findByRole("button", { name: /^项目监听 · 不可用 · 暂无活动记录$/ });
+	assert.match(listener.textContent ?? "", /项目监听/);
+	assert.match(listener.textContent ?? "", /无法核对监听会话/);
+	assert.match(listener.textContent ?? "", /GitHub/);
+	assert.match(listener.textContent ?? "", /暂无活动记录/);
 	// The local review state remains, and the unknown schedule is stated instead of looking normal.
 	await within(list).findByRole("button", { name: /工作树 #11 整理工作树 · 待审查 · 调度未知/ });
-	const legacy = within(list)
-		.getByText(/工作树 旧工作树/)
-		.closest("p");
+	const legacy = within(list).getByText("旧工作树").closest("p");
+	assert.match(legacy?.textContent ?? "", /本机工作树/);
 	assert.match(legacy?.textContent ?? "", /开发中/);
 	assert.doesNotMatch(legacy?.textContent ?? "", /调度/);
 	assert.equal(within(list).queryByRole("button", { name: /调度暂缓/ }), null);

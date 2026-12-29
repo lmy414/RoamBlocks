@@ -111,14 +111,31 @@ function Details({
 						size="sm"
 						aria-current={selected ? "page" : undefined}
 						data-live={state.status === "监听中"}
-						title={state.status}
-						aria-label={`项目监听 · ${state.status}${at > 0 ? ` · 最近活动 ${time(at)}` : " · 暂无活动"}`}
+						title={`项目监听 · ${state.status}${at > 0 ? ` · 最近活动 ${time(at)}` : " · 暂无活动记录"}`}
+						aria-label={`项目监听 · ${state.status}${at > 0 ? ` · 最近活动 ${time(at)}` : " · 暂无活动记录"}`}
 						onClick={() => listen(bot)}
 					>
-						<Inbox />
-						<span>项目监听</span>
-						<small>{state.status}</small>
-						{at > 0 && <time dateTime={new Date(at).toISOString()}>{time(at)}</time>}
+						<span className={s.navRow}>
+							<Inbox />
+							<span className={s.navBody}>
+								<span className={s.navTop}>
+									<span className={s.navName}>项目监听</span>
+									<small className={s.navStatus} data-quiet={state.status !== "监听中" ? "true" : undefined}>
+										{state.status}
+									</small>
+								</span>
+								<span className={s.navMeta}>
+									<span>GitHub</span>
+									{at > 0 ? (
+										<time dateTime={new Date(at).toISOString()}>{time(at)}</time>
+									) : (
+										<span>暂无活动记录</span>
+									)}
+								</span>
+								{state.status === "不可用" && <span className={s.navReason}>无法核对监听会话</span>}
+								{state.status === "状态未知" && <span className={s.navReason}>状态已过期，正在重新核对</span>}
+							</span>
+						</span>
 					</ToneButton>
 				</li>
 			)}
@@ -130,26 +147,51 @@ function Details({
 				const shown = note === "调度未知" ? `${status} · 调度未知` : status;
 				const branch = t.delivery?.branch ?? t.branch;
 				const label = `${(session ? "进入任务会话 " : "工作树 ") + name} · ${shown}`;
+				const lastStep = t.steps.reduce((max, step) => Math.max(max, step.at || 0), 0);
+				const issue = t.delivery?.issues?.[0];
+				// The linked issue comes from the task record, never from brief text. Show the brief alone
+				// so the repeated "工作树" prefix does not eat the readable title width.
+				const brief = (t.brief ?? "").replace(/\s+/gu, " ").trim() || name;
+				const source = issue !== undefined ? `本机工作树 #${issue}` : "本机工作树";
+				const fullTitle = `${label}${branch ? ` · ${branch}` : ""}`;
+				const body = (
+					<span className={s.navRow}>
+						<GitBranch />
+						<span className={s.navBody}>
+							<span className={s.navTop}>
+								<span className={s.navName}>{brief}</span>
+								<small className={s.navStatus} data-quiet={note ? "true" : undefined}>
+									{status}
+								</small>
+							</span>
+							<span className={s.navMeta}>
+								<span>{source}</span>
+								{lastStep > 0 ? (
+									<time dateTime={new Date(lastStep).toISOString()}>{time(lastStep)}</time>
+								) : (
+									<span>暂无活动记录</span>
+								)}
+							</span>
+							{note && <span className={s.navReason}>{note}</span>}
+						</span>
+					</span>
+				);
 				return (
 					<li key={t.id}>
 						{session ? (
 							<ToneButton
 								size="sm"
 								variant="ghost"
-								title={branch}
+								title={fullTitle}
 								aria-current={current && current === session ? "page" : undefined}
 								aria-label={label}
 								onClick={() => focusTask(t)}
 							>
-								<GitBranch />
-								<span>{name}</span>
-								<small>{shown}</small>
+								{body}
 							</ToneButton>
 						) : (
-							<p className={s.treeRow} title={branch}>
-								<GitBranch />
-								<span>{name}</span>
-								<small>{shown}</small>
+							<p className={s.treeRow} title={fullTitle}>
+								{body}
 							</p>
 						)}
 					</li>
@@ -168,16 +210,33 @@ function Details({
 					const activeAt = run.lastActivity;
 					const label =
 						`隔离会话 ${run.label} · Issue #${run.issue} · ${status} · 来源 隔离 Pi` +
-						(activeAt ? ` · 最近活动 ${time(activeAt)}` : "") +
+						(activeAt ? ` · 最近活动 ${time(activeAt)}` : " · 暂无活动记录") +
+						(blocked ? ` · ${blocked}` : "");
+					const fullTitle =
+						`隔离会话 · ${run.label} · Issue #${run.issue} · ${status} · 来源 隔离 Pi` +
+						(activeAt ? ` · 最近活动 ${time(activeAt)}` : " · 暂无活动记录") +
 						(blocked ? ` · ${blocked}` : "");
 					const body = (
-						<>
+						<span className={s.navRow}>
 							<MessageCircle />
-							<span>{run.label}</span>
-							<small>{blocked ? `${status} · ${blocked}` : status}</small>
-							<em className={s.runSource}>隔离 Pi</em>
-							{activeAt ? <time dateTime={new Date(activeAt).toISOString()}>{time(activeAt)}</time> : null}
-						</>
+							<span className={s.navBody}>
+								<span className={s.navTop}>
+									<span className={s.navName}>{run.label}</span>
+									<small className={s.navStatus} data-quiet={blocked ? "true" : undefined}>
+										{status}
+									</small>
+								</span>
+								<span className={s.navMeta}>
+									<span>{`隔离 Pi #${run.issue}`}</span>
+									{activeAt ? (
+										<time dateTime={new Date(activeAt).toISOString()}>{time(activeAt)}</time>
+									) : (
+										<span>暂无活动记录</span>
+									)}
+								</span>
+								{blocked && <span className={s.navReason}>{blocked}</span>}
+							</span>
+						</span>
 					);
 					return (
 						<li key={`run-${run.id}`}>
@@ -185,14 +244,14 @@ function Details({
 								<ToneButton
 									size="sm"
 									variant="ghost"
-									title={`隔离会话 · Issue #${run.issue}`}
+									title={fullTitle}
 									aria-label={label}
 									onClick={() => void opener.open(run)}
 								>
 									{body}
 								</ToneButton>
 							) : (
-								<p className={s.isolatedRow} data-disabled="true" title={`隔离会话 · Issue #${run.issue}`}>
+								<p className={s.isolatedRow} data-disabled="true" title={fullTitle}>
 									{body}
 								</p>
 							)}
@@ -205,14 +264,25 @@ function Details({
 				</li>
 			)}
 			{(linked ?? []).map((row) => {
-				const label = `${row.name} · ${row.status}${row.at ? ` · 最近活动 ${time(row.at)}` : ""}`;
+				const label = `${row.name} · ${row.status}${row.at ? ` · 最近活动 ${time(row.at)}` : " · 暂无活动记录"}`;
 				const body = (
-					<>
+					<span className={s.navRow}>
 						<MessageCircle />
-						<span>{row.name}</span>
-						<small>{row.status}</small>
-						{row.at ? <time dateTime={new Date(row.at).toISOString()}>{time(row.at)}</time> : null}
-					</>
+						<span className={s.navBody}>
+							<span className={s.navTop}>
+								<span className={s.navName}>{row.name}</span>
+								<small className={s.navStatus}>{row.status}</small>
+							</span>
+							<span className={s.navMeta}>
+								<span>外部关联</span>
+								{row.at ? (
+									<time dateTime={new Date(row.at).toISOString()}>{time(row.at)}</time>
+								) : (
+									<span>暂无活动记录</span>
+								)}
+							</span>
+						</span>
+					</span>
 				);
 				return (
 					<li key={row.key}>
@@ -220,14 +290,14 @@ function Details({
 							<ToneButton
 								size="sm"
 								variant="ghost"
-								title={row.name}
+								title={label}
 								aria-label={label}
 								onClick={() => openLinked(row)}
 							>
 								{body}
 							</ToneButton>
 						) : (
-							<p className={s.linkedRow} title={row.name}>
+							<p className={s.linkedRow} title={label}>
 								{body}
 							</p>
 						)}
