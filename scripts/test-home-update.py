@@ -55,10 +55,10 @@ def check_switch(version):
 
 def init():
     (QA / "fixture").mkdir(parents=True)
-    for part in ["plugins/roamblocks-home", "plugins/roamblocks-home/dist", "scripts", "coordinator"]:
+    for part in ["plugins/roamblocks-home", "plugins/roamblocks-home/dist", "scripts", "coordinator", "github-loop"]:
         (shadow / part).mkdir(parents=True)
         for f in (ROOT / part).iterdir():
-            if f.is_file() and (part != "scripts" or f.name in ("release.mjs", "home-junction.cjs", "guard.mjs")):
+            if f.is_file() and (part != "scripts" or f.name in ("release.mjs", "home-junction.cjs", "guard.mjs", "sync-task-pr.mjs")):
                 (shadow / part / f.name).write_bytes(f.read_bytes())
     engine = Path("plugins/roamblocks-bunny/worktree.ts")
     (shadow / engine).parent.mkdir()
@@ -477,7 +477,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.4"
+    prior = "0.3.5"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}

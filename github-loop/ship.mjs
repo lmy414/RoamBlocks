@@ -1,0 +1,423 @@
+// All I/O belongs to the local operator. Neither the task agent nor this module gets credentials.
+const repo = "lmy414/RoamBlocks";
+const web = `https://github.com/${repo}`;
+const remote = `${web}.git`;
+const main = "refs/remotes/origin/main";
+const required = [
+	{ path: ".github/workflows/ci.yml", name: "CI", jobs: ["门禁：密钥与禁入路径", "插件：类型、格式、测试"] },
+	{ path: ".github/workflows/issue-link.yml", name: "PR policy", jobs: ["issue-link"] },
+];
+const sha = (s) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s) && !/^0+$/.test(s);
+const number = (n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
+const branchName = /^bunny\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const imageName = /^docs\/images\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_-]+\.png$/u;
+
+class Stop extends Error {
+	constructor(message, state = "blocked") {
+		super(message);
+		this.state = state;
+	}
+}
+function check(ok, reason, state) {
+	if (!ok) throw new Stop(reason, state);
+}
+function validate({ branch, issue, base, head, pr, reviewed, tested, title, uiImage }) {
+	check(number(issue) && (pr === undefined || number(pr)), "Issue 或 PR 编号无效");
+	check(typeof branch === "string" && branchName.test(branch), "需要已登记的任务分支");
+	check(sha(base) && sha(head) && head !== base, "任务提交无效");
+	check(reviewed === head && tested === head, "独立审查和本机隔离测试必须覆盖当前提交");
+	check(typeof title === "string" && title.trim() && title.length <= 256 && !/\p{C}/u.test(title), "公开标题无效");
+	check(uiImage === undefined || (typeof uiImage === "string" && imageName.test(uiImage)), "截图路径无效");
+}
+
+async function local(job, git) {
+	check((await git(["symbolic-ref", "HEAD"])).trim() === `refs/heads/${job.branch}`, "工作树分支已变化");
+	check((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim() === job.head, "任务 HEAD 已变化");
+	check((await git(["merge-base", job.base, job.head])).trim() === job.base, "任务没有基于登记的主线提交");
+	const status = await git([
+		"status",
+		"--porcelain=v1",
+		"-z",
+		"--untracked-files=all",
+		"--ignored=matching",
+		"--ignore-submodules=none",
+	]);
+	check(status === "", "工作树或索引不干净");
+	const files = await git(["ls-files", "-v", "-z"]);
+	check(
+		files.length > 0 && files.split("\0").every((file) => !file || file.startsWith("H ")),
+		"索引含隐藏或未合并的文件",
+	);
+	if (job.uiImage) {
+		const entry = await git(["ls-tree", "-z", job.head, "--", job.uiImage]);
+		check(
+			/^100644 blob [a-f0-9]{40}\t/.test(entry) && entry.split("\t")[1] === `${job.uiImage}\0`,
+			"截图未随本次审查的提交入库",
+		);
+	}
+}
+
+// Query by branch even when a number was saved. A lost POST response, a closed PR and a fork
+// reusing the same branch must never be mistaken for permission to create a new PR.
+const query = `query($issue:Int!, $branch:String!, $ref:String!) {
+ repository(owner:"lmy414", name:"RoamBlocks") {
+  nameWithOwner defaultBranchRef { name target { oid } }
+  issue(number:$issue) { url state }
+  ref(qualifiedName:$ref) { target { oid } }
+  pullRequests(first:2, headRefName:$branch, states:[OPEN,CLOSED,MERGED]) {
+   nodes {
+    number url state body createdAt lastEditedAt headRepository { nameWithOwner } headRefName headRefOid baseRefName baseRefOid
+    mergeCommit { oid } isDraft mergeable mergeStateStatus reviewDecision
+    closingIssuesReferences(first:100) { nodes { url } }
+    reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
+    latestOpinionatedReviews(first:100) { pageInfo { hasNextPage } nodes { state } }
+    commits(last:1) { nodes { commit { oid statusCheckRollup {
+     state contexts(first:100) { pageInfo { hasNextPage } nodes {
+      __typename
+      ... on CheckRun { name status conclusion checkSuite { id app { slug } } }
+      ... on StatusContext { state }
+     } }
+    } } } }
+   }
+  }
+ }
+}`;
+async function read(job, api) {
+	const result = await api(
+		"graphql",
+		"-f",
+		`query=${query}`,
+		"-F",
+		`issue=${job.issue}`,
+		"-f",
+		`branch=${job.branch}`,
+		"-f",
+		`ref=refs/heads/${job.branch}`,
+	);
+	const r = result.data?.repository;
+	check(
+		!result.errors && r?.nameWithOwner === repo && r.defaultBranchRef?.name === "main",
+		"无法核实 GitHub 仓库和默认分支",
+	);
+	const issue = `${web}/issues/${job.issue}`;
+	check(r.issue?.url === issue, "找不到本仓库 Issue");
+	const list = r.pullRequests?.nodes;
+	check(Array.isArray(list) && list.length <= 1 && (!list.length || list[0]), "同名分支对应的 PR 不唯一");
+	const [pr] = list;
+	check(!job.pr || pr?.number === job.pr, "登记的 PR 与任务分支不符");
+	if (pr) {
+		check(
+			number(pr.number) &&
+				pr.url === `${web}/pull/${pr.number}` &&
+				pr.headRepository?.nameWithOwner === repo &&
+				pr.headRefName === job.branch &&
+				pr.baseRefName === "main" &&
+				sha(pr.headRefOid),
+			"PR 来源、目标或提交不符",
+		);
+		check(
+			pr.body?.split(/\r?\n/).includes(`Closes #${job.issue}`) &&
+				pr.closingIssuesReferences?.nodes?.some((item) => item?.url === issue),
+			"PR 未实际关联本仓库指定 Issue",
+		);
+		if (pr.state === "MERGED") {
+			check(pr.headRefOid === job.head && sha(pr.mergeCommit?.oid), "已合并 PR 与任务提交不符");
+			return { pr };
+		}
+		check(pr.state === "OPEN" && pr.baseRefOid === job.base, "PR 已关闭或基线变化");
+	}
+	check(
+		r.issue.state === "OPEN" && r.defaultBranchRef.target?.oid === job.base,
+		"Issue 已关闭或 main 已前进，需要重新核对",
+	);
+	const tip = r.ref === null ? null : r.ref?.target?.oid;
+	check((tip === null || sha(tip)) && (!pr || pr.headRefOid === tip), "远端分支与 PR 提交不一致");
+	check(tip === null || tip === job.head || (job.pr && pr), "同名远端分支已有其他提交");
+	return { pr, tip };
+}
+
+function complete(connection) {
+	check(
+		connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes),
+		"GitHub 返回的审查或检查记录不完整",
+	);
+	return connection.nodes;
+}
+function ready(job, pr) {
+	check(pr.isDraft === false, "PR 仍是草稿");
+	check(
+		complete(pr.reviewThreads).every((thread) => thread?.isResolved === true),
+		"仍有未解决的审查讨论",
+		"failed",
+	);
+	check(
+		pr.reviewDecision !== "CHANGES_REQUESTED" &&
+			complete(pr.latestOpinionatedReviews).every((review) => ["APPROVED", "DISMISSED"].includes(review?.state)),
+		"仍有审查要求修改",
+		"failed",
+	);
+	check(pr.reviewDecision === null || pr.reviewDecision === "APPROVED", "等待 GitHub 要求的审查", "waiting");
+	check(!job.uiImage || screenshotLine(pr.body) === image(job), "PR 缺少当前提交的已审核截图");
+	const commit = pr.commits?.nodes?.[0]?.commit;
+	check(commit?.oid === job.head && pr.headRefOid === job.head, "PR 最新提交与已审查提交不符");
+	const checks = commit.statusCheckRollup;
+	check(!["ERROR", "FAILURE"].includes(checks?.state), "GitHub 检查失败", "failed");
+	check(checks?.state === "SUCCESS", "等待当前提交的检查", "waiting");
+	const runs = complete(checks.contexts);
+	for (const run of runs) {
+		if (run?.__typename === "StatusContext") check(run.state === "SUCCESS", "提交状态尚未成功", "waiting");
+		else {
+			check(run?.__typename === "CheckRun" && run.status === "COMPLETED", "检查尚未完成", "waiting");
+			check(run.conclusion === "SUCCESS", "检查失败、跳过或取消", "failed");
+		}
+	}
+	if (pr.state !== "MERGED") {
+		check(pr.mergeable !== "CONFLICTING" && pr.mergeStateStatus !== "DIRTY", "PR 存在合并冲突");
+		check(pr.mergeable === "MERGEABLE" && pr.mergeStateStatus === "CLEAN", "等待 GitHub 确认可以合并", "waiting");
+	}
+	return runs;
+}
+
+// Names alone are insufficient. Bind the checks to the latest runs of the two actual
+// workflow files on this PR, excluding same-name jobs from other workflows and apps.
+async function suites(job, api, pr) {
+	const { total_count, workflow_runs } = await api(
+		`repos/${repo}/actions/runs?event=pull_request&head_sha=${job.head}&per_page=100`,
+	);
+	check(Array.isArray(workflow_runs) && workflow_runs.length === total_count, "工作流记录不完整");
+	const expected = new Map();
+	const ids = new Set();
+	for (const workflow of required) {
+		// Pick the newest run before testing its PR association. A mismatched new run
+		// must never make an older success eligible. GitHub can return pull_requests: [].
+		const latest = workflow_runs
+			.filter((r) => r.path === workflow.path && r.event === "pull_request" && r.head_sha === job.head)
+			.sort((a, b) => b.run_number - a.run_number)[0];
+		check(
+			latest?.name === workflow.name &&
+				latest.head_branch === job.branch &&
+				latest.head_repository?.full_name === repo &&
+				Array.isArray(latest.pull_requests) &&
+				(latest.pull_requests.length === 0 ||
+					(latest.pull_requests.length === 1 && latest.pull_requests[0]?.number === pr.number)) &&
+				Date.parse(latest.created_at) >= Date.parse(pr.createdAt),
+			"等待与当前任务对应的工作流记录",
+			"waiting",
+		);
+		const id = latest.check_suite_node_id;
+		check(
+			latest.status === "completed" && typeof id === "string" && id && !ids.has(id),
+			"等待当前 PR 的 CI 和 issue-link",
+			"waiting",
+		);
+		ids.add(id);
+		if (pr.lastEditedAt && workflow.path === ".github/workflows/issue-link.yml") {
+			check(Date.parse(latest.created_at) >= Date.parse(pr.lastEditedAt), "等待 PR 编辑后的 issue-link", "waiting");
+		}
+		check(latest.conclusion === "success", "当前 PR 的工作流未通过", "failed");
+		for (const name of workflow.jobs) expected.set(name, id);
+	}
+	return expected;
+}
+
+const imagePrefix = `![改动后的界面](https://raw.githubusercontent.com/${repo}/`;
+function image(job) {
+	return `${imagePrefix}${job.head}/${encodeURI(job.uiImage)})`;
+}
+function screenshotLine(text) {
+	const lines = text.split(/\r?\n/).filter((line) => line.startsWith("![改动后的界面]("));
+	const [line] = lines;
+	check(
+		lines.length === 1 && line.startsWith(imagePrefix) && text.indexOf(line) === text.lastIndexOf(line),
+		"无法唯一识别原截图链接",
+	);
+	const path = line.slice(imagePrefix.length, -1);
+	const head = path.slice(0, 40);
+	let uiImage;
+	try {
+		uiImage = decodeURI(path.slice(41));
+	} catch {
+		throw new Stop("原截图链接编码异常");
+	}
+	check(sha(head) && imageName.test(uiImage) && line === image({ head, uiImage }), "原截图链接不符合模板");
+	return line;
+}
+
+// Replace a single generated line. Re-read immediately before PATCH to preserve concurrent edits.
+async function updateImage(job, pr, git, api) {
+	const old = screenshotLine(pr.body);
+	const next = pr.body.replace(old, image(job));
+	await local(job, git);
+	const current = await read(job, api);
+	check(current.tip === job.head && current.pr.body === pr.body, "PR 已变化，等待重新核对截图", "waiting");
+	const result = await api(`repos/${repo}/pulls/${job.pr}`, "--method", "PATCH", "-f", `body=${next}`);
+	check(
+		result.number === job.pr && result.head?.sha === job.head && result.body === next,
+		"截图更新回执不符",
+		"waiting",
+	);
+	return { state: "waiting", pr: job.pr, reason: "已更新截图，等待 GitHub 重新检查" };
+}
+function body(job) {
+	return `## 关联 Issue
+
+Closes #${job.issue}
+
+## 这次改了什么
+
+${job.title}
+
+## 验收怎么判
+
+按 [Issue #${job.issue}](${web}/issues/${job.issue}) 的验收条件逐项复核。
+
+## 实现依据与风险
+
+任务基于 [main 的这一提交](${web}/commit/${job.base})。如需回退，另开 PR 撤销合并提交。
+${job.uiImage ? `\n## 改动后的界面截图\n\n${image(job)}\n` : ""}
+## 测了什么
+
+- [x] 当前提交已通过独立审查和本机隔离测试
+- [x] 已通过全量门禁 \`node scripts/guard.mjs all\`
+
+## 没测到什么
+
+本机结果不包含 GitHub Actions 和站长验收，合并前另查 GitHub 检查结果。
+
+## 收尾
+
+- [ ] 复核任务进展、体验记录和适用的决策记录`;
+}
+
+async function verify(job, pr, git, api, expected) {
+	const merge = pr.mergeCommit.oid;
+	check(!expected || merge === expected, "GitHub 合并回执不一致");
+	// A manual merge or a lost response is no evidence that the PR passed its gates.
+	// A merged branch cannot be revised automatically. Hold it for operator review.
+	try {
+		verifySuites(ready(job, pr), await suites(job, api, pr));
+	} catch (error) {
+		if (error instanceof Stop && error.state === "failed") throw new Stop(`已合并 PR 需核对，${error.message}`);
+		throw error;
+	}
+	await git(["fetch", "--no-tags", "--no-recurse-submodules", remote, `refs/heads/main:${main}`]);
+	const parents = (await git(["show", "-s", "--format=%P", merge])).trim();
+	check(parents === `${job.base} ${job.head}`, "合并双亲不符，主线或任务提交在合并时发生变化");
+	check((await git(["merge-base", merge, main])).trim() === merge, "主线未包含该合并提交");
+	return { state: "merged", pr: pr.number, merge };
+}
+
+async function pushOrOpen(job, pr, tip, git, api, guard) {
+	if (tip && tip !== job.head) {
+		check(
+			tip !== job.base &&
+				(await git(["merge-base", job.base, tip])).trim() === job.base &&
+				(await git(["merge-base", tip, job.head])).trim() === tip,
+			"返工提交不能快进已绑定的 PR",
+		);
+	}
+	try {
+		await guard();
+	} catch {
+		throw new Stop("推送前全量门禁未通过", "failed");
+	}
+	await local(job, git);
+	const current = await read(job, api);
+	check(current.tip === tip && current.pr?.number === pr?.number, "扫描期间远端分支或 PR 已变化");
+	if (tip !== job.head) {
+		await git(["push", "--no-follow-tags", "--recurse-submodules=no", remote, `${job.head}:refs/heads/${job.branch}`]);
+		return { state: "waiting", ...(pr ? { pr: pr.number } : {}), reason: "已推送任务分支，等待 GitHub 同步" };
+	}
+	const created = await api(
+		`repos/${repo}/pulls`,
+		"--method",
+		"POST",
+		"-f",
+		`head=${job.branch}`,
+		"-f",
+		"base=main",
+		"-f",
+		`title=${job.title}`,
+		"-f",
+		`body=${body(job)}`,
+	);
+	check(
+		number(created.number) &&
+			created.html_url === `${web}/pull/${created.number}` &&
+			created.head?.repo?.full_name === repo &&
+			created.head.ref === job.branch &&
+			created.head.sha === job.head &&
+			created.base?.repo?.full_name === repo &&
+			created.base.ref === "main" &&
+			created.base.sha === job.base,
+		"新建 PR 的回执与任务不符",
+	);
+	return { state: "opened", pr: created.number };
+}
+
+function verifySuites(checks, expected) {
+	for (const [name, suite] of expected) {
+		check(
+			checks.some(
+				(run) =>
+					run.__typename === "CheckRun" &&
+					run.name === name &&
+					run.checkSuite?.id === suite &&
+					run.checkSuite.app?.slug === "github-actions",
+			),
+			"等待指定工作流的全部检查",
+			"waiting",
+		);
+	}
+}
+
+async function mergeWhenReady(job, pr, git, api) {
+	const checks = ready(job, pr);
+	const expected = await suites(job, api, pr);
+	verifySuites(checks, expected);
+	await local(job, git);
+	const current = await read(job, api);
+	if (current.pr.state === "MERGED") return await verify(job, current.pr, git, api);
+	check(
+		current.pr.body === pr.body && current.pr.lastEditedAt === pr.lastEditedAt,
+		"PR 正文已变更，等待重新检查",
+		"waiting",
+	);
+	verifySuites(ready(job, current.pr), expected);
+	const result = await api(
+		`repos/${repo}/pulls/${job.pr}/merge`,
+		"--method",
+		"PUT",
+		"-f",
+		"merge_method=merge",
+		"-f",
+		`sha=${job.head}`,
+	);
+	check(result.merged === true && sha(result.sha), "GitHub 未确认合并");
+	const after = await read(job, api);
+	check(after.pr.state === "MERGED", "等待 GitHub 确认合并", "waiting");
+	return await verify(job, after.pr, git, api, result.sha);
+}
+
+// One remote mutation per invocation. On interrupted writes recover from GitHub, never from
+// the local phase alone. Only the operator-supplied guard runs the trusted full scanner.
+export async function deliver(input, ops) {
+	const job = { ...input };
+	const git = (args) => ops.git(args);
+	const api = async (...args) => JSON.parse(await ops.gh(["api", "--hostname", "github.com", ...args]));
+	try {
+		validate(job);
+		await local(job, git);
+		const { pr, tip } = await read(job, api);
+		if (pr?.state === "MERGED") return await verify(job, pr, git, api);
+		if (pr && !job.pr) return { state: "opened", pr: pr.number };
+		if (tip !== job.head || !pr) return await pushOrOpen(job, pr, tip, git, api, () => ops.guard());
+		if (job.uiImage && screenshotLine(pr.body) !== image(job)) return await updateImage(job, pr, git, api);
+		return await mergeWhenReady(job, pr, git, api);
+	} catch (error) {
+		const saved = number(job.pr) ? { pr: job.pr } : {};
+		if (error instanceof Stop) return { ...saved, state: error.state, reason: error.message };
+		// Never expose command output, local paths, credentials or PR contents to the caller.
+		return { ...saved, state: "waiting", reason: "Git 或 GitHub 操作未确认，重试时重新核实" };
+	}
+}

@@ -1,4 +1,4 @@
 export const release = {
-	version: "0.3.5",
-	notes: "统一总管和 Bot 的会话标题与消息操作。点会话操作交办或查看任务，侧栏只列执行中的工作树。",
+	version: "0.3.6",
+	notes: "接入 GitHub 事件，工程 Bot 审查后按任务开发、验证和交付。",
 } as const;

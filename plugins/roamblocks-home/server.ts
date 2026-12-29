@@ -26,6 +26,7 @@ import {
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback, type View } from "./contract.ts";
 import { readDirectory } from "./directory.ts";
+import { supervise } from "./loop.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
@@ -46,7 +47,13 @@ class Bridge {
 	private pending = new Map<number, { done: (v: View | TreeReply) => void; fail: () => void }>();
 	private data: string;
 	private base: string;
-	constructor(data: string) {
+	private stop: () => void;
+	constructor(runtime: ServerRuntime) {
+		const data = runtime.dataDir;
+		this.stop = supervise(runtime, () => {
+			if (!this.child?.connected) this.start();
+			if (this.child?.connected) this.child.send({ resume: true }, () => {});
+		});
 		this.data = data;
 		this.base = resolve(data, "..", "rb-releases");
 		this.start();
@@ -138,6 +145,7 @@ class Bridge {
 		p.unref();
 	}
 	async close() {
+		this.stop();
 		const child = this.child;
 		if (!child || !child.connected) return;
 		await new Promise<void>((done) => {
@@ -158,7 +166,7 @@ export default defineFacet((host) => {
 		const runtime = self.registry(ServerRuntime);
 		self.open(
 			async () => {
-				bridge = new Bridge(runtime.value.dataDir);
+				bridge = new Bridge(runtime.value);
 				return bridge;
 			},
 			async (current) => {
