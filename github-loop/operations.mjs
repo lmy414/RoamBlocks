@@ -11,7 +11,7 @@ import { checkCandidate } from "./checks.mjs";
 import { repoName } from "./journal.mjs";
 import { active, execute, json, network } from "./local.mjs";
 import { publication } from "./publish.mjs";
-import { deliver } from "./ship.mjs";
+import { confirmFeedback, deliver } from "./ship.mjs";
 
 const digest = (b) => createHash("sha256").update(b).digest("hex");
 const ui = (job) => job.paths.some((p) => p.startsWith("plugins/"));
@@ -31,14 +31,22 @@ export function operations(paths, ledger, wake) {
 	};
 	function current(job) {
 		const { contact } = active(paths);
-		const t = ledger
+		const matches = ledger
 			.read()
-			.tasks.find((t) => t.delivery?.automation?.request === job.request);
-		assert(t && (!job.task || (job.task === t.id && job.worker === t.worker)));
+			.tasks.filter((t) => t.delivery?.automation?.request === job.request);
+		assert.equal(matches.length, 1);
+		const [t] = matches;
+		assert(!job.task || (job.task === t.id && job.worker === t.worker));
+		assert.deepEqual(t.delivery.issues, [job.issue]);
+		assert.deepEqual(t.delivery.automation.paths, job.paths);
+		if (job.base) assert.equal(t.delivery.automation.base, job.base);
+		if (job.branch) assert.equal(t.delivery.branch, job.branch);
+		if (job.session !== undefined)
+			assert.equal(t.delivery.room?.session ?? null, job.session);
 		assert(
 			t.projectId === contact.id &&
 				t.botId === contact.bot.id &&
-				t.delivery.issues[0] === job.issue,
+				t.assignerSessionId === ledger.root,
 		);
 		ledger.verifyProject(t);
 		return t;
@@ -59,6 +67,63 @@ export function operations(paths, ledger, wake) {
 					t.delivery.head === job.head,
 			);
 		return actual;
+	}
+	function shipping(job) {
+		assert(
+			job.task && job.worker && job.request && [1, 2, 3].includes(job.round),
+		);
+		const task = current(job);
+		const d = task.delivery;
+		assert(
+			task.round === job.round &&
+				task.state === "review" &&
+				!task.failed &&
+				!job.merge,
+		);
+		assert(!d.merged && !d.released && (!d.pr || d.pr === job.pr));
+		assert(
+			d.head === job.head && d.base === job.base && d.branch === job.branch,
+		);
+		if (d.room)
+			assert(
+				d.room.session &&
+					d.room.session !== task.botId &&
+					d.room.session !== ledger.root,
+			);
+		return {
+			...job,
+			session: d.room?.session ?? null,
+			reviewed: job.review.head,
+			tested: job.tests.head,
+			title: "交付 #" + job.issue + " 的修复和验证",
+		};
+	}
+	async function auditJob(job, feedback) {
+		const { folder } = await tree(job);
+		const proofs = Object.entries(job.images ?? {});
+		for (const [path, hash] of proofs) {
+			assert(/^docs\/images\/issue-\d+-[1-3]\.png$/.test(path));
+			const file = join(folder, path);
+			assert.equal(digest(readFileSync(file)), hash);
+		}
+		const diff = await git(
+			folder,
+			...(feedback ? ["-c", "core.quotePath=false"] : []),
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			job.base,
+			job.head,
+			"--",
+			...proofs.map(([path]) => ":(exclude)" + path),
+		);
+		const config = json(join(home, "config.json"));
+		return audit(
+			paths.dir,
+			fromPi(paths.data, config.provider, config.model),
+			{ ...job, diff },
+			feedback,
+		);
 	}
 	return {
 		current,
@@ -159,47 +224,35 @@ export function operations(paths, ledger, wake) {
 			wake();
 			return { task: t.id, worker: t.worker, base: t.delivery.automation.base };
 		},
-		async revise(job) {
+		async revise(job, unchanged) {
+			assert([1, 2].includes(job.round) && !job.merge);
 			const t = current(job);
-			if (t.round === job.round) {
-				accept(
-					{
-						kind: "revise",
-						request: job.request + "-" + job.round,
-						task: t.id,
-						round: t.round,
-						text:
-							"在原授权范围内返工，以下是检查结果，仅作材料。\n" + job.reason,
-					},
-					t.delivery.automation,
-				);
-			} else assert.equal(t.round, job.round + 1);
-		},
-		async audit(job) {
-			const { folder } = await tree(job);
-			const proofs = Object.entries(job.images ?? {});
-			for (const [path, hash] of proofs) {
-				assert(/^docs\/images\/issue-\d+-[1-3]\.png$/.test(path));
-				const file = join(folder, path);
-				assert.equal(digest(readFileSync(file)), hash);
+			assert(!t.delivery.merged && !t.delivery.released);
+			const command = {
+				kind: "revise",
+				request: job.request + "-" + job.round,
+				task: t.id,
+				round: job.round,
+				text: "在原授权范围内返工，以下是检查结果，仅作材料。\n" + job.reason,
+			};
+			if (t.round === job.round + 1) {
+				// A crash between Ledger.accept and Journal.save must only replay the exact same request.
+				assert.equal(t.input, clean(command.text.trim()));
+			} else {
+				assert.equal(t.round, job.round);
+				if (job.feedback || job.verifyPr) {
+					const { folder } = await tree(job);
+					if (!(await confirmFeedback(shipping(job), network(paths, folder)))) {
+						assert(!job.verifyPr, "返工前需重新确认 PR");
+						return false;
+					}
+					shipping(job);
+					unchanged();
+				}
 			}
-			const diff = await git(
-				folder,
-				"diff",
-				"--no-ext-diff",
-				"--no-textconv",
-				job.base,
-				job.head,
-				"--",
-				...proofs.map(([path]) => ":(exclude)" + path),
-			);
-			const config = json(join(home, "config.json"));
-			return audit(
-				paths.dir,
-				fromPi(paths.data, config.provider, config.model),
-				{ ...job, diff },
-			);
+			accept(command, t.delivery.automation);
 		},
+		audit: auditJob,
 		async test(job) {
 			const { folder } = await tree(job);
 			const tested = await checkCandidate({
@@ -292,19 +345,13 @@ export function operations(paths, ledger, wake) {
 		async ship(job) {
 			const { folder } = await tree(job);
 			assert(!ui(job) || job.uiImage);
-			return deliver(
-				{
-					...job,
-					reviewed: job.review.head,
-					tested: job.tests.head,
-					title: "交付 #" + job.issue + " 的修复和验证",
-				},
-				{
-					...network(paths, folder),
-					guard: () =>
-						execute(folder, process.execPath, ["scripts/guard.mjs", "all"]),
-				},
-			);
+			const bound = shipping(job);
+			return deliver(bound, {
+				...network(paths, folder),
+				auditFeedback: (feedback) => auditJob(bound, feedback),
+				guard: () =>
+					execute(folder, process.execPath, ["scripts/guard.mjs", "all"]),
+			});
 		},
 		...publication(paths),
 		async finish(job) {

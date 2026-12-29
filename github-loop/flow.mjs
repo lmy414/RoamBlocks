@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { ordinary } from "./journal.mjs";
 
 const live = (job) => !["done", "cancelled"].includes(job.phase);
@@ -42,6 +43,7 @@ export function block(db, job, reason) {
 		...job,
 		phase: "blocked",
 		previous: job.phase,
+		pendingReason: job.phase === "revise" ? job.reason : undefined,
 		reason,
 	});
 }
@@ -108,7 +110,10 @@ export async function decisions(db, ops) {
 					["candidate", "blocked"].includes(job.phase) &&
 					!job.merge
 				) {
-					retry(db, job, d.note);
+					// A blocked shipment may already be merged or foreign, even on a manual retry.
+					const verifyPr =
+						job.phase === "blocked" && job.previous === "shipping";
+					retry(db, { ...job, verifyPr: job.verifyPr || verifyPr }, d.note);
 				} else if (
 					d.action === "resume" &&
 					job.phase === "blocked" &&
@@ -118,7 +123,8 @@ export async function decisions(db, ops) {
 						...job,
 						phase: job.previous,
 						attempt: job.attempt + 1,
-						reason: undefined,
+						reason: job.pendingReason,
+						pendingReason: undefined,
 						errors: 0,
 						launches: 0,
 					});
@@ -141,6 +147,37 @@ export async function decisions(db, ops) {
 			}
 		}
 	}
+}
+
+function checkFeedback(job, feedback) {
+	assert(job.task && job.request && job.worker && job.pr && !job.merge);
+	assert([1, 2, 3].includes(job.round));
+	for (const field of [
+		"request",
+		"task",
+		"worker",
+		"session",
+		"issue",
+		"pr",
+		"branch",
+		"base",
+		"head",
+		"round",
+	])
+		assert.equal(feedback[field], job[field]);
+	assert(
+		/^[a-f0-9]{64}$/.test(feedback.id) &&
+			feedback.reviewer === `pr-${feedback.id}` &&
+			feedback.reviewer !== job.worker &&
+			feedback.reviewer !== job.session &&
+			["pass", "revise", "hold"].includes(feedback.decision) &&
+			(feedback.decision !== "revise" || feedback.count > 0) &&
+			job.head &&
+			job.approved === job.head &&
+			job.review?.decision === "pass" &&
+			job.review.head === job.head &&
+			job.tests?.head === job.head,
+	);
 }
 
 export async function step(db, job, ops) {
@@ -192,15 +229,31 @@ export async function step(db, job, ops) {
 				phase: "audit",
 				head: task.delivery.head,
 				branch: task.delivery.branch,
+				session: task.delivery.room?.session ?? null,
 			});
 			return;
 		}
 		case "revise": {
-			await ops.revise(job);
+			assert(!job.merge && [1, 2].includes(job.round));
+			if (job.feedback) checkFeedback(job, job.feedback);
+			const delivered = await ops.revise(job, () =>
+				assert.deepEqual(db.job(job.issue), job),
+			);
+			if (!isDeepStrictEqual(db.job(job.issue), job)) return;
+			if (delivered === false)
+				return save({
+					phase: "shipping",
+					reason: "PR 已变化，重新核实",
+					feedback: undefined,
+					verifyPr: undefined,
+				});
 			save({
 				phase: "working",
 				round: job.round + 1,
 				rejected: job.head ?? job.rejected,
+				feedback: undefined,
+				opening: undefined,
+				verifyPr: undefined,
 				reason: undefined,
 				head: undefined,
 				review: undefined,
@@ -254,7 +307,31 @@ export async function step(db, job, ops) {
 					job.review.head === job.head &&
 					job.tests.head === job.head,
 			);
+			assert(!job.merge);
 			const result = await ops.ship(job);
+			if (!isDeepStrictEqual(db.job(job.issue), job)) return;
+			if (result.state === "opening") {
+				assert(!job.pr && job.head);
+				return save({ opening: job.head, reason: "已登记创建 PR 的提交" });
+			}
+			if (result.state === "feedback") {
+				const { feedback } = result;
+				assert.equal(result.pr, job.pr);
+				// Jobs already shipping at upgrade may predate the session field.
+				const session =
+					job.session === undefined ? feedback.session : job.session;
+				const reviewed = { ...job, session, feedback, errors: 0 };
+				checkFeedback(reviewed, feedback);
+				if (feedback.decision === "revise")
+					return retry(
+						db,
+						reviewed,
+						`PR #${job.pr} 第 ${job.round} 轮 ${job.head.slice(0, 12)} · ${feedback.note}`,
+					);
+				if (feedback.decision === "hold")
+					return block(db, reviewed, feedback.note);
+				return save({ session, feedback, reason: feedback.note });
+			}
 			const withPr = { ...job, pr: result.pr ?? job.pr };
 			if (result.state === "failed")
 				return retry(db, withPr, "PR 门禁失败 · " + result.reason);
@@ -267,7 +344,11 @@ export async function step(db, job, ops) {
 				job.errors ||
 				result.reason !== job.reason
 			)
-				save({ pr: withPr.pr, reason: result.reason });
+				save({
+					pr: withPr.pr,
+					opening: withPr.pr ? undefined : job.opening,
+					reason: result.reason,
+				});
 			return;
 		}
 		case "merged": {
@@ -302,6 +383,8 @@ export async function progress(db, ops) {
 		try {
 			await step(db, job, ops);
 		} catch (error) {
+			// A task may have moved on while a remote check or review was pending.
+			if (!isDeepStrictEqual(db.job(job.issue), job)) continue;
 			const failed = { ...job, errors: (job.errors ?? 0) + 1 };
 			if (failed.errors >= 3)
 				block(

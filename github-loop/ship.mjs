@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // All I/O belongs to the local operator. Neither the task agent nor this module gets credentials.
 const repo = "lmy414/RoamBlocks";
 const web = `https://github.com/${repo}`;
@@ -66,11 +68,16 @@ const query = `query($issue:Int!, $branch:String!, $ref:String!) {
   ref(qualifiedName:$ref) { target { oid } }
   pullRequests(first:2, headRefName:$branch, states:[OPEN,CLOSED,MERGED]) {
    nodes {
-    number url state body createdAt lastEditedAt headRepository { nameWithOwner } headRefName headRefOid baseRefName baseRefOid
+    number url state title body createdAt lastEditedAt headRepository { nameWithOwner } headRefName headRefOid baseRefName baseRefOid
     mergeCommit { oid } isDraft mergeable mergeStateStatus reviewDecision
     closingIssuesReferences(first:100) { nodes { url } }
-    reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
-    latestOpinionatedReviews(first:100) { pageInfo { hasNextPage } nodes { state } }
+    reviewThreads(first:100) { pageInfo { hasNextPage } nodes {
+     isResolved isOutdated comments(first:20) { pageInfo { hasNextPage } nodes {
+      id state path body commit { oid } originalCommit { oid } pullRequestReview { state }
+     } }
+    } }
+    latestOpinionatedReviews(first:100) { pageInfo { hasNextPage } nodes { id state body commit { oid } } }
+    reviews(first:100, states:[COMMENTED]) { pageInfo { hasNextPage } nodes { id state body commit { oid } } }
     commits(last:1) { nodes { commit { oid statusCheckRollup {
      state contexts(first:100) { pageInfo { hasNextPage } nodes {
       __typename
@@ -143,18 +150,96 @@ function complete(connection) {
 	);
 	return connection.nodes;
 }
+// The listener also observes unrelated tickets and comments with no commit. Only the
+// live, fully bound PR can supply material. Never infer a head from poll time or text.
+function snapshot(job, pr) {
+	check(
+		pr.state === "OPEN" &&
+			pr.isDraft === false &&
+			job.pr === pr.number &&
+			pr.headRefOid === job.head &&
+			pr.commits?.nodes?.[0]?.commit?.oid === job.head &&
+			typeof pr.title === "string",
+		"PR 审查来源或最新提交不符",
+	);
+	const { request, task, worker, session, issue, branch, base, head, round } = job;
+	const binding = { request, task, worker, session, issue, pr: job.pr, branch, base, head, round };
+	const items = [];
+	function add(kind, row) {
+		check(typeof row.id === "string" && row.id && typeof row.body === "string", "PR 审查材料不完整");
+		items.push({ kind, id: row.id, path: row.path, body: row.body });
+	}
+	for (const review of complete(pr.latestOpinionatedReviews)) {
+		if (review.state === "CHANGES_REQUESTED" && review.commit?.oid === head) add(review.state, review);
+	}
+	for (const review of complete(pr.reviews)) {
+		if (review.state === "COMMENTED" && review.commit?.oid === head && review.body?.trim()) add(review.state, review);
+	}
+	for (const thread of complete(pr.reviewThreads)) {
+		if (thread.isResolved || thread.isOutdated) continue;
+		check(thread.isResolved === false && thread.isOutdated === false, "无法核实审查讨论状态");
+		for (const comment of complete(thread.comments)) {
+			if (
+				comment.state === "SUBMITTED" &&
+				comment.commit?.oid === head &&
+				comment.originalCommit?.oid === head &&
+				["CHANGES_REQUESTED", "COMMENTED", "APPROVED"].includes(comment.pullRequestReview?.state)
+			)
+				add("INLINE", comment);
+		}
+	}
+	items.sort((a, b) => a.id.localeCompare(b.id));
+	const id = createHash("sha256")
+		.update(JSON.stringify([binding, pr.title, pr.body, items]))
+		.digest("hex");
+	const material = [pr.title, pr.body, ...items.map((row) => `${row.kind} ${row.path ?? ""}\n${row.body}`)].join("\n");
+	return { binding, id, material, count: items.length };
+}
+
+async function auditPull(job, pr, ops) {
+	if (!job.task) return; // Standalone gate checks have no worker or feedback route.
+	const { binding, id, material, count } = snapshot(job, pr);
+	if (job.feedback?.id === id && job.feedback.decision === "pass" && job.feedback.reviewer === `pr-${id}`) return;
+	const review = await ops.auditFeedback({ id, pr: job.pr, round: job.round, material });
+	check(
+		review.head === job.head && review.reviewer === `pr-${id}` && review.reviewer !== job.worker,
+		"PR 独立审查回执不符",
+	);
+	// PR text alone has no commit association. A finding without a current review
+	// or inline comment needs local confirmation and must not consume another round.
+	const decision = !count && review.decision === "revise" ? "hold" : review.decision;
+	return {
+		state: "feedback",
+		pr: job.pr,
+		feedback: { ...binding, id, count, reviewer: review.reviewer, decision, note: review.note },
+	};
+}
+
+// Re-read immediately before returning a task. An edited/dismissed review or a
+// competing merge invalidates the pending delivery, even after a monitor restart.
+export async function confirmFeedback(job, ops) {
+	validate(job);
+	await local(job, (args) => ops.git(args));
+	const { pr, tip } = await read(job, async (...args) =>
+		JSON.parse(await ops.gh(["api", "--hostname", "github.com", ...args])),
+	);
+	if (!job.pr || tip !== job.head || pr?.state !== "OPEN") return false;
+	const { id } = snapshot(job, pr);
+	return job.feedback ? id === job.feedback.id : job.verifyPr === true;
+}
+
 function ready(job, pr) {
 	check(pr.isDraft === false, "PR 仍是草稿");
 	check(
 		complete(pr.reviewThreads).every((thread) => thread?.isResolved === true),
 		"仍有未解决的审查讨论",
-		"failed",
+		job.task && pr.state === "OPEN" ? "waiting" : "failed",
 	);
 	check(
 		pr.reviewDecision !== "CHANGES_REQUESTED" &&
 			complete(pr.latestOpinionatedReviews).every((review) => ["APPROVED", "DISMISSED"].includes(review?.state)),
 		"仍有审查要求修改",
-		"failed",
+		job.task && pr.state === "OPEN" ? "waiting" : "failed",
 	);
 	check(pr.reviewDecision === null || pr.reviewDecision === "APPROVED", "等待 GitHub 要求的审查", "waiting");
 	check(!job.uiImage || screenshotLine(pr.body) === image(job), "PR 缺少当前提交的已审核截图");
@@ -371,7 +456,9 @@ function verifySuites(checks, expected) {
 	}
 }
 
-async function mergeWhenReady(job, pr, git, api) {
+async function mergeWhenReady(job, pr, git, api, ops) {
+	const feedback = await auditPull(job, pr, ops);
+	if (feedback) return feedback;
 	const checks = ready(job, pr);
 	const expected = await suites(job, api, pr);
 	verifySuites(checks, expected);
@@ -383,6 +470,8 @@ async function mergeWhenReady(job, pr, git, api) {
 		"PR 正文已变更，等待重新检查",
 		"waiting",
 	);
+	const update = await auditPull(job, current.pr, ops);
+	if (update) return update;
 	verifySuites(ready(job, current.pr), expected);
 	const result = await api(
 		`repos/${repo}/pulls/${job.pr}/merge`,
@@ -410,10 +499,21 @@ export async function deliver(input, ops) {
 		await local(job, git);
 		const { pr, tip } = await read(job, api);
 		if (pr?.state === "MERGED") return await verify(job, pr, git, api);
+		if (job.task && !job.pr && tip === job.head) {
+			// Persist intent before POST. A matching branch and Closes line alone cannot
+			// establish that an otherwise unknown PR is a lost creation receipt.
+			if (!pr && job.opening !== job.head) return { state: "opening" };
+			if (pr) {
+				check(
+					job.opening === job.head && pr.title === job.title && pr.body.replaceAll("\r\n", "\n") === body(job),
+					"无法确认未登记 PR 的创建记录",
+				);
+			}
+		}
 		if (pr && !job.pr) return { state: "opened", pr: pr.number };
 		if (tip !== job.head || !pr) return await pushOrOpen(job, pr, tip, git, api, () => ops.guard());
 		if (job.uiImage && screenshotLine(pr.body) !== image(job)) return await updateImage(job, pr, git, api);
-		return await mergeWhenReady(job, pr, git, api);
+		return await mergeWhenReady(job, pr, git, api, ops);
 	} catch (error) {
 		const saved = number(job.pr) ? { pr: job.pr } : {};
 		if (error instanceof Stop) return { ...saved, state: error.state, reason: error.message };
