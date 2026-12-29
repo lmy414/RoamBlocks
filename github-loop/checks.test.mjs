@@ -37,6 +37,7 @@ if mode == 'chat':
 out = Path('.local/update-' + mode)
 out.mkdir()
 (out / 'chat-1536.png').write_bytes(base64.b64decode('${png}') if mode == 'chat' else b'stale')
+print('browser checks completed:', mode)
 `;
 
 function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
@@ -140,6 +141,11 @@ test("the default check returns no image and a stale screenshot cannot stand in 
 	assert.equal(result.screenshot, undefined);
 	assert(result.checks.includes("隔离 Pi 构建与浏览器回退"));
 	await assert.rejects(checkCandidate({ ...f, ui: true }), /模拟直聊与界面截图失败/);
+});
+
+test("an empty browser run with a zero exit code cannot pass the release gate", async (t) => {
+	const f = fixture(t, { script: "def exercise(): pass\n" });
+	await assert.rejects(checkCandidate(f), /隔离 Pi 构建与浏览器回退失败/);
 });
 
 test("refuses a different commit, dirty source or committed whitespace before scripts can run", async (t) => {

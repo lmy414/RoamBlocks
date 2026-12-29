@@ -253,13 +253,19 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		]);
 		step = "隔离 Pi 构建与浏览器回退";
 		const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
-		await run(python, script, root, env, 360_000);
+		// A truncated script can still exit successfully after defining only its helpers.
+		const browser = async (mode) => {
+			const vars = mode === "default" ? env : { ...env, RB_TEST_BOT: mode };
+			const output = await run(python, script, root, vars, 360_000, true);
+			assert.equal(output.split("\n").at(-1), `browser checks completed: ${mode}`);
+		};
+		await browser("default");
 		checks.push(step);
 		if (ui) {
 			step = "模拟直聊与界面截图";
 			const local = join(root, ".local");
 			const before = await readdir(local);
-			await run(python, script, root, { ...env, RB_TEST_BOT: "chat" }, 360_000);
+			await browser("chat");
 			image = await chatImage(local, before);
 			checks.push(step);
 		}

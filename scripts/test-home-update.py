@@ -996,3 +996,155 @@ def pilot_upgrade(page):
         candidate.write_bytes(contents)
     release("stage")
     candidate = status()["next"]
+    for previous, target, action in [(prior, candidate, "升级到 "), (candidate, prior, "回退到 "), (prior, candidate, "升级到 ")]:
+        desk.get_by_role("button", name="RoamBlocks " + previous).click()
+        desk.get_by_role("button", name=action + target).click()
+        desk.get_by_role("button", name="确认切换").click()
+        page.locator(f'dialog[data-rb-home="{target}"]').wait_for(timeout=50000)
+        check_switch(target)
+        assert draft.input_value() == "跨版本保留草稿"
+        assert desk.get_attribute("data-page-errors") == "0"
+        print("pilot switch", previous, target, "and draft recovery passed", flush=True)
+
+
+def exercise(browser, port):
+    login = re.search(r"http://127\.0\.0\.1:" + str(port) + r"/\S+", pi())
+    assert login
+    page = browser.new_page(viewport={"width": 1370, "height": 960}, permissions=["clipboard-write"])
+    page.set_default_timeout(20000)
+    errors = []
+    page.on("pageerror", lambda _: errors.append(1))
+    try:
+        page.goto(login.group(), wait_until="domcontentloaded")
+        page.wait_for_selector("html[data-rb-layout]", timeout=60000)
+    except PlaywrightError:
+        # Playwright call logs may contain the private sign-in URL.
+        host_mounted = layout_mounted = None
+        try:
+            host_mounted = page.locator("#root [data-frame]").count() > 0
+            layout_mounted = page.locator("html[data-rb-layout]").count() > 0
+        except PlaywrightError:
+            pass
+        raise RuntimeError(
+            f"v12 startup failed (host_mounted={host_mounted}, layout_mounted={layout_mounted}, "
+            f"page_errors={len(errors)})"
+        ) from None
+    if os.environ.get("RB_TEST_BOT") == "pilot":
+        pilot_upgrade(page)
+        assert not errors
+        return
+    release("stage")
+    version = status()["next"]
+    module = Path("plugins") / NAME / "dist"
+    for asset in ("tone.js", "tone.d.ts", "tone.module.css", "THIRD_PARTY_LICENSES"):
+        assert (STORE / version / module / asset).read_bytes() == (ROOT / module / asset).read_bytes()
+    ready = STORE / version / module / "tone.js"
+    original = ready.read_bytes()
+    ready.write_bytes(original + b"// damage")
+    release("activate", version, fail=True)
+    assert status()["current"] == "v12"
+    ready.write_bytes(original)
+    print("rejected damaged candidate", flush=True)
+    if LOOP or os.environ.get("RB_TEST_BOT") in ("1", "chat"):
+        repo=QA.parent if LOOP else QA/"RoamBlocks"
+        sample=repo/"plugins/roamblocks-home/create-bot.tsx"
+        sample.parent.mkdir(parents=True)
+        sample.write_bytes((ROOT/"plugins/roamblocks-home/create-bot.tsx").read_bytes())
+        def git(*args):
+            subprocess.run(["git","-C",repo,*args],check=True,capture_output=True)
+        (repo/"scripts").mkdir()
+        (repo/"scripts/guard.mjs").write_bytes((ROOT/"scripts/guard.mjs").read_bytes())
+        git("init","-q","-b","main")
+        if LOOP:
+            loop.seed(repo)
+            git("add","plugins","scripts","docs")
+        else:
+            git("add",".")
+        git("-c","user.email=test@example.invalid","-c","user.name=Test","commit","-qm","base")
+        server=ThreadingHTTPServer(("127.0.0.1",0),Model)
+        if LOOP:
+            git("update-ref","refs/remotes/origin/main","HEAD")
+            server.loop=loop
+        server.steered=False
+        server.inputs=[]
+        server.worker_inputs=[]
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        models=DATA/"models.json"
+        models.write_text(models.read_text().replace("127.0.0.1:1/v1","127.0.0.1:"+str(server.server_port)+"/v1"))
+        pi("apply")
+        cfg=DATA/"roamblocks/config.json"
+        cfg.write_text(json.dumps({**json.loads(cfg.read_text()),"project":str(repo)}))
+    # Keep Chrome processing the apply while waiting for the CLI and its mounted-page receipt.
+    release("activate", version, "--live")
+    desk = page.locator("dialog[data-rb-home]")
+    desk.wait_for()
+    assert desk.get_attribute("data-rb-home") == version
+    assert desk.get_attribute("data-page-errors") == "0"
+    if LOOP:
+        try:
+            check_engineering(page, desk, sample, server, errors)
+        finally:
+            server.shutdown()
+            server.server_close()
+        return
+    if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
+        check_engineering(page, desk, sample, server, errors)
+        return
+    check_first_paint(page, 1370, 960, "light")
+    check_first_paint(page, 390, 844, "dark")
+    check_home(page, desk)
+    textbox = desk.locator("textarea")
+    textbox.fill("未发送的草稿")
+    assert status()["current"] == version
+    print("live apply", version, flush=True)
+    menu = desk.get_by_role("button", name="RoamBlocks " + version)
+    menu.click()
+    desk.get_by_role("button", name="回退到 v12").click()
+    desk.get_by_role("button", name="确认切换").click()
+    desk.wait_for(state="detached")
+    check_switch("v12")
+    release("activate", version, "--live")
+    desk.wait_for()
+    assert textbox.input_value() == "未发送的草稿"
+    print("rollback and draft recovery passed", flush=True)
+    # A private copy of the source makes a simulated patch. Only the test copy changes.
+    patch = version.rsplit(".", 1)[0] + "." + str(int(version.split(".")[-1]) + 1)
+    for name in ["release.ts", "plugin.json", "package.json"]:
+        f = shadow / "plugins" / NAME / name
+        f.write_text(f.read_text(encoding="utf-8").replace(version, patch), encoding="utf-8")
+    release("stage")
+    menu.click()
+    desk.get_by_role("button", name="升级到 " + patch).click()
+    desk.get_by_role("button", name="确认切换").click()
+    page.locator(f'dialog[data-rb-home="{patch}"]').wait_for()
+    page.locator("dialog[data-rb-home] header output").wait_for(state="hidden")
+    check_switch(patch)
+    assert textbox.input_value() == "未发送的草稿"
+    assert not errors
+    print("isolated upgrade click", patch, "errors", len(errors), flush=True)
+    page.close()
+    # The target itself can load, but with no mounted client it must lose the switch.
+    release("rollback", version, "--live", fail=True)
+    state = status()
+    assert state["current"] == patch and state["last"]["automatic"] and state["problem"]
+    print("unacknowledged switch reverted", flush=True)
+
+
+if __name__ == "__main__":
+    print(shadow.name, flush=True)
+    test_port = init()
+    if LOOP:
+        scenario = runpy.run_path(str(Path(__file__).resolve().with_name("test-project-loop.py")))
+        loop = scenario["ProjectLoop"](ROOT, shadow, QA)
+        loop.prepare(run)
+    try:
+        with sync_playwright() as pw:
+            chrome = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_BIN",
+                "C:/Program Files/Google/Chrome/Application/chrome.exe"), headless=True)
+            try:
+                exercise(chrome, test_port)
+            finally:
+                chrome.close()
+    finally:
+        pi("stop")
+    print("browser checks completed:", os.environ.get("RB_TEST_BOT", "default"), flush=True)
