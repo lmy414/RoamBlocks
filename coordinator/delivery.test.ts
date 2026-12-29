@@ -121,11 +121,19 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	writeFileSync(stray, "other");
 	await assert.rejects(runtime.submit(b, y));
 	rmSync(stray);
+	// On Windows core.fileMode=false preserves an executable bit changed directly in the index.
+	git("-C", y, "config", "core.fileMode", "false");
+	git("-C", y, "add", "--chmod=+x", "--", path);
+	await assert.rejects(runtime.submit(b, y), /staged content changed/);
+	git("-C", y, "add", "--chmod=-x", "--", path);
 	await Promise.all([runtime.submit(a, x), runtime.submit(b, y)]);
 	assert.equal(readFileSync(file, "utf8"), "active session\n");
 	const settle = (task: typeof a) => {
 		ledger.settle(task, { failed: false, text: "ready", submission: randomUUID() });
-		assert.equal(ledger.read().tasks.find((t) => t.id === task.id)?.delivery?.room?.after, undefined);
+		const pending = ledger.read().tasks.find((t) => t.id === task.id)!;
+		assert.equal(pending.state, "pending");
+		assert.equal(pending.delivery?.room?.phase, "active");
+		assert.equal(pending.delivery?.room?.after, undefined);
 		ledger.flush();
 		ledger.answer(ledger.read().turns[0].id, "review");
 	};
