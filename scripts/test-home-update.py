@@ -148,6 +148,17 @@ def chat_reply(payload):
     return section * 14 + f"已核对 {turn} 轮。"
 
 
+def check_shortcut_rule(page, active):
+    selectors=page.evaluate("""() => Array.from(document.styleSheets)
+        .filter(sheet=>sheet.href?.includes('/roamblocks-ui~composer.'))
+        .flatMap(sheet=>Array.from(sheet.cssRules).filter(group=>group instanceof CSSMediaRule)
+            .flatMap(group=>Array.from(group.cssRules).map(rule=>rule.selectorText)
+                .filter(selector=>selector?.includes('composing'))))""")
+    assert len(selectors)==1
+    prefix = "[data-composer-field][data-rb-composing]" if active else "[data-composer-field]:has([data-message][data-composing])"
+    assert selectors[0].startswith(prefix)
+
+
 def check_writing(page, desk, frame, tx, errors):
     # One frame per physical key. Check text and node reuse, report time without a machine-specific gate.
     page.set_viewport_size({"width": 1536, "height": 864})
@@ -193,13 +204,97 @@ def check_writing(page, desk, frame, tx, errors):
         const mirror=el.closest('[data-composer-field]').querySelector('textarea[aria-hidden]');
         return !mirror.value && !mirror.defaultValue && !mirror.textContent;
     }""")
+    scroller = frame.locator("[data-transcript-scroller]")
+    def scroll_sizes():
+        return scroller.evaluate("""sc => {
+            const row = Array.from(sc.querySelectorAll('[data-row-key][data-seen] [data-transcript-answer="final"]')).at(-1);
+            const boxes = Array.from(row.querySelectorAll('[data-transcript-markdown] > [data-text-context] > div[data-fade]'));
+            return [sc.scrollHeight, sc.scrollTop, boxes.length, boxes.every(box=>box.offsetHeight>0)];
+        }""")
+    check_shortcut_rule(page, True)
+    # Pi decorates each row when it first becomes visible. Measure the last
+    # answer at its own scroll position after the two-part response has settled.
+    scroller.evaluate("sc=>{sc.scrollTop=sc.scrollHeight}")
+    page.wait_for_timeout(640)
+    before = scroll_sizes()
+    assert before[2:] == [14, True], before
+    tx.evaluate("""el => {
+        const field=el.closest('[data-composer-field]'), mirror=field.querySelector('textarea[aria-hidden]');
+        const node=mirror.firstChild;
+        const samples=[];
+        const key=()=>{const t=performance.now();requestAnimationFrame(()=>samples.push(Math.round(performance.now()-t)))};
+        el.addEventListener('beforeinput',key);
+        window.editCheck=()=>[mirror.firstChild===node, mirror.value, mirror.defaultValue, mirror.textContent,
+            field.querySelector('[data-composer-send]').disabled, field.hasAttribute('data-rb-composing')];
+        window.endEdits=()=>{el.removeEventListener('beforeinput',key);return samples};
+    }""")
+    def check_value(value):
+        assert page.evaluate("editCheck()") == [True, value, value, value, not value, False]
+    for _ in range(3):
+        page.keyboard.press("a")
+        check_value("a")
+        page.keyboard.press("Backspace")
+        check_value("")
+    page.wait_for_timeout(100)
+    print("first keys and clearing (ms)", page.evaluate("endEdits()"), flush=True)
     cdp = page.context.new_cdp_session(page)
-    for word in ("zh", "zhong", "中"):
+    cdp.send("Performance.enable")
+    def style_ms():
+        return next(t["value"]*1000 for t in cdp.send("Performance.getMetrics")["metrics"]
+                    if t["name"]=="RecalcStyleDuration")
+    tools = frame.locator('[data-composer-field] [role=group] button')
+    def compose(word):
         cdp.send("Input.imeSetComposition", dict(text=word, selectionStart=len(word), selectionEnd=len(word)))
-    cdp.send("Input.insertText", {"text": "中文输入"})
+    def hidden():
+        return tools.evaluate_all("els => els.length>0 && els.every(b=>getComputedStyle(b).visibility==='hidden')")
+    compose("zh")
+    assert hidden() and page.evaluate("editCheck().at(-1)")
+    compose("")
+    assert not hidden()
+    check_value("")
+    readings = []
+    for i in range(4):
+        initial = style_ms()
+        for word in ("z","zh","zho","zhon","zhong"):
+            compose(word)
+            page.wait_for_timeout(16)
+        assert hidden()
+        cdp.send("Input.insertText", {"text": "中"})
+        page.wait_for_timeout(40)
+        assert not hidden()
+        check_value("中"*(i+1))
+        readings.append(round(style_ms()-initial,1))
+    print("style time per IME composition (ms)", readings, flush=True)
     cdp.detach()
+    tx.press("ArrowLeft")
+    page.keyboard.insert_text("文")
+    check_value("中中中文中")
+    tx.press("Backspace")
+    check_value("中中中中")
+    tx.fill("")
+    check_value("")
+    after = scroll_sizes()
+    assert after[2:] == before[2:] and abs(after[0]-before[0])<2 and abs(after[1]-before[1])<2, (before,after)
+    scroller.evaluate("sc=>{sc.scrollTop=0}")
+    page.wait_for_timeout(420)
+    scroller.evaluate("sc=>{sc.scrollTop=sc.scrollHeight}")
+    page.wait_for_timeout(420)
+    returned = scroll_sizes()
+    # Visiting older rows can add their own copy controls. Check the original
+    # answer and the final scroll anchor independently of those rows' heights.
+    assert returned[2:] == before[2:], (before,returned)
+    scroller.evaluate("sc=>{sc.scrollTop=sc.scrollHeight}")
+    assert frame.get_by_text("已核对 5 轮。",exact=True).last.evaluate("""n=>{
+        const rect=n.getBoundingClientRect(), port=n.closest('[data-transcript-scroller]').getBoundingClientRect()
+        return rect.height>0 && rect.bottom<=port.bottom && rect.top>=port.top
+    }""")
+    tx.blur()
+    assert tx.evaluate("""e=>!Object.hasOwn(e.closest('[data-composer-field]').querySelector('textarea'),'defaultValue')""")
+    tx.focus()
+    page.keyboard.insert_text("中文输入")
     tx.press("Shift+Enter")
     page.keyboard.insert_text("请核对本轮结果。")
+    check_value("中文输入\n请核对本轮结果。")
     assert "中文输入" in tx.inner_text() and "请核对本轮结果。" in tx.inner_text()
     tx.press("Enter")
     frame.get_by_text("本轮检查结果", exact=True).last.wait_for()
@@ -314,12 +409,20 @@ class Model(BaseHTTPRequestHandler):
         if probe and q==2:
             delta["tool_calls"][0]["function"]=dict(name="bash",arguments=json.dumps({"command":"echo denied"}))
         block=dict(id="reply",object="chat.completion.chunk",created=int(time.time()),model="test",choices=[dict(index=0,delta=delta,finish_reason=None)])
-        raw="data: "+json.dumps(block)+"\n\n"
-        block["choices"]=[dict(index=0,delta={},finish_reason="tool_calls" if tool else "stop")]
-        raw+="data: "+json.dumps(block)+"\n\ndata: [DONE]\n\n"
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
         self.end_headers()
+        if os.environ.get("RB_TEST_BOT") == "chat" and delta.get("content","").endswith("已核对 5 轮。"):
+            # Append to a row that Pi has already marked as laid out.
+            text = delta["content"]
+            delta["content"] = text[:120]
+            self.wfile.write(("data: "+json.dumps(block)+"\n\n").encode())
+            self.wfile.flush()
+            time.sleep(0.5)
+            block["choices"][0]["delta"] = {"content": text[120:]}
+        raw="data: "+json.dumps(block)+"\n\n"
+        block["choices"]=[dict(index=0,delta={},finish_reason="tool_calls" if tool else "stop")]
+        raw+="data: "+json.dumps(block)+"\n\ndata: [DONE]\n\n"
         self.wfile.write(raw.encode())
 
 def check_engineering(page, desk, sample, server, errors):
@@ -480,6 +583,11 @@ def check_engineering(page, desk, sample, server, errors):
     tx.press("Enter")
     if os.environ.get("RB_TEST_BOT") == "chat":
         check_writing(page, desk, frame, tx, errors)
+        release("rollback", "v12", "--live")
+        desk.wait_for(state="detached")
+        check_shortcut_rule(page, False)
+        assert not errors
+        print("toolbar selector restored on unload",flush=True)
         server.shutdown()
         server.server_close()
         return
@@ -524,7 +632,23 @@ def check_engineering(page, desk, sample, server, errors):
     click("打开项目 RoamBlocks")
     page.locator('[data-coding-project="'+record["projects"][0]["id"]+'"]').wait_for()
     assert not errors
-    print("private chat and project verified",flush=True)
+    project_prompt=page.locator('[data-coding-project] [data-composer-field] [data-message][contenteditable=true]:visible').first
+    project_prompt.wait_for()
+    assert not project_prompt.text_content()
+    project_prompt.focus()
+    assert project_prompt.evaluate("""el=>!el.closest('[data-rb-home]') &&
+        Object.hasOwn(el.closest('[data-composer-field]').querySelector('textarea[aria-hidden]'),'defaultValue')""")
+    page.keyboard.press("a")
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Input.imeSetComposition",dict(text="zho",selectionStart=3,selectionEnd=3))
+    assert project_prompt.evaluate("el=>el.closest('[data-composer-field]').hasAttribute('data-rb-composing')")
+    cdp.send("Input.insertText",dict(text="中"))
+    cdp.detach()
+    assert project_prompt.text_content()=="a中"
+    project_prompt.press("Backspace")
+    project_prompt.press("Backspace")
+    assert not project_prompt.text_content()
+    print("private chat and native project composer verified",flush=True)
     page.get_by_role("button",name="返回 Bunny").click()
     click("交办")
     assert desk.get_by_label("交办给").input_value()==record["id"]
@@ -711,7 +835,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.7"
+    prior = "0.3.8"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
