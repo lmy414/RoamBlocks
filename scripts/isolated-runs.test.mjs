@@ -16,9 +16,17 @@ const { testServer, TEST_MODEL_PROVIDER, testModelProvider, owner, ids, callAnsw
 const { BACKGROUND_CONTEXT: context } = await import(`${base}/src/api/v1/index.js`);
 const { makeWorkspace, Things } = await import(`${base}/src/api/v1/server.js`);
 const { SessionControl, SessionWorkspace } = await import(`${base}/plugins/sessions/contract.js`);
-const { registerRun, unregisterRun, observeOnce, observeRun, watchRuns, classifyRunState, STALL_MS } = await import(
-	"./isolated-runs.mjs"
-);
+const {
+	registerRun,
+	unregisterRun,
+	observeOnce,
+	observeRun,
+	watchRuns,
+	verifyInstance,
+	parseInstanceStatus,
+	classifyRunState,
+	STALL_MS,
+} = await import("./isolated-runs.mjs");
 // 真实消费端：Home 的只读读者，验证生产 → 消费整链。
 const { readIsolatedRuns, openIsolatedRun } = await import("../plugins/roamblocks-home/isolated-runs.ts");
 
@@ -114,6 +122,11 @@ function readJson(file) {
 	return JSON.parse(readFileSync(file, "utf8"));
 }
 
+// 受控测试探针：真实 testServer 不带官方 socket，用注入的实例核对结果替代 CLI；CLI 自身路径另行实测。
+const runningProbe = async () => ({ status: "running" });
+const reg = (input, options = { probe: runningProbe }) => registerRun(input, options);
+const once = (input, options = { probe: runningProbe }) => observeOnce(input, options);
+
 // 可控屏障：真实 bash 工具调用阻塞在测试控制的存在文件上，确认采集完成后再由测试写文件释放，不依赖固定睡眠。
 function barrier() {
 	const dir = mkdtempSync(join(runRoot, "barrier-"));
@@ -164,7 +177,7 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	const gate = barrier();
 	const session = await newSession(gate.steps);
 	const args = { data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session };
-	const registered = await registerRun(args);
+	const registered = await reg(args);
 	assert.equal(registered.state, "idle");
 	const registry = readJson(join(home, "roamblocks", "isolated-runs.json"));
 	assert.deepEqual(registry, {
@@ -188,7 +201,7 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	let released = false;
 	try {
 		while (Date.now() < deadline) {
-			const results = await observeOnce({ data: home, source: server.dataDir });
+			const results = await once({ data: home, source: server.dataDir });
 			assert.equal(results.length, 1);
 			seen.push(results[0].state);
 			if (results[0].state === "working" && !sawWorking) {
@@ -198,8 +211,8 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 				const baseline = Math.max(busy.startedAt ?? 0, busy.progressAt ?? 0);
 				assert.ok(Number.isSafeInteger(baseline) && baseline > 0);
 				const entry = { id: "dev-28", session, workspace: session };
-				assert.equal(await observeRun(server.dataDir, server.port, entry, baseline + STALL_MS - 1_000).then((r) => r.state), "working");
-				assert.equal(await observeRun(server.dataDir, server.port, entry, baseline + STALL_MS + 1_000).then((r) => r.state), "stalled");
+				assert.equal(await observeRun(server.dataDir, server.port, entry, baseline + STALL_MS - 1_000, { status: "running" }).then((r) => r.state), "working");
+				assert.equal(await observeRun(server.dataDir, server.port, entry, baseline + STALL_MS + 1_000, { status: "running" }).then((r) => r.state), "stalled");
 				// 生产 → 消费：真实读者读到最近一次已写状态（working）、可跳转，打开地址是隔离实例会话的官方到达地址。
 				const runs = readIsolatedRuns(home, scope());
 				assert.equal(runs.length, 1);
@@ -253,7 +266,7 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	assert.equal(existsSync(statusFile), false);
 	assert.deepEqual(readIsolatedRuns(home, scope()), []);
 	assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
-	assert.deepEqual(await observeOnce({ data: home, source: server.dataDir }), []);
+	assert.deepEqual(await once({ data: home, source: server.dataDir }), []);
 });
 
 test("状态归并只看可核实的运行时字段，等待决策与卡住都有依据，不看标题", { timeout: 30_000 }, async (t) => {
@@ -295,8 +308,8 @@ test("同一 Issue 多行、明确撤销与重复登记冲突拒绝", async (t) 
 	const first = await newSession(["ok"]);
 	const second = await newSession(["ok"]);
 	const baseArgs = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
-	await registerRun({ ...baseArgs, id: "dev-28-a", label: "开发 #28 A", session: first, workspace: first });
-	await registerRun({ ...baseArgs, id: "dev-28-b", label: "开发 #28 B", session: second, workspace: second });
+	await reg({ ...baseArgs, id: "dev-28-a", label: "开发 #28 A", session: first, workspace: first });
+	await reg({ ...baseArgs, id: "dev-28-b", label: "开发 #28 B", session: second, workspace: second });
 	const registry = readJson(join(home, "roamblocks", "isolated-runs.json"));
 	assert.deepEqual(
 		registry.runs.map((row) => [row.id, row.issue, row.session]),
@@ -307,14 +320,14 @@ test("同一 Issue 多行、明确撤销与重复登记冲突拒绝", async (t) 
 	);
 	// 同一会话不能挂两行；同一 id 不能改绑到另一会话。
 	await assert.rejects(
-		registerRun({ ...baseArgs, id: "dev-28-c", label: "重复", session: first, workspace: first }),
+		reg({ ...baseArgs, id: "dev-28-c", label: "重复", session: first, workspace: first }),
 		/同一会话/,
 	);
 	await assert.rejects(
-		registerRun({ ...baseArgs, id: "dev-28-a", label: "换绑", session: second, workspace: second }),
+		reg({ ...baseArgs, id: "dev-28-a", label: "换绑", session: second, workspace: second }),
 		/身份已变化/,
 	);
-	const results = await observeOnce({ data: home, source: server.dataDir });
+	const results = await once({ data: home, source: server.dataDir });
 	assert.deepEqual(results.map((row) => [row.id, row.state]), [
 		["dev-28-a", "idle"],
 		["dev-28-b", "idle"],
@@ -333,11 +346,11 @@ test("显式登记角色只在确认 working 时映射 verifying / reviewing，�
 	const verifySession = await newSession(verifyGate.steps);
 	const reviewSession = await newSession(reviewGate.steps);
 	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
-	await registerRun({ ...base, id: "dev-verify", label: "验证角色", session: verifySession, workspace: verifySession, role: "verify" });
-	await registerRun({ ...base, id: "dev-review", label: "审查角色", session: reviewSession, workspace: reviewSession, role: "review" });
+	await reg({ ...base, id: "dev-verify", label: "验证角色", session: verifySession, workspace: verifySession, role: "verify" });
+	await reg({ ...base, id: "dev-review", label: "审查角色", session: reviewSession, workspace: reviewSession, role: "review" });
 	// role 是固定枚举，非法值拒绝；未登记角色不推断。
 	await assert.rejects(
-		registerRun({ ...base, id: "dev-bad", label: "非法角色", session: verifySession, workspace: verifySession, role: "lead" }),
+		reg({ ...base, id: "dev-bad", label: "非法角色", session: verifySession, workspace: verifySession, role: "lead" }),
 		/role/,
 	);
 	const registry = readJson(join(home, "roamblocks", "isolated-runs.json"));
@@ -363,7 +376,7 @@ test("显式登记角色只在确认 working 时映射 verifying / reviewing，�
 	const deadline = Date.now() + 30_000;
 	try {
 		while (Date.now() < deadline) {
-			const results = await observeOnce({ data: home, source: server.dataDir });
+			const results = await once({ data: home, source: server.dataDir });
 			const map = Object.fromEntries(results.map((row) => [row.id, row.state]));
 			for (const state of Object.values(map)) seen.add(state);
 			const runs = readIsolatedRuns(home, scope());
@@ -406,13 +419,15 @@ test("显式登记角色只在确认 working 时映射 verifying / reviewing，�
 	);
 });
 
-test("离线写 offline：保留同一会话上次可验证活动，不借其他条目、心跳或旧身份；身份失配仍 unknown", { timeout: 60_000 }, async (t) => {
+test("官方停机写 offline：保留源可核实的同一会话过往活动，冷启动也提取；身份失配仍 unknown", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const a = await newSession(["ok"]);
 	const b = await newSession(["ok"]);
+	let mode = "running";
+	const probe = async () => ({ status: mode });
 	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
-	await registerRun({ ...base, id: "dev-28", label: "开发 #28", session: a, workspace: a });
-	await registerRun({ ...base, id: "dev-28-b", label: "另一会话", session: b, workspace: b });
+	await reg({ ...base, id: "dev-28", label: "开发 #28", session: a, workspace: a }, { probe });
+	await reg({ ...base, id: "dev-28-b", label: "另一会话", session: b, workspace: b }, { probe });
 	const registryFile = join(home, "roamblocks", "isolated-runs.json");
 	const aFile = join(home, "roamblocks", "isolated-runs", "dev-28.json");
 	const bFile = join(home, "roamblocks", "isolated-runs", "dev-28-b.json");
@@ -421,7 +436,7 @@ test("离线写 offline：保留同一会话上次可验证活动，不借其他
 	let activity;
 	const deadline = Date.now() + 25_000;
 	while (Date.now() < deadline) {
-		const results = await observeOnce({ data: home, source: server.dataDir });
+		const results = await once({ data: home, source: server.dataDir }, { probe });
 		if (results.find((row) => row.id === "dev-28").state === "idle" && readJson(aFile).lastActivity !== undefined) {
 			activity = readJson(aFile).lastActivity;
 			break;
@@ -430,35 +445,38 @@ test("离线写 offline：保留同一会话上次可验证活动，不借其他
 	}
 	assert.ok(Number.isSafeInteger(activity) && activity > 0);
 	assert.equal(readJson(bFile).lastActivity, undefined);
-	// 实例不可达：两条都写 offline；A 保留同会话上一次可验证活动，B 不借用 A 也不借用心跳。
-	const dead = await freePort();
-	writeFileSync(registryFile, JSON.stringify({ ...readJson(registryFile), port: dead }));
-	const offline = await observeOnce({ data: home, source: server.dataDir });
-	assert.deepEqual(offline.map((row) => [row.id, row.state, row.halted]), [
+	// 官方明确停机：两条都写 offline；A 从只读源字段保留同会话真实过往活动，B 不借用 A 也不借用心跳。
+	mode = "stopped";
+	rmSync(aFile);
+	const cold = await once({ data: home, source: server.dataDir }, { probe });
+	assert.deepEqual(cold.map((row) => [row.id, row.state, row.halted]), [
 		["dev-28", "offline", false],
 		["dev-28-b", "offline", false],
 	]);
+	// 冷启动（删去旧状态文件）也从只读的已核会话字段提取最后活动，仍 offline 且不把探活时间当活动。
 	const offlineA = readJson(aFile);
 	assert.equal(offlineA.state, "offline");
 	assert.equal(offlineA.lastActivity, activity);
 	assert.ok(offlineA.observedAt > activity);
-	assert.equal(offlineA.port, dead);
+	assert.equal(offlineA.port, server.port);
 	assert.equal(readJson(bFile).state, "offline");
 	assert.equal(readJson(bFile).lastActivity, undefined);
-	// 登记改绑到别的会话身份（仍是离线）：旧身份的 lastActivity 不得沿用。
+	// 登记改绑到别的会话身份且源可读：身份失配仍 unknown 并停止刷新，不沿用 lastActivity。
 	const stranger = randomUUID();
 	const tampered = readJson(registryFile);
 	tampered.runs[0] = { ...tampered.runs[0], session: stranger, workspace: stranger };
 	writeFileSync(registryFile, JSON.stringify(tampered));
-	await observeOnce({ data: home, source: server.dataDir });
-	assert.equal(readJson(aFile).state, "offline");
+	const mismatch = await once({ data: home, source: server.dataDir }, { probe });
+	assert.deepEqual(mismatch.map((row) => [row.id, row.state, row.halted]), [
+		["dev-28", "unknown", true],
+		["dev-28-b", "offline", false],
+	]);
+	assert.equal(readJson(aFile).state, "unknown");
 	assert.equal(readJson(aFile).lastActivity, undefined);
-	// 恢复真实身份与端口：回到 idle 并重新从实例读到真实活动。
-	writeFileSync(
-		registryFile,
-		JSON.stringify({ ...tampered, port: server.port, runs: [{ ...tampered.runs[0], session: a, workspace: a }, tampered.runs[1]] }),
-	);
-	const restored = await observeOnce({ data: home, source: server.dataDir });
+	// 恢复真实身份与运行中实例：回到 idle 并重新读到真实活动。
+	writeFileSync(registryFile, JSON.stringify({ ...tampered, runs: [{ ...tampered.runs[0], session: a, workspace: a }, tampered.runs[1]] }));
+	mode = "running";
+	const restored = await once({ data: home, source: server.dataDir }, { probe });
 	assert.deepEqual(restored.map((row) => [row.id, row.state]), [
 		["dev-28", "idle"],
 		["dev-28-b", "idle"],
@@ -468,16 +486,26 @@ test("离线写 offline：保留同一会话上次可验证活动，不借其他
 	const conflictReg = readJson(registryFile);
 	conflictReg.runs[0] = { ...conflictReg.runs[0], session: stranger, workspace: stranger };
 	writeFileSync(registryFile, JSON.stringify(conflictReg));
-	const conflict = await observeOnce({ data: home, source: server.dataDir });
+	const conflict = await once({ data: home, source: server.dataDir }, { probe });
 	assert.deepEqual(conflict.map((row) => [row.id, row.state, row.halted]), [
 		["dev-28", "unknown", true],
 		["dev-28-b", "idle", false],
 	]);
 	assert.equal(readJson(aFile).state, "unknown");
 	assert.equal(readJson(aFile).lastActivity, undefined);
-	const direct = await observeRun(server.dataDir, server.port, { id: "x", session: stranger, workspace: stranger });
+	const direct = await observeRun(server.dataDir, server.port, { id: "x", session: stranger, workspace: stranger }, Date.now(), { status: "running" });
 	assert.equal(direct.state, "unknown");
 	assert.equal(direct.halt, true);
+	// 源存储不可核验且该会话本无活动：停机写 offline，不补造活动时间。
+	const home2 = newHome();
+	const stoppedOnly = async () => ({ status: "stopped" });
+	await reg({ ...base, data: home2, id: "dev-28", label: "开发 #28", session: b, workspace: b }, { probe: stoppedOnly });
+	const emptySource = realpathSync(mkdtempSync(join(runRoot, "empty-source-")));
+	const unreadable = await once({ data: home2, source: emptySource }, { probe: stoppedOnly });
+	assert.deepEqual(unreadable.map((row) => [row.id, row.state]), [["dev-28", "offline"]]);
+	const noActivity = readJson(join(home2, "roamblocks", "isolated-runs", "dev-28.json"));
+	assert.equal(noActivity.state, "offline");
+	assert.equal(noActivity.lastActivity, undefined);
 });
 
 test("登记前核对来源身份、作用域与本地输入，拒绝越权与任意写路径", async (t) => {
@@ -486,9 +514,9 @@ test("登记前核对来源身份、作用域与本地输入，拒绝越权与�
 	const other = await newSession(["ok"]);
 	const good = { data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session };
 	// 会话与工作区必须是同一叶子会话工作区，且真实存在于隔离实例。
-	await assert.rejects(registerRun({ ...good, workspace: other }), /不是同一会话工作区/);
+	await assert.rejects(reg({ ...good, workspace: other }), /不是同一会话工作区/);
 	const stranger = randomUUID();
-	await assert.rejects(registerRun({ ...good, session: stranger, workspace: stranger }), /找不到唯一会话/);
+	await assert.rejects(reg({ ...good, session: stranger, workspace: stranger }), /找不到唯一会话/);
 	// 不得借登记写入未授权路径、携带链接或控制字符。
 	for (const bad of [
 		{ ...good, id: "../escape" },
@@ -501,13 +529,13 @@ test("登记前核对来源身份、作用域与本地输入，拒绝越权与�
 		{ ...good, data: "." },
 		{ ...good, source: join(home, "missing") },
 	])
-		await assert.rejects(registerRun(bad));
+		await assert.rejects(reg(bad));
 	// 与 Home 已记录 owner 不符时拒绝写入。
 	const stolen = newHome("someone-else");
-	await assert.rejects(registerRun({ ...good, data: stolen, id: "dev-28" }), /与当前 owner 不符/);
+	await assert.rejects(reg({ ...good, data: stolen, id: "dev-28" }), /与当前 owner 不符/);
 	assert.equal(existsSync(join(stolen, "roamblocks", "isolated-runs.json")), false);
 	// 登记成功后，登记清单与状态文件都不出现目录、路径或链接。
-	await registerRun(good);
+	await reg(good);
 	const text = readFileSync(join(home, "roamblocks", "isolated-runs.json"), "utf8") + readFileSync(join(home, "roamblocks", "isolated-runs", "dev-28.json"), "utf8");
 	assert.equal(text.includes("worktree"), false);
 	assert.equal(text.includes(":\\"), false);
@@ -517,7 +545,7 @@ test("登记前核对来源身份、作用域与本地输入，拒绝越权与�
 test("常驻观察按小于 30 秒的间隔刷新，间隔越界拒绝", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const session = await newSession(["ok"]);
-	await registerRun({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
+	await reg({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
 	const statusFile = join(home, "roamblocks", "isolated-runs", "dev-28.json");
 	await assert.rejects(watchRuns({ data: home, source: server.dataDir, interval: 30_000 }), /更新间隔/);
 	await assert.rejects(watchRuns({ data: home, source: server.dataDir, interval: 500 }), /更新间隔/);
@@ -528,6 +556,7 @@ test("常驻观察按小于 30 秒的间隔刷新，间隔越界拒绝", { timeo
 		{ data: home, source: server.dataDir, interval: 1_000 },
 		{
 			signal: controller.signal,
+			probe: runningProbe,
 			announce: (line) => {
 				lines.push(line);
 				times.push(readJson(statusFile).observedAt);
@@ -544,7 +573,7 @@ test("常驻观察按小于 30 秒的间隔刷新，间隔越界拒绝", { timeo
 test("瞬时存储异常只写 unknown 并在下一轮恢复，不永久跳过；结构异常不 halt", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const session = await newSession(["ok"]);
-	await registerRun({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
+	await reg({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
 	const statusFile = join(home, "roamblocks", "isolated-runs", "dev-28.json");
 	// 静态来源副本：第一轮缺少数据库（瞬时不可读），随后放入同一实例的真实运行时数据库文件。
 	const sourceDir = realpathSync(mkdtempSync(join(runRoot, "source-")));
@@ -552,18 +581,29 @@ test("瞬时存储异常只写 unknown 并在下一轮恢复，不永久跳过�
 	const controller = new AbortController();
 	const lines = [];
 	let copied = false;
+	const copyStore = async () => {
+		for (let attempt = 0; attempt < 8; attempt++) {
+			try {
+				for (const name of ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm"]) {
+					const from = join(server.dataDir, "server", name);
+					if (existsSync(from)) copyFileSync(from, join(sourceDir, "server", name));
+				}
+				return;
+			} catch {
+				await delay(150);
+			}
+		}
+	};
 	const watch = watchRuns(
 		{ data: home, source: sourceDir, interval: 1_000 },
 		{
 			signal: controller.signal,
+			probe: runningProbe,
 			announce: (line) => {
 				lines.push(line);
 				if (!copied) {
 					copied = true;
-					for (const name of ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm"]) {
-						const from = join(server.dataDir, "server", name);
-						if (existsSync(from)) copyFileSync(from, join(sourceDir, "server", name));
-					}
+					void copyStore();
 				} else if (lines.length >= 2) controller.abort();
 			},
 		},
@@ -575,7 +615,7 @@ test("瞬时存储异常只写 unknown 并在下一轮恢复，不永久跳过�
 	const broken = realpathSync(mkdtempSync(join(runRoot, "broken-")));
 	mkdirSync(join(broken, "server"));
 	writeFileSync(join(broken, "server", "store.sqlite"), "not a sqlite file");
-	const bad = await observeRun(broken, server.port, { id: "dev-28", session, workspace: session });
+	const bad = await observeRun(broken, server.port, { id: "dev-28", session, workspace: session }, Date.now(), { status: "running" });
 	assert.equal(bad.state, "unknown");
 	assert.notEqual(bad.halt, true);
 });
@@ -586,14 +626,14 @@ test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写�
 	const second = await newSession(["ok"]);
 	const otherPort = server.port === 1 ? 2 : server.port - 1;
 	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
-	await registerRun({ ...base, id: "dev-28", label: "开发 #28", session: first, workspace: first });
+	await reg({ ...base, id: "dev-28", label: "开发 #28", session: first, workspace: first });
 	const registryFile = join(home, "roamblocks", "isolated-runs.json");
 	const original = readFileSync(registryFile, "utf8");
 	// 非空清单：换端口登记被拒绝且原记录原样保留。
-	await assert.rejects(registerRun({ ...base, id: "dev-29", label: "第二行", session: second, workspace: second, port: otherPort }), /不能更换端口/);
+	await assert.rejects(reg({ ...base, id: "dev-29", label: "第二行", session: second, workspace: second, port: otherPort }), /不能更换端口/);
 	assert.equal(readFileSync(registryFile, "utf8"), original);
 	// 非空清单：换作用域登记被拒绝且原记录原样保留。
-	await assert.rejects(registerRun({ ...base, id: "dev-29", label: "改作用域", session: second, workspace: second, root: "C:/other-root" }), /不能更改作用域/);
+	await assert.rejects(reg({ ...base, id: "dev-29", label: "改作用域", session: second, workspace: second, root: "C:/other-root" }), /不能更改作用域/);
 	assert.equal(readFileSync(registryFile, "utf8"), original);
 	// 旧 watcher 绑定启动时的作用域与端口：清单端口变化后立即停止，且不写新端口的旧状态文件。
 	const controller = new AbortController();
@@ -603,6 +643,7 @@ test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写�
 		{ data: home, source: server.dataDir, interval: 1_000 },
 		{
 			signal: controller.signal,
+			probe: runningProbe,
 			announce: (line) => {
 				lines.push(line);
 				if (!changed) {
@@ -617,63 +658,67 @@ test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写�
 	assert.equal(readJson(join(home, "roamblocks", "isolated-runs", "dev-28.json")).port, server.port);
 	// 显式撤销到空清单后，才允许用新端口重新登记。
 	const home2 = newHome();
-	await registerRun({ ...base, data: home2, id: "dev-28", label: "开发 #28", session: first, workspace: first });
+	await reg({ ...base, data: home2, id: "dev-28", label: "开发 #28", session: first, workspace: first });
 	unregisterRun({ data: home2, id: "dev-28" });
-	const reset = await registerRun({ ...base, data: home2, id: "dev-29", label: "新端口", session: second, workspace: second, port: otherPort });
+	const reset = await reg({ ...base, data: home2, id: "dev-29", label: "新端口", session: second, workspace: second, port: otherPort });
 	assert.equal(reset.entry.id, "dev-29");
 	assert.equal(readJson(join(home2, "roamblocks", "isolated-runs.json")).port, otherPort);
 });
 
-test("一轮多会话只探活一次，离线不串行累加超时", { timeout: 60_000 }, async (t) => {
+test("一轮多会话只核对实例一次；端口冲突或无法核实写 unknown 且不可打开", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const sessions = [await newSession(["ok"]), await newSession(["ok"]), await newSession(["ok"])];
 	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
 	for (let i = 0; i < sessions.length; i++)
-		await registerRun({ ...base, id: `dev-28-${i}`, label: `行 ${i}`, session: sessions[i], workspace: sessions[i] });
-	// 只接受连接不应答的本机端口，模拟探活超时；一次超时应覆盖整轮三条。
-	const sockets = new Set();
-	const hang = createServer((socket) => {
-		sockets.add(socket);
-		socket.on("close", () => sockets.delete(socket));
-	});
-	await new Promise((done) => hang.listen(0, "127.0.0.1", done));
-	try {
-		const registryFile = join(home, "roamblocks", "isolated-runs.json");
-		writeFileSync(registryFile, JSON.stringify({ ...readJson(registryFile), port: hang.address().port }));
-		const started = Date.now();
-		const results = await observeOnce({ data: home, source: server.dataDir });
-		const elapsed = Date.now() - started;
-		assert.deepEqual(
-			results.map((row) => row.state),
-			["offline", "offline", "offline"],
-		);
-		// 单次探活超时 2 秒；串行三次会超过 4 秒。
-		assert.ok(elapsed < 4_000, `一轮耗时 ${elapsed}ms，疑似逐条探活`);
-	} finally {
-		for (const socket of sockets) socket.destroy();
-		hang.close();
+		await reg({ ...base, id: `dev-28-${i}`, label: `行 ${i}`, session: sessions[i], workspace: sessions[i] });
+	// 官方明确停机：整轮只核对一次实例，三条都写 offline。
+	let calls = 0;
+	const stopped = async () => {
+		calls++;
+		return { status: "stopped" };
+	};
+	const offline = await once({ data: home, source: server.dataDir }, { probe: stopped });
+	assert.equal(calls, 1);
+	assert.deepEqual(offline.map((row) => row.state), ["offline", "offline", "offline"]);
+	// 端口冲突或无法核实（如登记端口被另一实例占用、来源目录不符、CLI 超时）：整轮只核对一次，写 unknown，不可打开且无活动。
+	let unclearCalls = 0;
+	const unverified = async () => {
+		unclearCalls++;
+		return { status: "unverified" };
+	};
+	const unknown = await once({ data: home, source: server.dataDir }, { probe: unverified });
+	assert.equal(unclearCalls, 1);
+	assert.deepEqual(unknown.map((row) => row.state), ["unknown", "unknown", "unknown"]);
+	for (let i = 0; i < sessions.length; i++) {
+		const status = readJson(join(home, "roamblocks", "isolated-runs", `dev-28-${i}.json`));
+		assert.equal(status.state, "unknown");
+		assert.equal(status.lastActivity, undefined);
+		assert.equal(readIsolatedRuns(home, scope()).find((row) => row.id === `dev-28-${i}`).canOpen, false);
 	}
 });
 
-test("实例重启后不假绿：停止期间 offline，重启后按真实状态读取", { timeout: 120_000 }, async (t) => {
+test("实例重启后不假绿：停止期间 offline，恢复后自动重试回落真实状态", { timeout: 120_000 }, async (t) => {
 	const home = newHome();
 	const session = await newSession(["ok"]);
-	await registerRun({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
+	let mode = "running";
+	const probe = async () => ({ status: mode });
+	await reg({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session }, { probe });
 	const statusFile = join(home, "roamblocks", "isolated-runs", "dev-28.json");
 	const registryFile = join(home, "roamblocks", "isolated-runs.json");
 	assert.equal(readJson(statusFile).state, "idle");
-	// 实例停止期间（登记端口无人应答）：必须写 offline，不能保留旧状态。
-	writeFileSync(registryFile, JSON.stringify({ ...readJson(registryFile), port: await freePort() }));
-	assert.equal((await observeOnce({ data: home, source: server.dataDir }))[0].state, "offline");
+	// 官方明确停机：必须写 offline，不能保留旧状态。
+	mode = "stopped";
+	assert.equal((await once({ data: home, source: server.dataDir }, { probe }))[0].state, "offline");
 	assert.equal(readJson(statusFile).state, "offline");
 	// 重启真实隔离实例：状态从实例数据目录重新读取，不沿用内存或旧文件。
 	server = await server.restart(context);
 	await waitReady();
-	const observed = await observeRun(server.dataDir, server.port, { id: "dev-28", session, workspace: session });
+	const observed = await observeRun(server.dataDir, server.port, { id: "dev-28", session, workspace: session }, Date.now(), { status: "running" });
 	assert.equal(observed.state, "idle");
-	// 登记端口更新为新端口后重新落盘，读者恢复可跳；点击地址指向重启后实例的官方会话路径。
+	// 登记端口更新为新端口后重新落盘，恢复后读者可跳；点击地址指向重启后实例的官方会话路径。
 	writeFileSync(registryFile, JSON.stringify({ ...readJson(registryFile), port: server.port }));
-	assert.equal((await observeOnce({ data: home, source: server.dataDir }))[0].state, "idle");
+	mode = "running";
+	assert.equal((await once({ data: home, source: server.dataDir }, { probe }))[0].state, "idle");
 	assert.ok(Date.now() - readJson(statusFile).observedAt < 30_000);
 	assert.equal(openIsolatedRun(home, scope(), "dev-28"), `http://127.0.0.1:${server.port}/at/w/${session}`);
 });
@@ -683,8 +728,8 @@ test("单行状态文件不可写只影响本行，其它任务照常刷新；�
 	const a = await newSession(["ok"]);
 	const b = await newSession(["ok"]);
 	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 28 };
-	await registerRun({ ...base, id: "dev-28", label: "开发 #28", session: a, workspace: a });
-	await registerRun({ ...base, id: "dev-28-b", label: "另一会话", session: b, workspace: b });
+	await reg({ ...base, id: "dev-28", label: "开发 #28", session: a, workspace: a });
+	await reg({ ...base, id: "dev-28-b", label: "另一会话", session: b, workspace: b });
 	const statusDir = join(home, "roamblocks", "isolated-runs");
 	const badFile = join(statusDir, "dev-28.json");
 	const goodFile = join(statusDir, "dev-28-b.json");
@@ -693,7 +738,7 @@ test("单行状态文件不可写只影响本行，其它任务照常刷新；�
 	mkdirSync(badFile);
 	const before = readJson(goodFile).observedAt;
 	await delay(5);
-	const results = await observeOnce({ data: home, source: server.dataDir });
+	const results = await once({ data: home, source: server.dataDir });
 	assert.deepEqual(
 		results.map((row) => [row.id, !!row.error, row.state]),
 		[
@@ -709,7 +754,7 @@ test("单行状态文件不可写只影响本行，其它任务照常刷新；�
 	symlinkSync(target, badFile, "junction");
 	const beforeGood = readJson(goodFile).observedAt;
 	await delay(5);
-	const second = await observeOnce({ data: home, source: server.dataDir });
+	const second = await once({ data: home, source: server.dataDir });
 	assert.deepEqual(
 		second.map((row) => [row.id, !!row.error]),
 		[
@@ -729,6 +774,7 @@ test("单行状态文件不可写只影响本行，其它任务照常刷新；�
 		{ data: home, source: server.dataDir, interval: 1_000 },
 		{
 			signal: controller.signal,
+			probe: runningProbe,
 			announce: (line) => {
 				lines.push(line);
 				if (line === "dev-28-b idle" && ++goodTicks >= 2) controller.abort();
@@ -743,13 +789,181 @@ test("单行状态文件不可写只影响本行，其它任务照常刷新；�
 	rmSync(statusDir, { recursive: true, force: true });
 	const elsewhere = mkdtempSync(join(runRoot, "elsewhere-"));
 	symlinkSync(elsewhere, statusDir, "junction");
-	await assert.rejects(observeOnce({ data: home, source: server.dataDir }), /isolated-runs 不是普通目录/);
+	await assert.rejects(once({ data: home, source: server.dataDir }), /isolated-runs 不是普通目录/);
+});
+
+test("官方 status 输出解析：只认来源目录与登记端口都吻合的 running", { timeout: 30_000 }, async (t) => {
+	const dir = realpathSync(mkdtempSync(join(runRoot, "parse-dir-")));
+	const other = realpathSync(mkdtempSync(join(runRoot, "parse-other-")));
+	const port = server.port;
+	const output = [
+		"running",
+		`  data directory  ${dir}`,
+		`  port            ${port}`,
+		"  pid             123",
+		"  workers         none",
+		"  version         1.11.0",
+		"  started         2026-12-29T00:00:00.000Z",
+		"  failing         none",
+	].join("\n");
+	assert.deepEqual(parseInstanceStatus(output, dir, port), { status: "running" });
+	// 登记端口与实例实际端口不符（端口被另一实例占用或登记错误）：不能核实。
+	assert.deepEqual(parseInstanceStatus(output, dir, port === 1 ? 2 : port - 1), { status: "unverified" });
+	// 状态报告的来源目录与 --source 不符：不能核实。
+	assert.deepEqual(parseInstanceStatus(output, other, port), { status: "unverified" });
+	// 官方明确未运行或启动中：按离线；证明失败、未知和空输出不能核实。
+	assert.deepEqual(parseInstanceStatus(`not running\n  data directory  ${dir}`, dir, port), { status: "stopped" });
+	assert.deepEqual(parseInstanceStatus("starting", dir, port), { status: "stopped" });
+	assert.deepEqual(
+		parseInstanceStatus("held by a process that could not prove it is this Pi's server", dir, port),
+		{ status: "unverified" },
+	);
+	assert.deepEqual(parseInstanceStatus("", dir, port), { status: "unverified" });
+	// 兼容字段与 running 同一行的输出；端口或目录仍须吻合。
+	const single = `running  data directory  ${dir}  port            ${port}  pid             1  version         1.11.0  started         2026-12-29T00:00:00.000Z`;
+	assert.deepEqual(parseInstanceStatus(single, dir, port), { status: "running" });
+	assert.deepEqual(parseInstanceStatus(single, dir, port === 1 ? 2 : port - 1), { status: "unverified" });
+});
+
+test("真实临时 loopback CLI：官方 status 正例、停放离线、端口冲突与另一台复用端口反例", { timeout: 180_000 }, async (t) => {
+	const piCli = realpathSync(
+		join(import.meta.dirname, "..", "plugins/roamblocks-home/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"),
+	);
+	const run = (args, options = {}) =>
+		new Promise((done) => {
+			execFile(
+				process.execPath,
+				args,
+				{ encoding: "utf8", windowsHide: true, maxBuffer: 256 * 1024, timeout: 60_000, ...options },
+				(error, stdout, stderr) => done({ error, stdout, stderr }),
+			);
+		});
+	const waitStatus = async (dir, port, want) => {
+		const until = Date.now() + 30_000;
+		let last;
+		while (Date.now() < until) {
+			last = await verifyInstance(dir, port, { piCli });
+			if (last.status === want) return last;
+			await delay(200);
+		}
+		throw new Error(`临时 Pi 未在 127.0.0.1 达到 ${want}，实际 ${last?.status}`);
+	};
+	// 仅使用本次临时目录与空闲本机端口，不启动任何已暂停实例，不触碰正式实例，也不联网。
+	const base = realpathSync(mkdtempSync(join(runRoot, "cli-live-")));
+	const dirA = join(base, "a");
+	const dirB = join(base, "b");
+	mkdirSync(join(dirA, "server"), { recursive: true });
+	mkdirSync(dirB, { recursive: true });
+	// 用测试服务里已核会话的只读数据库副本作为临时实例内容，产生真实过往活动时间。
+	const session = await newSession(["ok"]);
+	await send(session, "hello");
+	let activity;
+	const until = Date.now() + 25_000;
+	while (Date.now() < until) {
+		const agent = storeAgent(session);
+		if (agent.run.kind === "idle" && agent.lastMessageAt > 0) {
+			activity = agent.lastMessageAt;
+			break;
+		}
+		await delay(50);
+	}
+	assert.ok(Number.isSafeInteger(activity) && activity > 0);
+	for (const name of ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm"]) {
+		const from = join(server.dataDir, "server", name);
+		if (existsSync(from)) copyFileSync(from, join(dirA, "server", name));
+	}
+	const port = await freePort();
+	const otherPort = await freePort();
+	const home = newHome();
+	const cliArgs = (command, dir, extra = []) => [
+		scriptPath,
+		command,
+		"--data",
+		home,
+		"--source",
+		dir,
+		"--pi-cli",
+		piCli,
+		...extra,
+	];
+	const registered = [
+		"--port",
+		String(port),
+		"--owner",
+		scope().owner,
+		"--root",
+		scope().root,
+		"--botId",
+		scope().botId,
+		"--projectId",
+		scope().projectId,
+		"--id",
+		"dev-28",
+		"--issue",
+		"28",
+		"--label",
+		"开发 #28",
+		"--session",
+		session,
+		"--workspace",
+		session,
+	];
+	try {
+		// 正例：在分配的固定端口启动临时官方 CLI 服务，status 报告的来源目录与端口吻合。
+		const startedA = await run([piCli, "--dir", dirA, "--port", String(port)]);
+		assert.equal(startedA.error, null);
+		await waitStatus(dirA, port, "running");
+		// 登记与一次核实经真实 CLI 核对通过，读到真实 idle 与历史活动。
+		const reg = await run(cliArgs("register", dirA, registered));
+		assert.equal(reg.error, null);
+		assert.equal(reg.stdout.trim(), "dev-28 idle");
+		const positive = await run(cliArgs("once", dirA));
+		assert.equal(positive.error, null);
+		assert.equal(positive.stdout.trim(), "dev-28 idle");
+		const statusFile = join(home, "roamblocks", "isolated-runs", "dev-28.json");
+		const online = readJson(statusFile);
+		assert.equal(online.state, "idle");
+		assert.equal(online.lastActivity, activity);
+		// 端口冲突：同一个真实实例报告 running，但登记端口指向别的端口，不能核实为同一实例。
+		assert.deepEqual(await verifyInstance(dirA, otherPort, { piCli }), { status: "unverified" });
+		// 旧实例关停：官方明确 not running → 离线；源仍可核实时保留同一会话真实过往活动，不把探活时间当活动。
+		const stopped = await run([piCli, "--dir", dirA, "stop"]);
+		assert.equal(stopped.error, null);
+		await waitStatus(dirA, port, "stopped");
+		const offlineRun = await run(cliArgs("once", dirA));
+		assert.equal(offlineRun.error, null);
+		assert.equal(offlineRun.stdout.trim(), "dev-28 offline");
+		const offline = readJson(statusFile);
+		assert.equal(offline.state, "offline");
+		assert.equal(offline.lastActivity, activity);
+		assert.ok(offline.observedAt > activity);
+		assert.deepEqual(readIsolatedRuns(home, scope()), [
+			{ id: "dev-28", issue: 28, label: "开发 #28", state: "offline", lastActivity: activity, canOpen: false },
+		]);
+		assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
+		// 另一台实例复用同一端口：旧源仍按官方 not running 记离线，绝不被端口新主人带成在线或工作中。
+		const startedB = await run([piCli, "--dir", dirB, "--port", String(port)]);
+		assert.equal(startedB.error, null);
+		await waitStatus(dirB, port, "running");
+		assert.deepEqual(await verifyInstance(dirA, port, { piCli }), { status: "stopped" });
+		assert.deepEqual(await verifyInstance(dirB, port, { piCli }), { status: "running" });
+		const elsewhere = await run(cliArgs("once", dirA));
+		assert.equal(elsewhere.error, null);
+		assert.equal(elsewhere.stdout.trim(), "dev-28 offline");
+		const stillOffline = readJson(statusFile);
+		assert.equal(stillOffline.state, "offline");
+		assert.equal(stillOffline.lastActivity, activity);
+		assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
+	} finally {
+		await run([piCli, "--dir", dirA, "stop"]).catch(() => {});
+		await run([piCli, "--dir", dirB, "stop"]).catch(() => {});
+	}
 });
 
 test("命令行：一次核实与恶意参数只报原因", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const session = await newSession(["ok"]);
-	await registerRun({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
+	await reg({ data: home, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
 	// 用异步子进程，让本进程内的测试服务事件循环持续应答子进程的本机请求。
 	const runCli = (...args) =>
 		new Promise((done) => {
@@ -760,9 +974,9 @@ test("命令行：一次核实与恶意参数只报原因", { timeout: 60_000 },
 				(error, stdout, stderr) => done({ error, stdout, stderr }),
 			);
 		});
-	const once = await runCli("once", "--data", home, "--source", server.dataDir);
-	assert.equal(once.error, null);
-	assert.equal(once.stdout.trim(), "dev-28 idle");
+	const onceRun = await runCli("once", "--data", home, "--source", server.dataDir);
+	assert.equal(onceRun.error, null);
+	assert.equal(onceRun.stdout.trim(), "dev-28 idle");
 	const bad = await runCli("once", "--data", home, "--source", server.dataDir, "--bogus", "1");
 	assert.ok(bad.error);
 	assert.equal(bad.error.code, 1);
@@ -784,8 +998,8 @@ test("命令行：一次核实与恶意参数只报原因", { timeout: 60_000 },
 	// 单行状态文件不可写时 CLI 仍刷新其它行并标出错误行，输出不含本机路径。
 	const brokenHome = newHome();
 	const second = await newSession(["ok"]);
-	await registerRun({ data: brokenHome, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
-	await registerRun({ data: brokenHome, source: server.dataDir, port: server.port, ...scope(), id: "dev-29", issue: 28, label: "第二行", session: second, workspace: second });
+	await reg({ data: brokenHome, source: server.dataDir, port: server.port, ...scope(), id: "dev-28", issue: 28, label: "开发 #28", session, workspace: session });
+	await reg({ data: brokenHome, source: server.dataDir, port: server.port, ...scope(), id: "dev-29", issue: 28, label: "第二行", session: second, workspace: second });
 	const blocked = join(brokenHome, "roamblocks", "isolated-runs", "dev-28.json");
 	rmSync(blocked, { force: true });
 	mkdirSync(blocked);
@@ -793,4 +1007,10 @@ test("命令行：一次核实与恶意参数只报原因", { timeout: 60_000 },
 	assert.equal(partial.error, null);
 	assert.equal(partial.stdout.trim(), "dev-28 unknown error\ndev-29 idle");
 	assert.equal(String(partial.stderr).includes(brokenHome), false);
+	// 显式 --pi-cli 入口不存在时安全拒绝，不回显路径。
+	const badCli = await runCli("once", "--data", home, "--source", server.dataDir, "--pi-cli", join(runRoot, "missing-cli.js"));
+	assert.ok(badCli.error);
+	assert.equal(badCli.error.code, 1);
+	assert.match(String(badCli.stderr), /Pi CLI 入口不可用/);
+	assert.equal(String(badCli.stderr).includes(runRoot), false);
 });

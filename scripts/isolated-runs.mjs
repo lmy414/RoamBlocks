@@ -2,29 +2,34 @@
 // 隔离 Pi 实例的真实会话状态采集与显式登记工具（#17 状态生产者）。
 //
 // 只读来源（固定 Pi Roam 1.11.0，基线 12f0e1a）：
-// - 运行中隔离实例的官方本机页面 http://127.0.0.1:<port>/（仅用于确认实例在线，不作工作证据）。
+// - 官方本地只读 `pi-roam --dir <source> status`（dist/main.js status()，经 <source>/server.sock 与 runtime 自己的本地通道
+//   取得 running/port/data directory/started；不启动服务、不写源目录、不读聊天，脚本不直接读任何凭证文件）。
+//   每轮调用一次，只在 data directory 与 --source 一致且 port 与登记端口一致时认定 running；官方明确停机（not running）记 offline；
+//   端口冲突、来源不符或无法核实记 unknown（不可打开），不再用网页标题作证明。
 // - 隔离实例 Pi 数据目录下 server/store.sqlite，以 node:sqlite 只读打开以下官方运行时可读字段：
 //   "pi.sessions.store:pi.sessions.agents"        run/busy/lastMessageAt/answeredAt（dist/plugins/sessions/tables.js Agents）
 //   "pi.sessions.store:pi.sessions.conversations" run/lastActivityAt/archived（同上 Conversations）
 //   "pi.things.store:pi.things.workspaces"        kind/parent/private/archived（会话工作区身份）
+//   "pi.things.store:pi.things.requests" / request-addressees（待人请求及收件人）
 // 写入目标：Home 对应 Pi 数据目录（--data）下固定位置，与 plugins/roamblocks-home/isolated-runs.ts 的读者逐项对齐：
 //   roamblocks/isolated-runs.json                 显式登记清单 {version:1,owner,root,botId,projectId,port,runs:[{id,issue,label,session,workspace,role?}]}
 //                                                 role 为可选显式角色（develop|verify|review），读者只读既有字段，不受影响
 //   roamblocks/isolated-runs/<id>.json            每条状态 {version:1,id,session,workspace,port,state,lastActivity?,observedAt}
-// 不写任何登录凭证、聊天内容或目录；不猜标题、Issue 或目录推断身份；失效来源写 offline，身份冲突写 unknown 并停止刷新。
+// 不写任何登录凭证、聊天内容或目录；不猜标题、Issue 或目录推断身份；官方停机写 offline（若源仍能核实同一会话，保留其真实过往活动），
+// 端口冲突或无法核实写 unknown，身份冲突写 unknown 并停止刷新。
 //
 // 用法：
 //   node scripts/isolated-runs.mjs register   --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> --port <n>
 //        --owner <id> --root <路径> --botId <id> --projectId <id> --id <key> --issue <n> --label <文本>
-//        --session <uuid> --workspace <uuid> [--role develop|verify|review]
+//        --session <uuid> --workspace <uuid> [--role develop|verify|review] [--pi-cli <pi-roam.js 入口>]
 //   node scripts/isolated-runs.mjs unregister --data <Home Pi 数据目录> --id <key> [作用域参数须与登记一致]
-//   node scripts/isolated-runs.mjs once       --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--json]
-//   node scripts/isolated-runs.mjs watch      --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--interval <毫秒>]
-//
-// 验证：node --test scripts/isolated-runs.test.mjs
+//   node scripts/isolated-runs.mjs once       --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--pi-cli <入口>] [--json]
+//   node scripts/isolated-runs.mjs watch      --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--pi-cli <入口>] [--interval <毫秒>]
+// --pi-cli 缺省时按仓库内受信安装的官方入口自动解析；解析不到或无法核实按 unknown，不静默回退网页探活。
 
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -41,7 +46,16 @@ const MAX_RUNS = 64;
 const MAX_LABEL = 200;
 const MAX_TEXT = 500;
 const SKEW_MS = 2_000;
-const HTTP_TIMEOUT_MS = 2_000;
+const PI_STATUS_TIMEOUT_MS = 4_000;
+const PI_STATUS_MAX_OUTPUT = 32 * 1024;
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+// 优先用启动器实际使用的官方安装，其次仓库依赖中的官方包；只取已存在的 pi-roam.js 入口。
+const PI_CLI_CANDIDATES = [
+	".local/roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js",
+	"plugins/roamblocks-home/node_modules/@earendil-works/pi-roam/dist/pi-roam.js",
+	"plugins/roamblocks-starter/node_modules/@earendil-works/pi-roam/dist/pi-roam.js",
+];
+const PI_CLI_STATUS_FIELDS = "data directory|port|pid|supervisor|workers|version|started|failed starts|failing";
 // 与读者相同的标识约束：字母数字、下划线和连字符，没有点、斜杠或百分号。
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** 启动者显式登记的工作角色；只在运行时确认为 working 时映射为 verifying / reviewing，绝不从标题推断。 */
@@ -413,32 +427,194 @@ function readState(db, session, agentThing, now, role) {
 	return { state, lastActivity: latest > 0 ? Math.min(latest, now) : undefined };
 }
 
-// 仅确认隔离实例本机页面是否在线；不使用登录链接、凭证或外部地址。
-async function reachable(port) {
-	if (!isPort(port)) return false;
+// 解析本机官方 Pi CLI 入口：显式给出时严格校验为已存在的普通文件，否则按受信安装位置自动查找；不打印路径。
+function resolvePiCli(explicit) {
+	if (explicit !== undefined) {
+		if (typeof explicit !== "string" || !explicit || !isAbsolute(explicit) || /^[/\\]{2}/.test(explicit))
+			fail("Pi CLI 入口不可用");
+		let real;
+		try {
+			real = realpathSync(resolve(explicit));
+			if (!statSync(real).isFile()) fail("Pi CLI 入口不可用");
+		} catch {
+			fail("Pi CLI 入口不可用");
+		}
+		return real;
+	}
+	for (const relative of PI_CLI_CANDIDATES) {
+		try {
+			const real = realpathSync(join(REPO_ROOT, relative));
+			if (statSync(real).isFile()) return real;
+		} catch {}
+	}
+	return null;
+}
+
+// 以无 shell、限时、限输出、隐藏控制台的方式只读查询官方 status；不启动服务，不写入源目录，不传任何密钥。
+function runPiStatus(cli, source) {
+	return new Promise((done) => {
+		execFile(
+			process.execPath,
+			[cli, "--dir", source, "status"],
+			{
+				windowsHide: true,
+				timeout: PI_STATUS_TIMEOUT_MS,
+				maxBuffer: PI_STATUS_MAX_OUTPUT,
+				encoding: "utf8",
+				env: process.env,
+			},
+			(error, stdout) => {
+				done({ error, stdout: typeof stdout === "string" ? stdout : "" });
+			},
+		);
+	});
+}
+
+function sameDirectory(a, b) {
+	const strip = (value) => {
+		const clean = resolve(value).replace(/[\\/]+$/, "");
+		return process.platform === "win32" ? clean.toLowerCase() : clean;
+	};
 	try {
-		const response = await fetch(`http://127.0.0.1:${port}/`, {
-			redirect: "error",
-			signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-		});
-		if (!response.ok) {
-			await response.body?.cancel().catch(() => {});
-			return false;
-		}
-		if (!(response.headers.get("content-type") ?? "").toLowerCase().includes("text/html")) {
-			await response.body?.cancel().catch(() => {});
-			return false;
-		}
-		const html = await response.text();
-		return html.includes("<title>Pi Roam</title>");
+		return strip(a) === strip(b);
 	} catch {
 		return false;
 	}
 }
 
+// 解析 `pi-roam --dir <source> status` 的文本输出；只认官方状态词与字段，并逐项核对来源目录与端口。
+export function parseInstanceStatus(stdout, source, port) {
+	const lines = String(stdout)
+		.split(/\r?\n/)
+		.map((line) => line.trimEnd())
+		.filter((line) => line.trim().length > 0);
+	if (lines.length === 0) return { status: "unverified" };
+	const first = lines[0].trim();
+	const runningLine = first === "running" || /^running\s{2,}/.test(first);
+	if (!runningLine) {
+		// 官方明确未在运行或启动中：按离线；其余状态（无法应答、证明失败、未知）不能核实。
+		if (first === "not running" || first === "stopped" || first === "starting") return { status: "stopped" };
+		return { status: "unverified" };
+	}
+	const fields = {};
+	const fieldLine = new RegExp(`^ {2}(${PI_CLI_STATUS_FIELDS}) {2,}(.*)$`);
+	for (const line of lines.slice(1)) {
+		const match = fieldLine.exec(line);
+		if (match) fields[match[1]] = match[2].trim();
+	}
+	if (Object.keys(fields).length === 0) {
+		// 兼容字段与 running 同处一行（字段间以两个以上空格分隔）的输出。
+		const rest = lines.join(" ").replace(/^\s*running\s+/, "");
+		const inline = new RegExp(`(${PI_CLI_STATUS_FIELDS})\\s{2,}(.*?)(?=\\s{2,}(?:${PI_CLI_STATUS_FIELDS})\\s{2,}|$)`, "g");
+		for (const match of rest.matchAll(inline)) fields[match[1]] = match[2].trim();
+	}
+	const reportedDir = fields["data directory"];
+	const reportedPort = fields.port;
+	if (!reportedDir || !reportedPort || !/^[1-9]\d{0,4}$/.test(reportedPort)) return { status: "unverified" };
+	if (Number(reportedPort) !== port || !sameDirectory(reportedDir, source)) return { status: "unverified" };
+	return { status: "running" };
+}
+
+async function verifyWithCli(cli, source, port) {
+	if (!isPort(port)) return { status: "unverified" };
+	const { error, stdout } = await runPiStatus(cli, source);
+	if (error && (error.killed || error.signal || typeof error.code === "string")) return { status: "unverified" };
+	if (error && error.code !== 1 && stdout.length === 0) return { status: "unverified" };
+	return parseInstanceStatus(stdout, source, port);
+}
+
+/** 核对 --source 与登记端口是否属于同一隔离实例。只认官方 status；running 需来源目录与端口都吻合。 */
+export async function verifyInstance(source, port, { piCli } = {}) {
+	const dir = canonicalDir(source, "隔离实例数据目录");
+	const cli = resolvePiCli(piCli);
+	if (cli === null) return { status: "unverified" };
+	try {
+		return await verifyWithCli(cli, dir, port);
+	} catch {
+		return { status: "unverified" };
+	}
+}
+
+function normalizeProbe(result) {
+	if (!isRecord(result)) return { status: "unverified" };
+	if (result.status === "running" || result.status === "stopped" || result.status === "unverified") return result;
+	return { status: "unverified" };
+}
+
+function probeFor(options, piCliFlag) {
+	if (typeof options?.probe === "function") return options.probe;
+	const cli = resolvePiCli(options?.piCli ?? piCliFlag);
+	return cli === null
+		? async () => ({ status: "unverified" })
+		: async (source, port) => {
+				try {
+					return await verifyWithCli(cli, source, port);
+				} catch {
+					return { status: "unverified" };
+				}
+			};
+}
+
+async function runProbe(probe, source, port) {
+	try {
+		return normalizeProbe(await probe(source, port));
+	} catch {
+		return { status: "unverified" };
+	}
+}
+
+// 从运行时存储读取同一会话的可验证最近活动时间（≤ 当前观察时间）；不把观察时间当活动。
+function readActivity(db, session, agentThing, now) {
+	let agents;
+	let conversations;
+	try {
+		agents = db.one(`SELECT lastMessageAt, answeredAt FROM "${AGENTS}" WHERE session = ? AND agentThing = ?`, [
+			session,
+			agentThing,
+		]);
+		conversations = db.one(`SELECT lastActivityAt, archived FROM "${CONVERSATIONS}" WHERE agentThing = ?`, [
+			agentThing,
+		]);
+	} catch {
+		fail("隔离实例数据存储结构不符");
+	}
+	if (agents.length !== 1) fail("会话运行状态缺失");
+	const activity = [];
+	for (const value of [agents[0].lastMessageAt, agents[0].answeredAt]) if (isCount(value)) activity.push(value);
+	for (const row of conversations) {
+		if (row.archived === 1) continue;
+		if (isCount(row.lastActivityAt)) activity.push(row.lastActivityAt);
+	}
+	const latest = activity.filter((t) => t <= now + SKEW_MS).reduce((max, t) => Math.max(max, t), 0);
+	return latest > 0 ? Math.min(latest, now) : undefined;
+}
+
+// 官方明确停机：不显示任何进行中状态；若源存储仍可核实同一会话身份，保留其真实过往活动，不补造。
+function readStoppedState(source, entry, now) {
+	let db;
+	try {
+		db = openStore(source);
+	} catch {
+		return { state: "offline" };
+	}
+	try {
+		const { agentThing } = readIdentity(db, entry.session);
+		const lastActivity = readActivity(db, entry.session, agentThing, now);
+		return lastActivity === undefined ? { state: "offline" } : { state: "offline", lastActivity };
+	} catch (error) {
+		if (error && error.halt === true) return { state: "unknown", halt: true, reason: error.message };
+		// 源存储暂时不可读：仍按离线，上一份同身份状态文件里的活动由 stateFile 保留。
+		return { state: "offline" };
+	} finally {
+		db.close();
+	}
+}
+
 /** 观测一条登记。返回 { state, lastActivity?, halt?, reason? }；仅确定身份冲突才 halt，瞬时异常只写 unknown 等待重试。 */
-export async function observeRun(source, port, entry, now = Date.now(), alive) {
-	if (!(alive ?? (await reachable(port)))) return { state: "offline" };
+export async function observeRun(source, port, entry, now = Date.now(), instance) {
+	const verification = instance === undefined ? await verifyInstance(source, port) : normalizeProbe(instance);
+	if (verification.status === "unverified") return { state: "unknown" };
+	if (verification.status === "stopped") return readStoppedState(source, entry, now);
 	let db;
 	try {
 		db = openStore(source);
@@ -515,7 +691,7 @@ function parseInterval(value) {
 }
 
 // 显式本地登记：先核对来源中的真实会话/工作区身份，再写入或更新登记条目与本条初始状态。
-export async function registerRun(input) {
+export async function registerRun(input, { probe, piCli } = {}) {
 	if (!isRecord(input)) fail("缺少参数");
 	const scope = scopeOf(input);
 	const id = typeof input.id === "string" && ID.test(input.id) ? input.id : fail("id 格式不符");
@@ -570,8 +746,8 @@ export async function registerRun(input) {
 	const registry = { version: VERSION, ...scope, port, runs };
 	writeJson(paths.registry, registry);
 	const now = Date.now();
-	const alive = await reachable(port);
-	const observed = await observeRun(source, port, entry, now, alive);
+	const instance = await runProbe(probeFor({ probe, piCli }, input.piCli), source, port);
+	const observed = await observeRun(source, port, entry, now, instance);
 	writeStatus(paths, entry, port, observed, now);
 	return { entry, state: observed.state };
 }
@@ -609,16 +785,16 @@ function registryOf(input) {
 }
 
 // 一次核实模式：重读登记，按当前真实来源刷新每条状态并落盘；不存在或损坏的登记不会凭空创建。
-export async function observeOnce(input, { now = () => Date.now() } = {}) {
+export async function observeOnce(input, { now = () => Date.now(), probe, piCli } = {}) {
 	const { source, paths, registry } = registryOf(input);
 	if (registry === null) return [];
 	const results = [];
-	// 一轮只探活一次本机端口，避免多会话时串行超时累加。
-	const alive = await reachable(registry.port);
+	// 一轮只核对实例一次，避免多会话时串行超时累加；结果供本轮各行共用。
+	const instance = await runProbe(probeFor({ probe, piCli }, input.piCli), source, registry.port);
 	for (const entry of registry.runs) {
 		const at = now();
 		try {
-			const observed = await observeRun(source, registry.port, entry, at, alive);
+			const observed = await observeRun(source, registry.port, entry, at, instance);
 			writeStatus(paths, entry, registry.port, observed, at);
 			results.push({ id: entry.id, issue: entry.issue, state: observed.state, halted: !!observed.halt });
 		} catch {
@@ -644,9 +820,10 @@ const sleep = (ms, signal) =>
 	});
 
 /** 只读常驻观察：按固定间隔重读登记并刷新状态。身份冲突的行写 unknown 后停止刷新，其余行继续。 */
-export async function watchRuns(input, { signal, announce = () => {} } = {}) {
+export async function watchRuns(input, { signal, announce = () => {}, probe, piCli } = {}) {
 	const interval = parseInterval(input?.interval);
 	const halted = new Set();
+	const roundProbe = probeFor({ probe, piCli }, input?.piCli);
 	let pinned;
 	for (;;) {
 		if (signal?.aborted) return;
@@ -658,12 +835,12 @@ export async function watchRuns(input, { signal, announce = () => {} } = {}) {
 		else if (pinned !== mark) fail("登记清单作用域或端口已变化，停止观察");
 		const live = new Set(registry.runs.map((row) => row.id));
 		for (const id of [...halted]) if (!live.has(id)) halted.delete(id);
-		const alive = await reachable(registry.port);
+		const instance = await runProbe(roundProbe, source, registry.port);
 		for (const entry of registry.runs) {
 			if (halted.has(entry.id)) continue;
 			const at = Date.now();
 			try {
-				const observed = await observeRun(source, registry.port, entry, at, alive);
+				const observed = await observeRun(source, registry.port, entry, at, instance);
 				writeStatus(paths, entry, registry.port, observed, at);
 				if (observed.halt) {
 					halted.add(entry.id);
@@ -692,6 +869,7 @@ const FLAGS = new Set([
 	"session",
 	"workspace",
 	"role",
+	"pi-cli",
 	"interval",
 	"json",
 ]);
@@ -717,8 +895,11 @@ function parseArgs(argv) {
 
 export async function main(argv) {
 	const { command, options } = parseArgs(argv);
+	const piCli = options["pi-cli"];
 	if (command === "register") {
-		const result = await registerRun(options);
+		// 显式 CLI 入口先校验，再开始登记。
+		if (piCli !== undefined) resolvePiCli(piCli);
+		const result = await registerRun(options, { piCli });
 		console.log(`${result.entry.id} ${result.state}`);
 		return 0;
 	}
@@ -728,18 +909,20 @@ export async function main(argv) {
 		return 0;
 	}
 	if (command === "once") {
-		const results = await observeOnce(options);
+		if (piCli !== undefined) resolvePiCli(piCli);
+		const results = await observeOnce(options, { piCli });
 		if (options.json) console.log(JSON.stringify(results));
 		else for (const row of results) console.log(`${row.id} ${row.state}${row.error ? " error" : ""}`);
 		return 0;
 	}
 	if (command === "watch") {
+		if (piCli !== undefined) resolvePiCli(piCli);
 		const controller = new AbortController();
 		const stop = () => controller.abort();
 		process.once("SIGINT", stop);
 		process.once("SIGTERM", stop);
 		try {
-			await watchRuns({ ...options }, { signal: controller.signal, announce: (line) => console.log(line) });
+			await watchRuns({ ...options }, { signal: controller.signal, announce: (line) => console.log(line), piCli });
 		} finally {
 			process.off("SIGINT", stop);
 			process.off("SIGTERM", stop);
