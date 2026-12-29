@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import type { ChannelLog } from "./channel-log.ts";
 import type { Directory } from "./contacts.ts";
 import type { Page } from "./memory.ts";
 
@@ -43,6 +44,7 @@ export type TreeView = {
 };
 export type Task = {
 	delivery?: {
+		automation?: { request: string };
 		room?: { phase: string; session?: string };
 		issues: number[];
 		branch?: string;
@@ -115,6 +117,15 @@ export function unsafeRollback(view: Pick<Snapshot, "previous" | "tasks">) {
 	);
 }
 const id = str({ min: 1, max: 100 });
+export const ChannelRecords = home.remote("channel-records", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: {
+		read: method(obj({ root: id, botId: id, projectId: id }), unknown() as Schema<ChannelLog>),
+	},
+});
 const snapshot = unknown() as Schema<Snapshot>;
 export const Home = home.remote("coordinator", {
 	version: 1,

@@ -1,0 +1,43 @@
+.panel[open] {
+	display: flex;
+	flex-direction: column;
+	gap: var(--unit);
+	inline-size: min(var(--measure), calc(100% - 2 * var(--inset)));
+	max-block-size: calc(100dvh - 2 * var(--head));
+	padding: var(--gutter);
+	border: var(--hairline) solid var(--tone-border);
+	border-radius: var(--tone-radius-lg);
+	box-shadow: var(--semantic-shadow-popup);
+	background: var(--tone-bg-surface);
+	color: var(--tone-ink);
+	font: inherit;
+	overflow-wrap: anywhere;
+	overscroll-behavior: contain;
+}
+.panel::backdrop {
+	background: color-mix(in oklab, var(--tone-ink) 24%, transparent);
+}
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--unit);
+}
+.row h2 {
+	margin: 0 auto 0 0;
+	font-size: var(--semantic-typography-ui-primary-font-size);
+}
+.list {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--unit);
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: var(--unit);
+	border-block-start: var(--hairline) solid var(--tone-border);
+}
+.muted {
+	font-size: var(--tone-text-caption);
+	color: var(--tone-ink-muted);
+	font-variant-numeric: tabular-nums;
+}
