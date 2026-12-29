@@ -34,8 +34,33 @@ $loop = ".\.local\rb-releases\$version\github-loop\cli.mjs"
 - 交付程序只允许普通推送、PR 和指定头提交的普通合并。CI 必须对应当前提交与真实工作流。主线推进、审查不完整或发布版本不连续时保留证据。GitHub 合并接口仅能原子锁定 PR 头，事后再核对双亲，发现基线竞态时禁止安装。
 - 普通发布从干净主线工作树准备包，复核主线 CI、安装锁、忙闲和页面回执。页面未确认时沿用安装器回退。文档和测试无需安装。任务只在交付完成后交给原有工作树回收器，保留分支、会话和账本。
 
+## 排队与等待原因
+
+自动派单前，协调服务在同一个事务里核对任务账本。命中占用时不建单，把原因写到排队任务的 `reason`，任务保持可重试。空轮询不追加历史。
+
+| 原因 | 含义 |
+| --- | --- |
+| 同一 Issue 已有任务，等待原任务释放 | 目标 Issue 仍被占用 |
+| 同一文件已有任务，等待原任务释放 | 路径规范化后相等，或落在同一目录边界 |
+| 两项并行任务尚未释放 | 仍在排队、运行或待回报的自动任务已满两项 |
+| 手工任务仍占用资源或缺少安全放行依据 | 手工任务无法证明已结算，或无法证明写过的路径 |
+
+已结算的手工任务只保留它能证明写过的路径。判断依据是字段集合、归属会话、`key` 与 `seen`、末步状态、轮次、无在途会话行和无工作树行。写类步骤按旧版动作模板识别。`write` 为假且步骤全是已知只读动作的已结算手工任务也不占额；`write` 为假却带有写动作或步骤异常时，保持原占用。出现未识别的步骤或无法规范化的路径时，同样保持原占用。
+
+历史任务不由调度器关闭。收窄占用只决定新任务能否开工，不改历史任务的状态、归属、报告和步骤。关闭历史任务是站长或原执行者的决定。
+
 ## 实现依据及复测
 
 基于 [RoamBlocks #6 的任务交付](https://github.com/lmy414/RoamBlocks/blob/658a464/coordinator/delivery.ts) 和 [Pi Roam 1.11.0 的会话接口](https://github.com/earendil-works/pi/blob/968e93846beaa5c881d32ed95dd8b7be072e323f/apps/roam/plugins/sessions/contract.ts)。沿用任务账本。0.3.12 起，工程主会话只作为授权身份和交办入口。后台投递只使用独立的监听会话。未修改宿主。
 
 在具备项目依赖的工作树运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。隔离升级用 `python scripts/test-home-update.py`，将 `RB_TEST_BOT` 设为 `pilot` 可复测上一版。测试不依赖真实 GitHub 写入。首次真实任务结束后核对 PR、CI、版本、回执和工作树状态。
+
+#30 的排队判据在 `coordinator/ledger.ts` 的 `queueReasons`、`scopePath`、`legacyPath`、`legacyScope`、`inactiveLegacy`、`sameScope` 和 `automationWait`。`github-loop/flow.mjs` 的 `queueWait` 在预检和 Ledger 锁内共用，`github-loop/operations.mjs` 的 `start` 把锁内复核接入 `Ledger.accept`。基线是 `12f0e1a`，改动位于本分支提交。
+
+`scopePath` 把路径统一成小写正斜杠相对路径，拒绝绝对路径、`.`、`..` 和空段。`legacyPath` 再要求每一段只含字母、数字、`_`、`@`、`.`、空格和连字符，不落在 `node_modules`、`dist`、`build`、`out`、`coverage`、`secrets`、`credentials` 和 Windows 保留设备名，并且顶层属于 `plugins`、`docs`、`scripts`、`postmortem`、`coordinator` 或仓库根的四个说明文件。`legacyScope` 只认旧版动作模板的写类、检查未通过、检查通过和固定文案。
+
+并行额度按最新 journal 阶段核对：排队预检与 Ledger 锁内使用同一判据，只把仍在推进的自动任务计为活动，不计 `blocked`、`candidate`；已结算或暂停的自动任务保留 Issue 和文件独占，不再占额度。锁内先复核监听授权和联系人，再复核 journal 占用；撤权时拒绝。
+
+回归用例在 `github-loop/scheduler.test.mjs`、`flow.test.mjs`、`operations.test.mjs`、`dispatch.test.mjs` 和 `channels.test.mjs`。在具备项目依赖的工作树运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。已在隔离工作树和临时库运行上述回归，覆盖旧阻塞按路径放行、同文件、两项并行、缺少依据、同步窗口锁内复核和撤权。正式环境未启用，未在正式任务上验证放行行为。
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

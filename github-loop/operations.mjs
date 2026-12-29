@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fromPi } from "../coordinator/agent.ts";
 import { audit } from "../coordinator/audit.ts";
-import { clean, taskTreeId } from "../coordinator/ledger.ts";
+import { clean, QueueBusy, taskTreeId } from "../coordinator/ledger.ts";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
 import { saveReceipt } from "../scripts/sync-task-pr.mjs";
 import { checkCandidate } from "./checks.mjs";
@@ -28,7 +28,7 @@ export function operations(paths, ledger, wake) {
 	const { home, project } = paths;
 	const { gh, api, sync, git: mainGit } = network(paths);
 	const trees = new TaskTrees(ledger.db);
-	const accept = (command, automation) => {
+	const accept = (command, automation, unchanged, locked) => {
 		const { binding, contact } = active(paths);
 		ledger.accept(
 			binding.owner,
@@ -36,13 +36,15 @@ export function operations(paths, ledger, wake) {
 			{ ...command, target: contact },
 			automation,
 			() => {
+				unchanged?.();
 				const latest = active(paths);
 				assert.deepEqual(latest.binding, binding);
 				assert.deepEqual(latest.contact, contact);
+				locked?.();
 			},
 		);
 		active(paths);
-		wake();
+		if (command.kind !== "assign") wake();
 	};
 	function current(job) {
 		const { contact } = active(paths);
@@ -266,7 +268,12 @@ export function operations(paths, ledger, wake) {
 			}
 			throw Error("issue page limit");
 		},
-		async start(job) {
+		resume() {
+			active(paths);
+			wake();
+		},
+		async start(job, unchanged, locked) {
+			active(paths);
 			const prior = ledger
 				.read()
 				.tasks.find((t) => t.delivery?.automation?.request === job.request);
@@ -293,17 +300,16 @@ export function operations(paths, ledger, wake) {
 					job.revision !== row.updated_at
 				)
 					return { stale: true, reason: "Issue 已更新或关闭，请重新核对" };
+				const waiting = ledger.automationWait(job.issue, job.paths);
 				if (
-					ledger
+					waiting &&
+					!ledger
 						.read()
 						.tasks.some(
-							(t) =>
-								t.state !== "closed" &&
-								(!t.delivery?.automation ||
-									t.delivery.issues.includes(job.issue)),
+							(t) => t.delivery?.automation?.request === job.request,
 						)
 				)
-					return null;
+					return { waiting };
 				const base = await sync();
 				const text =
 					"GitHub #" +
@@ -312,6 +318,7 @@ export function operations(paths, ledger, wake) {
 					job.paths.join("、") +
 					"。执行以下已审查任务，版本号由协调服务分配，勿修改版本文件。\n" +
 					job.brief;
+				try {
 				accept(
 					{
 						kind: "assign",
@@ -321,9 +328,16 @@ export function operations(paths, ledger, wake) {
 						text,
 					},
 					{ request: job.request, base, paths: job.paths },
+					unchanged,
+					locked,
 				);
+				} catch (error) {
+					if (error instanceof QueueBusy) return { waiting: error.message };
+					throw error;
+				}
 			}
 			const t = current(job);
+			unchanged?.();
 			wake();
 			return { task: t.id, worker: t.worker, base: t.delivery.automation.base };
 		},

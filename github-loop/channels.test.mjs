@@ -472,7 +472,7 @@ test("同步期间从有效 A 换绑有效 B，原监听不得派单或再调用
 	const wake = t.mock.fn();
 	const actions = ops.operations(
 		paths,
-		{ db, read: () => ({ tasks: [] }), accept },
+		{ db, read: () => ({ tasks: [] }), automationWait: () => undefined, accept },
 		wake,
 	);
 	const starting = actions.start({
