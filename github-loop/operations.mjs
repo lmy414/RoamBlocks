@@ -35,7 +35,13 @@ export function operations(paths, ledger, wake) {
 			ledger.root,
 			{ ...command, target: contact },
 			automation,
+			() => {
+				const latest = active(paths);
+				assert.deepEqual(latest.binding, binding);
+				assert.deepEqual(latest.contact, contact);
+			},
 		);
+		active(paths);
 		wake();
 	};
 	function current(job) {

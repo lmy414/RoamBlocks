@@ -231,7 +231,7 @@ export class Ledger {
 			tasks: b.tasks.map(activity),
 		};
 	}
-	accept(owner: string, root: string, c: Command, automation?: Automation) {
+	accept(owner: string, root: string, c: Command, automation?: Automation, verifyAuthority?: () => void) {
 		requireValue(
 			owner === this.owner &&
 				root === this.root &&
@@ -242,6 +242,8 @@ export class Ledger {
 				c.text.length <= 16000,
 		);
 		return this.change((b) => {
+			// BEGIN IMMEDIATE may have waited for another writer after the monitor checked the grant.
+			verifyAuthority?.();
 			const input = clean(c.text.trim());
 			const signature = JSON.stringify([
 				c.kind,
@@ -359,7 +361,10 @@ export class Ledger {
 				}
 			}
 			// Only explicit owner commands belong in the chat. Automated commands are already in steps.
-			if (automation) return;
+			if (automation) {
+				verifyAuthority?.();
+				return;
+			}
 			b.messages.push({
 				author: "owner",
 				at,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	copyFileSync,
 	linkSync,
@@ -18,6 +19,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+import { Ledger } from "../coordinator/ledger.ts";
 import { channelLog } from "../plugins/roamblocks-home/channel-log.ts";
 import { defineChannel, pollGitHub } from "./channels.mjs";
 import { poll } from "./events.mjs";
@@ -339,7 +342,7 @@ test("同步期间从有效 A 换绑有效 B，原监听不得派单或再调用
 	paths.binding = adapter.active(paths, true).binding;
 	paths.onBindingChange = t.mock.fn();
 	const { route } = load(join(dir, "transport.mjs"));
-	const reached = Promise.withResolvers();
+	let reached = Promise.withResolvers();
 	const main = "a".repeat(40);
 	let calls = 0;
 	route((file, args, reply) => {
@@ -390,6 +393,73 @@ test("同步期间从有效 A 换绑有效 B，原监听不得派单或再调用
 		write(config, { ...grant, [key]: "changed" });
 		assert.throws(() => adapter.active(paths, true), /监听授权已变化/);
 	}
+
+	await t.test(
+		"等待 SQLite 写锁时换绑，原授权不得提交任务或唤醒执行者",
+		async (t) => {
+			write(config, grant);
+			reached = Promise.withResolvers();
+			const file = join(home, "tasks.sqlite");
+			const ledger = new Ledger(file, grant.owner, paths.project, true);
+			const runner = ops.operations(paths, ledger, wake);
+			const book = ledger.read();
+			const latch = new Int32Array(new SharedArrayBuffer(4));
+			// The writer releases its real lock only after BEGIN IMMEDIATE is reached.
+			const writer = new Worker(
+				`const { workerData: data, parentPort } = require("node:worker_threads");
+			const db = new (require("node:sqlite").DatabaseSync)(data.file);
+			db.exec("BEGIN IMMEDIATE");
+			parentPort.postMessage("locked");
+			if (Atomics.wait(data.latch, 0, 0, 10000) === "timed-out") throw Error("no contender");
+			require("node:fs").writeFileSync(data.config, JSON.stringify(data.next));
+			db.exec("COMMIT");
+			db.close();`,
+				{
+					eval: true,
+					workerData: {
+						file,
+						config,
+						latch,
+						next: { ...grant, botId: "other-bot" },
+					},
+				},
+			);
+			t.after(async () => {
+				ledger.db.close();
+				await writer.terminate();
+			});
+			const finished = once(writer, "exit");
+			await once(writer, "message");
+			const exec = ledger.db.exec.bind(ledger.db);
+			t.mock.method(ledger.db, "exec", (sql) => {
+				if (sql === "BEGIN IMMEDIATE") {
+					Atomics.store(latch, 0, 1);
+					Atomics.notify(latch, 0);
+				}
+				return exec(sql);
+			});
+			const start = runner.start({
+				issue: 17,
+				revision: "v1",
+				paths: ["docs/example.md"],
+				brief: "test",
+				request: "job-lock-17",
+			});
+			const proceed = await Promise.race([
+				reached.promise,
+				start.then(() => assert.fail("sync skipped")),
+			]);
+			proceed();
+			await assert.rejects(start, /监听授权已变化/);
+			assert.deepEqual(await finished, [0]);
+			assert.deepEqual(ledger.read(), book);
+			assert.equal(
+				ledger.db.prepare("SELECT COUNT(*) AS n FROM task_sessions").get().n,
+				0,
+			);
+			assert.equal(wake.mock.callCount(), 0);
+		},
+	);
 });
 
 test("新库与空表直接初始化，绑定后暂停可读，缺少配置或换绑拒绝", (t) => {
