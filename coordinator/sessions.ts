@@ -88,39 +88,22 @@ export class Sessions {
 		return projectAction(this.ledger, task, folder, call.op, call);
 	}
 	async collect(task: Task, now = Date.now()) {
-		const room = task.delivery?.room;
-		if (
-			!room?.session ||
-			task.state === "queued" ||
-			task.state === "running" ||
-			task.state === "pending" ||
-			task.delivery?.released
-		)
-			return;
-		const due = room.phase === "resting" && room.after !== undefined && now >= room.after;
-		if (!due && !(room.phase === "archived" && this.deliveries.canCheck(task))) return;
-		this.ledger.verifyProject(task);
-		const tree = this.deliveries.trees.get(taskTreeId(task.id));
-		if (!tree || tree.branch !== task.delivery?.branch) return;
-		const request = binding(this.ledger.owner, task, tree.folder);
-		if (due) {
-			const result = await this.port({ ...request, op: "archive" });
-			this.ledger.retire(task, !!result.archived, now, result.retryAt);
-			if (!result.archived) return;
-		}
-		const current = this.ledger.read().tasks.find((t) => t.id === task.id);
-		if (
-			!current ||
-			current.round !== task.round ||
-			current.delivery?.room?.phase !== "archived" ||
-			!this.deliveries.canCheck(current)
-		)
-			return;
-		const ensureArchived = async () => {
-			if (!(await this.port({ ...request, op: "check" })).archived) throw Error("会话仍在使用");
-			this.ledger.verifyProject(current);
-		};
-		await ensureArchived();
-		await this.deliveries.reconcile(current, ensureArchived);
+		if (!this.deliveries.canCheck(task)) return;
+		const current = this.ledger.verifyProject(task);
+		const room = current.delivery?.room;
+		if (!room?.session || this.live.has(room.session) || !this.deliveries.canCheck(current)) return;
+		if (room.phase !== "archived" && (room.phase !== "resting" || (room.after ?? 0) > now)) return;
+		const tree = this.deliveries.trees.get(taskTreeId(current.id));
+		if (!tree || tree.branch !== current.delivery?.branch) return;
+		const request = binding(this.ledger.owner, current, tree.folder);
+		await this.deliveries.reconcile(current, {
+			archive: async (verified) => {
+				const result = await this.port({ ...request, op: "archive" });
+				this.ledger.retire(verified, result.archived === true, now, result.retryAt);
+			},
+			check: async () => {
+				if ((await this.port({ ...request, op: "check" })).archived !== true) throw Error("会话仍在使用");
+			},
+		});
 	}
 }

@@ -49,6 +49,16 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.throws(() => ledger.accept("owner", root, { ...first, issues: undefined }));
 	ledger.accept("owner", root, first);
 	ledger.accept("owner", root, first);
+	assert.throws(() => ledger.accept("owner", root, { ...first, issues: "8，7", request: randomUUID() }));
+	const request = randomUUID();
+	assert.throws(() =>
+		ledger.accept(
+			"owner",
+			root,
+			{ ...first, issues: "7", request },
+			{ request, base: git("rev-parse", "origin/main"), paths: ["docs/sample.md"] },
+		),
+	);
 	ledger.accept("owner", root, { ...first, issues: "#8", request: randomUUID() });
 	const a = ledger.claim()!,
 		b = ledger.claim()!;
@@ -67,6 +77,8 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	const path = "docs/sample.md";
 	const bindings = new Map<string, string>();
 	let busy = false;
+	let revoke = false;
+	const retryAt = Date.now() + 600_000;
 	let checks = 0,
 		reopened = false;
 	let archives = 0;
@@ -84,6 +96,7 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 			}
 			assert.equal(req.session, bindings.get(req.worker));
 			if (req.op === "run") {
+				if (req.round > 1) assert.equal(req.restore, true);
 				const read = { op: "read" as const, path };
 				const session = req.session!;
 				assert.throws(() => sessions.action(session, req.round - 1, read));
@@ -98,7 +111,8 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 			}
 			assert.equal(req.op, "archive");
 			archives++;
-			return { archived: !busy };
+			if (revoke) throw Error("project grant revoked");
+			return { archived: !busy, retryAt };
 		},
 		dir,
 	);
@@ -129,34 +143,39 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	await Promise.all([runtime.submit(a, x), runtime.submit(b, y)]);
 	assert.equal(readFileSync(file, "utf8"), "active session\n");
 	const settle = (task: typeof a) => {
-		ledger.settle(task, { failed: false, text: "ready", submission: randomUUID() });
-		const pending = ledger.read().tasks.find((t) => t.id === task.id)!;
-		assert.equal(pending.state, "pending");
-		assert.equal(pending.delivery?.room?.phase, "active");
-		assert.equal(pending.delivery?.room?.after, undefined);
+		const before = ledger.read();
+		const result = { failed: false, text: "ready\nround " + task.round, submission: randomUUID() };
+		assert(ledger.settle(task, result));
+		assert(!ledger.settle(task, result));
 		ledger.flush();
-		ledger.answer(ledger.read().turns[0].id, "review");
+		const done = ledger.read().tasks.find((t) => t.id === task.id)!;
+		assert.equal(done.state, "review");
+		assert.equal(done.report, result.text);
+		assert.equal(done.delivery?.room?.phase, "resting");
+		assert.equal(done.delivery?.room?.after, undefined);
+		assert.deepEqual(ledger.read().messages, before.messages);
+		assert.deepEqual(ledger.read().turns, before.turns);
 	};
+	ledger.accept("owner", root, { kind: "chat", text: "busy", request: randomUUID() });
 	settle(a);
+	ledger.settle(b, { failed: true, submission: randomUUID(), text: "cancelled" });
+	const blocked = ledger.read().tasks[1];
+	assert.equal(blocked.state, "blocked");
+	assert.equal(blocked.delivery?.room?.session, bindings.get(b.worker));
+	await sessions.collect(blocked, Number.MAX_SAFE_INTEGER);
+	ledger.answer(ledger.read().turns[0].id, "ok");
 	const initial = ledger.read().tasks[0];
-	const deadline = initial.delivery!.room!.after!;
-	assert.equal(initial.delivery!.room!.phase, "resting");
-	await sessions.collect(initial, deadline - 1);
+	await sessions.collect(initial, Number.MAX_SAFE_INTEGER);
+	ledger.retire(initial, true, Date.now());
 	assert.equal(archives, 0);
-	busy = true;
-	await sessions.collect(initial, deadline);
-	const waiting = ledger.read().tasks[0];
-	assert.equal(waiting.delivery!.room!.after, deadline + 120000);
-	busy = false;
-	await sessions.collect(waiting, deadline + 120000);
-	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "archived");
-	assert(existsSync(x));
+	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "resting");
+	assert(existsSync(x) && existsSync(y));
 	ledger.accept("owner", root, { kind: "revise", request: randomUUID(), task: a.id, round: 1, target, text: "again" });
 	const again = ledger.claim()!;
 	assert.equal(again.worker, a.worker);
 	assert.equal(await runtime.prepare(again), x);
 	await sessions.run(again, x, again.input);
-	ledger.retire(initial, true, deadline + 121000);
+	ledger.retire(initial, true, Date.now());
 	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "active");
 	assert.equal(ledger.read().tasks[0].delivery?.room?.session, session);
 	projectAction(ledger, again, x, "change", { path, before: "left", after: "revised" });
@@ -168,7 +187,11 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.notEqual(d.head, again.delivery?.head);
 	assert.ok(d.head);
 	assert.equal(runtime.canCheck(current()), false);
+	await sessions.collect(current(), Number.MAX_SAFE_INTEGER);
+	assert.equal(archives, 0);
+	assert.throws(() => ledger.accept("owner", root, { ...first, issues: "2", request: randomUUID() }));
 	mkdirSync(runtime.receipts);
+	const merge = git("commit-tree", d.head + "^{tree}", "-p", d.base!, "-p", d.head, "-m", "merge PR");
 	const receipt = runtime.receipt(current());
 	const pr = {
 		state: "MERGED",
@@ -177,20 +200,23 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 		headRefName: d.branch,
 		headRefOid: d.head,
 		baseRefName: "main",
-		mergeCommit: { oid: d.head },
+		mergeCommit: { oid: merge },
 		closingIssuesReferences: [2, 7].map((i) => ({ url: "https://github.com/lmy414/RoamBlocks/issues/" + i })),
 	};
-	git("update-ref", "refs/remotes/origin/main", d.head);
 	writeFileSync(receipt, JSON.stringify(pr));
-	await runtime.reconcile(current());
-	assert(existsSync(x));
-	ledger.retire(current(), true, d.room!.after!);
-	await runtime.reconcile(current());
+	await sessions.collect(current()); // valid receipt, merge not in origin/main yet
+	assert.equal(current().delivery?.merged, undefined);
+	git("update-ref", "refs/remotes/origin/main", merge);
+	await runtime.reconcile(current()); // no room authority
+	ledger.retire(current(), true, Date.now());
+	assert.equal(current().delivery?.room?.phase, "resting");
 	assert(existsSync(x));
 	for (const bad of [
 		{ state: "OPEN" },
 		{ headRefOid: again.delivery?.head },
-		{ closingIssuesReferences: [] },
+		{ headRefName: blocked.delivery?.branch },
+		{ closingIssuesReferences: pr.closingIssuesReferences.slice(0, 1) },
+		{ mergeCommit: { oid: d.head } },
 		{ baseRefName: "other" },
 		{ mergeCommit: { oid: d.base } },
 	]) {
@@ -202,19 +228,169 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	writeFileSync(receipt, JSON.stringify(pr));
 	writeFileSync(join(x, "manual.txt"), "keep");
 	await sessions.collect(current());
-	assert.equal(current().delivery?.merged, d.head);
+	assert.equal(current().delivery?.merged, merge);
+	ledger.retire({ ...current(), delivery: d }, true, Date.now()); // stale ticket predating the proof
+	assert.equal(current().delivery?.room?.phase, "resting");
 	assert.ok(existsSync(x));
 	rmSync(join(x, "manual.txt"));
+	git("-C", x, "update-index", "--assume-unchanged", path);
+	await sessions.collect(current());
+	git("-C", x, "update-index", "--no-assume-unchanged", path);
+	assert.equal(archives, 0);
+	assert.equal(current().delivery?.room?.phase, "resting");
+	revoke = true;
+	await sessions.collect(current());
+	assert.equal(current().delivery?.room?.phase, "resting");
+	revoke = false;
+	busy = true;
+	await sessions.collect(current());
+	assert.equal(current().delivery?.room?.after, retryAt);
+	assert.equal(archives, 2);
+	busy = false;
+	await sessions.collect(current(), retryAt - 1);
+	assert.equal(archives, 2);
+	assert(existsSync(x));
 	checks = 0;
 	reopened = true;
-	await sessions.collect(current());
+	await sessions.collect(current(), retryAt);
+	assert.equal(current().delivery?.room?.phase, "archived");
 	assert.equal(checks, 2);
 	assert(existsSync(x));
 	reopened = false;
+	git("update-ref", "refs/remotes/origin/main", d.base!);
+	await sessions.collect(current()); // the cached proof cannot authorize cleanup on its own
+	assert(existsSync(x));
+	git("update-ref", "refs/remotes/origin/main", merge);
 	await sessions.collect(current());
 	assert.equal(current().delivery?.released, true);
 	assert.ok(!existsSync(x) && existsSync(y));
 	assert.equal(readFileSync(file, "utf8"), "active session\n");
 	assert.equal(current().worker, a.worker);
-	assert.equal(ledger.read().messages.filter((m) => m.author === "worker").length, 2);
+	assert.equal(archives, 3);
+	assert.equal(ledger.read().messages.filter((m) => m.author === "worker").length, 0);
+	assert.deepEqual(
+		ledger
+			.view()
+			.tasks[0].steps.filter((s) => s.text.startsWith("执行回报"))
+			.map((s) => s.text),
+		["执行回报\nready\nround 1", "执行回报\nready\nround 2"],
+	);
+	assert.equal(ledger.read().turns.length, 0);
+});
+
+test("automatic work requires the authorized tracking tip before reserving a tree, manual work can be offline", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-base-"));
+	const repo = join(dir, "repo");
+	mkdirSync(repo);
+	const git = (...args: string[]) =>
+		execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+			encoding: "utf8",
+		}).trim();
+	git("init", "-q", "-b", "main");
+	git("commit", "--allow-empty", "-qm", "base");
+	const base = git("rev-parse", "HEAD");
+	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const runtime = new Deliveries(ledger, repo, dir);
+	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	const command = { kind: "assign" as const, text: "edit", request: randomUUID(), target, write: true, issues: "18" };
+	ledger.accept("owner", ledger.root, command, { request: command.request, base, paths: ["docs/example.md"] });
+	const automatic = ledger.claim()!;
+	await assert.rejects(runtime.prepare(automatic));
+	const other = git("commit-tree", "HEAD^{tree}", "-p", base, "-m", "another tip");
+	git("update-ref", "refs/remotes/origin/main", other);
+	await assert.rejects(runtime.prepare(automatic), /base changed/);
+	assert.deepEqual(runtime.trees.list(), []);
+	git("update-ref", "-d", "refs/remotes/origin/main");
+	ledger.accept("owner", ledger.root, { ...command, request: randomUUID(), issues: "19" });
+	const manual = ledger.claim()!;
+	const folder = await runtime.prepare(manual);
+	assert.equal(git("-C", folder, "rev-parse", "HEAD"), base);
+	assert.equal(git("rev-parse", "HEAD"), base);
+});
+
+test("a viewed legacy restore left pending on failure stays available to the next round", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-restore-"));
+	const repo = join(dir, "repo");
+	mkdirSync(repo);
+	execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+	execFileSync("git", [
+		"-C",
+		repo,
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@example.invalid",
+		"commit",
+		"--allow-empty",
+		"-qm",
+		"base",
+	]);
+	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const runtime = new Deliveries(ledger, repo, dir);
+	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	ledger.accept("owner", ledger.root, {
+		kind: "assign",
+		target,
+		text: "edit",
+		issues: "18",
+		request: randomUUID(),
+		write: true,
+	});
+	const first = ledger.claim()!;
+	const folder = await runtime.prepare(first);
+	const session = randomUUID();
+	ledger.updateDelivery(first, { room: { phase: "archived", session } }, "旧版归档记录");
+	ledger.settle(first, { text: "retry", failed: true, submission: randomUUID() });
+	const retry = async (round: number) => {
+		ledger.accept("owner", ledger.root, {
+			kind: "revise",
+			task: first.id,
+			round,
+			request: randomUUID(),
+			text: "again",
+			target,
+		});
+		const ticket = ledger.claim()!;
+		assert.equal(await runtime.prepare(ticket), folder);
+		assert.equal(ticket.worker, first.worker);
+		return ticket;
+	};
+	const ops: string[] = [];
+	const sessions = new Sessions(
+		ledger,
+		runtime,
+		async (req) => {
+			ops.push(req.op);
+			assert.equal(req.op, "run");
+			assert.equal(req.session, session);
+			assert.equal(req.restore, true);
+			assert.equal(req.folder, folder);
+			if (req.round === 2) throw Error("lost grant while viewed");
+			return { report: { text: "resumed", failed: false, submission: randomUUID() } };
+		},
+		dir,
+	);
+	const second = await retry(1);
+	// The host owns this marker. A viewer prevented the old restore from being rolled back.
+	mkdirSync(join(dir, "task-sessions"));
+	const marker = join(dir, "task-sessions", `${session}.restore`);
+	writeFileSync(marker, "2");
+	await assert.rejects(sessions.run(second, folder, second.input), /lost grant while viewed/);
+	ledger.settle(second, { text: "lost grant", failed: true, submission: randomUUID() });
+	const blocked = ledger.read().tasks[0];
+	assert.equal(blocked.state, "blocked");
+	await sessions.collect(blocked, Number.MAX_SAFE_INTEGER);
+	assert.equal(readFileSync(marker, "utf8"), "2");
+	const third = await retry(2);
+	assert.equal(third.delivery?.branch, second.delivery?.branch);
+	assert.equal((await sessions.run(third, folder, third.input)).text, "resumed");
+	assert.deepEqual(ops, ["run", "run"]);
 });
