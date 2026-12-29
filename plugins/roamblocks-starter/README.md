@@ -1,13 +1,16 @@
 # Starter
 
-RoamBlocks 的插件骨架：验证 Pi Roam 里自举编辑器的插件环
+Starter 是 RoamBlocks 的 Pi Roam 插件示例。[页面](web.tsx)显示计数器并提供加一操作。CI 还会把本目录的测试和构建依赖联接到协调服务和 Home。工作台的产品方向见[产品需求](../../docs/产品需求.md)。
 
-## Develop
+## 本地检查
+
+使用仓库指定的 Node.js 26，在本目录运行下列命令。`npm run format` 会写入文件，需要格式化时单独运行。
 
 ```sh
 npm install --ignore-scripts
-npm run format
 npm run check
 npm test
 npm run test:page
 ```
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
