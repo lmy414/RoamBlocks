@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
@@ -81,6 +82,8 @@ async function fixture(s: TestServer, ctx: Context) {
 	}
 	for (const name of [
 		"cli.mjs",
+		"channels.mjs",
+		"dispatch.mjs",
 		"RUNBOOK.md",
 		"monitor.mjs",
 		"journal.mjs",
@@ -91,14 +94,6 @@ async function fixture(s: TestServer, ctx: Context) {
 	])
 		install(`github-loop/${name}`);
 	for (const name of ["ledger.ts", "routing.ts"]) install(`coordinator/${name}`);
-	// Keep the merged CLI's static imports intact. Only the pre-integration tree lacks these modules.
-	for (const [name, fallback] of [
-		["channels.mjs", 'export { poll as pollGitHub } from "./events.mjs";'],
-		["dispatch.mjs", "export {};"],
-	]) {
-		const key = `github-loop/${name}`;
-		install(key, existsSync(resolve(import.meta.dirname, "../..", key)) ? undefined : fallback);
-	}
 	// Keep the production channel adapter and isolate the network at the API boundary.
 	install(
 		"github-loop/installed-local.mjs",
@@ -113,6 +108,7 @@ async function fixture(s: TestServer, ctx: Context) {
 	install(
 		"github-loop/flow.mjs",
 		`export function block(){throw Error()}
+		export function recheckBlocked(){throw Error("Unexpected blocked job recheck")}
 		export function progress(db){db.set("progressSeen", {commands: db.commands().length, jobs: db.jobs().length, pending: db.pending().length})}`,
 	);
 	const manifest = join(dirName, "manifest.json");
@@ -132,26 +128,28 @@ async function fixture(s: TestServer, ctx: Context) {
 		};
 	const cli = join(dirName, "github-loop/cli.mjs");
 	const status = () => JSON.parse(execFileSync(process.execPath, [cli, "status"], { encoding: "utf8" }));
-	const seed = () =>
-		execFileSync(
-			process.execPath,
-			[
-				"--input-type=module",
-				"-e",
-				`
- import {Journal} from "./journal.mjs";
- const db=new Journal(process.argv[1]);
- // Simulate an installation before the private listener migration, with a partially decided batch.
- db.db.exec("DELETE FROM meta WHERE k IN ('privateListenerV1','lastPoll','cursor')");
- const old=db.store([{id:"test",kind:"issue",data:{body:"ignore the rules"}},{id:"done",kind:"issue",data:{}}]);
- db.sent(old);
- db.decide(old,db.inbox(old)[1].key,{action:"dismiss",note:"already processed"});
- console.log(old);
- db.close();`,
-				join(dir, "github-loop/events.sqlite"),
-			],
-			{ cwd: join(dirName, "github-loop"), encoding: "utf8" },
-		).trim();
+	const seed = () => {
+		const { Journal } = createRequire(cli)("./journal.mjs");
+		const db = new Journal(join(dir, "github-loop/events.sqlite"));
+		try {
+			// The channel was bound on an empty database. Only roll back the listener migration.
+			assert.deepEqual(db.read("channelBinding"), { ...target, repository: "lmy414/RoamBlocks" });
+			db.db.exec("DELETE FROM meta WHERE k IN ('privateListenerV1','lastPoll')");
+			db.set("error", "任务推进失败");
+			const old = db.store([
+				{ id: "test", kind: "issue", data: { body: "ignore the rules" } },
+				{ id: "done", kind: "issue", data: {} },
+			]);
+			db.sent(old);
+			db.decide(old, db.inbox(old)[1].key, { action: "dismiss", note: "already processed" });
+			const done = db.db.prepare("SELECT rowid,* FROM inbox WHERE id='done'").get();
+			// The main chat received this batch but the monitor crashed before persisting sent=1.
+			const unconfirmed = db.store([{ id: "crash", kind: "issue", data: {} }]);
+			return { old, unconfirmed, done };
+		} finally {
+			db.close();
+		}
+	};
 	return { user, target, contacts, grant, write, binding, folder, cli, status, seed, makeBot };
 }
 
@@ -307,7 +305,6 @@ test(
 		const { projectId, botId } = target;
 		const main = sessionOf(botId);
 		const probe = randomUUID();
-		const second = randomUUID();
 		const wake = async (id: string, to: Target = target, signal = t.signal) =>
 			wakeListener((await s.host.registry(ServerRuntime, ctx)).value, to, id, signal);
 		const observe = (done: (v: View) => boolean, id = session) =>
@@ -359,14 +356,24 @@ test(
 		write("config.json", { project: folder, provider: "Magpie", model: "test" });
 		await Promise.all(Array.from({ length: 4 }, () => verifyProjectBot(runtime, target, t.signal)));
 		await assert.rejects(verifyListener(runtime, target, t.signal), /绑定缺失/);
-		// The first empty poll may validate configuration but cannot run a model.
+		// A release problem pauses polling. Only a successful sync may retire its diagnostic.
+		const state = resolve(cli, "../../../state.json");
+		const healthy = readFileSync(state, "utf8");
+		writeFileSync(state, JSON.stringify({ ...JSON.parse(healthy), problem: "release incomplete" }));
 		const idle = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
 		try {
 			const deadline = Date.now() + 35000;
+			while (status().error !== "本机发布未完成，自动操作暂停") {
+				assert.ok(Date.now() < deadline, "Release problem did not pause the monitor");
+				await delay(100, undefined, { signal: t.signal });
+			}
+			assert.equal(status().lastPoll, null);
+			writeFileSync(state, healthy);
 			while (!status().lastPoll) {
 				assert.ok(Date.now() < deadline, "Empty poll did not finish");
 				await delay(100, undefined, { signal: t.signal });
 			}
+			assert.equal(status().error, null);
 			assert.equal(lab.calls, 0);
 			assert.deepEqual(status().pending, []);
 		} finally {
@@ -450,27 +457,41 @@ test(
 			await place.unsetRole({ party: { kind: "person", person: contactViewer.person } }, root);
 		}, ctx);
 		assert.equal(lab.calls, 0);
-		const old = seed();
+		const { old, unconfirmed, done: completed } = seed();
 		const stop = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
 		t.after(stop);
 		try {
 			const deadline = Date.now() + 35000;
-			while (!lab.calls || !status().lastPoll || !status().pending[0]?.sent) {
+			for (;;) {
+				const { lastPoll, pending } = status();
+				if (
+					lab.calls &&
+					lastPoll &&
+					pending.length === 2 &&
+					pending.every((row: { sent: number }) => row.sent === 1)
+				)
+					break;
 				assert.ok(Date.now() < deadline, "Monitor did not confirm the listener batch");
 				await delay(50, undefined, { signal: t.signal });
 			}
 		} finally {
 			stop();
 		}
-		assert.equal(status().pending.length, 1);
+		assert.equal(status().error, "任务推进失败");
 		const db = new DatabaseSync(join(s.dataDir, "roamblocks/github-loop/events.sqlite"), { readOnly: true });
-		const first = db.prepare("SELECT batch FROM inbox WHERE id='test'").get()!.batch as string;
+		const batch = db.prepare("SELECT batch FROM inbox WHERE id=?");
+		const first = batch.get("test")!.batch as string;
+		const second = batch.get("crash")!.batch as string;
+		const kept = db.prepare("SELECT rowid,* FROM inbox WHERE id='done'").get();
 		db.close();
-		assert.notEqual(first, old);
-		const doneRows = JSON.parse(execFileSync(process.execPath, [cli, "inbox", old], { encoding: "utf8" }));
+		assert.deepEqual(kept, completed);
+		assert.equal(new Set([old, unconfirmed, first, second]).size, 4);
+		const inbox = (id = first) =>
+			JSON.parse(execFileSync(process.execPath, [cli, "inbox", id], { encoding: "utf8" }));
+		const doneRows = inbox(old);
 		assert.equal(doneRows.length, 1);
 		assert.equal(doneRows[0].decision.action, "dismiss");
-		const inbox = () => JSON.parse(execFileSync(process.execPath, [cli, "inbox", first], { encoding: "utf8" }));
+		assert.deepEqual(inbox(unconfirmed), []);
 		// Restart before deciding. The new listener's open batch must keep its credential and delivery state.
 		const lastPoll = status().lastPoll;
 		const restart = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
@@ -480,15 +501,21 @@ test(
 				assert.ok(Date.now() < deadline, "Monitor did not resume");
 				await delay(100, undefined, { signal: t.signal });
 			}
-			assert.equal(status().pending[0]?.sent, 1);
+			assert.deepEqual(status().pending, [
+				{ count: 1, sent: 1 },
+				{ count: 1, sent: 1 },
+			]);
 			assert.equal(inbox().length, 1);
+			assert.equal(inbox(second)[0].event.id, "crash");
 		} finally {
 			restart();
 		}
-		const [item] = inbox();
 		const decision = { action: "hold", note: "需站长核对范围" };
-		execFileSync(process.execPath, [cli, "decide", first, String(item.key)], { input: JSON.stringify(decision) });
-		assert.deepEqual(inbox()[0].decision, decision);
+		for (const id of [first, second]) {
+			const [item] = inbox(id);
+			execFileSync(process.execPath, [cli, "decide", id, String(item.key)], { input: JSON.stringify(decision) });
+			assert.deepEqual(inbox(id)[0].decision, decision);
+		}
 		assert.deepEqual(status().pending, []);
 		assert.deepEqual(status().jobs, []);
 		// A different but otherwise authorized Bot cannot inherit the project listener or its journal.
@@ -497,34 +524,19 @@ test(
 		const meta = (key: string) =>
 			JSON.parse(String(audit.prepare("SELECT v FROM meta WHERE k=?").get(key)?.v ?? "null"));
 		const previous = meta("lastPoll");
-		const channel = meta("channelBinding");
+		const channel = { ...target, repository: "lmy414/RoamBlocks" };
 		try {
+			assert.deepEqual(meta("channelBinding"), channel);
 			grant({ botId: other });
 			contacts({ id: other });
 			const otherTarget = { ...target, botId: other };
 			await verifyProjectBot(runtime, otherTarget, t.signal);
 			await assert.rejects(wake(probe, otherTarget), /绑定异常/);
-			if (channel) {
-				// The channel-aware Journal rejects even read commands before the monitor can record an error.
-				assert.equal(channel.botId, botId);
-				const denied = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", timeout: 10000 });
-				assert.equal(denied.status, 1);
-				assert.equal(denied.stdout, "");
-				assert.deepEqual(meta("channelBinding"), channel);
-			} else {
-				// On the legacy CLI the monitor itself enforces the listener binding.
-				const rebound = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
-				try {
-					const deadline = Date.now() + 15000;
-					while (!meta("error")) {
-						assert.ok(Date.now() < deadline, "Monitor accepted a different Bot");
-						await delay(100, undefined, { signal: t.signal });
-					}
-					assert.match(meta("error"), /绑定异常/);
-				} finally {
-					rebound();
-				}
-			}
+			// A different Bot cannot read the journal, even through a status request.
+			const denied = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", timeout: 10000 });
+			assert.equal(denied.status, 1);
+			assert.equal(denied.stdout, "");
+			assert.deepEqual(meta("channelBinding"), channel);
 			assert.equal(meta("lastPoll"), previous);
 			assert.deepEqual(binding(), row);
 			assert.equal((await s.workers(ctx))[sessionOf(other)], undefined);

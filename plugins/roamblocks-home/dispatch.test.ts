@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	copyFileSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -118,7 +119,15 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 		"coordinator/ledger.ts",
 		"coordinator/routing.ts",
 		"github-loop/cli.mjs",
+		"github-loop/channels.mjs",
+		"github-loop/events.mjs",
 		"github-loop/dispatch.mjs",
+		"github-loop/RUNBOOK.md",
+		"github-loop/flow.mjs",
+		"github-loop/operations.mjs",
+		"github-loop/checks.mjs",
+		"github-loop/ship.mjs",
+		"github-loop/publish.mjs",
 		"github-loop/journal.mjs",
 		"github-loop/local.mjs",
 	]) {
@@ -126,6 +135,10 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 		copyFileSync(join(repo, file), join(installed, file));
 		files[file] = digest(readFileSync(join(installed, file)));
 	}
+	// The bridge can start its supervisor after enable(). Never poll GitHub from this RPC test.
+	const monitor = 'process.once("disconnect", () => process.exit());';
+	writeFileSync(join(installed, "github-loop/monitor.mjs"), monitor);
+	files["github-loop/monitor.mjs"] = digest(monitor);
 	const manifest = JSON.stringify({ version: release.version, files, sha256: digest(JSON.stringify(files)) });
 	writeFileSync(join(installed, "manifest.json"), manifest);
 	const win = process.platform === "win32";
@@ -169,6 +182,10 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 			script: [
 				callAnswer("rb_tasks", {}),
 				"before-enable",
+				callAnswer("rb_dispatch", {}),
+				"damaged",
+				callAnswer("rb_tasks", {}),
+				"paused",
 				callAnswer("rb_dispatch", {}),
 				"one",
 				callAnswer("rb_tasks", {}),
@@ -219,23 +236,6 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 			enabled: true,
 			repository: "lmy414/RoamBlocks",
 		});
-	const load = createRequire(import.meta.url);
-	const db = new (load("../../github-loop/journal.mjs").Journal)(join(dir, "events.sqlite"));
-	const ledger = new (load("../../coordinator/ledger.ts").Ledger)(join(home, "tasks.sqlite"), user.person, root, true);
-	const event = {
-		kind: "issue",
-		id: "issue:19",
-		number: 19,
-		data: { number: 19, state: "open", updated_at: new Date().toISOString(), body: "private" },
-	};
-	db.store([event], { ready: true, heads: { "ref:main": "a".repeat(40) }, open: { 19: event } });
-	db.set("heartbeat", Date.now());
-	const tick = setInterval(() => db.set("heartbeat", Date.now()), 100);
-	cleanups.push(() => {
-		clearInterval(tick);
-		db.close();
-		ledger.db.close();
-	});
 	const session = sessionOf(botId);
 	const client = await s.client(user, ctx);
 	const send = async (message: string) =>
@@ -256,11 +256,55 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 	await send("查询任务");
 	assert.match(await result("before-enable"), /未受理/);
 	enable();
+	const load = createRequire(import.meta.url);
+	const db = new (load("../../github-loop/journal.mjs").Journal)(join(dir, "events.sqlite"));
+	const ledger = new (load("../../coordinator/ledger.ts").Ledger)(join(home, "tasks.sqlite"), user.person, root, true);
+	const event = {
+		kind: "issue",
+		id: "issue:19",
+		number: 19,
+		data: { number: 19, state: "open", updated_at: new Date().toISOString(), body: "private" },
+	};
+	db.store([event], { ready: true, heads: { "ref:main": "a".repeat(40) }, open: { 19: event } });
+	db.set("heartbeat", Date.now());
+	const tick = setInterval(() => db.set("heartbeat", Date.now()), 100);
+	cleanups.push(() => {
+		clearInterval(tick);
+		db.close();
+		ledger.db.close();
+	});
 	const status = execFileSync(process.execPath, [join(installed, "github-loop/cli.mjs"), "status"], {
 		encoding: "utf8",
 		windowsHide: true,
 	});
 	assert.equal(JSON.parse(status).enabled, true);
+	assert.deepEqual(db.read("channelBinding"), {
+		owner: user.person,
+		botId,
+		projectId,
+		repository: "lmy414/RoamBlocks",
+	});
+	// A modified entry must not execute even its first line, before the IPC handshake.
+	const cli = join(installed, "github-loop/cli.mjs");
+	const original = readFileSync(cli);
+	writeFileSync(cli, 'import {writeFileSync} from "node:fs"; writeFileSync("unexpected-start", "");');
+	try {
+		await send(text);
+		assert.match(await result("damaged"), /无法确认/);
+		assert.equal(existsSync(join(installed, "github-loop/unexpected-start")), false);
+		assert.deepEqual(db.commands(), []);
+	} finally {
+		writeFileSync(cli, original);
+	}
+	const state = join(base, "state.json");
+	const healthy = readFileSync(state, "utf8");
+	writeFileSync(state, JSON.stringify({ ...JSON.parse(healthy), problem: "release incomplete" }));
+	try {
+		await send("查询任务");
+		assert.match(await result("paused"), /无法确认/);
+	} finally {
+		writeFileSync(state, healthy);
+	}
 	await send(`解释一下“${short}”`);
 	assert.match(await result("one"), /未受理/);
 	await send("查询任务");

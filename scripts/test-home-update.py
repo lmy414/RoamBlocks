@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import statistics
 import subprocess
@@ -21,7 +22,7 @@ if __name__ == "__main__" and os.environ.get("RB_TEST_BOT") == "listener":
     )
     raise SystemExit(0)
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 shadow = Path(tempfile.mkdtemp(prefix="update-", dir=ROOT / ".local"))
 # The loop CLI requires <project>/.local/pi-roam, while release fixtures live under shadow/.local.
@@ -959,8 +960,21 @@ def exercise(browser, port):
     page.set_default_timeout(20000)
     errors = []
     page.on("pageerror", lambda _: errors.append(1))
-    page.goto(login.group(), wait_until="domcontentloaded")
-    page.wait_for_selector("html[data-rb-layout]")
+    try:
+        page.goto(login.group(), wait_until="domcontentloaded")
+        page.wait_for_selector("html[data-rb-layout]", timeout=50000)
+    except PlaywrightError:
+        # Playwright call logs may contain the private sign-in URL.
+        host_mounted = layout_mounted = None
+        try:
+            host_mounted = page.locator("#root [data-frame]").count() > 0
+            layout_mounted = page.locator("html[data-rb-layout]").count() > 0
+        except PlaywrightError:
+            pass
+        raise RuntimeError(
+            f"v12 startup failed (host_mounted={host_mounted}, layout_mounted={layout_mounted}, "
+            f"page_errors={len(errors)})"
+        ) from None
     if os.environ.get("RB_TEST_BOT") == "pilot":
         pilot_upgrade(page)
         assert not errors
@@ -1066,8 +1080,8 @@ if __name__ == "__main__":
     print(shadow.name, flush=True)
     test_port = init()
     if LOOP:
-        from importlib import import_module
-        loop = import_module("test-project-loop").ProjectLoop(ROOT, shadow, QA)
+        scenario = runpy.run_path(str(Path(__file__).resolve().with_name("test-project-loop.py")))
+        loop = scenario["ProjectLoop"](ROOT, shadow, QA)
         loop.prepare(run)
     try:
         with sync_playwright() as pw:

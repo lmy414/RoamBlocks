@@ -35,6 +35,7 @@ import { serveChannels } from "./channel-server.ts";
 import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback, type View } from "./contract.ts";
 import { readDirectory } from "./directory.ts";
 import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.ts";
+import { installedLoop } from "./listener.ts";
 import { supervise } from "./loop.ts";
 import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
@@ -320,15 +321,26 @@ async function projectTool(runtime: ServerRuntime, session: SessionId, nonce: st
 			await authorize();
 			const result = await installedTool(runtime.dataDir, proof, authorize, signal);
 			await authorize();
+			toolDirectory(runtime.dataDir);
 			return result;
 		},
 		withAbortSignal(signal, ctx),
 	);
 }
 
+function toolDirectory(data: string) {
+	try {
+		const { dir, problem } = installedLoop(data);
+		if (!problem) return dir;
+	} catch {
+		// Do not expose local paths or manifest contents to the caller.
+	}
+	throw forbidden("正式安装版本不可用");
+}
+
 function installedTool(data: string, proof: DispatchProof, authorize: () => Promise<void>, signal: AbortSignal) {
 	const local = resolve(data, "..");
-	const cwd = join(local, "rb-releases", release.version, "github-loop");
+	const cwd = toolDirectory(data);
 	const child = fork(join(cwd, "cli.mjs"), ["project-tool"], {
 		execPath: join(local, "node26", process.platform === "win32" ? "node.exe" : "node"),
 		cwd,
@@ -345,10 +357,12 @@ function installedTool(data: string, proof: DispatchProof, authorize: () => Prom
 			if (child.connected) child.kill();
 			reject(forbidden("监听回执未确认"));
 		};
-		const send = (data: DispatchProof | "confirm") =>
-			child.send(data, (error) => {
+		const send = (payload: DispatchProof | "confirm") => {
+			if (toolDirectory(data) !== cwd) return fail();
+			child.send(payload, (error) => {
 				if (error) fail();
 			});
+		};
 		child.once("error", fail);
 		child.once("close", fail);
 		child.once("disconnect", fail);
@@ -365,6 +379,7 @@ function installedTool(data: string, proof: DispatchProof, authorize: () => Prom
 					send("confirm");
 				} else if (
 					stage === "result" &&
+					toolDirectory(data) === cwd &&
 					message &&
 					typeof message === "object" &&
 					"answer" in message &&

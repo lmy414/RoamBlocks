@@ -12,6 +12,7 @@ const paths = layout(resolve(process.argv[2]));
 if (!process.send || !existsSync(paths.config)) process.exit(1);
 const { binding } = active(paths, true);
 const db = new Journal(paths.file);
+const releasePaused = "本机发布未完成，自动操作暂停";
 const ledger = new Ledger(
 	join(paths.home, "tasks.sqlite"),
 	binding.owner,
@@ -63,13 +64,12 @@ function bindInbox() {
 				throw Error("事件账本绑定不匹配");
 			return;
 		}
+		// A crash after delivery but before db.sent() also leaves an exposed credential.
 		const legacy = db.db
-			.prepare(
-				"SELECT DISTINCT batch FROM inbox WHERE sent=1 AND decision IS NULL",
-			)
+			.prepare("SELECT DISTINCT batch FROM inbox WHERE decision IS NULL")
 			.all();
 		const rotate = db.db.prepare(
-			"UPDATE inbox SET batch=?,sent=0 WHERE batch=? AND sent=1 AND decision IS NULL",
+			"UPDATE inbox SET batch=?,sent=0 WHERE batch=? AND decision IS NULL",
 		);
 		for (const { batch } of legacy) rotate.run(randomUUID(), batch);
 		db.set(key, { owner, projectId, botId, repository });
@@ -102,7 +102,7 @@ function tick() {
 		process.exit(0);
 	}
 	if (problem) {
-		db.set("error", "本机发布未完成，自动操作暂停");
+		db.set("error", releasePaused);
 		for (const job of db.jobs())
 			if (job.phase === "activate") block(db, job, "发布失败，检查回退记录");
 	}
@@ -127,8 +127,12 @@ function tick() {
 				if (!result) return;
 				const { cursor, events } = result;
 				current();
-				db.store(events, cursor);
-				if (db.read("error") === "GitHub 同步失败") db.set("error", null);
+				db.tx(() => {
+					db.store(events, cursor);
+					const error = db.read("error");
+					if (error === "GitHub 同步失败" || error === releasePaused)
+						db.set("error", null);
+				});
 			})
 			.catch(() => {
 				const n = 1 + (db.read("failures") ?? 0);
