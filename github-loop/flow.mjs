@@ -320,14 +320,14 @@ function historicalPush(db, job) {
 			(old.pushedHead === old.head ||
 				old.reason === "已推送任务分支，等待 GitHub 同步")
 		)
-			return old.head;
+			return old;
 		if (
 			old.pr === undefined &&
 			opened?.head === old.head &&
 			opened.round === old.round &&
 			opened.session === old.session
 		) {
-			if (old.reason === "已推送任务分支，等待 GitHub 同步") return old.head;
+			if (old.reason === "已推送任务分支，等待 GitHub 同步") return old;
 			// A wait can connect the two receipts, but cannot prove a push itself.
 			if (old.reason === "Git 或 GitHub 操作未确认，重试时重新核实") continue;
 		}
@@ -335,15 +335,89 @@ function historicalPush(db, job) {
 	}
 }
 
+// 0.3.11 persisted a failed PR gate as shipping -> revise, retaining the
+// local approvals. Follow retries back to that transition, even if an earlier
+// upgrade already restored pushedHead. Free-form failure text proves nothing.
+function legacyGate(db, job) {
+	const rows = db.db.prepare(
+		"SELECT value FROM history WHERE issue=? ORDER BY rowid DESC",
+	);
+	let first = job;
+	let source;
+	for (const row of rows.iterate(job.issue)) {
+		const old = JSON.parse(row.value);
+		if (old.request !== job.request || old.round !== job.round) break;
+		if (old.phase === "revise") {
+			first = old;
+			continue;
+		}
+		if (old.phase === "blocked" && old.previous === "revise") continue;
+		source = old;
+		break;
+	}
+	if (first.feedback || first.ciFailure) return;
+	if (first.pushedHead && (source?.phase !== "shipping" || source.pushedHead))
+		return;
+	if (source?.phase === "shipping") return source;
+	// Manual revisions from blocked notices keep their existing checks. An
+	// approved legacy head without its shipping record must fail closed.
+	if (source?.phase !== "blocked" && job.approved) return null;
+}
+
+function sameGate(job, source, push) {
+	const fields = [
+		"request",
+		"task",
+		"worker",
+		"issue",
+		"branch",
+		"base",
+		"paths",
+		"session",
+		"round",
+		"head",
+		"approved",
+		"review",
+		"tests",
+		"uiImage",
+	];
+	return (
+		source &&
+		source.pr === job.pr &&
+		!source.merge &&
+		!job.merge &&
+		[1, 2].includes(job.round) &&
+		job.head === push.head &&
+		job.head === job.approved &&
+		(!job.pushedHead || job.pushedHead === push.head) &&
+		Array.isArray(job.tests?.checks) &&
+		job.tests.checks.length > 0 &&
+		fields.every(
+			(key) =>
+				isDeepStrictEqual(source[key], job[key]) &&
+				isDeepStrictEqual(push[key], job[key]),
+		)
+	);
+}
+
 export async function step(db, job, ops) {
 	const save = (patch) => persist(db, { ...job, ...patch, errors: 0 });
+	const gate =
+		job.pr && job.phase === "revise" && !job.feedback && !job.ciFailure
+			? legacyGate(db, job)
+			: undefined;
+	// An already accepted revision belongs to the Ledger replay path below.
+	const recheck =
+		gate !== undefined &&
+		(!job.pushedHead || ops.current(job).round === job.round);
 	if (
 		job.pr &&
-		!job.pushedHead &&
+		(!job.pushedHead || recheck) &&
 		!job.feedback &&
 		(job.phase === "revise" || (job.phase === "shipping" && job.round > 1))
 	) {
-		const pushedHead = historicalPush(db, job);
+		const push = historicalPush(db, job);
+		const pushedHead = push?.head;
 		const confirmed =
 			pushedHead && (await ops.confirmPushedHead({ ...job, pushedHead }));
 		if (!isDeepStrictEqual(db.job(job.issue), job)) return;
@@ -353,6 +427,26 @@ export async function step(db, job, ops) {
 				job,
 				"缺少可核验的历史推送回执。请人工核对本机任务历史、原 PR 与分支，只有同一任务的推送记录和远端当前提交一致后才能恢复",
 			);
+		if (recheck) {
+			const task = ops.current(job);
+			if (task.round === job.round) {
+				if (
+					!sameGate(job, gate, push) ||
+					task.id !== job.task ||
+					task.worker !== job.worker ||
+					task.state !== "review" ||
+					task.failed ||
+					task.delivery?.head !== job.head
+				)
+					return block(
+						db,
+						job,
+						"旧 PR 门禁的原审批、审查、测试或同轮推送证据不完整，请人工核对后再恢复",
+					);
+				return save({ phase: "shipping", pushedHead, reason: undefined });
+			}
+			assert.equal(task.round, job.round + 1);
+		}
 		return save({ pushedHead });
 	}
 	switch (job.phase) {

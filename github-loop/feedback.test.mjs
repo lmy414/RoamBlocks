@@ -689,6 +689,83 @@ test("a rerun or recovery during rollup reconciliation waits without spending a 
 });
 
 const pushed = "已推送任务分支，等待 GitHub 同步";
+function legacyFailure(t, patch = {}, receipt = {}, round = 1) {
+	const f = checked(t);
+	const shipping = { ...f.job, round, session: undefined, phase: "shipping" };
+	f.db.save({ ...shipping, reason: pushed, ...receipt });
+	f.db.save({ ...shipping, reason: "等待当前提交的检查" });
+	// 0.3.11 kept the local approvals, without a PR audit or CI failure marker.
+	f.db.save({ ...shipping, phase: "revise", reason: "PR 门禁失败 · GitHub 检查失败", ...patch });
+	f.ops.current = (j) => ({
+		id: j.task,
+		worker: j.worker,
+		round: j.round,
+		state: "review",
+		delivery: { head, branch: j.branch, base },
+	});
+	return f;
+}
+
+test("an unaccepted legacy CI revision rechecks the PR and current runs before spending any round", async (t) => {
+	for (const mode of ["success", "waiting", "failure", "already restored", "other text"]) {
+		const f = legacyFailure(t, mode === "other text" ? { reason: "另一个说明" } : {});
+		if (mode === "already restored") f.db.save({ ...f.db.job(7), pushedHead: head });
+		if (mode === "waiting") f.workflows[0].status = "in_progress";
+		if (mode === "failure") f.workflows[0].conclusion = "failure";
+		const recovered = await f.run();
+		assert.equal(recovered.phase, "shipping", mode);
+		assert.equal(recovered.pushedHead, head);
+		assert.equal(recovered.round, 1);
+		assert.equal(recovered.feedback, undefined);
+		assert.deepEqual(f.sent, []);
+		const reviewed = await f.run();
+		assert.equal(reviewed.feedback.decision, "pass");
+		assert.equal(f.remote.auditFeedback.mock.callCount(), 1);
+		const result = await f.run();
+		assert.equal(result.round, 1);
+		assert.deepEqual(f.sent, []);
+		assert.ok(f.mock.gh.mock.calls.some((c) => c.arguments[0][3].includes("/actions/runs?")));
+		if (mode === "failure") {
+			assert.equal(result.phase, "revise");
+			assert.equal(result.ciFailure, "workflow");
+			assert.equal((await f.run()).round, 2);
+			assert.equal(f.sent.length, 1);
+		} else assert.equal(result.phase, mode === "waiting" ? "shipping" : "merged", mode);
+	}
+});
+
+test("legacy gate recovery holds the round on incomplete, changed or unrelated evidence", async (t) => {
+	for (const [patch, receipt] of [
+		[{ approved: undefined }],
+		[{ review: undefined }],
+		[{ tests: undefined }],
+		[{ review: { head, decision: "pass", reviewer: "another" } }],
+		[{ tests: { head, checks: [] } }],
+		[{ head: other }],
+		[{}, { task: randomUUID() }],
+		[{}, { pr: 9 }],
+		[{}, { reason: "等待检查" }],
+	]) {
+		const f = legacyFailure(t, patch, receipt);
+		const result = await f.run();
+		assert.equal(result.phase, "blocked");
+		assert.equal(result.round, 1);
+		assert.deepEqual(await f.run(), result);
+		assert.deepEqual(f.sent, []);
+		assert.equal(f.remote.auditFeedback.mock.callCount(), 0);
+	}
+});
+
+test("legacy gate recovery cannot borrow a previous round's push or start round four", async (t) => {
+	for (const round of [2, 3]) {
+		const f = legacyFailure(t, {}, { round: round === 2 ? 1 : 3 }, round);
+		const result = await f.run();
+		assert.equal(result.phase, "blocked");
+		assert.equal(result.round, round);
+		assert.deepEqual(f.sent, []);
+	}
+});
+
 function legacy(job) {
 	return {
 		...job,
@@ -708,7 +785,9 @@ test("a legacy revision can recover a matching prior push or a push followed by 
 		const f = fixture(t);
 		f.db.save({ ...f.job, pr: opening ? undefined : 8, reason: pushed });
 		if (opening) f.db.save(f.job);
-		f.db.save(legacy(f.job));
+		const pending = legacy(f.job);
+		if (opening) pending.reason = "PR 门禁失败 · GitHub 检查失败";
+		f.db.save(pending);
 		const recovered = await f.run();
 		assert.equal(recovered.pushedHead, head);
 		assert.equal(recovered.head, other);
