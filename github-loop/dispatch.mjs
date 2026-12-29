@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { clean } from "../coordinator/ledger.ts";
+import * as flow from "./flow.mjs";
 import { Journal, ordinary } from "./journal.mjs";
-import { active } from "./local.mjs";
+import { active, layout } from "./local.mjs";
 
 const hash = (...fields) =>
 	createHash("sha256").update(JSON.stringify(fields)).digest("hex");
@@ -58,7 +59,17 @@ function validText(field) {
 	);
 }
 
-function orderOf({ issue, paths, goal, acceptance }) {
+function orderOf(order) {
+	const { issue, paths, goal, acceptance } = order;
+	if (Object.hasOwn(order, "recheck")) {
+		if (
+			number(issue) &&
+			order.recheck === true &&
+			Object.keys(order).length === 2
+		)
+			return { recheck: true };
+		return;
+	}
 	if (!number(issue) || !validText(goal)) return;
 	if (paths === undefined && acceptance === undefined && goal.length <= 2000)
 		return { goal };
@@ -109,6 +120,44 @@ export function snapshot(db, issue) {
 
 function matches(task, proof) {
 	return task.botId === proof.botId && task.projectId === proof.projectId;
+}
+
+// Match flow.notice's exact attempt, including an empty head for blocks before the first commit.
+function blockedId(job) {
+	return [
+		"blocked",
+		job.request,
+		job.round,
+		"blocked",
+		job.head,
+		job.attempt,
+	].join(":");
+}
+
+export function heldNotice(db, job) {
+	if (
+		job?.phase !== "blocked" ||
+		!job.request ||
+		!number(job.issue) ||
+		!number(job.attempt)
+	)
+		return;
+	const id = blockedId(job);
+	const row = db.db
+		.prepare(`SELECT 1 FROM inbox WHERE id=? AND sent=1
+		AND json_extract(item,'$.kind')='blocked' AND json_extract(item,'$.number')=?
+		AND json_extract(decision,'$.action')='hold'`)
+		.get(id, job.issue);
+	if (row) return id;
+}
+
+function scopedTask(tasks, job) {
+	return tasks.find(
+		(t) =>
+			t.id === job.task &&
+			t.delivery?.automation?.request === job.request &&
+			t.delivery?.issues?.[0] === job.issue,
+	);
 }
 
 // The monitor marks a job working when the Ledger accepts it. A worker may still be queued.
@@ -181,18 +230,20 @@ export function receipt(db, readTasks, proof, saved) {
 // Nothing supplied by an issue, a worker, or a reviewer belongs in the tool output.
 export function summary(db, tasks, proof) {
 	const rows = [];
+	const held = [];
 	const scoped = tasks.filter((t) => matches(t, proof));
 	const jobs = db.jobs();
 	for (const job of jobs) {
 		if (!number(job.issue) || !phases.has(job.phase)) continue;
-		const task = scoped.find(
-			(t) =>
-				t.id === job.task &&
-				t.delivery?.automation?.request === job.request &&
-				t.delivery?.issues?.[0] === job.issue,
-		);
+		const task = scopedTask(scoped, job);
 		if (job.task && !task) continue;
 		const round = number(job.round) ? `，第 ${job.round} 轮` : "";
+		if (heldNotice(db, job)) {
+			held.push(
+				`#${job.issue} 阻塞已暂缓，待决策${round}。站长可发送“重新核对 #${job.issue}”提醒重审。`,
+			);
+			continue;
+		}
 		rows.push(`#${job.issue} ${phase(job, task)}${round}`);
 	}
 	for (const t of scoped) {
@@ -224,7 +275,8 @@ export function summary(db, tasks, proof) {
 			rows.push((number(issue) ? `#${issue} ` : "") + labels.get(kind));
 	}
 	return (
-		[...new Set(rows)].slice(-50).join("\n") || "暂无项目任务或待决策事项。"
+		[...new Set([...rows, ...held])].slice(-50).join("\n") ||
+		"暂无项目任务或待决策事项。"
 	);
 }
 
@@ -232,7 +284,13 @@ export function summary(db, tasks, proof) {
 // Only explicit file grants decide their own private event. Short orders stay unsent and
 // undecided in the outbox for the existing review session. The monitor alone runs
 // decisions -> step -> operations.start -> Ledger.accept, including recovery after a crash.
-export function register(db, tasks, proof, before) {
+export function register(
+	db,
+	tasks,
+	proof,
+	before,
+	recheckBlocked = flow.recheckBlocked,
+) {
 	assert(db.db.isTransaction && proof.op === "dispatch");
 	const decision = orderOf(proof.order);
 	if (!decision) return "未受理。请核对目标、验收和普通任务文件白名单。";
@@ -245,9 +303,40 @@ export function register(db, tasks, proof, before) {
 	if (previous) {
 		if (previous.signature !== signature)
 			return "未受理。同一次输入的任务签名不一致。";
+		if (previous.rechecked)
+			return `#${issue} 本次重新核对提醒已登记，未重复发送。`;
 		return previous;
 	}
 	if (!available(db)) return unavailable;
+	if (decision.recheck) {
+		const job = db.job(issue);
+		if (
+			!before ||
+			before !== heldNotice(db, job) ||
+			(job.task &&
+				!scopedTask(
+					tasks.filter((t) => matches(t, proof)),
+					job,
+				))
+		)
+			return `#${issue} 没有可重新核对的当前暂缓决定，未发送提醒。`;
+		if (typeof recheckBlocked !== "function")
+			return "监听版本暂不支持重新核对，未发送提醒。";
+		// #21 owns the transition. Commit the replay marker together with the new outbox entry.
+		recheckBlocked(db, issue);
+		const next = { ...job, attempt: job.attempt + 1 };
+		assert.deepEqual(db.job(issue), next);
+		assert.equal(heldNotice(db, job), before);
+		assert(
+			db.db
+				.prepare(
+					"SELECT 1 FROM inbox WHERE id=? AND sent=0 AND decision IS NULL AND handled=0",
+				)
+				.get(blockedId(next)),
+		);
+		db.set(id, { signature, rechecked: true });
+		return `#${issue} 已登记重新核对提醒，等待监听重审。未授权或恢复任务。`;
+	}
 	const current = snapshot(db, issue);
 	if (!current || !before || hash(current) !== hash(before)) return changed;
 	const prior = db.job(issue);
@@ -350,7 +439,9 @@ export async function projectTool(paths) {
 	};
 	try {
 		const first = db.read("heartbeat");
-		const before = proof.order && snapshot(db, proof.order.issue);
+		const before = proof.order?.recheck
+			? heldNotice(db, db.job(proof.order.issue))
+			: proof.order && snapshot(db, proof.order.issue);
 		const deadline = Date.now() + 8000;
 		while (
 			available(db) &&
@@ -383,5 +474,25 @@ export async function projectTool(paths) {
 	} finally {
 		ledger.close();
 		db.close();
+	}
+}
+
+// Keep ordinary CLI commands independent of the monitor and its review implementation.
+if (import.meta.main) {
+	try {
+		assert(
+			process.send &&
+				process.connected &&
+				process.argv.length === 3 &&
+				process.argv[2] === "project-tool",
+		);
+		process.once("disconnect", () => process.exit());
+		const answer = await projectTool(
+			layout(resolve(import.meta.dirname, "../../../pi-roam")),
+		);
+		process.send({ answer });
+	} catch {
+		process.exitCode = 1;
+		if (process.connected) process.disconnect();
 	}
 }

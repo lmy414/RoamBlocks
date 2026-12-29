@@ -341,7 +341,7 @@ function toolDirectory(data: string) {
 function installedTool(data: string, proof: DispatchProof, authorize: () => Promise<void>, signal: AbortSignal) {
 	const local = resolve(data, "..");
 	const cwd = toolDirectory(data);
-	const child = fork(join(cwd, "cli.mjs"), ["project-tool"], {
+	const child = fork(join(cwd, "dispatch.mjs"), ["project-tool"], {
 		execPath: join(local, "node26", process.platform === "win32" ? "node.exe" : "node"),
 		cwd,
 		execArgv: [],
