@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,21 +99,199 @@ test("独立适配器标准化来源，来源内去重，不能冒充其他渠�
 	assert.throws(() => run("", "one"));
 });
 
-test("只读投影保留处理结果、任务和阶段，屏蔽正文、私有标识及跨轮次回报", (t) => {
-	const home = realpathSync(mkdtempSync(join(tmpdir(), "channel-")));
-	t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 4 }));
-
+function installation(t) {
+	const project = realpathSync(mkdtempSync(join(tmpdir(), "channel-")));
+	t.after(() =>
+		rmSync(project, { recursive: true, force: true, maxRetries: 4 }),
+	);
+	const home = join(project, ".local", "pi-roam", "roamblocks");
 	const folder = join(home, "github-loop");
-	mkdirSync(folder);
+	mkdirSync(folder, { recursive: true });
 	const file = join(folder, "events.sqlite");
 	const config = join(folder, "config.json");
-	const target = {
+	const proof = join(folder, "legacy-owner.json");
+	const binding = {
 		owner: "private-owner",
 		botId: "private-bot",
 		projectId: "private-project",
-		root: "private-desk",
+		repository: repoName,
 	};
-	const grant = { ...target, repository: repoName, enabled: true };
+	const grant = { ...binding, enabled: true };
+	const write = (path, value) => writeFileSync(path, JSON.stringify(value));
+	write(join(home, "config.json"), { project });
+	write(config, grant);
+	function withJournal(run, path = file) {
+		const db = new Journal(path);
+		try {
+			return run(db);
+		} finally {
+			db.close();
+		}
+	}
+	// Recreate an old database with the original tables but no channel metadata.
+	function seed(run) {
+		return withJournal((db) => {
+			db.db.exec("DELETE FROM meta WHERE k='channelBinding'");
+			return run(db);
+		});
+	}
+	const open = (path = file) =>
+		withJournal((db) => db.read("channelBinding"), path);
+	const reject = (path = file) => {
+		const before = readFileSync(file);
+		assert.throws(() => open(path), /不能确认渠道归属/);
+		assert.deepEqual(readFileSync(file), before);
+	};
+	return {
+		project,
+		home,
+		folder,
+		file,
+		config,
+		proof,
+		binding,
+		grant,
+		write,
+		withJournal,
+		seed,
+		open,
+		reject,
+	};
+}
+
+test("新库与空表直接初始化，绑定后暂停可读，缺少配置或换绑拒绝", (t) => {
+	const { config, proof, binding, grant, open, write, reject, seed } =
+		installation(t);
+	writeFileSync(proof, "invalid");
+	assert.deepEqual(open(), binding);
+	seed(() => {});
+	assert.deepEqual(open(), binding);
+	write(config, { ...grant, enabled: false });
+	assert.deepEqual(open(), binding);
+	unlinkSync(config);
+	reject();
+	for (const key of Object.keys(binding)) {
+		write(config, { ...grant, [key]: "other" });
+		write(proof, { ...binding, [key]: "other" });
+		reject();
+	}
+});
+
+test("游标、事件、任务或历史任一非空均须证明，配置本身不能接管", (t) => {
+	for (const insert of [
+		(db) => db.set("cursor", {}),
+		(db) => db.store([{ id: "old", kind: "issue" }]),
+		(db) => db.db.exec("INSERT INTO jobs VALUES(1,'{}')"),
+		(db) => db.db.exec("INSERT INTO history VALUES(1,1,'done','{}')"),
+	]) {
+		const { seed, reject } = installation(t);
+		seed(insert);
+		reject();
+	}
+});
+
+test("原监听归属可证明旧库，冲突或损坏的归属不能由安装证明覆盖", (t) => {
+	const valid = installation(t);
+	valid.seed((db) => {
+		db.store([
+			{ id: "old", kind: "issue", channel: "github", source: repoName },
+		]);
+		db.set("privateListenerV1", valid.binding);
+	});
+	assert.deepEqual(valid.open(), valid.binding);
+	valid.withJournal((db) =>
+		db.set("privateListenerV1", { ...valid.binding, projectId: "other" }),
+	);
+	valid.reject();
+	for (const key of ["privateListenerV1", "channelBinding"]) {
+		for (const value of [null, { ...valid.binding, botId: "other" }]) {
+			const { seed, write, proof, binding, reject } = installation(t);
+			seed((db) => db.set(key, value));
+			write(proof, binding);
+			reject();
+		}
+	}
+});
+
+test("安装证明须四项完全匹配，仅在初次确认旧库时读取，保留原文件", (t) => {
+	const { seed, write, binding, home, proof, open, reject } = installation(t);
+	seed((db) => db.set("lastPoll", 1));
+	write(join(home, "legacy-owner.json"), binding);
+	reject();
+	writeFileSync(proof, "invalid");
+	reject();
+	for (const key of Object.keys(binding)) {
+		write(proof, { ...binding, [key]: "other" });
+		reject();
+	}
+	write(proof, { ...binding, source: "other" });
+	reject();
+	write(proof, binding);
+	assert.deepEqual(open(), binding);
+	assert.equal(readFileSync(proof, "utf8"), JSON.stringify(binding));
+	writeFileSync(proof, "invalid");
+	assert.deepEqual(open(), binding);
+});
+
+test("拒绝账本目录联接、硬链接与错误安装位置", (t) => {
+	const {
+		project,
+		home,
+		folder,
+		file,
+		config,
+		seed,
+		write,
+		binding,
+		proof,
+		reject,
+	} = installation(t);
+	seed((db) => db.set("cursor", {}));
+	write(proof, binding);
+	const alias = join(project, "alias");
+	symlinkSync(folder, alias, process.platform === "win32" ? "junction" : "dir");
+	reject(join(alias, "events.sqlite"));
+	for (const path of [proof, config, file]) {
+		const link = join(project, "linked");
+		linkSync(path, link);
+		reject();
+		unlinkSync(link);
+	}
+	write(join(home, "config.json"), { project: join(project, "elsewhere") });
+	reject();
+});
+
+test("安装证明不能覆盖旧事件中的伪造来源或缺失的配对字段", (t) => {
+	for (const fields of [
+		{ channel: "github", source: "other" },
+		{ channel: "other", source: repoName },
+		{ source: repoName },
+	]) {
+		const { seed, write, proof, binding, reject } = installation(t);
+		seed((db) =>
+			db.db
+				.prepare("INSERT INTO inbox(id,batch,item) VALUES('a','b',?)")
+				.run(JSON.stringify(fields)),
+		);
+		write(proof, binding);
+		reject();
+	}
+});
+
+test("只读投影保留处理结果、任务和阶段，屏蔽正文、私有标识及跨轮次回报", (t) => {
+	const {
+		home,
+		file,
+		config,
+		proof,
+		binding,
+		grant,
+		write,
+		seed,
+		withJournal,
+		reject,
+	} = installation(t);
+	const target = { ...binding, root: "private-desk" };
 	const privateText = "private-do-not-display";
 	const task = {
 		id: "private-task",
@@ -145,16 +326,8 @@ test("只读投影保留处理结果、任务和阶段，屏蔽正文、私有�
 			ledger.close();
 		}
 	}
-	function withJournal(run) {
-		const db = new Journal(file);
-		try {
-			return run(db);
-		} finally {
-			db.close();
-		}
-	}
 	put({});
-	const batch = withJournal((old) => {
+	const batch = seed((old) => {
 		const batch = old.store([
 			{
 				id: privateText,
@@ -170,7 +343,8 @@ test("只读投影保留处理结果、任务和阶段，屏蔽正文、私有�
 		return batch;
 	});
 	assert.throws(() => channelLog(home, target), /渠道归属/);
-	writeFileSync(config, JSON.stringify(grant));
+	reject();
+	write(proof, binding);
 	withJournal((db) => {
 		db.store([
 			{
