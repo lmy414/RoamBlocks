@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import {
+	closeSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	realpathSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const repoName = "lmy414/RoamBlocks";
@@ -12,17 +21,140 @@ export const ordinary = (file) =>
 		file,
 	);
 
+// Only the top-level source pair is authoritative. Legacy rows omit both keys.
+function trustedSource(event) {
+	return (
+		event !== null &&
+		typeof event === "object" &&
+		!Array.isArray(event) &&
+		((!Object.hasOwn(event, "channel") && !Object.hasOwn(event, "source")) ||
+			(event.channel === "github" && event.source === repoName))
+	);
+}
+
+// Use the same JSON parser for the source check and the eventual command. Never echo a malformed row.
+function trustedItem(item) {
+	try {
+		return Number(typeof item === "string" && trustedSource(JSON.parse(item)));
+	} catch {
+		return 0;
+	}
+}
+
+function verifyHistory(db) {
+	if (
+		db.prepare("SELECT 1 FROM inbox WHERE NOT trusted_item(item) LIMIT 1").get()
+	)
+		throw Error("渠道来源不符");
+}
+
+// Reject linked files and directory junctions before opening the ledger or trusting a proof.
+function localFile(path) {
+	const stat = lstatSync(path, { bigint: true });
+	assert(
+		stat.isFile() && stat.nlink === 1n && realpathSync.native(path) === path,
+	);
+	return stat;
+}
+
+function localJSON(path) {
+	const stat = localFile(path);
+	const fd = openSync(path, "r");
+	try {
+		const opened = fstatSync(fd, { bigint: true });
+		assert(
+			opened.dev === stat.dev && opened.ino === stat.ino && opened.nlink === 1n,
+		);
+		return JSON.parse(readFileSync(fd, "utf8"));
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function legacyOwner(dir) {
+	// Match the installed layout in local.mjs. Never take a proof path from the channel config.
+	const { project } = localJSON(join(dirname(dir), "config.json"));
+	assert.equal(realpathSync.native(project), project);
+	assert.equal(
+		dir,
+		join(project, ".local", "pi-roam", "roamblocks", "github-loop"),
+	);
+	return localJSON(join(dir, "legacy-owner.json"));
+}
+
+function bindChannel(db, dir) {
+	const config = join(dir, "config.json");
+	const get = db.prepare("SELECT v FROM meta WHERE k=?");
+	const pinned = get.get("channelBinding");
+	const listener = get.get("privateListenerV1");
+	// Standalone, unconfigured journals have no channel to bind.
+	if (
+		!pinned &&
+		!listener &&
+		basename(dir) !== "github-loop" &&
+		!lstatSync(config, { throwIfNoEntry: false })
+	)
+		return;
+	const { owner, botId, projectId, repository } = localJSON(config);
+	assert(
+		repository === repoName &&
+			[owner, botId, projectId].every(
+				(v) => typeof v === "string" && v.trim() && v === v.trim(),
+			),
+	);
+	const binding = { owner, botId, projectId, repository };
+	// A malformed record is a conflict, never permission to try a weaker proof.
+	if (listener) assert.deepEqual(JSON.parse(listener.v), binding);
+	verifyHistory(db);
+	if (pinned) {
+		assert.deepEqual(JSON.parse(pinned.v), binding);
+		return;
+	}
+	const occupied = db
+		.prepare(`SELECT 1 FROM meta UNION ALL SELECT 1 FROM inbox
+			UNION ALL SELECT 1 FROM jobs UNION ALL SELECT 1 FROM history LIMIT 1`)
+		.get();
+	if (occupied && !listener) assert.deepEqual(legacyOwner(dir), binding);
+	db.prepare("INSERT INTO meta(k,v) VALUES('channelBinding',?)").run(
+		JSON.stringify(binding),
+	);
+}
+
 // The cursor, inbox and durable outbox commit together. A retry always uses the same Pi request id.
 export class Journal {
 	constructor(file) {
-		this.db = new DatabaseSync(file);
-		this.db.exec(`PRAGMA busy_timeout=4000;
+		const channel = basename(file).toLowerCase() === "events.sqlite";
+		const path = resolve(file);
+		try {
+			if (channel) {
+				assert.equal(realpathSync.native(dirname(path)), dirname(path));
+				if (lstatSync(path, { throwIfNoEntry: false })) localFile(path);
+			}
+			this.db = new DatabaseSync(channel ? path : file, { timeout: 4000 });
+			this.db.function(
+				"trusted_item",
+				{ deterministic: true, directOnly: true },
+				trustedItem,
+			);
+			// Schema changes and the first binding must both roll back on a failed migration.
+			this.tx(() => {
+				this.db.exec(`
    CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS inbox(id TEXT UNIQUE NOT NULL, batch TEXT NOT NULL, item TEXT NOT NULL,
        sent INTEGER NOT NULL DEFAULT 0, decision TEXT, handled INTEGER NOT NULL DEFAULT 0);
    CREATE INDEX IF NOT EXISTS todo ON inbox(sent,handled);
    CREATE TABLE IF NOT EXISTS jobs(issue INTEGER PRIMARY KEY, value TEXT NOT NULL);
-   CREATE TABLE IF NOT EXISTS history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);`);
+   CREATE TABLE IF NOT EXISTS history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);
+   CREATE INDEX IF NOT EXISTS pending_decision ON inbox(decision) WHERE decision IS NULL;
+   CREATE INDEX IF NOT EXISTS job_history ON history(issue);`);
+				if (channel) bindChannel(this.db, dirname(path));
+			});
+		} catch (error) {
+			this.db?.close();
+			if (channel && error.code !== "ERR_SQLITE_ERROR")
+				throw Error("不能确认渠道归属");
+			throw error;
+		}
 	}
 	tx(fn) {
 		if (this.db.isTransaction) return fn();
@@ -44,11 +176,39 @@ export class Journal {
 			.prepare("INSERT OR REPLACE INTO meta VALUES(?,?)")
 			.run(key, JSON.stringify(value));
 	}
+	// Commit new credentials before resume can expose this inbox to an older CLI.
+	bindInbox({ owner, botId, projectId, repository }) {
+		const binding = { owner, botId, projectId, repository };
+		this.tx(() => {
+			assert.deepEqual(
+				this.read("channelBinding"),
+				binding,
+				"事件账本绑定不匹配",
+			);
+			verifyHistory(this.db);
+			const key = "privateListenerV1";
+			const prior = this.db.prepare("SELECT v FROM meta WHERE k=?").get(key);
+			if (prior) {
+				assert.deepEqual(JSON.parse(prior.v), binding, "监听绑定不匹配");
+				return;
+			}
+			// Delivery may have succeeded just before a crash left sent=0.
+			const legacy = this.db
+				.prepare("SELECT DISTINCT batch FROM inbox WHERE decision IS NULL")
+				.all();
+			const rotate = this.db.prepare(
+				"UPDATE inbox SET batch=?,sent=0 WHERE batch=? AND decision IS NULL",
+			);
+			for (const { batch } of legacy) rotate.run(randomUUID(), batch);
+			this.set(key, binding);
+		});
+	}
 	store(events, cursor) {
 		return this.tx(() => {
 			const batch = randomUUID();
 			for (const event of events) {
 				assert(event.id && event.kind);
+				assert(trustedSource(event), "渠道来源不符");
 				this.db
 					.prepare("INSERT OR IGNORE INTO inbox(id,batch,item) VALUES(?,?,?)")
 					.run(event.id, batch, JSON.stringify(event));
@@ -64,18 +224,20 @@ export class Journal {
 	pending() {
 		return this.db
 			.prepare(
-				"SELECT DISTINCT batch FROM inbox WHERE sent=0 ORDER BY rowid LIMIT 8",
+				"SELECT DISTINCT batch FROM inbox WHERE sent=0 AND trusted_item(item) ORDER BY rowid LIMIT 8",
 			)
 			.all()
 			.map((x) => x.batch);
 	}
 	sent(batch) {
-		this.db.prepare("UPDATE inbox SET sent=1 WHERE batch=?").run(batch);
+		this.db
+			.prepare("UPDATE inbox SET sent=1 WHERE batch=? AND trusted_item(item)")
+			.run(batch);
 	}
 	inbox(batch) {
 		return this.db
 			.prepare(
-				"SELECT rowid AS key,item,decision FROM inbox WHERE batch=? ORDER BY rowid",
+				"SELECT rowid AS key,item,decision FROM inbox WHERE batch=? AND trusted_item(item) ORDER BY rowid",
 			)
 			.all(batch)
 			.map((r) => ({
@@ -88,7 +250,7 @@ export class Journal {
 		return this.tx(() => {
 			const row = this.db
 				.prepare(
-					"SELECT item,decision FROM inbox WHERE sent=1 AND batch=? AND rowid=?",
+					"SELECT item,decision FROM inbox WHERE sent=1 AND batch=? AND rowid=? AND trusted_item(item)",
 				)
 				.get(batch, key);
 			assert(row, "未知事件");
@@ -162,7 +324,7 @@ export class Journal {
 	commands() {
 		return this.db
 			.prepare(
-				"SELECT rowid AS key,item,decision FROM inbox WHERE decision IS NOT NULL AND handled=0 ORDER BY rowid",
+				"SELECT rowid AS key,item,decision FROM inbox WHERE decision IS NOT NULL AND handled=0 AND trusted_item(item) ORDER BY rowid",
 			)
 			.all()
 			.map((r) => ({
@@ -172,7 +334,11 @@ export class Journal {
 			}));
 	}
 	handled(key) {
-		this.db.prepare("UPDATE inbox SET handled=1 WHERE rowid=?").run(key);
+		this.db
+			.prepare(
+				"UPDATE inbox SET handled=1 WHERE rowid=? AND trusted_item(item)",
+			)
+			.run(key);
 	}
 	jobs() {
 		return this.db
@@ -206,7 +372,7 @@ export class Journal {
 			open: Object.keys(this.read("cursor")?.open ?? {}),
 			pending: this.db
 				.prepare(
-					"SELECT count(*) AS count,sent FROM inbox WHERE decision IS NULL GROUP BY batch ORDER BY rowid DESC LIMIT 40",
+					"SELECT count(*) AS count,sent FROM inbox WHERE decision IS NULL AND trusted_item(item) GROUP BY batch ORDER BY rowid DESC LIMIT 40",
 				)
 				.all(),
 			jobs: this.jobs().map(

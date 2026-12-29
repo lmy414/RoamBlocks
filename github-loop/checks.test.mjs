@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { checkCandidate } from "./checks.mjs";
+import { checkCandidate, completedBrowser } from "./checks.mjs";
 
 // A real, disposable Git worktree with tiny stand-ins for the compilers,
 // Node suite and browser. None of the installed Pi or browser code runs here.
@@ -37,6 +37,7 @@ if mode == 'chat':
 out = Path('.local/update-' + mode)
 out.mkdir()
 (out / 'chat-1536.png').write_bytes(base64.b64decode('${png}') if mode == 'chat' else b'stale')
+print('browser checks completed:', mode)
 `;
 
 function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
@@ -140,6 +141,38 @@ test("the default check returns no image and a stale screenshot cannot stand in 
 	assert.equal(result.screenshot, undefined);
 	assert(result.checks.includes("隔离 Pi 构建与浏览器回退"));
 	await assert.rejects(checkCandidate({ ...f, ui: true }), /模拟直聊与界面截图失败/);
+});
+
+test("an empty browser run with a zero exit code cannot pass the release gate", async (t) => {
+	const f = fixture(t, { script: "def exercise(): pass\n" });
+	await assert.rejects(checkCandidate(f), { code: "RB_BROWSER_RECEIPT", message: /隔离 Pi 构建与浏览器回退失败/ });
+});
+
+test("only the pinned legacy browser scripts can use the complete old scenario receipts", () => {
+	const receipts = {
+		default: [
+			"rejected damaged candidate",
+			"Tone controls, mobile drawer, composition and consent passed",
+			"rollback and draft recovery passed",
+			"isolated upgrade click 0.3.12 errors 0",
+			"unacknowledged switch reverted",
+		],
+		chat: [
+			"rejected damaged candidate",
+			"chat layout, title bar, views, IME, model picker, attachment and drafts passed",
+			"toolbar selector restored on unload",
+		],
+	};
+	for (const [mode, lines] of Object.entries(receipts)) {
+		const output = lines.join("\r\n");
+		assert.equal(completedBrowser("unknown", mode, output), false);
+		for (const blob of ["e282ed6ff8fd4ecec074897a24295d8b9cb809c1", "fdea94dc4a55922fb14d0ca5296939a7d57e629e"]) {
+			assert(completedBrowser(blob, mode, output));
+			assert.equal(completedBrowser(blob, mode === "chat" ? "default" : "chat", output), false);
+			for (let i = 0; i < lines.length; i++)
+				assert.equal(completedBrowser(blob, mode, lines.toSpliced(i, 1).join("\n")), false);
+		}
+	}
 });
 
 test("refuses a different commit, dirty source or committed whitespace before scripts can run", async (t) => {

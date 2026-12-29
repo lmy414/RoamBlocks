@@ -21,6 +21,8 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { type TaskCard, taskFeed } from "./channel-feed.ts";
+import { ChannelPanel } from "./channel-panel.tsx";
 import { type Contact, contacts } from "./contacts.ts";
 import { Bots, type Change, Home, Projects, type Snapshot, type Task } from "./contract.ts";
 import {
@@ -144,6 +146,32 @@ const Answer = memo(function Answer({
 		</>
 	);
 });
+export function TaskProgress({
+	card,
+	quote,
+	saving,
+	...progress
+}: {
+	card: TaskCard;
+	quote: (text: string) => void;
+	saving: boolean;
+} & Omit<Parameters<typeof Progress>[0], "task">) {
+	return (
+		<>
+			<Progress task={card.task} {...progress} />
+			{[...card.reports.values()]
+				.sort((a, b) => a.round - b.round)
+				.map((report) => (
+					<div key={report.round}>
+						<span className={s.byline}>
+							{card.task.botName ?? "执行者"} · 第 {report.round} 轮回报
+						</span>
+						<Answer text={report.text} at={report.at} quote={quote} disabled={saving} />
+					</div>
+				))}
+		</>
+	);
+}
 function Entry() {
 	return (
 		<Guard>
@@ -257,7 +285,7 @@ function recentChat(key: string) {
 			return ids as { person: WorkspaceId; direct: WorkspaceId };
 	} catch {}
 }
-function Conversation({
+export function Conversation({
 	pi,
 	view,
 	leave,
@@ -313,6 +341,15 @@ function Conversation({
 		},
 		[storage],
 	);
+	function beginAssignment(target?: Contact) {
+		change({
+			...blank(),
+			kind: "assign",
+			previous: latest.current,
+			botId: target?.id,
+			projectId: target?.folders[0].project,
+		});
+	}
 	const filePicker = useRef<HTMLInputElement>(null);
 	const [fileError, fileProblem] = useState("");
 	async function attach(file: File) {
@@ -455,6 +492,11 @@ function Conversation({
 			? targets.find((c) => c.id === draft.botId && c.folders[0].project === draft.projectId)
 			: undefined;
 	const projectBot = direct ? targets.find((t) => t.id === person && t.direct === direct) : undefined;
+	const [records, showRecords] = useState<string>();
+	const channelKey = projectBot && JSON.stringify([view.root, projectBot.id, projectBot.folders[0].project]);
+	useEffect(() => {
+		if (records && records !== channelKey) showRecords(undefined);
+	}, [channelKey, records]);
 	const owner = projectBot ?? recipient;
 	const trees = useTrees(view.root, owner?.id, owner?.folders[0].project, !!projectBot);
 	const selected = draft.treeId ?? trees.view?.active ?? "default";
@@ -523,16 +565,15 @@ function Conversation({
 	}, [openedTask]);
 	const feed = useMemo(() => {
 		if (direct) return null;
-		const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
-		const anchor = new Map<string, number>();
-		view.messages.forEach((m, i) => {
-			if (m.task && m.author !== "bunny") anchor.set(m.task, i);
-		});
-		function progress(task: Task) {
+		const rows = taskFeed(view, scope);
+		function progress(card: TaskCard) {
+			const { task } = card;
 			return (
-				<Progress
+				<TaskProgress
 					key={task.id}
-					task={task}
+					card={card}
+					quote={quote}
+					saving={saving}
 					open={!!expanded[task.id]}
 					setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
 					disabled={reviewing || saving}
@@ -560,7 +601,7 @@ function Conversation({
 				}}
 			>
 				<div className={s.column}>
-					{!count && (
+					{!scope && !rows.length && (
 						<ToneEmptyState
 							className={s.welcome}
 							icon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
@@ -569,50 +610,36 @@ function Conversation({
 							description="想聊些什么，或是有事交给我跟进？"
 						/>
 					)}
-					{view.messages.map((m, i) => {
-						const task = m.task ? taskMap.get(m.task) : undefined;
-						if (
-							scope &&
-							(!task ||
-								(scope !== "all" &&
-									scope !== "t" + task.id &&
-									scope !== "b" + task.botId &&
-									scope !== "p" + task.projectId))
-						)
-							return null;
-						const owner = m.author === "owner";
-						const bunny = m.author === "bunny";
-						const show = task && anchor.get(task.id) === i;
-						return (
-							<div key={String(m.at) + "-" + String(i)} className={s.message} data-author={m.author}>
+					{rows.map(({ key, message: m, task, card }) => (
+						<div key={key} className={s.message} data-author={m?.author}>
+							{m && (
 								<ToneChatMessage
-									role={owner ? "user" : "assistant"}
-									timestamp={owner ? time(m.at) : undefined}
+									role={m.author === "owner" ? "user" : "assistant"}
+									timestamp={m.author === "owner" ? time(m.at) : undefined}
 									author={
-										!owner &&
-										!bunny && (
+										m.author === "worker" && (
 											<span className={s.byline}>
 												{task?.botName ?? "执行者 " + (task?.worker.slice(0, 6) ?? "")} · 第 {m.round} 轮
 											</span>
 										)
 									}
 									content={
-										owner ? (
+										m.author === "owner" ? (
 											<span className={s.text}>{m.text}</span>
 										) : (
 											<Answer text={m.text} at={m.at} quote={quote} disabled={saving} />
 										)
 									}
 								/>
-								{show && progress(task)}
-							</div>
-						);
-					})}
+							)}
+							{card && progress(card)}
+						</div>
+					))}
 					<div ref={bottom} />
 				</div>
 			</div>
 		);
-	}, [view, count, direct, scope, expanded, reviewing, saving, change, quote]);
+	}, [view, direct, scope, expanded, reviewing, saving, change, quote]);
 	return (
 		<dialog
 			className={tone.scope + " " + s.home}
@@ -743,13 +770,7 @@ function Conversation({
 													disabled={saving || draft.kind !== "chat"}
 													onClick={() => {
 														select();
-														change({
-															...blank(),
-															kind: "assign",
-															previous: latest.current,
-															botId: projectBot.id,
-															projectId: projectBot.folders[0].project,
-														});
+														beginAssignment(projectBot);
 													}}
 												>
 													交办给此 Bot
@@ -765,6 +786,23 @@ function Conversation({
 													}}
 												>
 													查看此 Bot 的任务
+												</ToneButton>
+											)}
+											{projectBot && (
+												<ToneButton
+													variant="ghost"
+													size="sm"
+													aria-haspopup="dialog"
+													onClick={(e) => {
+														const menu = e.currentTarget.closest("details");
+														if (menu) {
+															menu.open = false;
+															menu.querySelector("summary")?.focus();
+														}
+														showRecords(channelKey);
+													}}
+												>
+													运行记录
 												</ToneButton>
 											)}
 											<ProjectLinks
@@ -1016,28 +1054,17 @@ function Conversation({
 												variant={draft.kind === "assign" ? "secondary" : "ghost"}
 												disabled={saving}
 												aria-pressed={draft.kind === "assign"}
-												onClick={() =>
-													draft.kind === "assign" && saved
-														? change(saved)
-														: change({
-																...blank(),
-																text: draft.text,
-																kind: draft.kind === "chat" ? "assign" : "chat",
-																...(draft.kind === "chat"
-																	? {
-																			botId:
-																				targets.find((t) => t.id === active?.id)?.id ??
-																				(targets.length === 1 ? targets[0].id : undefined),
-																			projectId:
-																				targets.find((t) => t.id === active?.id)?.folders[0]
-																					.project ??
-																				(targets.length === 1
-																					? targets[0].folders[0].project
-																					: undefined),
-																		}
-																	: {}),
-															})
-												}
+												onClick={() => {
+													if (draft.kind === "assign") {
+														// Older saved assignments had no separate chat draft.
+														change(saved ?? { ...blank(), text: draft.text });
+														return;
+													}
+													beginAssignment(
+														targets.find((t) => t.id === active?.id) ??
+															(targets.length === 1 ? targets[0] : undefined),
+													);
+												}}
 											>
 												<ClipboardList />
 												{draft.kind === "assign" ? "交办 · RoamBlocks" : <span className={s.sr}>交办</span>}
@@ -1072,6 +1099,24 @@ function Conversation({
 					</>
 				)}
 			</main>
+			{records && projectBot && records === channelKey && (
+				<Guard
+					key={records}
+					fallback={
+						<div className={s.treePanel}>
+							运行记录加载失败
+							<ToneButton onClick={() => showRecords(undefined)}>关闭运行记录</ToneButton>
+						</div>
+					}
+				>
+					<ChannelPanel
+						root={view.root}
+						botId={projectBot.id}
+						projectId={projectBot.folders[0].project}
+						close={() => showRecords(undefined)}
+					/>
+				</Guard>
+			)}
 		</dialog>
 	);
 }

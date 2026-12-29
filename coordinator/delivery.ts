@@ -10,6 +10,8 @@ import { type Ledger, type Task, taskTreeId } from "./ledger.ts";
 import { stamp } from "./stamp.ts";
 
 const run = promisify(execFile);
+const tracking = "refs/remotes/origin/main";
+type RoomCleanup = { archive: (verified: Task) => Promise<void>; check: () => Promise<void> };
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const actor = ["-c", "user.name=RoamBlocks Bot", "-c", "user.email=roamblocks-bot@users.noreply.github.com"];
 const windows = process.platform === "win32";
@@ -49,12 +51,26 @@ export class Deliveries {
 	}
 	async prepare(task: Task) {
 		if (!task.delivery) return this.repo;
-		this.ledger.verifyProject(task);
+		const current = this.ledger.verifyProject(task);
+		if (current.state !== "running") throw Error("assignment expired");
+		const { automation, branch, base } = current.delivery!;
+		// TaskTrees' main policy prefers origin/main but allows a local fallback for offline manual work.
+		// Pin a new automated checkout on both sides of creation. Revisions keep the registered base.
+		const verifyBase = async () => {
+			if (
+				automation &&
+				!branch &&
+				(await git(this.repo, "rev-parse", "--verify", `${tracking}^{commit}`)).trim() !== automation.base
+			)
+				throw Error("base changed");
+		};
+		await verifyBase();
 		const tree = await this.trees.prepare(taskTreeId(task.id), this.repo, "refs/heads/main");
+		await verifyBase();
 		this.ledger.verifyProject(task);
-		if (task.delivery.automation && tree.base !== task.delivery.automation.base) throw Error("base changed");
-		if (task.delivery.branch && task.delivery.branch !== tree.branch) throw Error("branch");
-		if (!task.delivery.branch)
+		if ((automation && tree.base !== automation.base) || (base && base !== tree.base)) throw Error("base changed");
+		if (branch && branch !== tree.branch) throw Error("branch");
+		if (!branch)
 			this.ledger.updateDelivery(
 				task,
 				{ branch: tree.branch, base: tree.base },
@@ -155,56 +171,125 @@ export class Deliveries {
 		return join(this.receipts, task.id + ".json");
 	}
 	canCheck(task: Task) {
+		const d = task.delivery;
 		return (
-			task.state === "closed" && task.delivery?.head && !task.delivery.released && existsSync(this.receipt(task))
+			task.state === "closed" &&
+			!task.failed &&
+			!!d?.head &&
+			!d.pendingTree &&
+			!d.released &&
+			existsSync(this.receipt(task))
 		);
 	}
-	async reconcile(task: Task, beforeRemove?: () => Promise<void>) {
-		if (!this.canCheck(task) || (task.delivery?.room && (task.delivery.room.phase !== "archived" || !beforeRemove)))
-			return;
+	private async proof(task: Task) {
 		const d = task.delivery!;
+		const file = this.receipt(task);
+		const stat = await lstat(file);
+		if (!stat.isFile() || stat.size > 65536) throw Error("receipt");
+		const pr = JSON.parse(await readFile(file, "utf8"));
+		const tree = this.trees.get(taskTreeId(task.id));
+		if (
+			!tree ||
+			tree.repo !== this.repo ||
+			tree.branch !== d.branch ||
+			tree.base !== d.base ||
+			(d.automation && d.automation.base !== tree.base) ||
+			!d.head ||
+			!oid.test(d.head) ||
+			d.head === tree.base ||
+			!Number.isSafeInteger(pr.number) ||
+			pr.number <= 0 ||
+			pr.url !== "https://github.com/lmy414/RoamBlocks/pull/" + pr.number ||
+			pr.state !== "MERGED" ||
+			pr.baseRefName !== "main" ||
+			pr.headRefName !== tree.branch ||
+			pr.headRefOid !== d.head ||
+			!d.issues.length ||
+			!Array.isArray(pr.closingIssuesReferences) ||
+			(d.automation && (d.issues.length !== 1 || pr.closingIssuesReferences.length !== 1)) ||
+			!d.issues.every((i) =>
+				pr.closingIssuesReferences.some(
+					(v: { url: string }) => v.url === "https://github.com/lmy414/RoamBlocks/issues/" + i,
+				),
+			) ||
+			typeof pr.mergeCommit?.oid !== "string" ||
+			!oid.test(pr.mergeCommit.oid) ||
+			(d.merged && (d.merged !== pr.mergeCommit.oid || d.pr !== pr.number))
+		)
+			throw Error("proof");
+		const merged = String(pr.mergeCommit.oid);
+		// An arbitrary later commit containing this head is not the merge of this PR.
+		const parents = (await git(this.repo, "show", "-s", "--format=%P", merged)).trim().split(" ");
+		if (parents.length !== 2 || parents[1] !== d.head || (d.automation && parents[0] !== tree.base))
+			throw Error("parents");
+		await git(this.repo, "merge-base", "--is-ancestor", tree.base, parents[0]);
+		await git(this.repo, "merge-base", "--is-ancestor", merged, tracking);
+		return { pr: Number(pr.number), merged };
+	}
+	// TaskTrees exposes the full clean-directory check only through its removal guard. Always veto this
+	// first removal so the second pass checks for changes during the asynchronous session operation.
+	private async beforeArchive(id: string, head: string, archive: () => Promise<void>) {
+		const stop = new Error("preflight only");
 		try {
-			this.ledger.verifyProject(task);
-			const file = this.receipt(task);
-			const stat = await lstat(file);
-			if (!stat.isFile() || stat.size > 65536) throw Error("receipt");
-			const pr = JSON.parse(await readFile(file, "utf8"));
-			const tree = this.trees.get(taskTreeId(task.id));
+			await this.trees.release(id, head, async () => {
+				await archive();
+				throw stop;
+			});
+		} catch (error) {
+			if (error !== stop) throw error;
+		}
+	}
+	async reconcile(task: Task, room?: RoomCleanup) {
+		if (!this.canCheck(task) || !!task.delivery?.room !== !!room) return;
+		const id = taskTreeId(task.id);
+		const d = task.delivery!;
+		const current = () => {
+			const latest = this.ledger.verifyProject(task);
+			const next = latest.delivery!;
 			if (
-				!tree ||
-				tree.repo !== this.repo ||
-				tree.branch !== d.branch ||
-				!d.head ||
-				!oid.test(d.head) ||
-				!Number.isSafeInteger(pr.number) ||
-				pr.number <= 0 ||
-				pr.url !== "https://github.com/lmy414/RoamBlocks/pull/" + pr.number ||
-				pr.state !== "MERGED" ||
-				pr.baseRefName !== "main" ||
-				pr.headRefName !== tree.branch ||
-				pr.headRefOid !== d.head ||
-				!d.issues.every((i) =>
-					pr.closingIssuesReferences.some(
-						(v: { url: string }) => v.url === "https://github.com/lmy414/RoamBlocks/issues/" + i,
-					),
-				) ||
-				!oid.test(pr.mergeCommit?.oid) ||
-				(d.merged && (d.merged !== pr.mergeCommit.oid || d.pr !== pr.number))
+				!this.canCheck(latest) ||
+				next.head !== d.head ||
+				next.branch !== d.branch ||
+				next.base !== d.base ||
+				JSON.stringify(next.issues) !== JSON.stringify(d.issues) ||
+				next.room?.session !== d.room?.session ||
+				!!next.room !== !!room
 			)
-				throw Error("proof");
-			const merged = String(pr.mergeCommit.oid);
-			await git(this.repo, "merge-base", "--is-ancestor", merged, "refs/remotes/origin/main");
-			await git(this.repo, "merge-base", "--is-ancestor", d.head, merged);
-			if (!d.merged)
-				this.ledger.updateDelivery(
-					task,
-					{ pr: pr.number, merged, hold: undefined },
-					"已核验合并 · PR #" + pr.number,
-				);
-			await this.trees.release(taskTreeId(task.id), d.head, beforeRemove);
+				throw Error("assignment changed");
+			return latest;
+		};
+		try {
+			const latest = current();
+			const verified = await this.proof(latest);
+			if (!latest.delivery!.merged)
+				this.ledger.updateDelivery(current(), { ...verified, hold: undefined }, "已核验合并 · PR #" + verified.pr);
+			const confirmed = () => {
+				const t = current();
+				if (t.delivery!.merged !== verified.merged || t.delivery!.pr !== verified.pr) throw Error("merge changed");
+				return t;
+			};
+			if (room) {
+				if (confirmed().delivery!.room?.phase === "resting") {
+					await this.beforeArchive(id, d.head!, async () => {
+						await this.proof(confirmed());
+						const ticket = confirmed();
+						if (ticket.delivery!.room?.phase === "resting") await room.archive(ticket);
+					});
+				}
+				if (confirmed().delivery!.room?.phase !== "archived") return;
+				await room.check();
+			}
+			await this.trees.release(id, d.head, async () => {
+				await this.proof(confirmed());
+				await room?.check();
+				const session = confirmed().delivery!.room;
+				if (session && session.phase !== "archived") throw Error("session changed");
+			});
 			this.ledger.updateDelivery(task, { released: true, hold: undefined }, "工作树已回收 · 保留分支和执行记录");
 		} catch {
-			const status = this.ledger.read().tasks.find((t) => t.id === task.id)?.delivery;
+			const latest = this.ledger.read().tasks.find((t) => t.id === task.id);
+			if (latest?.state !== "closed" || latest.round !== task.round || latest.delivery?.released) return;
+			const status = latest.delivery;
 			const hold = status?.merged ? "清理受阻，已保留现场" : "合并凭据未通过，保留工作树";
 			if (hold !== status?.hold) this.ledger.updateDelivery(task, { hold }, hold);
 		}

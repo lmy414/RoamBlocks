@@ -86,11 +86,7 @@ export class Service {
 	}
 	collect() {
 		if (this.stopping) return;
-		const pending = this.ledger
-			.read()
-			.tasks.filter(
-				(t) => !this.active.has(t.worker) && (t.delivery?.room?.phase === "resting" || this.deliveries.canCheck(t)),
-			);
+		const pending = this.ledger.read().tasks.filter((t) => !this.active.has(t.worker) && this.deliveries.canCheck(t));
 		if (pending.length)
 			this.launch("cleanup", async () => {
 				for (const task of pending) {
@@ -127,8 +123,8 @@ export class Service {
 			if (!task) break;
 			start(task);
 		}
+		if (book.tasks.some((t) => t.state === "pending" && (t.delivery || !book.turns.length))) this.ledger.flush();
 		if (!this.active.has("root")) {
-			if (!book.turns.length && book.tasks.some((t) => t.state === "pending")) this.ledger.flush();
 			const turn = this.ledger.read().turns[0];
 			if (turn)
 				this.launch("root", () =>
@@ -158,7 +154,7 @@ export class Service {
 						return {
 							failed: true,
 							submission: id,
-							text: "未生成可核验的提交，请检查本单差异、工作树占用和提交门禁。已保留原会话与目录。",
+							text: `未生成可核验的提交，请检查本单差异、工作树占用和提交门禁。已保留原会话与目录。\n${result.text}`,
 						};
 					}
 				}

@@ -55,9 +55,7 @@ export function target(paths, binding) {
 		bot: { id: binding.botId, name: matches[0].name },
 	};
 }
-export function active(paths, diagnostic = false) {
-	const binding = json(paths.config);
-	assert(binding.enabled === true);
+export function installed(paths, diagnostic = false) {
 	const state = json(join(paths.releases, "state.json"));
 	assert(
 		!state.installing &&
@@ -65,6 +63,22 @@ export function active(paths, diagnostic = false) {
 			resolve(import.meta.dirname, "..") ===
 				join(paths.releases, state.current),
 	);
+	return state;
+}
+export function active(paths, diagnostic = false) {
+	const binding = json(paths.config);
+	if (
+		paths.binding &&
+		["owner", "botId", "projectId", "repository"].some(
+			(key) => paths.binding[key] !== binding[key],
+		)
+	) {
+		// Stop a monitor immediately, before the job runner can count this as a retryable failure.
+		paths.onBindingChange?.();
+		throw Error("监听授权已变化");
+	}
+	assert(binding.enabled === true);
+	const state = installed(paths, diagnostic);
 	return { binding, contact: target(paths, binding), problem: state.problem };
 }
 

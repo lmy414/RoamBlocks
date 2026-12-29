@@ -93,6 +93,16 @@ export function clean(text: string) {
 function step(task: Task, text: string) {
 	task.steps.push({ at: Date.now(), round: task.round, text: clean(text) });
 }
+// Keep each round on the task timeline, including the full redacted result after a revision.
+function recordDelivery(book: Book, task: Task) {
+	requireValue(task.delivery && task.key && task.report !== undefined);
+	book.seen.push(task.key);
+	const room = task.delivery.room;
+	if (room?.session && room.phase === "active") task.delivery.room = { session: room.session, phase: "resting" };
+	task.state = task.failed ? "blocked" : "review";
+	step(task, `执行回报\n${task.report}`);
+	step(task, task.failed ? "执行受阻" : "已回报 · 待验收");
+}
 export class ProjectUnavailable extends Error {
 	constructor() {
 		super("【阻塞】无法核实 RoamBlocks 原工作目录，请核对本机项目配置和目录是否变动。");
@@ -221,7 +231,7 @@ export class Ledger {
 			tasks: b.tasks.map(activity),
 		};
 	}
-	accept(owner: string, root: string, c: Command, automation?: Automation) {
+	accept(owner: string, root: string, c: Command, automation?: Automation, verifyAuthority?: () => void) {
 		requireValue(
 			owner === this.owner &&
 				root === this.root &&
@@ -232,6 +242,8 @@ export class Ledger {
 				c.text.length <= 16000,
 		);
 		return this.change((b) => {
+			// BEGIN IMMEDIATE may have waited for another writer after the monitor checked the grant.
+			verifyAuthority?.();
 			const input = clean(c.text.trim());
 			const signature = JSON.stringify([
 				c.kind,
@@ -257,6 +269,11 @@ export class Ledger {
 			}
 			let task: Task;
 			if (c.kind === "assign") {
+				// Only new orders need admission. A previously recorded legacy request can still replay above.
+				if (this.managed && (c.write === true || automation))
+					requireValue(
+						c.write === true && c.target?.id.trim() && c.target.bot?.id.trim() && c.checkout === undefined,
+					);
 				const project = ensureProject(b, this.folder, c.target);
 				task = {
 					id: randomUUID(),
@@ -275,10 +292,8 @@ export class Ledger {
 					write: c.write === true,
 					steps: [],
 				};
-				if (this.managed && c.target && task.write) {
-					requireValue(
-						!c.checkout && c.issues && /^#?[1-9]\d{0,8}(?:[ ,，]+#?[1-9]\d{0,8})*$/.test(c.issues.trim()),
-					);
+				if (this.managed && task.write) {
+					requireValue(c.issues && /^#?[1-9]\d{0,8}(?:[ ,，]+#?[1-9]\d{0,8})*$/.test(c.issues.trim()));
 					const issues = [
 						...new Set(
 							c.issues
@@ -288,6 +303,14 @@ export class Ledger {
 						),
 					];
 					requireValue(issues.length <= 20);
+					// Both entry points reserve every linked issue in the same SQLite transaction.
+					// A closed task may still be waiting for its PR and owns its checkout until release.
+					requireValue(
+						!b.tasks.some(
+							(t) =>
+								t.delivery && !t.delivery.released && t.delivery.issues.some((issue) => issues.includes(issue)),
+						),
+					);
 					if (automation) {
 						requireValue(automation.request === c.request && issues.length === 1 && automation.paths.length > 0);
 						for (const t of b.tasks) {
@@ -295,7 +318,6 @@ export class Ledger {
 							const d = t.delivery;
 							requireValue(
 								d?.automation &&
-									!d.issues.includes(issues[0]!) &&
 									!d.automation.paths.some((path) =>
 										automation.paths.some((value) => value.toLowerCase() === path.toLowerCase()),
 									),
@@ -338,8 +360,13 @@ export class Ledger {
 					step(task, "退回原执行者 · " + input);
 				}
 			}
+			// Only explicit owner commands belong in the chat. Automated commands are already in steps.
+			if (automation) {
+				verifyAuthority?.();
+				return;
+			}
 			b.messages.push({
-				author: automation ? "bunny" : "owner",
+				author: "owner",
 				at,
 				task: task.id,
 				round: task.round,
@@ -397,10 +424,13 @@ export class Ledger {
 	verifyProject(task: Ticket) {
 		const book = this.read();
 		checkProject(book, task, this.folder);
+		const current = book.tasks.find((t) => match(t, task));
 		requireValue(
-			book.tasks.some((t) => match(t, task) && t.delivery) &&
+			current?.delivery &&
+				current.assignerSessionId === this.root &&
 				this.db.prepare("SELECT 1 FROM task_sessions WHERE task=? AND worker=?").get(task.id, task.worker),
 		);
+		return current;
 	}
 	updateDelivery(ticket: Ticket, patch: Partial<Delivery>, note: string) {
 		this.change((b) => {
@@ -416,10 +446,14 @@ export class Ledger {
 			const t = b.tasks.find((t) => match(t, ticket));
 			const room = t?.delivery?.room;
 			if (
-				!t ||
-				t.state === "pending" ||
-				t.state === "running" ||
-				t.state === "queued" ||
+				t?.state !== "closed" ||
+				!t.delivery?.merged ||
+				!t.delivery.pr ||
+				t.delivery.merged !== ticket.delivery?.merged ||
+				t.delivery.pr !== ticket.delivery.pr ||
+				t.delivery.released ||
+				t.delivery.head !== ticket.delivery?.head ||
+				t.delivery.branch !== ticket.delivery?.branch ||
 				room?.phase !== "resting" ||
 				!room.session ||
 				room.session !== ticket.delivery?.room?.session
@@ -429,7 +463,7 @@ export class Ledger {
 				room.phase = "archived";
 				delete room.after;
 				step(t, "任务会话已归档");
-			} else room.after = retryAt ?? now + 120_000;
+			} else room.after = retryAt ?? now + 30_000;
 		});
 	}
 	attachEvidence(ticket: Ticket, prior: string, next: string) {
@@ -471,23 +505,28 @@ export class Ledger {
 			t.report = clean(result.text);
 			t.failed = result.failed;
 			t.key = key;
-			t.state = "pending";
-			step(t, "执行轮已结算 · 等待回报");
+			if (t.delivery) recordDelivery(b, t);
+			else {
+				t.state = "pending";
+				step(t, "执行轮已结算 · 等待回报");
+			}
 			return true;
 		});
 	}
-	// Pending reports and their own review turn enter the same transaction as the visible receipt.
+	// Drain pre-upgrade pending deliveries even while the owner's chat or a legacy review is busy.
 	flush() {
 		return this.change((b) => {
-			if (b.turns.length) return;
 			const pending = b.tasks
 				.filter((t) => t.state === "pending" && t.assignerSessionId === b.root)
 				.sort((a, b) => a.steps.at(-1)!.at - b.steps.at(-1)!.at);
 			for (const t of pending) {
 				if (!t.key || b.seen.includes(t.key)) continue;
+				if (t.delivery) {
+					recordDelivery(b, t);
+					continue;
+				}
+				if (b.turns.length) continue;
 				b.seen.push(t.key);
-				if (t.delivery?.room?.session)
-					t.delivery.room = { session: t.delivery.room.session, phase: "resting", after: Date.now() + 120_000 };
 				t.state = t.failed ? "blocked" : "review";
 				step(t, t.failed ? "执行受阻" : "已回报 · 待验收");
 				b.messages.push({
@@ -498,7 +537,7 @@ export class Ledger {
 					text: t.report!,
 				});
 				// A blocked receipt schedules no turn to wake the queue again.
-				if (t.failed || t.delivery?.automation) continue;
+				if (t.failed) continue;
 				b.turns.push({
 					id: "review-" + t.worker + "-" + t.round,
 					task: t.id,
@@ -512,7 +551,6 @@ export class Ledger {
 							步骤: t.steps.slice(-15),
 						}),
 				});
-				break;
 			}
 		});
 	}

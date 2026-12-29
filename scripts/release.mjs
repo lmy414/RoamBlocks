@@ -186,6 +186,23 @@ function point(from, to) {
 		throw e;
 	}
 }
+// An explicit rollback or a failed first activation can restore a listener that posts to the main chat.
+function requirePausedLegacyLoop(manifest) {
+	if (manifest?.files["plugins/roamblocks-home/listener.ts"]) return;
+	const loop = join(data, "roamblocks", "github-loop", "config.json");
+	if (!lstatSync(loop, { throwIfNoEntry: false })) return;
+	let enabled;
+	try {
+		enabled = read(loop).enabled;
+	} catch {
+		// A JSON parser error can include part of the private binding.
+		throw Error("无法核实 GitHub 监听状态，请检查本机监听配置后再重试。");
+	}
+	check(
+		enabled === false,
+		"旧版本没有独立监听会话，请先用当前安装版执行 node github-loop/cli.mjs pause，保持暂停直到切换完成后再核对。",
+	);
+}
 function prepare() {
 	assert(data !== official || source, "正式安装只能从已同步主线的独立工作树使用 --stage-for");
 	const { version, notes } = release;
@@ -220,6 +237,10 @@ function prepare() {
 	assert.equal(read(config).project, project);
 	assert.deepEqual(snapshot(), state.installed);
 	checkLink(state.current);
+	// The installed version controls activation and may predate the rollback guard.
+	requirePausedLegacyLoop(
+		state.current === legacy ? undefined : read(join(pathOf(state.current), "manifest.json")),
+	);
 	if (at >= 0) assert(!state.next, "已有待安装版本，保留原包");
 	assert(!state.installing && !state.builds[version], "版本已固定或正在更新");
 	if (state.current !== legacy) {
@@ -265,6 +286,13 @@ function prepare() {
 			"contacts.ts",
 			"directory.ts",
 			"wake.ts",
+			"listener.ts",
+			"dispatch.ts",
+			"channel-feed.ts",
+			"channel-log.ts",
+			"channel-panel.tsx",
+			"channel-server.ts",
+			"channel.module.css",
 			"loop.ts",
 			"portrait.tsx",
 			"package.json",
@@ -295,7 +323,7 @@ function prepare() {
 			"sessions.ts",
 		],
 		scripts: ["release.mjs", "home-junction.cjs","guard.mjs","sync-task-pr.mjs"],
-		"github-loop": ["events.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
+		"github-loop": ["events.mjs","channels.mjs","dispatch.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
 	};
 	for (const [folder, files] of Object.entries(groups)) {
 		mkdirSync(join(temporary, folder), { recursive: true });
@@ -393,6 +421,7 @@ async function switchTo() {
 	const next =
 		target === legacy ? undefined : read(join(pathOf(target), "manifest.json"));
 	if (action === "activate") assert.equal(next?.previous, from);
+	if (action === "rollback") requirePausedLegacyLoop(next);
 	// A legacy coordinator would target the main directory on revision.
 	const ledger = join(data, "roamblocks", "tasks.sqlite");
 	if (existsSync(ledger)) {

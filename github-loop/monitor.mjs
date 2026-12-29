@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Ledger } from "../coordinator/ledger.ts";
-import { poll } from "./events.mjs";
+import { pollGitHub as poll } from "./channels.mjs";
 import { block, progress } from "./flow.mjs";
 import { Journal } from "./journal.mjs";
 import { active, layout, network } from "./local.mjs";
@@ -10,7 +10,11 @@ import { operations } from "./operations.mjs";
 const paths = layout(resolve(process.argv[2]));
 if (!process.send || !existsSync(paths.config)) process.exit(1);
 const { binding } = active(paths, true);
+// Every operation, including callbacks after await, shares this monitor's original authority.
+paths.binding = Object.freeze(binding);
+paths.onBindingChange = () => process.exit(0);
 const db = new Journal(paths.file);
+const releasePaused = "本机发布未完成，自动操作暂停";
 const ledger = new Ledger(
 	join(paths.home, "tasks.sqlite"),
 	binding.owner,
@@ -21,33 +25,42 @@ const send = (msg) => process.connected && process.send(msg);
 const ops = operations(paths, ledger, () => send({ type: "tasks" }));
 const api = network(paths).api;
 process.on("disconnect", () => process.exit(0));
-const inflight = new Set();
-let confirm;
-async function verified() {
-	const ok = await new Promise((resolve) => {
-		const timer = setTimeout(() => resolve(false), 35000);
-		confirm = (result) => {
+// Correlate replies without echoing batch credentials. A late acknowledgement cannot authorize a later check.
+const waiting = new Map();
+let sequence = 0;
+function ask(type, batch) {
+	const request = ++sequence;
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => finish(false), 35000);
+		function finish(ok) {
 			clearTimeout(timer);
-			resolve(result);
-		};
-		send({ type: "verify", batch: "verify" });
+			waiting.delete(request);
+			resolve(ok === true);
+		}
+		waiting.set(request, finish);
+		send({ type, request, batch });
 	});
-	if (!ok) throw Error("会话权限已变化");
-	active(paths);
-	await progress(db, ops);
 }
-process.on("message", ({ batch, ok }) => {
-	if (batch === "verify") {
-		confirm?.(ok);
-		return;
+process.on("message", ({ request, ok }) => waiting.get(request)?.(ok));
+let ready = false;
+async function verified(type) {
+	if (!(await ask(type))) throw Error("会话权限已变化");
+	active(paths);
+	if (!ready) {
+		db.bindInbox(binding);
+		ready = true;
 	}
-	if (!inflight.delete(batch)) return;
-	if (ok) {
+}
+async function deliver() {
+	for (const batch of db.pending()) {
+		active(paths);
+		if (!(await ask("batch", batch))) throw Error("监听投递未确认");
+		active(paths);
 		db.sent(batch);
-		if (db.read("error") === "会话投递未确认，自动重试") db.set("error", null);
-	} else db.set("error", "会话投递未确认，自动重试");
-});
+	}
+}
 let polling = false,
+	sending = false,
 	working = false,
 	nextPoll = 0,
 	nextWork = 0,
@@ -60,7 +73,7 @@ function tick() {
 		process.exit(0);
 	}
 	if (problem) {
-		db.set("error", "本机发布未完成，自动操作暂停");
+		db.set("error", releasePaused);
 		for (const job of db.jobs())
 			if (job.phase === "activate") block(db, job, "发布失败，检查回退记录");
 	}
@@ -69,11 +82,28 @@ function tick() {
 	if (!problem && !polling && now >= nextPoll) {
 		nextPoll = now + 60000;
 		polling = true;
-		poll(db.read("cursor"), api)
-			.then(({ cursor, events }) => {
+		verified("verify")
+			.then(
+				() => {
+					if (db.read("error") === "项目授权或事件账本绑定异常")
+						db.set("error", null);
+					return poll(db.read("cursor"), api);
+				},
+				() => {
+					db.set("error", "项目授权或事件账本绑定异常");
+					nextPoll = Date.now() + 15000;
+				},
+			)
+			.then((result) => {
+				if (!result) return;
+				const { cursor, events } = result;
 				active(paths);
-				db.store(events, cursor);
-				if (db.read("error") === "GitHub 同步失败") db.set("error", null);
+				db.tx(() => {
+					db.store(events, cursor);
+					const error = db.read("error");
+					if (error === "GitHub 同步失败" || error === releasePaused)
+						db.set("error", null);
+				});
 			})
 			.catch(() => {
 				const n = 1 + (db.read("failures") ?? 0);
@@ -82,7 +112,7 @@ function tick() {
 				if (n === 3)
 					db.store([
 						{
-							id: "outage:" + (db.read("lastPoll") ?? 0),
+							id: `outage:${db.read("lastPoll") ?? 0}`,
 							kind: "outage",
 							action: "check",
 							data: {},
@@ -97,6 +127,7 @@ function tick() {
 	}
 	if (
 		!problem &&
+		ready &&
 		!working &&
 		now >= nextWork &&
 		(db.commands().length ||
@@ -109,7 +140,8 @@ function tick() {
 	) {
 		nextWork = now + 10000;
 		working = true;
-		verified()
+		verified("work")
+			.then(() => progress(db, ops))
 			.then(() => {
 				if (db.read("error") === "任务推进失败") db.set("error", null);
 			})
@@ -118,13 +150,18 @@ function tick() {
 				working = false;
 			});
 	}
-	if (now >= nextSend) {
+	if (ready && !problem && !sending && now >= nextSend) {
 		nextSend = now + 15000;
-		for (const batch of db.pending()) {
-			if (inflight.has(batch)) continue;
-			inflight.add(batch);
-			send({ type: "batch", batch });
-		}
+		sending = true;
+		deliver()
+			.then(() => {
+				if (db.read("error") === "会话投递未确认，自动重试")
+					db.set("error", null);
+			})
+			.catch(() => db.set("error", "会话投递未确认，自动重试"))
+			.finally(() => {
+				sending = false;
+			});
 	}
 }
 tick();
