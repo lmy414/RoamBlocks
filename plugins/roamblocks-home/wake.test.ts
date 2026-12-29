@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -159,6 +160,17 @@ type View = { entries: Entry[]; docs: { "pi.inbox"?: { items: { mode: string }[]
 const text = (e: Entry) => e.model?.[0]?.content?.[0]?.text;
 const inputs = (v: View) => v.entries.filter((e) => e.kind === "pi.harness.input");
 
+async function closeMonitor(stop: ReturnType<typeof supervise>) {
+	// Teardown must still wait when the test's own signal has already been aborted.
+	const timeout = Promise.withResolvers<never>();
+	const timer = setTimeout(() => timeout.reject(Error("Isolated monitor did not exit within 10s")), 10000);
+	try {
+		await Promise.race([stop(), timeout.promise]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function isolatedPi(t: TestContext) {
 	const ctx = withAbortSignal(t.signal, BACKGROUND_CONTEXT);
 	const temp = resolve(import.meta.dirname, "../../.local");
@@ -217,14 +229,31 @@ async function isolatedPi(t: TestContext) {
 		}),
 	);
 	let s = await testServer({ dataDir, idleMs: 10000, leaveOut: ["ssh"] }, ctx);
+	let stopMonitor: (() => Promise<void>) | undefined;
 	t.after(async () => {
+		try {
+			await stopMonitor?.();
+		} catch (error) {
+			// close() deletes the data directory. On timeout stop Pi without touching the monitor's files.
+			await s.stop(BACKGROUND_CONTEXT);
+			throw error;
+		}
 		await s.close(BACKGROUND_CONTEXT);
-		rmSync(project, { recursive: true, force: true, maxRetries: 4 });
+		await rm(project, { recursive: true, force: true, maxRetries: 4 });
 	});
 	return {
 		ctx,
 		s,
 		resume,
+		monitor(runtime: ServerRuntime) {
+			const stop = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
+			let closing: Promise<void> | undefined;
+			stopMonitor = () => {
+				closing ??= closeMonitor(stop);
+				return closing;
+			};
+			return stopMonitor;
+		},
 		get calls() {
 			return calls;
 		},
@@ -260,7 +289,7 @@ for (const work of ["job", "decision"]) {
 						JSON.stringify({ kind: "issue", number: 17 }),
 						JSON.stringify({ action: "assign", note: "owner decision", paths: ["docs/example.md"] }),
 					);
-				const stop = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
+				const stop = lab.monitor(runtime);
 				try {
 					const read = db.prepare("SELECT v FROM meta WHERE k='progressSeen'");
 					const deadline = Date.now() + 25000;
@@ -282,7 +311,7 @@ for (const work of ["job", "decision"]) {
 					assert.equal(lab.calls, 0);
 					assert.deepEqual(s.errors, []);
 				} finally {
-					stop();
+					await stop();
 				}
 			} finally {
 				db.close();
@@ -360,7 +389,7 @@ test(
 		const state = resolve(cli, "../../../state.json");
 		const healthy = readFileSync(state, "utf8");
 		writeFileSync(state, JSON.stringify({ ...JSON.parse(healthy), problem: "release incomplete" }));
-		const idle = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
+		const idle = lab.monitor(runtime);
 		try {
 			const deadline = Date.now() + 35000;
 			while (status().error !== "本机发布未完成，自动操作暂停") {
@@ -377,7 +406,7 @@ test(
 			assert.equal(lab.calls, 0);
 			assert.deepEqual(status().pending, []);
 		} finally {
-			idle();
+			await idle();
 		}
 
 		const listenerFile = join(s.dataDir, "roamblocks/github-loop/listener.json");
@@ -458,8 +487,7 @@ test(
 		}, ctx);
 		assert.equal(lab.calls, 0);
 		const { old, unconfirmed, done: completed } = seed();
-		const stop = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
-		t.after(stop);
+		const stop = lab.monitor(runtime);
 		try {
 			const deadline = Date.now() + 35000;
 			for (;;) {
@@ -475,7 +503,7 @@ test(
 				await delay(50, undefined, { signal: t.signal });
 			}
 		} finally {
-			stop();
+			await stop();
 		}
 		assert.equal(status().error, "任务推进失败");
 		const db = new DatabaseSync(join(s.dataDir, "roamblocks/github-loop/events.sqlite"), { readOnly: true });
@@ -494,7 +522,7 @@ test(
 		assert.deepEqual(inbox(unconfirmed), []);
 		// Restart before deciding. The new listener's open batch must keep its credential and delivery state.
 		const lastPoll = status().lastPoll;
-		const restart = supervise(runtime, () => assert.fail("Unexpected task dispatch"));
+		const restart = lab.monitor(runtime);
 		try {
 			const deadline = Date.now() + 15000;
 			while (status().lastPoll === lastPoll) {
@@ -508,7 +536,7 @@ test(
 			assert.equal(inbox().length, 1);
 			assert.equal(inbox(second)[0].event.id, "crash");
 		} finally {
-			restart();
+			await restart();
 		}
 		const decision = { action: "hold", note: "需站长核对范围" };
 		for (const id of [first, second]) {

@@ -10,6 +10,8 @@ export function supervise(runtime: ServerRuntime, resume: () => void) {
 	const data = runtime.dataDir;
 	const file = join(data, "roamblocks", "github-loop", "config.json");
 	let child: ChildProcess | undefined;
+	// IPC can disconnect before the OS releases the monitor's SQLite handles.
+	const pendingExit = new Set<Promise<void>>();
 	const controller = new AbortController();
 	function start() {
 		try {
@@ -24,9 +26,21 @@ export function supervise(runtime: ServerRuntime, resume: () => void) {
 				lifetime.abort();
 				if (child === current) child = undefined;
 			};
+			const exited = Promise.withResolvers<void>();
+			pendingExit.add(exited.promise);
+			const finish = () => {
+				end();
+				pendingExit.delete(exited.promise);
+				exited.resolve();
+			};
+			// On Windows an explicit IPC disconnect can yield exit without close.
+			current.once("exit", finish);
 			current.once("disconnect", end);
-			current.once("exit", end);
-			current.once("error", end);
+			current.once("error", () => {
+				// A failed spawn has no process to wait for.
+				if (current.pid === undefined) finish();
+				else end();
+			});
 			current.on("message", async ({ type, batch, request }: { type: string; batch: string; request: number }) => {
 				if (current !== child || signal.aborted) return;
 				if (type === "tasks") {
@@ -51,10 +65,11 @@ export function supervise(runtime: ServerRuntime, resume: () => void) {
 	}
 	start();
 	const timer = setInterval(start, 10000);
-	return () => {
+	return async () => {
 		clearInterval(timer);
 		controller.abort();
 		if (child?.connected) child.disconnect();
 		child = undefined;
+		await Promise.all(pendingExit);
 	};
 }
