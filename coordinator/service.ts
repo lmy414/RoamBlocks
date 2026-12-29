@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { maintain, remember, type Scope } from "../plugins/roamblocks-home/memory.ts";
 import { openActor, type Source } from "./agent.ts";
 import { BotTrees } from "./bot-trees.ts";
 import { Deliveries } from "./delivery.ts";
@@ -9,6 +10,7 @@ export class Service {
 	ledger: Ledger;
 	trees: BotTrees;
 	deliveries: Deliveries;
+	private sweep: ReturnType<typeof setInterval>;
 	private timer: ReturnType<typeof setInterval>;
 	dir: string;
 	project: string;
@@ -25,12 +27,47 @@ export class Service {
 		this.trees = new BotTrees(this.ledger, project);
 		this.deliveries = new Deliveries(this.ledger, project, dir);
 		this.timer = setInterval(() => this.collect(), 30000);
+		this.sweep = setInterval(() => {
+			try {
+				const scopes = new Map<string, Scope>();
+				scopes.set("root", { kind: "bunny", id: this.ledger.root });
+				for (const t of this.ledger.read().tasks)
+					if (t.target) {
+						scopes.set("p" + t.target.id, { kind: "project", id: t.target.id });
+						scopes.set("b" + t.target.bot.id, { kind: "bot", id: t.target.bot.id });
+					}
+				maintain(this.dir, owner, [...scopes.values()]);
+			} catch {
+				/* retry on next pass */
+			}
+		}, 3600000);
+		this.sweep.unref();
 		this.timer.unref();
 	}
 	command(owner: string, root: string, c: Command) {
 		if (this.stopping) throw Error("正在切换");
 		if (c.kind === "assign" && !this.project) throw new ProjectUnavailable();
 		this.ledger.accept(owner, root, c);
+		if (c.kind === "accept") {
+			const job = this.ledger.read().tasks.find((t) => t.id === c.task && t.state === "closed");
+			if (job?.target)
+				try {
+					remember(
+						this.dir,
+						owner,
+						{ kind: "bot", id: job.target.bot.id },
+						{
+							query: c.text,
+							lesson: true,
+							capture: true,
+							who: "验收",
+							source: "验收 " + job.id + " · " + job.round,
+						},
+					);
+				} catch {
+					/* memory unavailable must not replay an acceptance */
+				}
+		}
 		this.wake();
 	}
 	private launch(key: string, work: () => Promise<void>) {
@@ -113,6 +150,7 @@ export class Service {
 	async close() {
 		this.stopping = true;
 		clearInterval(this.timer);
+		clearInterval(this.sweep);
 		await Promise.allSettled(this.running);
 		this.ledger.db.close();
 	}

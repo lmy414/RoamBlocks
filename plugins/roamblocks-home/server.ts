@@ -27,6 +27,7 @@ import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback, type View } from "./contract.ts";
 import { readDirectory } from "./directory.ts";
 import { supervise } from "./loop.ts";
+import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
@@ -236,6 +237,26 @@ export default defineFacet((host) => {
 			}
 			return {
 				read: (_args, ctx) => read(ctx),
+				memory: async (input, ctx) => {
+					const view = await read(ctx);
+					const { root, kind, scope, ...action } = input;
+					const bots = view.directory.bots;
+					const allowed = bots
+						.filter((b) => b.folders.length === 1 && b.folders[0]?.project === scope)
+						.flatMap((b) => [b.id, ...(b.engineering ? ["worker:" + b.id] : [])]);
+					if (
+						root !== view.root ||
+						view.installing ||
+						(kind !== "bunny" && view.directory.invalid) ||
+						(kind === "bunny"
+							? scope !== root
+							: kind === "bot"
+								? !bots.some((b) => b.id === scope)
+								: !allowed.length)
+					)
+						throw forbidden("记忆范围已变化");
+					return manage(join(runtime.value.dataDir, "roamblocks"), owner, { kind, id: scope }, action, allowed);
+				},
 				tree: async (input, ctx) => {
 					const { botId, projectId, op } = input;
 					if (changing.has(botId)) return { rows: [], problem: "正在切换工作树，请稍后刷新。" };

@@ -10,10 +10,13 @@ import {
 	createRegistry,
 	defineExtension,
 	defineTool,
+	GenerationTask,
 	Harness,
+	hook,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { remember } from "../plugins/roamblocks-home/memory.ts";
 import { engineerName, type Ledger, type Ticket } from "./ledger.ts";
 import { projectAction } from "./project.ts";
 
@@ -175,7 +178,27 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 		: ticket
 			? worker
 			: guide;
-	const extension = defineExtension<(typeof tools)[number]>({ name: role, tools });
+	let recall: () => string = () => "";
+	const extension = defineExtension<(typeof tools)[number]>({
+		name: role,
+		tools,
+		hooks: [
+			hook(GenerationTask, {
+				beforeRequest: ({ messages }, api) => {
+					if (api.conversationId !== identity) return;
+					try {
+						const data = recall();
+						if (data)
+							return {
+								messages: [...messages, { role: "user" as const, content: data, timestamp: Date.now() }],
+							};
+					} catch {
+						return;
+					}
+				},
+			}),
+		],
+	});
 	registry.install(extension);
 	const harness = await Harness.open(
 		await openNodeSqliteStorage(join(dir, who + ".sqlite")),
@@ -212,6 +235,19 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 				return harness.close(ctx);
 			},
 			async run(requestId: string, input: string) {
+				recall = () => {
+					const turn = { who: ticket ? "任务 " + ticket.id : "Bunny", source: "对话 " + requestId, query: input };
+					if (!ticket && !requestId.startsWith("review-"))
+						return remember(dir, ledger.owner, { kind: "bunny", id: ledger.root }, { ...turn, capture: true });
+					if (ticket && assignment?.target)
+						return remember(
+							dir,
+							ledger.owner,
+							{ kind: "project", id: assignment.target.id },
+							{ ...turn, sharedAs: "worker:" + assignment.target.bot.id },
+						);
+					return "";
+				};
 				const submission = await root.submit({ type: "input", content: input, requestId }, ctx);
 				if (
 					ticket &&
