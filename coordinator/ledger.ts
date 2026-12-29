@@ -34,7 +34,9 @@ export type Ticket = {
 export function taskTreeId(id: string) {
 	return JSON.stringify([null, null, id]);
 }
+export type Automation = { request: string; paths: string[]; base: string };
 export type Delivery = {
+	automation?: Automation;
 	issues: number[];
 	branch?: string;
 	base?: string;
@@ -217,7 +219,7 @@ export class Ledger {
 			tasks: b.tasks.map(activity),
 		};
 	}
-	accept(owner: string, root: string, c: Command) {
+	accept(owner: string, root: string, c: Command, automation?: Automation) {
 		requireValue(
 			owner === this.owner &&
 				root === this.root &&
@@ -238,6 +240,7 @@ export class Ledger {
 				...(c.target ? [c.target] : []),
 				...(c.checkout ? [c.checkout] : []),
 				...(c.issues ? [c.issues] : []),
+				...(automation ? [automation] : []),
 			]);
 			if (Object.hasOwn(b.requests, c.request)) {
 				requireValue(b.requests[c.request] === signature);
@@ -283,11 +286,25 @@ export class Ledger {
 						),
 					];
 					requireValue(issues.length <= 20);
-					task.delivery = { issues };
+					if (automation) {
+						requireValue(automation.request === c.request && issues.length === 1 && automation.paths.length > 0);
+						for (const t of b.tasks) {
+							if (t.state === "closed") continue;
+							const d = t.delivery;
+							requireValue(
+								d?.automation &&
+									!d.issues.includes(issues[0]!) &&
+									!d.automation.paths.some((path) =>
+										automation.paths.some((value) => value.toLowerCase() === path.toLowerCase()),
+									),
+							);
+						}
+					}
+					task.delivery = { issues, automation };
 					this.db.prepare("INSERT INTO task_sessions(task,worker) VALUES(?,?)").run(task.id, task.worker);
 				}
 				b.tasks.push(task);
-				step(task, "站长交办 · 已排队");
+				step(task, automation ? "GitHub 任务 · 已排队" : "站长交办 · 已排队");
 				if (task.checkout) step(task, "独立工作树 · " + task.checkout.branch);
 				if (project) {
 					const { id, name, bot } = project;
@@ -297,6 +314,7 @@ export class Ledger {
 				const found = b.tasks.find((t) => t.id === c.task);
 				requireValue(found && found.assignerSessionId === root && found.round === c.round);
 				task = found;
+				requireValue(task.delivery?.automation?.request === automation?.request);
 				requireValue(task.state === "review" || task.state === "blocked");
 				if (c.kind === "accept") {
 					requireValue(task.state === "review" && task.report && !task.failed);
@@ -319,7 +337,7 @@ export class Ledger {
 				}
 			}
 			b.messages.push({
-				author: "owner",
+				author: automation ? "bunny" : "owner",
 				at,
 				task: task.id,
 				round: task.round,
@@ -390,6 +408,16 @@ export class Ledger {
 			step(task, note);
 		});
 	}
+	attachEvidence(ticket: Ticket, prior: string, next: string) {
+		this.change((b) => {
+			const t = b.tasks.find((t) => match(t, ticket));
+			requireValue(
+				t?.delivery?.automation && t.state === "review" && t.delivery.head === prior && /^[a-f0-9]{40}$/.test(next),
+			);
+			t.delivery.head = next;
+			step(t, "已核对隔离截图 · 重新审查 " + next.slice(0, 10));
+		});
+	}
 	written(ticket: Ticket, path: string, hash: string) {
 		this.change((b) => {
 			const t = b.tasks.find((t) => match(t, ticket));
@@ -444,7 +472,7 @@ export class Ledger {
 					text: t.report!,
 				});
 				// A blocked receipt schedules no turn to wake the queue again.
-				if (t.failed) continue;
+				if (t.failed || t.delivery?.automation) continue;
 				b.turns.push({
 					id: "review-" + t.worker + "-" + t.round,
 					task: t.id,
