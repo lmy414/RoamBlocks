@@ -382,6 +382,122 @@ test("简短交办不接受残缺文件授权、关闭的 Issue 或插件自行�
 	assert.equal(db.pending().length, 1);
 });
 
+function record(db, event, decision) {
+	const batch = db.store([{ number: 19, ...event }]);
+	const [{ key }] = db.inbox(batch);
+	if (decision) {
+		db.sent(batch);
+		db.decide(batch, key, { note: "private note", ...decision });
+	}
+	return key;
+}
+
+test("普通 Issue 和简短交办暂缓后仍待决策，只显示最新一条且不泄露原文", async (t) => {
+	const db = setup(t);
+	const first = await holdLatest(db);
+	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+	const saved = submit(db, {
+		...proof,
+		order: { issue: 19, goal: "private goal" },
+	});
+	const second = await holdLatest(db);
+	assert.equal(db.job(19), null);
+	assert.deepEqual(db.commands(), []);
+	assert.equal(summary(db, [], proof), "#19 交办已暂缓，待决策。");
+	for (const batch of [first, second]) {
+		assert(!summary(db, [], proof).includes(batch));
+		assert.equal(db.inbox(batch)[0].decision.action, "hold");
+	}
+	assert(!summary(db, [], proof).includes(saved.review));
+	db.store(
+		Array.from({ length: 45 }, (_, i) => ({
+			id: `other:${i}`,
+			kind: "issue",
+			number: 100 + i,
+		})),
+	);
+	assert.match(summary(db, [], proof), /#19 交办已暂缓，待决策/);
+	record(db, { id: "new", kind: "issue" }, { action: "dismiss" });
+	assert.doesNotMatch(summary(db, [], proof), /#19\b/);
+});
+
+test("同号评论、外来事件、未处理及失败三次的决定都不能解除暂缓", async (t) => {
+	const db = setup(t);
+	await holdLatest(db);
+	for (const kind of ["comment", "pr", "review", "ci", "outage", "unknown"]) {
+		record(
+			db,
+			{ id: kind, kind, action: "closed", data: { state: "closed" } },
+			{ action: "dismiss" },
+		);
+		record(db, { id: `hold-${kind}`, kind, number: 20 }, { action: "hold" });
+	}
+	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+	record(db, { id: "other", kind: "issue", number: 20 }, { action: "dismiss" });
+	record(db, { id: "done", kind: "done", number: 21 });
+	const key = record(
+		db,
+		{ id: "next", kind: "issue", data: { state: "open" } },
+		{ action: "assign", paths: order.paths },
+	);
+	assert.match(summary(db, [], proof), /#19 Issue 已暂缓/);
+	db.handled(key);
+	db.set(`command-${key}`, 3);
+	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+	db.set(`command-${key}`, 2);
+	assert.doesNotMatch(summary(db, [], proof), /已暂缓/);
+});
+
+test("仅后来的有效审查决定或终态通知可解除同号 Issue 暂缓", async (t) => {
+	const db = setup(t);
+	await holdLatest(db);
+	for (const [kind, action] of [
+		["candidate", "approve"],
+		["candidate", "revise"],
+		["blocked", "resume"],
+		["blocked", "hold"],
+	]) {
+		const key = record(
+			db,
+			{ id: action, kind, sha: main, data: { round: 1 } },
+			{ action, head: main, round: 1 },
+		);
+		assert.match(summary(db, [], proof), /#19 Issue 已暂缓/);
+		db.handled(key);
+		assert.doesNotMatch(summary(db, [], proof), /已暂缓/);
+		record(db, { id: `after-${action}`, kind: "issue" }, { action: "hold" });
+	}
+	for (const kind of ["issue", "done", "cancelled"]) {
+		assert.match(summary(db, [], proof), /#19 Issue 已暂缓/);
+		record(db, {
+			id: `end-${kind}`,
+			kind,
+			action: kind === "issue" ? "closed" : kind,
+		});
+		assert.doesNotMatch(summary(db, [], proof), /已暂缓/);
+		record(db, { id: `after-${kind}`, kind: "issue" }, { action: "hold" });
+	}
+});
+
+test("较早、未推进或其他项目的任务不能覆盖本次暂缓", (t) => {
+	const db = setup(t);
+	const key = record(db, { id: "held", kind: "issue" }, { action: "hold" });
+	const newer = { issue: 19, key: key + 1, phase: "working" };
+	for (const patch of [
+		{ key: key - 1, phase: "done" },
+		{ key },
+		{ phase: "queued" },
+		{ phase: "unknown" },
+		{ issue: 20 },
+		{ task: "private", request: "private" },
+	]) {
+		db.save({ ...newer, ...patch });
+		assert.match(summary(db, [], proof), /#19 Issue 已暂缓/);
+	}
+	db.save(newer);
+	assert.doesNotMatch(summary(db, [], proof), /已暂缓/);
+});
+
 const recheck = { ...proof, order: { issue: 19, recheck: true } };
 // Exercise #21's synchronous contract with the real Journal and the existing blocked notice writer.
 function remind(db, issue) {
@@ -487,6 +603,17 @@ test("未暂缓、跨项目或提醒失败都不能改变原决定或恢复任�
 	const old = await holdLatest(db);
 	const before = db.pending();
 	assert.match(send(never, [{ ...task, projectId: "wrong" }]), /未发送/);
+	const refused = send(() => false);
+	assert.match(refused, /未发送/);
+	assert.doesNotMatch(refused, /已登记/);
+	assert.throws(() =>
+		send((db, issue) => {
+			remind(db, issue);
+			return false;
+		}),
+	);
+	assert.deepEqual(db.job(19), job);
+	assert.deepEqual(db.pending(), before);
 	assert.throws(
 		() =>
 			send((db, issue) => {
