@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
 	BACKGROUND_CONTEXT,
@@ -176,13 +176,56 @@ export async function roomOperation(
 			return row.archived;
 		};
 		// Archived sessions have no live Workspace or SessionAccess. Restore only through the recorded parent.
+		const compensation = join(bindings, session + ".restore");
+		const clear = () => {
+			if (existsSync(compensation) && readFileSync(compensation, "utf8") === String(round)) rmSync(compensation);
+		};
+		// A new round inherits an incomplete restore, even if Pi is already live.
+		if (op === "run" && !tool && existsSync(compensation)) {
+			const previous = Number(readFileSync(compensation, "utf8"));
+			if (!Number.isSafeInteger(previous) || previous < 1 || previous > round) throw Error("恢复轮次不匹配");
+			if (previous < round) {
+				const next = compensation + ".next";
+				writeFileSync(next, String(round), { mode: 0o600 });
+				renameSync(next, compensation);
+			}
+		}
 		const restoring = await archived();
 		if (restoring) {
-			if (op === "check" || op === "archive") return { archived: true };
+			if (op === "check" || op === "archive") {
+				clear();
+				return { archived: true };
+			}
 			if (!move || tool || !job.restore) throw Error("原会话不可用");
+			writeFileSync(compensation, String(round), { mode: 0o600 });
 			await move.archiveWorkspace({ workspace: session, archived: false }, root);
 		}
 		if (op === "check") return { archived: false };
+		const pending = () => existsSync(compensation) && readFileSync(compensation, "utf8") === String(round);
+		// Restore may have succeeded even if the worker was interrupted. Undo only this attempt,
+		// on the same private child of the same project, after all work and viewing has ended.
+		const undoRestore = async () => {
+			if (!move || !pending()) return false;
+			const here = await root.get(Workspace, { workspace: session });
+			const presence = await root.get(SessionPresence, { session });
+			const task = await root.get(TaskControl, { session });
+			if (!(await task.idle({ worker }, root))) return false;
+			const info = here.info.value;
+			if (
+				!pending() ||
+				presence.count.value ||
+				!info.present ||
+				!info.private ||
+				info.parent !== parent ||
+				info.kind !== SessionWorkspace.name
+			)
+				return false;
+			await move.archiveWorkspace({ workspace: session, archived: true }, root);
+			if (!(await archived())) return false;
+			clear();
+			return true;
+		};
+		if (op === "archive" && pending()) return { archived: await undoRestore() };
 		let confirmed = false;
 		try {
 			const here = await root.get(Workspace, { workspace: session });
@@ -233,14 +276,10 @@ export async function roomOperation(
 			// A final answer can arrive long after the most recent tool call. Recheck grants before committing the result.
 			await roomOperation(runtime, job, stop, true);
 			confirmed = true;
+			clear();
 			return { report };
 		} finally {
-			if (restoring && !confirmed && move) {
-				// A transport error doesn't establish that work ended. Only undo our own restore when no work remains.
-				const task = await root.get(TaskControl, { session });
-				if (await task.idle({ worker }, root))
-					await move.archiveWorkspace({ workspace: session, archived: true }, root);
-			}
+			if (!confirmed && !tool && op === "run" && pending()) await undoRestore();
 		}
 	}, ctx);
 }

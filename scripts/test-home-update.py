@@ -621,12 +621,35 @@ def check_engineering(page, desk, sample, server, errors):
         running.click()
         native.wait_for()
         assert native.get_attribute("data-coding-session")==session
+        if os.environ.get("RB_REVOKE"):
+            # In this disposable fixture revoke the project binding during the worker's last reply.
+            click("返回 Bunny")
+            grant=path.read_bytes()
+            task_binding=DATA/"roamblocks/task-sessions"/(session+".restore")
+            assert task_binding.read_text()=="2"
+            path.write_text(json.dumps({"owner":json.loads(grant)["owner"],"bots":[]}))
+            try:
+                desk.locator('section[data-state=blocked]').wait_for(timeout=30000)
+            finally:
+                path.write_bytes(grant)
+            assert state()["delivery"]["head"]==current["delivery"]["head"]
+            assert modified[0].is_dir()
+            if task_binding.exists():
+                deadline=time.monotonic()+180
+                while task_binding.exists():
+                    assert time.monotonic()<deadline
+                    page.wait_for_timeout(500)
+            print("lost authorization blocked delivery and failed restore was archived",flush=True)
+            server.shutdown()
+            server.server_close()
+            return
         running.wait_for(state="detached")
         if native.count():
             click("返回 Bunny")
         desk.locator('section[data-state=review]').wait_for()
         again=state()
         assert again["round"]==2 and again["worker"]==current["worker"]
+        assert not (DATA/"roamblocks/task-sessions"/(session+".restore")).exists()
         assert again["delivery"]["room"]["session"]==session
         assert again["delivery"]["branch"]==current["delivery"]["branch"]
         assert "维护工作台，核验改动" in (modified[0]/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")
