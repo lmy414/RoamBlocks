@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -49,6 +49,7 @@ for (const legacy of [true, false])
 			const m = faux.getModel();
 			const source = { models, ref: { provider: m.provider, modelId: m.id } };
 			const session = randomUUID();
+			let archives = 0;
 			const make = (): Service =>
 				new Service(
 					dir,
@@ -62,8 +63,13 @@ for (const legacy of [true, false])
 									assert.equal(req.round, 1);
 									return { session };
 								}
-								assert.equal(req.op, "run");
 								assert.equal(req.session, session);
+								if (req.op === "archive") {
+									archives++;
+									return { archived: true };
+								}
+								if (req.op === "check") return { archived: true };
+								assert.equal(req.op, "run");
 								assert(req.automated);
 								assert.equal(req.restore, req.round === 2);
 								const change = {
@@ -158,6 +164,68 @@ for (const legacy of [true, false])
 			assert.equal(JSON.parse(read(plugin + "plugin.json")).version, version);
 			assert.match(read(file), /=3/);
 			assert.equal(git("status", "--porcelain"), "");
+			if (legacy) return;
+
+			ledger.accept(
+				"owner",
+				ledger.root,
+				{
+					kind: "accept",
+					request: randomUUID(),
+					task: second.id,
+					round: 2,
+					text: "checked",
+				},
+				job,
+			);
+			const current = () => ledger.read().tasks[0];
+			const head = second.delivery!.head!;
+			const merge = git(
+				"-c",
+				"user.name=Test",
+				"-c",
+				"user.email=test@example.invalid",
+				"commit-tree",
+				`${head}^{tree}`,
+				"-p",
+				base,
+				"-p",
+				head,
+				"-m",
+				"merge PR",
+			);
+			git("update-ref", "refs/remotes/origin/main", merge);
+			mkdirSync(service.deliveries.receipts);
+			const issue = "https://github.com/lmy414/RoamBlocks/issues/7";
+			const collect = async (...urls: string[]) => {
+				writeFileSync(
+					service.deliveries.receipt(second),
+					JSON.stringify({
+						state: "MERGED",
+						number: 25,
+						url: "https://github.com/lmy414/RoamBlocks/pull/25",
+						headRefName: tree.branch,
+						headRefOid: head,
+						baseRefName: "main",
+						mergeCommit: { oid: merge },
+						closingIssuesReferences: urls.map((url) => ({ url })),
+					}),
+				);
+				service.collect();
+				while (service.running.size) await Promise.all(service.running);
+			};
+			const foreign = "https://github.com/other/RoamBlocks/issues/7";
+			for (const links of [[], [foreign], [issue, foreign], [issue, issue], [issue, `${issue}0`]]) {
+				await collect(...links);
+				assert.equal(current().delivery?.merged, undefined);
+				assert.equal(current().delivery?.room?.phase, "resting");
+				assert.equal(archives, 0);
+				assert(existsSync(tree.folder));
+			}
+			await collect(issue);
+			assert.equal(archives, 1);
+			assert.equal(current().delivery?.released, true);
+			assert(!existsSync(tree.folder));
 		},
 	);
 

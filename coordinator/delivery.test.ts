@@ -311,3 +311,86 @@ test("automatic work requires the authorized tracking tip before reserving a tre
 	assert.equal(git("-C", folder, "rev-parse", "HEAD"), base);
 	assert.equal(git("rev-parse", "HEAD"), base);
 });
+
+test("a viewed legacy restore left pending on failure stays available to the next round", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-restore-"));
+	const repo = join(dir, "repo");
+	mkdirSync(repo);
+	execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+	execFileSync("git", [
+		"-C",
+		repo,
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@example.invalid",
+		"commit",
+		"--allow-empty",
+		"-qm",
+		"base",
+	]);
+	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const runtime = new Deliveries(ledger, repo, dir);
+	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	ledger.accept("owner", ledger.root, {
+		kind: "assign",
+		target,
+		text: "edit",
+		issues: "18",
+		request: randomUUID(),
+		write: true,
+	});
+	const first = ledger.claim()!;
+	const folder = await runtime.prepare(first);
+	const session = randomUUID();
+	ledger.updateDelivery(first, { room: { phase: "archived", session } }, "旧版归档记录");
+	ledger.settle(first, { text: "retry", failed: true, submission: randomUUID() });
+	const retry = async (round: number) => {
+		ledger.accept("owner", ledger.root, {
+			kind: "revise",
+			task: first.id,
+			round,
+			request: randomUUID(),
+			text: "again",
+			target,
+		});
+		const ticket = ledger.claim()!;
+		assert.equal(await runtime.prepare(ticket), folder);
+		assert.equal(ticket.worker, first.worker);
+		return ticket;
+	};
+	const ops: string[] = [];
+	const sessions = new Sessions(
+		ledger,
+		runtime,
+		async (req) => {
+			ops.push(req.op);
+			assert.equal(req.op, "run");
+			assert.equal(req.session, session);
+			assert.equal(req.restore, true);
+			assert.equal(req.folder, folder);
+			if (req.round === 2) throw Error("lost grant while viewed");
+			return { report: { text: "resumed", failed: false, submission: randomUUID() } };
+		},
+		dir,
+	);
+	const second = await retry(1);
+	// The host owns this marker. A viewer prevented the old restore from being rolled back.
+	mkdirSync(join(dir, "task-sessions"));
+	const marker = join(dir, "task-sessions", `${session}.restore`);
+	writeFileSync(marker, "2");
+	await assert.rejects(sessions.run(second, folder, second.input), /lost grant while viewed/);
+	ledger.settle(second, { text: "lost grant", failed: true, submission: randomUUID() });
+	const blocked = ledger.read().tasks[0];
+	assert.equal(blocked.state, "blocked");
+	await sessions.collect(blocked, Number.MAX_SAFE_INTEGER);
+	assert.equal(readFileSync(marker, "utf8"), "2");
+	const third = await retry(2);
+	assert.equal(third.delivery?.branch, second.delivery?.branch);
+	assert.equal((await sessions.run(third, folder, third.input)).text, "resumed");
+	assert.deepEqual(ops, ["run", "run"]);
+});

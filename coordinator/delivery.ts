@@ -205,6 +205,8 @@ export class Deliveries {
 			pr.headRefName !== tree.branch ||
 			pr.headRefOid !== d.head ||
 			!d.issues.length ||
+			!Array.isArray(pr.closingIssuesReferences) ||
+			(d.automation && (d.issues.length !== 1 || pr.closingIssuesReferences.length !== 1)) ||
 			!d.issues.every((i) =>
 				pr.closingIssuesReferences.some(
 					(v: { url: string }) => v.url === "https://github.com/lmy414/RoamBlocks/issues/" + i,
