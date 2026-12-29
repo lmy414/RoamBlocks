@@ -229,9 +229,9 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		await run(git, ["checkout-index", "--all"], root, objects);
 		step = "本机测试依赖";
 		await dependencies(repo, root);
-		const node = async (name, args, cwd = root) => {
+		const node = async (name, args, cwd = root, timeout) => {
 			step = name;
-			await run(process.execPath, args, cwd, env);
+			await run(process.execPath, args, cwd, env, timeout);
 			checks.push(name);
 		};
 		await node("node scripts/guard.mjs all", ["scripts/guard.mjs", "all"]);
@@ -243,14 +243,21 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 				join(root, pkg),
 			);
 		}
-		await node("Node 组合测试", [
-			"--test",
-			"coordinator/*.test.ts",
-			"plugins/roamblocks-bunny/worktree.test.mjs",
-			"plugins/roamblocks-home/*.test.ts",
-			"scripts/test-home-contacts.mjs",
-			"github-loop/*.test.mjs",
-		]);
+		// Limit concurrent native Pi servers and Git worktrees on the Windows host.
+		await node(
+			"Node 组合测试",
+			[
+				"--test",
+				"--test-concurrency=3",
+				"coordinator/*.test.ts",
+				"plugins/roamblocks-bunny/worktree.test.mjs",
+				"plugins/roamblocks-home/*.test.ts",
+				"scripts/test-home-contacts.mjs",
+				"github-loop/*.test.mjs",
+			],
+			root,
+			300_000,
+		);
 		step = "隔离 Pi 构建与浏览器回退";
 		const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
 		// A truncated script can still exit successfully after defining only its helpers.
