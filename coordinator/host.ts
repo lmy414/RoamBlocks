@@ -36,15 +36,21 @@ process.on(
 		root,
 		command,
 		tree,
+		resume,
 	}: {
 		seq: number;
 		owner: string;
 		root: string;
 		command?: Command;
 		tree?: TreeQuery;
+		resume?: boolean;
 	}) => {
 		pending = pending.then(async () => {
 			try {
+				if (resume) {
+					service?.wake();
+					return;
+				}
 				const runtime = ensure(owner);
 				if (command?.kind === "assign" && !command.target) throw Error("需要指定已登记的 Bot 和项目");
 				if ((command || tree) && runtime.ledger.root !== root) throw Error("总管已切换");

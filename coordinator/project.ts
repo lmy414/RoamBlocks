@@ -67,6 +67,7 @@ export function projectAction(
 	if (
 		action !== "change" ||
 		!task.write ||
+		(task.delivery?.automation && !task.delivery.automation.paths.includes(path)) ||
 		!after?.trim() ||
 		before === undefined ||
 		clean(after) !== after ||

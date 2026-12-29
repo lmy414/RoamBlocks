@@ -26,11 +26,13 @@ const args = process.argv.slice(2);
 const at = args.indexOf("--stage-for");
 const installation = at < 0 ? src : realpathSync(args[at + 1]);
 const where = args.indexOf("--data");
+let source;
 if (at >= 0) {
 	assert(args[0] === "stage" && where < 0 && args.length === 3 && at === 1);
 	const git = (...params) => execFileSync("git", ["-C", src, ...params], { encoding: "utf8" }).trim();
 	assert.equal(realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))), join(installation, ".git"));
-	assert.equal(git("rev-parse", "HEAD"), git("rev-parse", "refs/remotes/origin/main"));
+	source = git("rev-parse", "HEAD");
+	assert.equal(source, git("rev-parse", "refs/remotes/origin/main"));
 	assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
 	assert(existsSync(join(installation, ".local", "rb-releases", "state.json")));
 }
@@ -185,6 +187,7 @@ function point(from, to) {
 	}
 }
 function prepare() {
+	assert(data !== official || source, "正式安装只能从已同步主线的独立工作树使用 --stage-for");
 	const { version, notes } = release;
 	const out = pathOf(version);
 	mkdirSync(base, { recursive: true });
@@ -254,6 +257,8 @@ function prepare() {
 			"home.module.css",
 			"contacts.ts",
 			"directory.ts",
+			"wake.ts",
+			"loop.ts",
 			"portrait.tsx",
 			"package.json",
 			"tsconfig.json",
@@ -272,6 +277,8 @@ function prepare() {
 			"tsconfig.json",
 			"MiniMax.LICENSE",
 			"agent.ts",
+			"audit.ts",
+			"stamp.ts",
 			"host.ts",
 			"delivery.ts",
 			"ledger.ts",
@@ -279,7 +286,8 @@ function prepare() {
 			"routing.ts",
 			"service.ts",
 		],
-		scripts: ["release.mjs", "home-junction.cjs","guard.mjs"],
+		scripts: ["release.mjs", "home-junction.cjs","guard.mjs","sync-task-pr.mjs"],
+		"github-loop": ["events.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
 	};
 	for (const [folder, files] of Object.entries(groups)) {
 		mkdirSync(join(temporary, folder), { recursive: true });
@@ -320,6 +328,7 @@ function prepare() {
 	);
 	const files = tree(temporary);
 	const manifest = {
+		source,
 		version,
 		notes,
 		previous: state.current,
@@ -416,6 +425,7 @@ async function switchTo() {
 			assert(ok, "页面未确认新版，自动回退");
 		}
 		state.startedAt = startedAt;
+		state.activation = activation;
 		state.history.push({ from, to: target, seq, at: new Date().toISOString() });
 		state.previous = from;
 		state.current = target;

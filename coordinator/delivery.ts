@@ -7,6 +7,7 @@ import { join, parse } from "node:path";
 import { promisify } from "node:util";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
 import { type Ledger, type Task, taskTreeId } from "./ledger.ts";
+import { stamp } from "./stamp.ts";
 
 const run = promisify(execFile);
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -51,6 +52,7 @@ export class Deliveries {
 		this.ledger.verifyProject(task);
 		const tree = await this.trees.prepare(taskTreeId(task.id), this.repo, "refs/heads/main");
 		this.ledger.verifyProject(task);
+		if (task.delivery.automation && tree.base !== task.delivery.automation.base) throw Error("base changed");
 		if (task.delivery.branch && task.delivery.branch !== tree.branch) throw Error("branch");
 		if (!task.delivery.branch)
 			this.ledger.updateDelivery(
@@ -62,6 +64,12 @@ export class Deliveries {
 		return tree.folder;
 	}
 	async submit(task: Task, folder: string) {
+		const job = this.ledger.executing(task, folder).delivery?.automation;
+		if (job && !task.delivery?.pendingTree) {
+			const state = await this.trees.inspect(taskTreeId(task.id));
+			if (state.changes?.some((row) => row.slice(3).startsWith("plugins/roamblocks-home/")))
+				await stamp(this.ledger, task, folder, job.base);
+		}
 		const current = this.ledger.executing(task, folder);
 		const d = current.delivery;
 		if (!d) return;
