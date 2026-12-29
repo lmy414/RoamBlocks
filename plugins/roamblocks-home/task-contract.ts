@@ -24,6 +24,7 @@ export const TaskControl = home.remote("task-control", {
 	version: 1,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
+	state: { busy: bool() },
 	admission: obj({}),
 	methods: {
 		run: method(

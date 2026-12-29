@@ -24,7 +24,13 @@ import {
 	ToolTask,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
-import { defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	defineTool,
+	HarnessPlugins,
+	type OpenHarness,
+	SessionHarness,
+	SessionSettings,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { homePlugin } from "./plugin.ts";
 import { TaskControl, TaskFiles } from "./task-contract.ts";
 import type { Assignment, ProjectCall } from "./task-wire.ts";
@@ -167,7 +173,12 @@ export function taskExecutor(host: FacetHost<PiRoamPrincipal>) {
 				if (!names.every((n) => agent.tools.some((t) => t.name === n))) throw Error("任务工具未安装");
 				return { h, main, key: s.main };
 			}
+			// Every live task counts, including an approval or input wait between cleanup sweeps.
+			const graph = self.follow(harness, (open: OpenHarness, observer, ctx) =>
+				open.durable.observeTaskGraph(observer, ctx),
+			);
 			return {
+				busy: self.derive([graph], ([view]) => !view || Object.keys(view.tasks).length > 0),
 				run: async ({ worker, round, text }, ctx) => {
 					const { h, main, key } = await open(worker, ctx);
 					const requestId = "roamblocks:" + worker + ":" + round;

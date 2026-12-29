@@ -556,6 +556,7 @@ def check_engineering(page, desk, sample, server, errors):
     native.get_by_role("textbox",name="消息",exact=True).wait_for()
     page.mouse.move(1,1)
     desk.screenshot(path=str(ROOT/".local/native.png"))
+    left_at=None
     if os.environ.get("RB_STEER"):
         field=native.get_by_role("textbox",name="消息",exact=True)
         field.fill("补充验证，请保留工作树。")
@@ -572,6 +573,11 @@ def check_engineering(page, desk, sample, server, errors):
         running.wait_for(state="detached",timeout=35000)
         assert field.text_content()=="独立任务草稿" and server.steered
         print("steer, blocked shell and draft verified",flush=True)
+        if os.environ.get("RB_ARCHIVE"):
+            # Stay on the draft past one cleanup sweep. The grace period must start again on departure.
+            page.wait_for_timeout(35000)
+            assert field.text_content()=="独立任务草稿"
+            left_at=time.time()
     running.wait_for(state="detached")
     if native.count():
         page.get_by_role("button",name="返回 Bunny").click()
@@ -606,12 +612,13 @@ def check_engineering(page, desk, sample, server, errors):
         current=state()
         room=current["delivery"]["room"]
         assert room["session"]==session and room["phase"]=="resting"
-        assert 90 < room["after"]/1000-time.time() <=120
+        assert (45 if left_at else 90) < room["after"]/1000-time.time() <=120
         print("waiting for idle archive",flush=True)
         while state()["delivery"]["room"]["phase"]!="archived":
-            assert time.time()<room["after"]/1000+60, "archive missed"
+            assert time.time()<room["after"]/1000+100, "archive missed"
             page.wait_for_timeout(1000)
         assert time.time()>=room["after"]/1000
+        assert not left_at or time.time()-left_at>=120, "archived too soon after leaving"
         assert modified[0].is_dir()
         print("idle archive confirmed",flush=True)
         click("退回补证")
@@ -622,23 +629,32 @@ def check_engineering(page, desk, sample, server, errors):
         native.wait_for()
         assert native.get_attribute("data-coding-session")==session
         if os.environ.get("RB_REVOKE"):
-            # In this disposable fixture revoke the project binding during the worker's last reply.
-            click("返回 Bunny")
+            # Keep the viewer present when the reply loses its project grant.
+            editor=native.get_by_role("textbox",name="消息",exact=True)
+            editor.fill("保留本轮草稿")
             grant=path.read_bytes()
             task_binding=DATA/"roamblocks/task-sessions"/(session+".restore")
             assert task_binding.read_text()=="2"
             path.write_text(json.dumps({"owner":json.loads(grant)["owner"],"bots":[]}))
             try:
-                desk.locator('section[data-state=blocked]').wait_for(timeout=30000)
+                deadline=time.monotonic()+40
+                while state()["state"]!="blocked":
+                    assert time.monotonic()<deadline
+                    page.wait_for_timeout(300)
             finally:
                 path.write_bytes(grant)
+            assert task_binding.read_text()=="2"
+            assert editor.text_content()=="保留本轮草稿"
+            # Model a restart after a newer assignment failed before adopting the prior restore.
+            task_binding.write_text("1")
+            click("返回 Bunny")
             assert state()["delivery"]["head"]==current["delivery"]["head"]
             assert modified[0].is_dir()
-            if task_binding.exists():
-                deadline=time.monotonic()+180
-                while task_binding.exists():
-                    assert time.monotonic()<deadline
-                    page.wait_for_timeout(500)
+            deadline=time.monotonic()+180
+            while state()["delivery"]["room"]["phase"]!="archived":
+                assert time.monotonic()<deadline
+                page.wait_for_timeout(500)
+            assert not task_binding.exists()
             print("lost authorization blocked delivery and failed restore was archived",flush=True)
             server.shutdown()
             server.server_close()

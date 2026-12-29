@@ -63,16 +63,29 @@ export class IdleRooms {
 		void runtime.host
 			.root(async (root) => {
 				const presence = await root.get(SessionPresence, { session });
-				const watch = await presence.count.watch(root);
-				entry.since = watch.value ? Infinity : Date.now();
-				watch.start(async (change) => {
-					entry.since = change.kind === "failed" || change.value ? Infinity : Date.now();
+				const control = await root.get(TaskControl, { session });
+				const people = await presence.count.watch(root);
+				const work = await control.busy.watch(root);
+				let viewing = !!people.value,
+					busy = work.value;
+				const update = () => {
+					entry.since = viewing || busy ? Infinity : Date.now();
+				};
+				update();
+				people.start(async (change) => {
+					viewing = change.kind === "failed" || !!change.value;
+					update();
 				});
-				await watch.closed;
+				work.start(async (change) => {
+					busy = change.kind === "failed" || change.value;
+					update();
+				});
+				await Promise.race([people.closed, work.closed]);
+				entry.since = Infinity;
 			}, ctx)
 			.catch(() => {})
 			.finally(() => {
-				if (this.watching.get(id) === entry) this.watching.delete(id);
+				if (this.watching.get(id) === entry) this.clear(id);
 			});
 		return entry;
 	}
@@ -180,8 +193,8 @@ export async function roomOperation(
 		const clear = () => {
 			if (existsSync(compensation) && readFileSync(compensation, "utf8") === String(round)) rmSync(compensation);
 		};
-		// A new round inherits an incomplete restore, even if Pi is already live.
-		if (op === "run" && !tool && existsSync(compensation)) {
+		// A new round can fail before reaching run. Its cleanup must also inherit any older restore.
+		if ((op === "run" || op === "archive") && !tool && existsSync(compensation)) {
 			const previous = Number(readFileSync(compensation, "utf8"));
 			if (!Number.isSafeInteger(previous) || previous < 1 || previous > round) throw Error("恢复轮次不匹配");
 			if (previous < round) {
@@ -258,6 +271,7 @@ export async function roomOperation(
 					!move ||
 					!observation ||
 					!(await control.idle({ worker }, root)) ||
+					control.busy.value ||
 					presence.count.value ||
 					observation.stop.signal.aborted
 				)
