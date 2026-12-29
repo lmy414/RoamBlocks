@@ -721,6 +721,51 @@ test("a legacy revision can recover a matching prior push or a push followed by 
 	}
 });
 
+test("legacy PR registration survives consecutive unconfirmed reads only within the same push", async (t) => {
+	const waiting = "Git 或 GitHub 操作未确认，重试时重新核实";
+	for (const key of [
+		"one",
+		"many",
+		"pr",
+		"round",
+		"head",
+		"request",
+		"task",
+		"worker",
+		"session",
+		"branch",
+		"base",
+		"reason",
+		"remote",
+	]) {
+		const f = fixture(t);
+		const push = { ...f.job, pr: undefined, reason: pushed };
+		const wait = { ...push, reason: waiting };
+		const middle = structuredClone(wait);
+		if (key === "pr") middle.pr = 9;
+		else if (key === "round") middle.round = 2;
+		else if (key === "head") middle.head = middle.approved = middle.review.head = middle.tests.head = other;
+		else if (key === "remote") f.pr.headRefOid = f.repository.ref.target.oid = f.pr.commits.nodes[0].commit.oid = other;
+		else if (key !== "one" && key !== "many") middle[key] = randomUUID();
+		f.db.save(push);
+		if (key !== "one") f.db.save(wait);
+		f.db.save(middle);
+		if (key !== "one") f.db.save(wait);
+		f.db.save(f.job);
+		f.db.save(legacy(f.job));
+		const result = await f.run();
+		const valid = key === "one" || key === "many";
+		assert.equal(result.phase, valid ? "revise" : "blocked", key);
+		assert.equal(result.pushedHead, valid ? head : undefined, key);
+		assert.equal(f.remote.gh.mock.callCount(), Number(valid || key === "remote"), key);
+		assert.deepEqual(f.sent, []);
+		if (valid) {
+			assert.equal((await f.run()).phase, "working");
+			assert.equal(f.sent.length, 1);
+		}
+	}
+});
+
 test("legacy receipt recovery refuses missing, mismatched or merely approved local history and a moved remote", async (t) => {
 	for (const key of ["request", "task", "worker", "pr", "branch", "base", "approved", "reason", "remote"]) {
 		const f = fixture(t);
@@ -769,4 +814,81 @@ test("rechecking a settled hold only reissues its current blocked notice, once a
 	assert.deepEqual(f.db.commands(), []);
 	assert.equal((await f.run()).phase, "blocked");
 	assert.deepEqual(f.sent, []);
+});
+
+test("a queued start failure can be rechecked after hold, but only a fresh resume retries the same assignment", async (t) => {
+	const db = new Journal(":memory:");
+	t.after(() => db.close());
+	const batch = db.store([
+		{ id: "issue:7", kind: "issue", number: 7, data: { state: "open", updated_at: "2026-12-01T00:00:00Z" } },
+	]);
+	db.sent(batch);
+	const [assignment] = db.inbox(batch);
+	db.decide(batch, assignment.key, { action: "assign", note: "修正说明", paths: ["docs/event.md"] });
+	const worker = randomUUID();
+	const task = randomUUID();
+	let ready = false;
+	const ops = {
+		start: t.mock.fn(() => {
+			if (!ready) throw Error("start failed");
+			return { task, worker, base };
+		}),
+		failure: () => "派单失败",
+	};
+	for (const phase of ["queued", "queued", "blocked"]) {
+		await progress(db, ops);
+		assert.equal(db.job(7).phase, phase);
+	}
+	const blocked = db.job(7);
+	assert.equal(blocked.previous, "queued");
+	assert.equal(blocked.errors, 3);
+	assert.equal(blocked.task, undefined);
+	const [first] = db.pending();
+	const original = decide(db, "hold", 1);
+	assert.equal(recheckBlocked(db, 7), false);
+	await progress(db, ops);
+	const [held] = db.inbox(first);
+	for (const patch of [
+		{ previous: "working" },
+		{ request: randomUUID() },
+		{ key: held.key },
+		{ worker },
+		{ head },
+		{ pr: 8 },
+		{ session: randomUUID() },
+		{ branch: "other" },
+		{ task: null },
+		{ paths: ["docs/other.md"] },
+	]) {
+		db.save({ ...blocked, ...patch });
+		assert.equal(recheckBlocked(db, 7), false, JSON.stringify(patch));
+	}
+	db.save(blocked);
+	assert.equal(recheckBlocked(db, 7), true);
+	assert.equal(recheckBlocked(db, 7), false);
+	ready = true;
+	await progress(db, ops);
+	assert.deepEqual(db.job(7), { ...blocked, attempt: blocked.attempt + 1 });
+	assert.equal(ops.start.mock.callCount(), 3);
+	assert.deepEqual(db.commands(), []);
+	assert.equal(db.pending().length, 1);
+	const [fresh] = db.pending();
+	const [notice] = db.inbox(fresh);
+	assert.notEqual(notice.event.id, original.id);
+	assert.deepEqual(notice.event.data, original.data);
+	assert.equal(notice.decision, null);
+	const resume = { action: "resume", round: 1, note: "已核对派单条件" };
+	assert.throws(() => db.decide(first, held.key, resume));
+	db.sent(fresh);
+	assert.throws(() => db.decide(fresh, notice.key, { ...resume, action: "revise" }));
+	db.decide(fresh, notice.key, resume);
+	await progress(db, ops);
+	assert.equal(ops.start.mock.callCount(), 4);
+	for (const call of ops.start.mock.calls) assert.equal(call.arguments[0].request, blocked.request);
+	assert.equal(db.job(7).phase, "working");
+	assert.equal(db.job(7).task, task);
+	assert.equal(db.job(7).worker, worker);
+	assert.equal(db.job(7).round, 1);
+	assert.deepEqual(db.inbox(first), [held]);
+	assert.deepEqual(db.pending(), []);
 });
