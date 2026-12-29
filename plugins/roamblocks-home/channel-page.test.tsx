@@ -71,6 +71,7 @@ test("按需查看渠道、切换任务与事件，撤权刷新清空结果，�
 												issue: 0,
 												phase: "",
 												decision: "暂缓",
+												basis: "",
 												result: "待人工决策",
 												pending: true,
 											},
@@ -83,6 +84,7 @@ test("按需查看渠道、切换任务与事件，撤权刷新清空结果，�
 												issue: 20,
 												phase: "已完成",
 												decision: "忽略",
+												basis: "",
 												result: "已处理",
 												pending: false,
 											},
@@ -137,6 +139,162 @@ test("按需查看渠道、切换任务与事件，撤权刷新清空结果，�
 	assert.equal(screen.queryByRole("dialog"), null);
 	assert.equal(screen.getByRole("textbox"), draft);
 	assert.equal(draft.value, "demo");
+	assert.deepEqual(page.errors, []);
+});
+
+test("同 Issue 调度暂缓与正式任务状态并存显示，不替换原状态", async (t) => {
+	const page = await pageStandIns(
+		{ tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Test" } },
+		BACKGROUND_CONTEXT,
+	);
+	t.after(() => page.close(BACKGROUND_CONTEXT));
+	const rows = taskFeed(
+		{
+			tasks: [
+				{
+					id: "task",
+					usesContact: true,
+					worker: "worker",
+					round: 1,
+					state: "review",
+					brief: "简报",
+					write: true,
+					delivery: { issues: [20], automation: { request: "request" } },
+					steps: [{ at: 1, round: 1, text: "执行回报\n测试回报" }],
+				},
+			],
+			messages: [],
+		},
+		"all",
+	);
+	page.render(
+		<TaskProgress
+			card={rows[0].card!}
+			quote={() => {}}
+			saving={false}
+			open={false}
+			setOpen={() => {}}
+			disabled={false}
+			review={() => {}}
+			suspended={true}
+		/>,
+	);
+	const { screen } = page;
+	await screen.findByText("测试回报");
+	assert.ok(screen.getByText("调度暂缓"));
+	assert.ok(screen.getByText("待验收"));
+	assert.deepEqual(page.errors, []);
+});
+
+test("核对中心监听未知时自动单保留原状态并明示调度未知", async (t) => {
+	const page = await pageStandIns(
+		{ tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Test" } },
+		BACKGROUND_CONTEXT,
+	);
+	t.after(() => page.close(BACKGROUND_CONTEXT));
+	const rows = taskFeed(
+		{
+			tasks: [
+				{
+					id: "task",
+					usesContact: true,
+					worker: "worker",
+					round: 1,
+					state: "review",
+					brief: "简报",
+					write: true,
+					delivery: { issues: [20], automation: { request: "request" } },
+					steps: [{ at: 1, round: 1, text: "执行回报\n测试回报" }],
+				},
+			],
+			messages: [],
+		},
+		"all",
+	);
+	page.render(
+		<TaskProgress
+			card={rows[0].card!}
+			quote={() => {}}
+			saving={false}
+			open={false}
+			setOpen={() => {}}
+			disabled={false}
+			review={() => {}}
+			scheduleUnknown={true}
+		/>,
+	);
+	const { screen } = page;
+	await screen.findByText("测试回报");
+	assert.ok(screen.getByText("调度未知"));
+	assert.ok(screen.getByText("待验收"));
+	assert.equal(screen.queryByText("调度暂缓"), null);
+	assert.deepEqual(page.errors, []);
+});
+
+test("运行记录的任务报告在同 Issue 暂缓时同时显示调度暂缓和原阶段", async (t) => {
+	const page = await pageStandIns(
+		{
+			tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Test" },
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							ChannelRecords,
+							() => ({
+								read: async () => ({
+									heartbeat: Date.now(),
+									lastPoll: Date.now(),
+									failures: 0,
+									error: "",
+									pending: 1,
+									events: [
+										{
+											seq: 1,
+											at: 1700000000000,
+											kind: "任务受阻",
+											action: "",
+											number: 0,
+											issue: 20,
+											phase: "PR 门禁",
+											decision: "暂缓",
+											basis: "",
+											result: "待人工决策",
+											pending: true,
+										},
+									],
+									jobs: [
+										{
+											issue: 20,
+											round: 1,
+											pr: 41,
+											phase: "PR 门禁",
+											gate: "等 CI",
+											state: "待验收",
+											report: "已回报",
+											review: "",
+											checks: 2,
+											steps: [{ at: 1700000000000, phase: "PR 门禁" }],
+										},
+									],
+								}),
+							}),
+							{ admit: () => constant(allow({})) },
+						),
+				},
+			],
+		},
+		BACKGROUND_CONTEXT,
+	);
+	t.after(() => page.close(BACKGROUND_CONTEXT));
+	stubDialog(t);
+	page.render(<ChannelPanel root="desk" botId="bot" projectId="project" close={() => {}} />);
+	const { screen, user } = page;
+	await user.click(await screen.findByRole("button", { name: "任务报告" }));
+	await screen.findByText("Issue #20");
+	assert.ok(screen.getByText("调度暂缓"));
+	assert.ok(screen.getByText("PR 门禁"));
+	// The read-only event view of the isolated run is separate; nothing opens a session here.
+	assert.equal(screen.queryByRole("link"), null);
 	assert.deepEqual(page.errors, []);
 });
 

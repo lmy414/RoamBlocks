@@ -51,6 +51,20 @@ import {
 } from "./dist/tone.js";
 import tone from "./dist/tone.module.css";
 import s from "./home.module.css";
+import {
+	DETAIL_INTERVAL,
+	type LinkedRow,
+	type LinkedSource,
+	ListenerPage,
+	roomOf,
+	SIDEBAR_INTERVAL,
+	TaskAccess,
+	taskRows,
+	taskSchedule,
+	treeName,
+	treeStatus,
+	useMonitor,
+} from "./navigation.tsx";
 import { ProjectLinks, Rail } from "./people.tsx";
 import { Portrait } from "./portrait.tsx";
 import { Progress, time } from "./progress.tsx";
@@ -100,7 +114,7 @@ const Answer = memo(function Answer({
 			try {
 				const link = document.createElement("a");
 				link.href = url;
-				link.download = "answer-" + at + ".md";
+				link.download = `answer-${at}.md`;
 				link.click();
 				notify("已请求下载");
 			} finally {
@@ -150,15 +164,19 @@ export function TaskProgress({
 	card,
 	quote,
 	saving,
+	suspended,
+	scheduleUnknown,
 	...progress
 }: {
 	card: TaskCard;
 	quote: (text: string) => void;
 	saving: boolean;
-} & Omit<Parameters<typeof Progress>[0], "task">) {
+	suspended?: boolean;
+	scheduleUnknown?: boolean;
+} & Omit<Parameters<typeof Progress>[0], "task" | "suspended" | "scheduleUnknown">) {
 	return (
 		<>
-			<Progress task={card.task} {...progress} />
+			<Progress task={card.task} suspended={suspended} scheduleUnknown={scheduleUnknown} {...progress} />
 			{[...card.reports.values()]
 				.sort((a, b) => a.round - b.round)
 				.map((report) => (
@@ -278,11 +296,18 @@ function draftAt(key: string) {
 	} catch {}
 	return blank();
 }
+type ChildView = { project: string; task?: string };
 function recentChat(key: string) {
 	try {
 		const ids = JSON.parse(sessionStorage.getItem(key) ?? "null");
-		if (typeof ids?.person === "string" && typeof ids.direct === "string")
-			return ids as { person: WorkspaceId; direct: WorkspaceId };
+		if (typeof ids?.person === "string" && typeof ids.direct === "string") {
+			const child = ids.child;
+			const valid =
+				child && typeof child.project === "string" && (child.task === undefined || typeof child.task === "string")
+					? ({ project: child.project, task: child.task } as ChildView)
+					: undefined;
+			return { person: ids.person as WorkspaceId, direct: ids.direct as WorkspaceId, child: valid };
+		}
 	} catch {}
 }
 export function Conversation({
@@ -292,6 +317,8 @@ export function Conversation({
 	send,
 	install,
 	error,
+	linked,
+	openLinked,
 }: {
 	pi: WorkspaceId;
 	view: Snapshot;
@@ -299,11 +326,13 @@ export function Conversation({
 	send: (d: Draft) => Promise<boolean>;
 	install: (back: boolean) => void;
 	error: string;
+	linked?: LinkedSource;
+	openLinked?: (row: LinkedRow) => void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null),
 		input = useRef<HTMLTextAreaElement>(null),
 		bottom = useRef<HTMLDivElement>(null);
-	const storage = "roamblocks:" + view.root;
+	const storage = `roamblocks:${view.root}`;
 	const [draft, set] = useState(() => draftAt(storage));
 	const [drawer, toggle] = useState(false);
 	useEffect(() => {
@@ -360,7 +389,7 @@ export function Conversation({
 			if (file.size > 64000) throw Error();
 			const body = await file.text();
 			if (input.current !== field || latest.current !== before || field?.readOnly) return;
-			const next = [before.text, file.name + "\n" + body].filter(Boolean).join("\n\n");
+			const next = [before.text, `${file.name}\n${body}`].filter(Boolean).join("\n\n");
 			if (!body.trim() || body.includes("\0") || body.includes("\uFFFD") || next.length > 16000) throw Error();
 			change({ ...before, text: next, request: crypto.randomUUID() });
 			field?.focus();
@@ -371,7 +400,7 @@ export function Conversation({
 	const quote = useCallback(
 		(text: string) => {
 			const prev = latest.current;
-			const next = [prev.text, text.replace(/^/gm, "> ") + "\n\n"].filter(Boolean).join("\n\n");
+			const next = [prev.text, `${text.replace(/^/gm, "> ")}\n\n`].filter(Boolean).join("\n\n");
 			if (next.length > 16000) {
 				input.current?.setCustomValidity("引用后超过 16000 字，请缩短草稿或复制选段");
 				input.current?.reportValidity();
@@ -383,11 +412,13 @@ export function Conversation({
 		},
 		[change],
 	);
-	const chatKey = storage + ":direct";
+	const chatKey = `${storage}:direct`;
 	const [recent] = useState(() => recentChat(chatKey));
 	const [person, pick] = useState<WorkspaceId | undefined>(recent?.person);
 	// Pin both identities. A newly preferred alias must not retarget a conversation.
 	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
+	const [child, setChild] = useState<ChildView | undefined>(recent?.child);
+	const listening = !!child && !child.task;
 	const [views, showViews] = useState(false);
 	const chatting = !!direct;
 	useLayoutEffect(() => {
@@ -461,11 +492,12 @@ export function Conversation({
 	const projects = useSelection(Projects, { workspace: pi });
 	useEffect(() => {
 		try {
-			if (person && direct) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct }));
+			if (person && direct) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct, child }));
 			else sessionStorage.removeItem(chatKey);
 		} catch {}
-	}, [chatKey, person, direct]);
+	}, [chatKey, person, direct, child]);
 	function chat(bot: Contact) {
+		setChild(undefined);
 		pick(bot.id);
 		talk(bot.direct);
 		showViews(false);
@@ -491,7 +523,15 @@ export function Conversation({
 		draft.kind === "assign" && !direct
 			? targets.find((c) => c.id === draft.botId && c.folders[0].project === draft.projectId)
 			: undefined;
-	const projectBot = direct ? targets.find((t) => t.id === person && t.direct === direct) : undefined;
+	const boundBot = targets.find((t) => t.id === person && (!child || t.folders[0].project === child.project));
+	const projectBot = !child && direct === boundBot?.direct ? boundBot : undefined;
+	const liveMonitor = useMonitor(
+		view.root,
+		error || view.directory.invalid ? undefined : boundBot,
+		true,
+		listening ? DETAIL_INTERVAL : SIDEBAR_INTERVAL,
+	);
+	const monitor = boundBot && !error && !view.directory.invalid ? liveMonitor : { status: "不可用" };
 	const [records, showRecords] = useState<string>();
 	const channelKey = projectBot && JSON.stringify([view.root, projectBot.id, projectBot.folders[0].project]);
 	useEffect(() => {
@@ -512,11 +552,12 @@ export function Conversation({
 	const [scope, filterTasks] = useState("");
 	const filters = new Map<string, string>();
 	for (const t of view.tasks) {
-		if (t.projectId) filters.set("p" + t.projectId, t.projectName ?? "RoamBlocks");
-		if (t.botId) filters.set("b" + t.botId, t.botName ?? "工程 Bot");
+		if (t.projectId) filters.set(`p${t.projectId}`, t.projectName ?? "RoamBlocks");
+		if (t.botId) filters.set(`b${t.botId}`, t.botName ?? "工程 Bot");
 	}
 	const active = list.find((c) => c.id === person);
 	function select(id?: WorkspaceId) {
+		setChild(undefined);
 		pick(id);
 		talk(undefined);
 		if (id) return;
@@ -526,54 +567,39 @@ export function Conversation({
 		input.current?.focus();
 	}
 	const [expanded, expand] = useState<Record<string, boolean>>({});
-	const focused = scope.startsWith("t") ? view.tasks.find((t) => scope === "t" + t.id) : undefined;
+	const focused = scope.startsWith("t") ? view.tasks.find((t) => scope === `t${t.id}`) : undefined;
+	const rows = active && active.id === person ? taskRows(view.tasks, active) : [];
 	const openedTask =
-		direct && active && active.id === person && active.direct === person
-			? view.tasks.find(
-					(t) =>
-						t.botId === person &&
-						t.delivery?.room?.session === direct &&
-						active.folders.some((f) => f.project === t.projectId),
-				)
+		direct && !listening && !error && !view.directory.invalid && boundBot
+			? rows.find((t) => roomOf(t) === direct && t.id === child?.task && t.projectId === child?.project)
 			: undefined;
 	function focusTask(task: Task) {
+		const session = roomOf(task);
 		pick(task.botId as WorkspaceId);
-		talk(
-			(task.state === "running" || task.state === "pending") && task.delivery?.room?.phase === "active"
-				? (task.delivery.room.session as WorkspaceId)
-				: undefined,
-		);
+		setChild(session ? { project: task.projectId!, task: task.id } : undefined);
+		talk(session as WorkspaceId | undefined);
 		showViews(false);
 		toggle(false);
 		ask(undefined);
-		filterTasks("t" + task.id);
+		filterTasks(`t${task.id}`);
 		expand((prev) => ({ ...prev, [task.id]: true }));
 	}
-	// Never replace a different chat, or unmount a composer while someone is writing.
-	useLayoutEffect(() => {
-		if (!openedTask || ["running", "queued", "pending"].includes(openedTask.state)) return;
-		const field = dialog.current?.querySelector<HTMLElement>("[data-rb-direct] [data-message]");
-		if (
-			field?.textContent?.trim() ||
-			field?.querySelector("img") ||
-			field?.closest("[data-composer]")?.querySelector("[data-chip-kind], [data-mention-copy]")
-		)
-			return;
-		talk(undefined);
-		filterTasks("t" + openedTask.id);
-		expand((prev) => ({ ...prev, [openedTask.id]: true }));
-	}, [openedTask]);
 	const feed = useMemo(() => {
 		if (direct) return null;
 		const rows = taskFeed(view, scope);
+		// Suspension only matches the same Bot, project and Issue; otherwise an automatic task is unknown.
+		const scheduleScope = boundBot ? { botId: boundBot.id, projectId: boundBot.folders[0].project } : undefined;
 		function progress(card: TaskCard) {
 			const { task } = card;
+			const schedule = taskSchedule(task, scheduleScope, monitor);
 			return (
 				<TaskProgress
 					key={task.id}
 					card={card}
 					quote={quote}
 					saving={saving}
+					suspended={schedule === "suspended"}
+					scheduleUnknown={schedule === "unknown"}
 					open={!!expanded[task.id]}
 					setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
 					disabled={reviewing || saving}
@@ -619,7 +645,7 @@ export function Conversation({
 									author={
 										m.author === "worker" && (
 											<span className={s.byline}>
-												{task?.botName ?? "执行者 " + (task?.worker.slice(0, 6) ?? "")} · 第 {m.round} 轮
+												{task?.botName ?? `执行者 ${task?.worker.slice(0, 6) ?? ""}`} · 第 {m.round} 轮
 											</span>
 										)
 									}
@@ -639,10 +665,10 @@ export function Conversation({
 				</div>
 			</div>
 		);
-	}, [view, direct, scope, expanded, reviewing, saving, change, quote]);
+	}, [view, direct, scope, expanded, reviewing, saving, change, quote, monitor, boundBot]);
 	return (
 		<dialog
-			className={tone.scope + " " + s.home}
+			className={`${tone.scope} ${s.home}`}
 			ref={dialog}
 			onCancel={(e) => {
 				e.preventDefault();
@@ -683,6 +709,14 @@ export function Conversation({
 				active={active}
 				direct={direct}
 				chat={chat}
+				listen={(bot) => {
+					chat(bot);
+					setChild({ project: bot.folders[0].project });
+				}}
+				listening={listening}
+				monitor={boundBot ? monitor : undefined}
+				linked={linked}
+				openLinked={openLinked}
 				focusTask={focusTask}
 				select={select}
 				loading={marked.kind !== "ready"}
@@ -714,14 +748,11 @@ export function Conversation({
 					)}
 					<div className={s.identity}>
 						{direct ? (
-							openedTask ? (
-								<h2 title={openedTask.brief}>
-									任务 {openedTask.delivery?.issues.map((n) => "#" + n).join(" ")} ·{" "}
-									{openedTask.state === "running"
-										? "执行中"
-										: openedTask.state === "pending"
-											? "回报暂存"
-											: "已回报"}
+							listening ? (
+								<h2>项目监听</h2>
+							) : openedTask ? (
+								<h2>
+									{treeName(openedTask)} · {treeStatus(openedTask, monitor)}
 								</h2>
 							) : (
 								active?.direct === direct && (
@@ -738,14 +769,23 @@ export function Conversation({
 							</>
 						)}
 					</div>
-					{direct ? (
+					{listening ? (
+						<ToneButton variant="ghost" size="sm" disabled={!active} onClick={() => active && chat(active)}>
+							返回主聊
+						</ToneButton>
+					) : direct ? (
 						<>
+							{child?.task && active && (
+								<ToneButton variant="ghost" size="sm" onClick={() => chat(active)}>
+									返回主聊
+								</ToneButton>
+							)}
 							{active?.direct === direct &&
 								(active.note ||
 									active.folders.length > 0 ||
 									view.tasks.some((t) => t.usesContact && t.botId === active.id)) && (
 									<details
-										key={"actions-" + direct}
+										key={`actions-${direct}`}
 										className={s.options}
 										onKeyDown={(e) => {
 											if (e.key === "Escape") {
@@ -782,7 +822,7 @@ export function Conversation({
 													size="sm"
 													onClick={() => {
 														select();
-														filterTasks("b" + active.id);
+														filterTasks(`b${active.id}`);
 													}}
 												>
 													查看此 Bot 的任务
@@ -841,7 +881,7 @@ export function Conversation({
 									<option value="">全部对话</option>
 									{focused && (
 										<option value={scope}>
-											当前任务 · {focused.delivery?.issues.map((i) => "#" + i).join(" ") || focused.brief}
+											当前任务 · {focused.delivery?.issues.map((i) => `#${i}`).join(" ") || focused.brief}
 										</option>
 									)}
 									<option value="all">全部任务 · {view.tasks.length}</option>
@@ -860,7 +900,14 @@ export function Conversation({
 						</>
 					)}
 				</header>
-				{direct ? (
+				{listening ? (
+					<Guard
+						key={JSON.stringify([person, child?.project])}
+						fallback={<ToneAlert tone="warning">监听记录加载失败，请返回主聊后重试。</ToneAlert>}
+					>
+						<ListenerPage monitor={monitor} rows={rows} focusTask={focusTask} />
+					</Guard>
+				) : direct ? (
 					<section
 						key={direct}
 						inert={!!projectBot && !!trees.pending}
@@ -869,9 +916,15 @@ export function Conversation({
 						data-rb-direct={direct}
 						data-views={views}
 					>
-						{openedTask || active?.direct === direct ? (
+						{openedTask || (!child && active?.direct === direct) ? (
 							<Guard fallback={<ToneAlert tone="destructive">直聊加载失败，请返回 Bunny 后重试。</ToneAlert>}>
-								<DirectChat id={direct} />
+								{openedTask ? (
+									<TaskAccess root={view.root} task={openedTask}>
+										<DirectChat id={direct} />
+									</TaskAccess>
+								) : (
+									<DirectChat id={direct} />
+								)}
 							</Guard>
 						) : marked.kind === "loading" ? (
 							<ToneSpinner label="正在打开会话…" />
@@ -891,7 +944,7 @@ export function Conversation({
 							)}
 							{confirm !== undefined && (
 								<div className={s.decide}>
-									确认{confirm ? "回退到 " + view.previous : "升级到 " + view.next}？
+									确认{confirm ? `回退到 ${view.previous}` : `升级到 ${view.next}`}？
 									<ToneButton variant="ghost" size="sm" onClick={() => ask(undefined)}>
 										取消
 									</ToneButton>
@@ -1167,7 +1220,7 @@ function Desk({ pi, open, show }: { pi: WorkspaceId; open: boolean; show: (value
 	if (open && !view && !error) return <Opening leave={() => show(false)} />;
 	if (!open || !view)
 		return view || error ? (
-			<div className={tone.scope + " " + s.back}>
+			<div className={`${tone.scope} ${s.back}`}>
 				<ToneButton
 					onClick={() => {
 						show(true);
@@ -1192,6 +1245,7 @@ function Desk({ pi, open, show }: { pi: WorkspaceId; open: boolean; show: (value
 	}
 	return (
 		<Conversation
+			key={view.root}
 			pi={pi}
 			view={view}
 			leave={() => show(false)}

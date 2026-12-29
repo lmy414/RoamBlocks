@@ -126,6 +126,43 @@ export const ChannelRecords = home.remote("channel-records", {
 		read: method(obj({ root: id, botId: id, projectId: id }), unknown() as Schema<ChannelLog>),
 	},
 });
+export type ProjectScope = { root: string; botId: string; projectId: string };
+export type IsolatedRun = {
+	id: string;
+	issue: number;
+	label: string;
+	state:
+		| "working"
+		| "verifying"
+		| "reviewing"
+		| "waiting"
+		| "decision"
+		| "stalled"
+		| "failed"
+		| "idle"
+		| "offline"
+		| "unknown";
+	lastActivity?: number;
+	canOpen: boolean;
+};
+export type ListenerView = {
+	status: string;
+	log?: ChannelLog;
+	stages?: { task: string; round: number; status: string }[];
+};
+const projectScope = { root: id, botId: id, projectId: id };
+export const ProjectNavigation = home.remote("project-navigation", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: {
+		listener: method(obj({ ...projectScope, detail: bool() }), unknown() as Schema<ListenerView>),
+		task: method(obj({ ...projectScope, task: id, round: int({ min: 1 }), session: id }), bool()),
+		runs: method(obj(projectScope), unknown() as Schema<IsolatedRun[]>),
+		openRun: method(obj({ ...projectScope, id: id }), unknown() as Schema<string | null>),
+	},
+});
 const snapshot = unknown() as Schema<Snapshot>;
 export const Home = home.remote("coordinator", {
 	version: 1,

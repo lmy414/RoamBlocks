@@ -279,6 +279,7 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 				"plugins/roamblocks-bunny/worktree.test.mjs",
 				"plugins/roamblocks-home/*.test.ts",
 				"scripts/test-home-contacts.mjs",
+				"scripts/isolated-runs.test.mjs",
 				"github-loop/*.test.mjs",
 			],
 			root,
