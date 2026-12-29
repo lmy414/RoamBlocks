@@ -1,4 +1,4 @@
 export const release = {
-	version: "0.3.3",
-	notes: "开发任务关联 Issue，自动创建独立工作树和执行会话。返工回到原会话，核验 PR 合并后回收目录。",
+	version: "0.3.5",
+	notes: "统一总管和 Bot 的会话标题与消息操作。点会话操作交办或查看任务，侧栏只列执行中的工作树。",
 } as const;

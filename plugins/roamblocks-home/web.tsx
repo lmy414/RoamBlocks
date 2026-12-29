@@ -1,13 +1,27 @@
+import { imageLinks, Markdown } from "@earendil-works/elanor-markdown/react";
 import { BACKGROUND_CONTEXT, defineFacet, PI_WORKSPACE, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { createPortal, pageHold, useHost, useMe, useSelection, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { SessionFrame } from "@earendil-works/pi-roam/v1/web/coding";
-import { Component, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+	Component,
+	memo,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { type Contact, contacts } from "./contacts.ts";
 import { Bots, type Change, Home, Projects, type Snapshot, type Task } from "./contract.ts";
 import {
 	ArrowLeft,
 	ClipboardCheck,
 	ClipboardList,
+	Download,
+	FileText,
 	LucideProvider,
 	Menu,
 	RotateCcw,
@@ -15,10 +29,8 @@ import {
 	TONE_ICON_SIZES,
 	TONE_ICON_STROKE,
 	ToneAlert,
-	ToneBadge,
 	ToneButton,
 	ToneCard,
-	ToneChatMessage,
 	ToneCheckbox,
 	ToneEmptyState,
 	ToneSpinner,
@@ -28,11 +40,18 @@ import {
 } from "./dist/tone.js";
 import tone from "./dist/tone.module.css";
 import s from "./home.module.css";
-import { Rail } from "./people.tsx";
+import { ProjectLinks, Rail } from "./people.tsx";
 import { Portrait } from "./portrait.tsx";
 import { Progress, time } from "./progress.tsx";
 import { release } from "./release.ts";
 import { TreeMenu, TreePicker, useTrees } from "./trees.tsx";
+import { bindWriting } from "./writing.ts";
+
+// Pi owns the conversation, subscriptions, composer and attachments. Bunny's polling
+// and the menu's Git status should not refresh the whole frame.
+const DirectChat = memo(function DirectChat({ id }: { id: WorkspaceId }) {
+	return <SessionFrame session={sessionOf(id)} />;
+});
 
 export default defineFacet((_host, self) => pageHold(self, Entry));
 class Guard extends Component<{ children: ReactNode; fallback?: ReactNode }, { failed: boolean }> {
@@ -44,6 +63,68 @@ class Guard extends Component<{ children: ReactNode; fallback?: ReactNode }, { f
 		return this.state.failed ? (this.props.fallback ?? null) : this.props.children;
 	}
 }
+const Answer = memo(function Answer({
+	text,
+	at,
+	quote,
+	disabled,
+}: {
+	text: string;
+	at: number;
+	quote: (text: string) => void;
+	disabled: boolean;
+}) {
+	const [result, notify] = useState("");
+	async function copy() {
+		try {
+			await navigator.clipboard.writeText(text);
+			notify("已复制");
+		} catch {
+			notify("复制失败，请手动选择文字");
+		}
+	}
+	function download() {
+		try {
+			const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+			try {
+				const link = document.createElement("a");
+				link.href = url;
+				link.download = "answer-" + at + ".md";
+				link.click();
+				notify("已请求下载");
+			} finally {
+				window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+			}
+		} catch {
+			notify("下载失败，请重试");
+		}
+	}
+	return (
+		<>
+			<Guard fallback={<span className={s.text}>{text}</span>}>
+				<div className={s.markdown}>
+					<Markdown text={text} components={imageLinks} breaks />
+				</div>
+			</Guard>
+			<div className={s.tools}>
+				<button type="button" aria-label="复制回答" title="复制回答" onClick={copy}>
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+						<rect x="8" y="8" width="13" height="13" rx="2" />
+						<path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1" />
+					</svg>
+				</button>
+				<button type="button" aria-label="引用" title="引用" disabled={disabled} onClick={() => quote(text)}>
+					<Undo2 />
+				</button>
+				<button type="button" aria-label="下载 Markdown" title="下载 Markdown" onClick={download}>
+					<Download />
+				</button>
+				<time>{time(at)}</time>
+				<output>{result}</output>
+			</div>
+		</>
+	);
+});
 function Entry() {
 	return (
 		<Guard>
@@ -133,36 +214,101 @@ function Conversation({
 	const host = useHost();
 	const saved = draft.previous;
 	const reviewing = draft.kind === "accept" || draft.kind === "revise";
-	function change(next: Draft) {
-		set(next);
+	const latest = useRef(draft);
+	const change = useCallback(
+		(next: Draft) => {
+			latest.current = next;
+			set(next);
+			try {
+				sessionStorage.setItem(storage, JSON.stringify(next));
+				warn(false);
+			} catch {
+				warn(true);
+			}
+		},
+		[storage],
+	);
+	const filePicker = useRef<HTMLInputElement>(null);
+	const [fileError, fileProblem] = useState("");
+	async function attach(file: File) {
+		const before = latest.current;
+		const field = input.current;
+		fileProblem("");
 		try {
-			sessionStorage.setItem(storage, JSON.stringify(next));
-			warn(false);
+			if (file.size > 64000) throw Error();
+			const body = await file.text();
+			if (input.current !== field || latest.current !== before || field?.readOnly) return;
+			const next = [before.text, file.name + "\n" + body].filter(Boolean).join("\n\n");
+			if (!body.trim() || body.includes("\0") || body.includes("\uFFFD") || next.length > 16000) throw Error();
+			change({ ...before, text: next, request: crypto.randomUUID() });
+			field?.focus();
 		} catch {
-			warn(true);
+			fileProblem("请选择非空的 UTF-8 文本，连同草稿最多 16000 字。");
 		}
 	}
+	const quote = useCallback(
+		(text: string) => {
+			const prev = latest.current;
+			const next = [prev.text, text.replace(/^/gm, "> ") + "\n\n"].filter(Boolean).join("\n\n");
+			if (next.length > 16000) {
+				input.current?.setCustomValidity("引用后超过 16000 字，请缩短草稿或复制选段");
+				input.current?.reportValidity();
+				input.current?.setCustomValidity("");
+				return;
+			}
+			change({ ...prev, text: next, request: crypto.randomUUID() });
+			input.current?.focus();
+		},
+		[change],
+	);
+	const chatKey = storage + ":direct";
+	const [recent] = useState(() => recentChat(chatKey));
+	const [person, pick] = useState<WorkspaceId | undefined>(recent?.person);
+	// Pin both identities. A newly preferred alias must not retarget a conversation.
+	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
+	const [views, showViews] = useState(false);
+	const chatting = !!direct;
 	useLayoutEffect(() => {
 		const d = dialog.current;
 		if (!d) return;
-		d.showModal();
-		input.current?.focus({ preventScroll: true });
-		return () => d.close();
-	}, []);
+		// Pi mounts the model menu, suggestions and file pickers beside the app root.
+		// A modal dialog would put all of those portals behind its inert backdrop.
+		const app = d.ownerDocument.getElementById("root");
+		const isolate = chatting && app && !app.contains(d) && !app.inert ? app : undefined;
+		if (chatting) d.show();
+		else {
+			d.showModal();
+			input.current?.focus({ preventScroll: true });
+		}
+		const unbind = bindWriting(d);
+		if (isolate) isolate.inert = true;
+		return () => {
+			unbind();
+			if (isolate) isolate.inert = false;
+			d.close();
+		};
+	}, [chatting]);
 	useEffect(() => {
 		const activation = view.activation;
 		if (!activation) return;
-		const timer = window.setTimeout(() => {
-			if (!dialog.current?.open || !input.current?.isConnected || !dialog.current.querySelector("aside nav")) return;
+		const timer = window.setInterval(() => {
+			const panel = dialog.current;
+			if (!panel?.open || !panel.querySelector("aside nav")) return;
+			if (
+				!input.current?.isConnected &&
+				!panel.querySelector("[data-rb-direct] [data-coding-session] [data-composer-field] [data-message]")
+			)
+				return;
 			void host
 				.root(
 					async (ctx) =>
 						(await ctx.get(Home, {})).ready({ root: view.root, version: release.version, activation }, ctx),
 					BACKGROUND_CONTEXT,
 				)
+				.then(() => window.clearInterval(timer))
 				.catch(() => {});
 		}, 600);
-		return () => window.clearTimeout(timer);
+		return () => window.clearInterval(timer);
 	}, [host, view.activation, view.root]);
 	const count = view.messages.length;
 	const pinned = useRef(true);
@@ -193,11 +339,6 @@ function Conversation({
 	}
 	const marked = useSelection(Bots, { workspace: pi });
 	const projects = useSelection(Projects, { workspace: pi });
-	const chatKey = storage + ":direct";
-	const [recent] = useState(() => (!view.activation ? recentChat(chatKey) : undefined));
-	const [person, pick] = useState<WorkspaceId | undefined>(recent?.person);
-	// Pin both identities. An alias becoming the preferred contact must never retarget a chat.
-	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
 	useEffect(() => {
 		try {
 			if (person && direct) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct }));
@@ -207,6 +348,7 @@ function Conversation({
 	function chat(bot: Contact) {
 		pick(bot.id);
 		talk(bot.direct);
+		showViews(false);
 		toggle(false);
 		ask(undefined);
 	}
@@ -259,34 +401,103 @@ function Conversation({
 		input.current?.focus();
 	}
 	const [expanded, expand] = useState<Record<string, boolean>>({});
-	const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
-	const anchor = new Map<string, number>();
-	view.messages.forEach((m, i) => {
-		if (m.task && m.author !== "bunny") anchor.set(m.task, i);
-	});
-	function progress(task: Task) {
-		return (
-			<Progress
-				key={task.id}
-				task={task}
-				open={!!expanded[task.id]}
-				setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
-				disabled={reviewing || saving}
-				review={(kind) => {
-					if (reviewing || saving) return;
-					pick(undefined);
-					change({
-						previous: draft,
-						...blank(),
-						kind,
-						task: task.id,
-						round: task.round,
-					});
-					input.current?.focus();
-				}}
-			/>
-		);
+	const focused = scope.startsWith("t") ? view.tasks.find((t) => scope === "t" + t.id) : undefined;
+	function focusTask(task: Task) {
+		pick(task.botId as WorkspaceId);
+		talk(undefined);
+		toggle(false);
+		ask(undefined);
+		filterTasks("t" + task.id);
+		expand((prev) => ({ ...prev, [task.id]: true }));
 	}
+	const feed = useMemo(() => {
+		if (direct) return null;
+		const taskMap = new Map(view.tasks.map((t) => [t.id, t]));
+		const anchor = new Map<string, number>();
+		view.messages.forEach((m, i) => {
+			if (m.task && m.author !== "bunny") anchor.set(m.task, i);
+		});
+		function progress(task: Task) {
+			return (
+				<Progress
+					key={task.id}
+					task={task}
+					open={!!expanded[task.id]}
+					setOpen={(value) => expand((prev) => ({ ...prev, [task.id]: value }))}
+					disabled={reviewing || saving}
+					review={(kind) => {
+						if (reviewing || saving) return;
+						pick(undefined);
+						change({
+							previous: latest.current,
+							...blank(),
+							kind,
+							task: task.id,
+							round: task.round,
+						});
+						input.current?.focus();
+					}}
+				/>
+			);
+		}
+		return (
+			<div
+				className={s.feed}
+				onScroll={(e) => {
+					const el = e.currentTarget;
+					pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+				}}
+			>
+				<div className={s.column}>
+					{!count && (
+						<ToneEmptyState
+							className={s.welcome}
+							icon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
+							title="你好，站长"
+							headingAs="h2"
+							description="想聊些什么，或是有事交给我跟进？"
+						/>
+					)}
+					{view.messages.map((m, i) => {
+						const task = m.task ? taskMap.get(m.task) : undefined;
+						if (
+							scope &&
+							(!task ||
+								(scope !== "all" &&
+									scope !== "t" + task.id &&
+									scope !== "b" + task.botId &&
+									scope !== "p" + task.projectId))
+						)
+							return null;
+						const owner = m.author === "owner";
+						const bunny = m.author === "bunny";
+						const show = task && anchor.get(task.id) === i;
+						return (
+							<div key={String(m.at) + "-" + String(i)} className={s.message} data-author={m.author}>
+								{owner ? (
+									<div className={s.bubble}>
+										<span className={s.text}>{m.text}</span>
+										<time>{time(m.at)}</time>
+									</div>
+								) : (
+									<>
+										{!bunny && (
+											<span className={s.byline}>
+												{task?.botName ?? "执行者 " + (task?.worker.slice(0, 6) ?? "")} · 第 {m.round} 轮
+											</span>
+										)}
+										<Answer text={m.text} at={m.at} quote={quote} disabled={saving} />
+									</>
+								)}
+								{show && progress(task)}
+							</div>
+						);
+					})}
+					<div ref={bottom} />
+				</div>
+			</div>
+		);
+	}, [view, count, direct, scope, expanded, reviewing, saving, change, quote]);
 	return (
 		<dialog
 			className={tone.scope + " " + s.home}
@@ -299,6 +510,13 @@ function Conversation({
 				if (drawer) menu.current?.focus();
 			}}
 			data-placement="inline"
+			onKeyDown={(e) => {
+				if (chatting && drawer && e.key === "Escape") {
+					e.preventDefault();
+					toggle(false);
+					menu.current?.focus();
+				}
+			}}
 			data-rb-home={view.version}
 			data-page-errors={view.errors}
 			data-drawer={drawer}
@@ -323,6 +541,7 @@ function Conversation({
 				active={active}
 				direct={direct}
 				chat={chat}
+				focusTask={focusTask}
 				select={select}
 				loading={marked.kind !== "ready"}
 			/>
@@ -340,21 +559,112 @@ function Conversation({
 					>
 						{drawer ? <X /> : <Menu />}
 					</ToneButton>
+					{direct && (
+						<ToneButton
+							size="icon"
+							variant="ghost"
+							aria-label="返回 Bunny"
+							title="返回 Bunny"
+							onClick={() => select()}
+						>
+							<ArrowLeft />
+						</ToneButton>
+					)}
+					<div className={s.identity}>
+						{direct ? (
+							active?.direct === direct && (
+								<>
+									<Portrait id={active.face ?? active.id} src={active.avatar} />
+									<h2 title={active.name}>{active.name}</h2>
+								</>
+							)
+						) : (
+							<>
+								<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />
+								<h2>Bunny</h2>
+							</>
+						)}
+					</div>
 					{direct ? (
 						<>
-							<ToneButton size="sm" variant="ghost" onClick={() => select()}>
-								<ArrowLeft />
-								返回 Bunny
+							{active?.direct === direct &&
+								(active.folders.length > 0 ||
+									view.tasks.some((t) => t.usesContact && t.botId === active.id)) && (
+									<details
+										key={"actions-" + direct}
+										className={s.options}
+										onKeyDown={(e) => {
+											if (e.key === "Escape") {
+												e.currentTarget.open = false;
+												e.currentTarget.querySelector("summary")?.focus();
+											}
+										}}
+										onBlur={(e) => {
+											if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+										}}
+									>
+										<summary aria-label="会话操作" title="会话操作">
+											<ClipboardList />
+											<span className={s.viewLabel}>任务</span>
+										</summary>
+										<div className={s.treePanel}>
+											{projectBot && (
+												<ToneButton
+													variant="ghost"
+													size="sm"
+													disabled={saving || draft.kind !== "chat"}
+													onClick={() => {
+														select();
+														change({
+															...blank(),
+															kind: "assign",
+															previous: latest.current,
+															botId: projectBot.id,
+															projectId: projectBot.folders[0].project,
+														});
+													}}
+												>
+													交办给此 Bot
+												</ToneButton>
+											)}
+											{view.tasks.some((t) => t.usesContact && t.botId === active.id) && (
+												<ToneButton
+													variant="ghost"
+													size="sm"
+													onClick={() => {
+														select();
+														filterTasks("b" + active.id);
+													}}
+												>
+													查看此 Bot 的任务
+												</ToneButton>
+											)}
+											<ProjectLinks
+												bot={active}
+												leave={() => {
+													sessionStorage.removeItem(chatKey);
+													leave();
+												}}
+											/>
+										</div>
+									</details>
+								)}
+							<ToneButton
+								className={s.views}
+								size="sm"
+								variant="ghost"
+								aria-label="会话视图"
+								title="会话视图"
+								aria-expanded={views}
+								onClick={() => showViews(!views)}
+							>
+								<FileText />
+								<span className={s.viewLabel}>视图</span>
 							</ToneButton>
 							{projectBot && <TreeMenu key={direct} trees={trees} />}
 						</>
 					) : (
 						<>
-							<ToneButton variant="ghost" className={s.here} onClick={() => select()} aria-label="返回总管">
-								<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />
-								<b>Bunny</b>
-							</ToneButton>
-							<ToneBadge className={s.role}>总管</ToneBadge>
 							{view.tasks.length > 0 && (
 								<select
 									className={s.scope}
@@ -363,6 +673,11 @@ function Conversation({
 									onChange={(e) => filterTasks(e.target.value)}
 								>
 									<option value="">全部对话</option>
+									{focused && (
+										<option value={scope}>
+											当前任务 · {focused.delivery?.issues.map((i) => "#" + i).join(" ") || focused.brief}
+										</option>
+									)}
 									<option value="all">全部任务 · {view.tasks.length}</option>
 									{[...filters].map(([key, label]) => (
 										<option key={key} value={key}>
@@ -386,10 +701,11 @@ function Conversation({
 						className={s.direct}
 						aria-label="Bot 直聊"
 						data-rb-direct={direct}
+						data-views={views}
 					>
 						{active?.direct === direct ? (
 							<Guard fallback={<ToneAlert tone="destructive">直聊加载失败，请返回 Bunny 后重试。</ToneAlert>}>
-								<SessionFrame session={sessionOf(direct)} />
+								<DirectChat id={direct} />
 							</Guard>
 						) : marked.kind === "loading" ? (
 							<ToneSpinner label="正在打开会话…" />
@@ -399,58 +715,7 @@ function Conversation({
 					</section>
 				) : (
 					<>
-						<div
-							className={s.feed}
-							onScroll={(e) => {
-								const el = e.currentTarget;
-								pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
-							}}
-						>
-							<div className={s.column}>
-								{!count && (
-									<ToneEmptyState
-										className={s.welcome}
-										icon={<Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
-										title="你好，站长"
-										headingAs="h2"
-										description="想聊些什么，或是有事交给我跟进？"
-									/>
-								)}
-								{view.messages.map((m, i) => {
-									const task = m.task ? taskMap.get(m.task) : undefined;
-									if (
-										scope &&
-										(!task ||
-											(scope !== "all" && scope !== "b" + task.botId && scope !== "p" + task.projectId))
-									)
-										return null;
-									const owner = m.author === "owner";
-									const bunny = m.author === "bunny";
-									const show = task && anchor.get(task.id) === i;
-									return (
-										<div key={String(m.at) + "-" + String(i)} className={s.message} data-author={m.author}>
-											<ToneChatMessage
-												role={owner ? "user" : "assistant"}
-												locale="zh"
-												author={
-													!owner && (
-														<span className={s.byline}>
-															{bunny ? "Bunny" : "执行者 " + (task?.worker.slice(0, 6) ?? "")}
-															{m.round ? " · 第 " + m.round + " 轮" : ""}
-															<time>{time(m.at)}</time>
-														</span>
-													)
-												}
-												avatar={bunny && <Portrait bunny id={view.root} src={view.directory.bunnyAvatar} />}
-												content={<span className={s.text}>{m.text}</span>}
-											/>
-											{show && progress(task)}
-										</div>
-									);
-								})}
-								<div ref={bottom} />
-							</div>
-						</div>
+						{feed}
 						<footer className={s.column}>
 							{(error || view.problem || warning) && (
 								<ToneAlert tone="destructive">
@@ -559,6 +824,7 @@ function Conversation({
 									<ToneTextarea
 										surface="ghost"
 										className={s.draft}
+										data-rb-draft=""
 										rows={2}
 										maxLength={16000}
 										aria-label="给 Bunny 写消息"
@@ -591,30 +857,55 @@ function Conversation({
 											}
 										}}
 									/>
+									{fileError && <ToneAlert tone="destructive">{fileError}</ToneAlert>}
 									<div className={s.actions}>
+										<input
+											ref={filePicker}
+											type="file"
+											hidden
+											accept="text/*,.md,.json,.csv"
+											onChange={(e) => {
+												const file = e.currentTarget.files?.[0];
+												e.currentTarget.value = "";
+												if (file) void attach(file);
+											}}
+										/>
+										<ToneButton
+											size="icon"
+											variant="ghost"
+											disabled={saving}
+											aria-label="插入文本文件"
+											title="将文本文件内容插入草稿"
+											onClick={() => filePicker.current?.click()}
+										>
+											<FileText />
+										</ToneButton>
 										{!reviewing && (
 											<ToneButton
 												variant={draft.kind === "assign" ? "secondary" : "ghost"}
 												disabled={saving}
 												aria-pressed={draft.kind === "assign"}
 												onClick={() =>
-													change({
-														...blank(),
-														text: draft.text,
-														kind: draft.kind === "chat" ? "assign" : "chat",
-														...(draft.kind === "chat"
-															? {
-																	botId:
-																		targets.find((t) => t.id === active?.id)?.id ??
-																		(targets.length === 1 ? targets[0].id : undefined),
-																	projectId:
-																		targets.find((t) => t.id === active?.id)?.folders[0].project ??
-																		(targets.length === 1
-																			? targets[0].folders[0].project
-																			: undefined),
-																}
-															: {}),
-													})
+													draft.kind === "assign" && saved
+														? change(saved)
+														: change({
+																...blank(),
+																text: draft.text,
+																kind: draft.kind === "chat" ? "assign" : "chat",
+																...(draft.kind === "chat"
+																	? {
+																			botId:
+																				targets.find((t) => t.id === active?.id)?.id ??
+																				(targets.length === 1 ? targets[0].id : undefined),
+																			projectId:
+																				targets.find((t) => t.id === active?.id)?.folders[0]
+																					.project ??
+																				(targets.length === 1
+																					? targets[0].folders[0].project
+																					: undefined),
+																		}
+																	: {}),
+															})
 												}
 											>
 												<ClipboardList />
@@ -635,11 +926,13 @@ function Conversation({
 										)}
 										<ToneButton
 											className={s.submit}
+											title={action.text}
+											size={draft.kind === "chat" ? "icon" : "sm"}
 											type="submit"
 											disabled={saving || view.installing || !draft.text.trim() || missing}
 										>
 											{action.icon}
-											{action.text}
+											<span className={draft.kind === "chat" ? s.sr : undefined}>{action.text}</span>
 										</ToneButton>
 									</div>
 								</form>

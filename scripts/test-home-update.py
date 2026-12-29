@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import statistics
 import subprocess
 import tempfile
 import time
@@ -124,6 +125,154 @@ def check_home(page, desk):
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
+def chat_reply(payload):
+    turn = sum(m["role"] == "user" for m in payload["messages"])
+    if turn == 1:
+        return "收到。我会在独立工作树里核对改动。"
+    if turn >= 6:
+        return """我检查了“界面修复”工作树，主目录保持原样。
+
+### 本轮检查结果
+
+| 检查项 | 结果 | 说明 |
+| --- | --- | --- |
+| 直聊 | 通过 | 原会话和草稿都保留了 |
+| 输入 | 通过 | 支持中文组词和换行 |
+| 工作树 | 通过 | 只有选中的目录发生变化 |
+
+可以点右上角的工作树名称查看改动。需要核对文件时，点「视图」打开文件面板。"""
+    rows = "".join(f"| 样例 {i} | 通过 | 已检查原始目录，未发现未提交文件。 |\n" for i in range(6))
+    section = ("这是一个用于验证聊天流畅度与工作树切换的本机示例。" * 3
+        + "\n\n### 本机验证结果\n\n| 检查项 | 结果 | 说明 |\n| --- | --- | --- |\n" + rows
+        + "\n\n- **会话恢复**。保留未发送的草稿。\n- 切换工作树后检查 `git status`。\n\n")
+    return section * 14 + f"已核对 {turn} 轮。"
+
+
+def check_writing(page, desk, frame, tx, errors):
+    # One frame per physical key. Check text and node reuse, report time without a machine-specific gate.
+    page.set_viewport_size({"width": 1536, "height": 864})
+    page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    frame.get_by_text("收到。我会在独立工作树里核对改动。", exact=True).wait_for()
+    for turn in range(2, 6):
+        tx.fill(f"请继续验证第 {turn} 轮的工作树状态。")
+        tx.press("Enter")
+        frame.get_by_text(f"已核对 {turn} 轮。", exact=True).last.wait_for(timeout=40000)
+    frame.locator("[data-composer-send]").wait_for()
+    tx.focus()
+    page.wait_for_timeout(450)
+    tx.evaluate("""el => {
+        const mirror = el.closest('[data-composer-field]').querySelector('textarea[aria-hidden]');
+        const samples = [], replacements = [];
+        const observer = new MutationObserver(changes => replacements.push(...changes));
+        observer.observe(mirror, {childList:true});
+        function key() {
+            const start = performance.now();
+            requestAnimationFrame(() => samples.push(performance.now() - start));
+        }
+        el.addEventListener('beforeinput', key);
+        window.finishKeys = () => {
+            observer.disconnect();
+            el.removeEventListener('beforeinput', key);
+            return {samples, replaced: replacements.length, same: mirror.value === mirror.defaultValue};
+        };
+    }""")
+    keys = "abcdefghijklmnopqrstuvwxyz0123456789"
+    for key in keys:
+        page.keyboard.press(key)
+        page.wait_for_timeout(16)
+    page.wait_for_timeout(320)
+    data = page.evaluate("finishKeys()")
+    times = sorted(data["samples"])
+    assert len(times) == len(keys) and tx.text_content() == keys and data["same"]
+    print("beforeinput to RAF median, P95, maximum (ms)",
+          [round(x, 1) for x in (statistics.median(times),times[(95*len(times)+99)//100-1],times[-1])],
+          "mirror child changes", data["replaced"], flush=True)
+    assert data["replaced"] <= 2
+    tx.fill("")
+    assert tx.evaluate("""el=>{
+        const mirror=el.closest('[data-composer-field]').querySelector('textarea[aria-hidden]');
+        return !mirror.value && !mirror.defaultValue && !mirror.textContent;
+    }""")
+    cdp = page.context.new_cdp_session(page)
+    for word in ("zh", "zhong", "中"):
+        cdp.send("Input.imeSetComposition", dict(text=word, selectionStart=len(word), selectionEnd=len(word)))
+    cdp.send("Input.insertText", {"text": "中文输入"})
+    cdp.detach()
+    tx.press("Shift+Enter")
+    page.keyboard.insert_text("请核对本轮结果。")
+    assert "中文输入" in tx.inner_text() and "请核对本轮结果。" in tx.inner_text()
+    tx.press("Enter")
+    frame.get_by_text("本轮检查结果", exact=True).last.wait_for()
+    frame.locator("[data-composer-send]").wait_for()
+    page.wait_for_timeout(640)
+    # The Windows bridge reserves this rectangle for Minimize, Restore and Close.
+    page.evaluate("document.documentElement.style.setProperty('--titlebar-area-width','calc(100vw - 140px)')")
+    assert desk.get_by_role("button", name="管理工作树").evaluate("el=>el.getBoundingClientRect().right <= innerWidth-140")
+    page.evaluate("document.documentElement.style.removeProperty('--titlebar-area-width')")
+    page.mouse.move(250, 500)
+    for width, height in [(1536,864), (375,812)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(420)
+        scroller = frame.locator("[data-transcript-scroller]")
+        scroller.evaluate("el=>{ el.scrollTop=el.scrollHeight; }")
+        page.wait_for_timeout(430)
+        desk.screenshot(path=str(shadow / f"chat-{width}.png"))
+        assert not frame.locator("[data-coding-session-header]").is_visible()
+        assert not frame.locator("[data-coding-add]").is_visible()
+        assert desk.get_by_role("heading", name="RoamBlocks 工程 Bot").count() == 1
+        assert desk.evaluate("d=>d.scrollWidth<=d.clientWidth")
+        assert frame.evaluate("""el=>{
+            const rect=s=>el.querySelector(s).getBoundingClientRect();
+            const msg=rect('[data-transcript-answer]'), input=rect('[data-composer-field]');
+            return Math.abs(msg.x-input.x)<12 && Math.abs(msg.width-input.width)<14;
+        }""")
+        views = desk.get_by_role("button", name="会话视图")
+        views.click()
+        frame.locator("[data-coding-add]").wait_for()
+        assert not desk.get_by_role("group",name="对话布局").count()
+        views.click()
+        assert not frame.locator("[data-coding-add]").is_visible()
+    page.set_viewport_size({"width":1536,"height":864})
+    page.emulate_media(color_scheme="light", reduced_motion="reduce")
+    page.wait_for_timeout(450)
+    desk.screenshot(path=str(shadow / "chat-light.png"))
+    frame.locator("[data-providers-model-trigger]").click()
+    option = page.get_by_role("option").first
+    option.wait_for()
+    # A body portal behind a modal dialog can pass is_visible() without being clickable.
+    option.click(trial=True, timeout=4500)
+    page.keyboard.press("Escape")
+    tx.fill("保留这条未发送的草稿")
+    tx.blur()
+    page.wait_for_timeout(230)
+    desk.get_by_role("button",name="返回 Bunny").click()
+    draft=desk.get_by_role("textbox",name="给 Bunny 写消息")
+    assert draft.input_value()=="Bunny 草稿"
+    draft.press("End")
+    draft.press("a")
+    draft.press("b")
+    assert draft.input_value()=="Bunny 草稿ab"
+    assert draft.evaluate("el=>el.value===el.defaultValue && Object.hasOwn(el,'defaultValue')")
+    assert not page.locator("#root").evaluate("el=>el.inert")
+    desk.get_by_role("button",name="RoamBlocks 工程 Bot",exact=True).click()
+    tx.wait_for()
+    assert tx.text_content()=="保留这条未发送的草稿"
+    page.reload()
+    tx.wait_for()
+    assert tx.text_content()=="保留这条未发送的草稿"
+    # The native button may be replaced by the v12 toolbar during mount.
+    tx.focus()
+    frame.get_by_role("button", name="打开文件面板").wait_for()
+    paperclip = frame.locator('[data-composer-field] button[aria-label="附加文件"]').filter(visible=True).first
+    paperclip.click(trial=True, timeout=5000)
+    with page.expect_file_chooser() as chooser:
+        paperclip.click()
+    chooser.value.set_files({"name":"sample.txt", "mimeType":"text/plain", "buffer":b"ok"})
+    frame.locator("[data-composer]").get_by_text(re.compile("sample.txt")).first.wait_for(state="attached")
+    assert not errors
+    print("chat layout, title bar, views, IME, model picker, attachment and drafts passed", flush=True)
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
@@ -137,6 +286,8 @@ class Model(BaseHTTPRequestHandler):
         if worker and not tool:
             time.sleep(6)
         delta={"role":"assistant","content":None if tool else ("已核对新建 Bot 职责字段。" if worker else "等待站长确认。")}
+        if os.environ.get("RB_TEST_BOT") == "chat":
+            delta["content"] = chat_reply(payload)
         if tool:
             args={"path":"plugins/roamblocks-home/create-bot.tsx"}
             if q:
@@ -182,6 +333,12 @@ def check_engineering(page, desk, sample, server, errors):
     assert json.loads(path.read_text(encoding="utf-8"))["bots"]==[record]
     page.reload()
     draft=desk.get_by_role("textbox",name="给 Bunny 写消息")
+    draft.fill("原文")
+    with page.expect_file_chooser() as chooser:
+        click("插入文本文件")
+    chooser.value.set_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"sample"})
+    page.wait_for_function("document.querySelector('[data-rb-draft]').value.endsWith('sample')")
+    assert draft.input_value()=="原文\n\nnote.txt\nsample"
     draft.fill("Bunny 草稿")
     before=page.url
     click(name)
@@ -195,6 +352,11 @@ def check_engineering(page, desk, sample, server, errors):
     assert len(list(QA.glob("bunny-*")))==1
     tx.fill("私聊隔离测试")
     tx.press("Enter")
+    if os.environ.get("RB_TEST_BOT") == "chat":
+        check_writing(page, desk, frame, tx, errors)
+        server.shutdown()
+        server.server_close()
+        return
     frame.get_by_text("等待站长确认。",exact=True).first.wait_for()
     click("管理工作树")
     desk.get_by_text("当前",exact=True).wait_for()
@@ -225,6 +387,14 @@ def check_engineering(page, desk, sample, server, errors):
     click("切换到界面修复")
     trees.get_by_text("界面修复",exact=True).wait_for()
     click("关闭工作树")
+    assert not desk.locator("aside").get_by_text("项目文件夹").count()
+    desk.get_by_label("会话操作").click()
+    click("交办给此 Bot")
+    assert desk.get_by_label("交办给").input_value()==record["id"]
+    click("交办 · RoamBlocks")
+    assert draft.input_value()=="Bunny 草稿"
+    click(name)
+    desk.get_by_label("会话操作").click()
     click("打开项目 RoamBlocks")
     page.locator('[data-coding-project="'+record["projects"][0]["id"]+'"]').wait_for()
     assert not errors
@@ -242,11 +412,30 @@ def check_engineering(page, desk, sample, server, errors):
     desk.locator("textarea").fill("核对新建 Bot 表单，将职责示例中的核对改动改为验证改动，附差异。")
     click("确认交办")
     task=desk.locator("section[data-state]")
-    task.locator("button").first.click()
+    running=desk.get_by_role("button", name=re.compile("^查看工作树 "))
+    running.wait_for()
+    assert running.count()==1 and "#2" in running.inner_text()
+    assert not desk.locator("aside").get_by_text("界面修复").count()
+    click(name)
+    frame.wait_for()
+    trees.get_by_text("界面修复",exact=True).wait_for()
+    page.mouse.move(1,1)
+    desk.screenshot(path=str(ROOT/".local/working.png"))
+    running.click()
     desk.get_by_text(re.compile("esbuild tsx")).first.wait_for()
     page.wait_for_timeout(420)
     desk.locator('section[data-state=review]').wait_for()
+    running.wait_for(state="detached")
     desk.get_by_text(re.compile("任务分支已提交")).first.wait_for()
+    with page.expect_download() as download:
+        desk.get_by_role("button", name="下载 Markdown", exact=True).first.click()
+    assert download.value.path().read_text(encoding="utf-8")=="已核对新建 Bot 职责字段。"
+    desk.get_by_role("button", name="复制回答", exact=True).first.click()
+    desk.get_by_text("已复制", exact=True).first.wait_for()
+    desk.get_by_role("button", name="引用", exact=True).first.click()
+    assert "> " in draft.input_value()
+    draft.fill("")
+    page.mouse.move(1,1)
     page.wait_for_timeout(500)
     desk.screenshot(path=str(ROOT/".local/task.png"))
     task.evaluate("e=>e.scrollIntoView({block:'start'})")
@@ -265,6 +454,12 @@ def check_engineering(page, desk, sample, server, errors):
     trees.get_by_text("界面修复",exact=True).wait_for()
     page.set_viewport_size({"width": 375, "height": 812})
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    assert desk.evaluate("d=>d.scrollWidth<=d.clientWidth")
+    desk.get_by_label("会话操作").click()
+    click("查看此 Bot 的任务")
+    assert task.count()==1
+    click("切换侧栏")
+    click(name)
     click("管理工作树")
     desk.get_by_text("当前",exact=True).wait_for()
     panel = desk.get_by_role("region", name="项目工作树")
@@ -282,7 +477,8 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    pilot = ROOT / ".local/rb-releases/0.4.0"
+    prior = "0.3.4"
+    pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
     for name in manifest["files"]:
@@ -290,17 +486,17 @@ def pilot_upgrade(page):
         sources[candidate] = candidate.read_bytes()
         candidate.write_bytes((pilot / name).read_bytes())
     release("stage")
-    release("activate", "0.4.0", "--live")
+    release("activate", prior, "--live")
     desk = page.locator("dialog[data-rb-home]")
     desk.wait_for()
-    assert desk.get_attribute("data-rb-home") == "0.4.0"
+    assert desk.get_attribute("data-rb-home") == prior
     draft = desk.get_by_role("textbox", name="给 Bunny 写消息")
     draft.fill("跨版本保留草稿")
     for candidate, contents in sources.items():
         candidate.write_bytes(contents)
     release("stage")
     candidate = status()["next"]
-    for previous, target, action in [("0.4.0", candidate, "升级到 "), (candidate, "0.4.0", "回退到 "), ("0.4.0", candidate, "升级到 ")]:
+    for previous, target, action in [(prior, candidate, "升级到 "), (candidate, prior, "回退到 "), (prior, candidate, "升级到 ")]:
         desk.get_by_role("button", name="RoamBlocks " + previous).click()
         desk.get_by_role("button", name=action + target).click()
         desk.get_by_role("button", name="确认切换").click()
@@ -314,7 +510,7 @@ def pilot_upgrade(page):
 def exercise(browser, port):
     login = re.search(r"http://127\.0\.0\.1:" + str(port) + r"/\S+", pi())
     assert login
-    page = browser.new_page(viewport={"width": 1370, "height": 960})
+    page = browser.new_page(viewport={"width": 1370, "height": 960}, permissions=["clipboard-write"])
     page.set_default_timeout(20000)
     errors = []
     page.on("pageerror", lambda _: errors.append(1))
@@ -336,7 +532,7 @@ def exercise(browser, port):
     assert status()["current"] == "v12"
     ready.write_bytes(original)
     print("rejected damaged candidate", flush=True)
-    if os.environ.get("RB_TEST_BOT") == "1":
+    if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
         repo=QA/"RoamBlocks"
         sample=repo/"plugins/roamblocks-home/create-bot.tsx"
         sample.parent.mkdir(parents=True)
@@ -361,7 +557,7 @@ def exercise(browser, port):
     desk.wait_for()
     assert desk.get_attribute("data-rb-home") == version
     assert desk.get_attribute("data-page-errors") == "0"
-    if os.environ.get("RB_TEST_BOT") == "1":
+    if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
         check_engineering(page, desk, sample, server, errors)
         return
     check_home(page, desk)

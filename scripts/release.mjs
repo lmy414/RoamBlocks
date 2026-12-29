@@ -247,6 +247,7 @@ function prepare() {
 			"web.tsx",
 			"people.tsx",
 			"trees.tsx",
+			"writing.ts",
 			"create-bot.tsx",
 			"register.ts",
 			"progress.tsx",
