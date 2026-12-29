@@ -393,6 +393,23 @@ async function switchTo() {
 	const next =
 		target === legacy ? undefined : read(join(pathOf(target), "manifest.json"));
 	if (action === "activate") assert.equal(next?.previous, from);
+	// Older listeners deliver GitHub events to the main chat. Never transfer a live binding to them.
+	if (action === "rollback" && !next?.files["plugins/roamblocks-home/listener.ts"]) {
+		const loop = join(data, "roamblocks", "github-loop", "config.json");
+		if (lstatSync(loop, { throwIfNoEntry: false })) {
+			let enabled;
+			try {
+				enabled = read(loop).enabled;
+			} catch {
+				// A JSON parser error can include part of the private binding.
+				throw Error("无法核实 GitHub 监听状态，请检查本机监听配置后再回退。");
+			}
+			check(
+				enabled === false,
+				"目标版本没有独立监听会话，请先在当前版本执行 github-loop/cli.mjs pause，再重试回退。",
+			);
+		}
+	}
 	// A legacy coordinator would target the main directory on revision.
 	const ledger = join(data, "roamblocks", "tasks.sqlite");
 	if (existsSync(ledger)) {
