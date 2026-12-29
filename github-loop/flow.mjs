@@ -41,6 +41,47 @@ function notice(db, job, kind) {
 		},
 	]);
 }
+// Before start succeeds there is no worker ticket. Bind this exception to
+// the original, already handled Issue assignment and its unchanged scope.
+function queuedAssignment(db, job) {
+	if (
+		job.previous !== "queued" ||
+		job.round !== 1 ||
+		!Number.isSafeInteger(job.key) ||
+		job.key <= 0 ||
+		[
+			"task",
+			"worker",
+			"session",
+			"head",
+			"branch",
+			"base",
+			"pr",
+			"merge",
+			"pushedHead",
+			"feedback",
+		].some((key) => job[key] !== undefined)
+	)
+		return false;
+	const row = db.db
+		.prepare(
+			"SELECT item,decision FROM inbox WHERE rowid=? AND sent=1 AND handled=1",
+		)
+		.get(job.key);
+	if (!row) return false;
+	const event = JSON.parse(row.item);
+	const decision = JSON.parse(row.decision);
+	return (
+		event.kind === "issue" &&
+		event.number === job.issue &&
+		event.data?.state === "open" &&
+		event.data.updated_at === job.revision &&
+		decision?.action === "assign" &&
+		decision.note === job.brief &&
+		isDeepStrictEqual(decision.paths, job.paths)
+	);
+}
+
 // Reissue only a settled hold on the current notice. The old decision stays
 // immutable and the new notice has no decision or execution authority.
 export function recheckBlocked(db, issue) {
@@ -50,8 +91,8 @@ export function recheckBlocked(db, issue) {
 		if (
 			job?.phase !== "blocked" ||
 			job.issue !== issue ||
-			!job.task ||
-			!job.request ||
+			(!job.task && !queuedAssignment(db, job)) ||
+			typeof job.request !== "string" ||
 			!/^[a-z0-9-]+$/i.test(job.request) ||
 			!Number.isSafeInteger(job.attempt) ||
 			job.attempt < 1 ||
@@ -245,7 +286,7 @@ function checkFeedback(job, feedback) {
 }
 
 // Before pushedHead existed, the loop recorded a successful push in shipping,
-// or learned the PR number on the next step after pushing the initial branch.
+// or learned the PR number after pushing the initial branch and retrying a lost response.
 // A local approval, rejected SHA or arbitrary shipping row alone proves neither.
 function historicalPush(db, job) {
 	const fields = ["request", "task", "worker", "issue", "branch", "base"];
@@ -270,8 +311,10 @@ function historicalPush(db, job) {
 			old.review.reviewer === old.worker ||
 			old.review.head !== old.head ||
 			old.tests?.head !== old.head
-		)
+		) {
+			opened = undefined;
 			continue;
+		}
 		if (
 			old.pr === job.pr &&
 			(old.pushedHead === old.head ||
@@ -282,9 +325,12 @@ function historicalPush(db, job) {
 			old.pr === undefined &&
 			opened?.head === old.head &&
 			opened.round === old.round &&
-			old.reason === "已推送任务分支，等待 GitHub 同步"
-		)
-			return old.head;
+			opened.session === old.session
+		) {
+			if (old.reason === "已推送任务分支，等待 GitHub 同步") return old.head;
+			// A wait can connect the two receipts, but cannot prove a push itself.
+			if (old.reason === "Git 或 GitHub 操作未确认，重试时重新核实") continue;
+		}
 		opened = old.pr === job.pr && old.reason === undefined ? old : undefined;
 	}
 }
