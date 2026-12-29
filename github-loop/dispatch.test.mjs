@@ -518,6 +518,38 @@ async function holdLatest(db) {
 	return batch;
 }
 
+test("主聊通过真实监听事务重新核对派单前阻塞，未获得新决定前不恢复", async (t) => {
+	const db = setup(t);
+	const saved = submit(db);
+	const ops = {
+		start: () => {
+			throw Error("offline");
+		},
+		failure: () => "offline",
+	};
+	for (let i = 0; i < 3; i++) await progress(db, ops);
+	const job = db.job(19);
+	assert.equal(job.key, saved.key);
+	assert.equal(job.previous, "queued");
+	assert.equal(job.task, undefined);
+	const old = await holdLatest(db);
+	const held = heldNotice(db, job);
+	assert.match(summary(db, [], proof), /重新核对 #19/);
+	const retry = { ...other, order: recheck.order };
+	assert.match(submit(db, retry, [], held), /已登记重新核对提醒/);
+	assert.match(submit(db, retry, [], held), /未重复/);
+	assert.deepEqual(db.job(19), { ...job, attempt: job.attempt + 1 });
+	assert.equal(db.inbox(old)[0].decision.action, "hold");
+	assert.deepEqual(db.commands(), []);
+	const next = db.pending().at(-1);
+	db.sent(next);
+	const [{ key }] = db.inbox(next);
+	db.decide(next, key, { action: "resume", round: 1, note: "已复核" });
+	await decisions(db, ops);
+	assert.equal(db.job(19).phase, "queued");
+	assert.equal(db.job(19).request, job.request);
+});
+
 test("重审提醒和输入签名原子入账，重启重试及再次暂缓均不重复投递", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "rb-hold-"));
 	const file = join(dir, "events.sqlite");
