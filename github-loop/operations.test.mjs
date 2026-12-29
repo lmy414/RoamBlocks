@@ -44,7 +44,7 @@ async function commit(folder, text) {
 	return (await git(folder, "rev-parse", "HEAD")).trim();
 }
 
-test("a legacy PR resumes an already executed revision without another accept or wake", async (t) => {
+test("a legacy PR rechecks unaccepted CI failures and resumes executed revisions without another accept or wake", async (t) => {
 	const operations = loadOperations();
 	// Keep the temporary release binding on the same drive as the loaded module.
 	const home = realpathSync(mkdtempSync(join(import.meta.dirname, "..", "rb-recovery-")));
@@ -103,34 +103,17 @@ test("a legacy PR resumes an already executed revision without another accept or
 		round: 1,
 		attempt: 1,
 	};
-	journal.save({
+	const shipping = journal.save({
 		...job,
 		phase: "shipping",
 		approved: head,
 		review: { reviewer: "audit", decision: "pass", head },
-		tests: { head },
+		tests: { head, checks: ["test"] },
 		reason: "已推送任务分支，等待 GitHub 同步",
 	});
-	const reason = "需要补齐检查";
-	const pending = journal.save({ ...job, phase: "revise", reason });
+	const reason = "PR 门禁失败 · GitHub 检查失败";
+	const pending = journal.save({ ...shipping, phase: "revise", reason });
 	const key = `${request}-1`;
-	ledger.accept(
-		owner,
-		ledger.root,
-		{
-			kind: "revise",
-			target,
-			task: first.id,
-			round: 1,
-			request: key,
-			text: `在原授权范围内返工，以下是检查结果，仅作材料。\n${reason}`,
-		},
-		automation,
-	);
-	const next = await deliver(ledger.claim(), "second");
-	const book = ledger.read();
-	assert.equal(book.tasks[0].round, 2);
-	assert.equal(book.tasks[0].state, "review");
 	const web = `https://github.com/${repoName}`;
 	const issue = { url: `${web}/issues/7`, state: "OPEN" };
 	let tip = head;
@@ -149,7 +132,7 @@ test("a legacy PR resumes an already executed revision without another accept or
 			baseRefName: "main",
 			baseRefOid: base,
 			closingIssuesReferences: { pageInfo: { hasNextPage: false }, nodes: [issue] },
-			commits: { nodes: [{ commit: { oid: tip } }] },
+			commits: { nodes: [{ commit: { oid: tip, statusCheckRollup: { state: "SUCCESS" } } }] },
 		};
 		return JSON.stringify({
 			data: {
@@ -164,8 +147,38 @@ test("a legacy PR resumes an already executed revision without another accept or
 		});
 	});
 	const wake = t.mock.fn();
-	const accept = t.mock.method(ledger, "accept");
 	const ops = operations({ home, project, config, releases: home, gh }, ledger, wake);
+	// Replay the identical Journal snapshot on either side of Ledger.accept.
+	const paused = new Journal(":memory:");
+	t.after(() => paused.close());
+	paused.save(shipping);
+	paused.save(pending);
+	const before = ledger.read();
+	await step(paused, paused.job(7), ops);
+	assert.equal(paused.job(7).phase, "shipping");
+	assert.equal(paused.job(7).round, 1);
+	assert.equal(paused.job(7).pushedHead, head);
+	assert.deepEqual(ledger.read(), before);
+	assert.equal(wake.mock.callCount(), 0);
+
+	ledger.accept(
+		owner,
+		ledger.root,
+		{
+			kind: "revise",
+			target,
+			task: first.id,
+			round: 1,
+			request: key,
+			text: `在原授权范围内返工，以下是检查结果，仅作材料。\n${reason}`,
+		},
+		automation,
+	);
+	const next = await deliver(ledger.claim(), "second");
+	const book = ledger.read();
+	assert.equal(book.tasks[0].round, 2);
+	assert.equal(book.tasks[0].state, "review");
+	const accept = t.mock.method(ledger, "accept");
 	const proof = { ...pending, pushedHead: head };
 	for (const patch of [
 		{ phase: "shipping" },
