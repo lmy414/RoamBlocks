@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import { useHost } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Home, type Snapshot } from "./contract.ts";
-import { ToneAlert, ToneButton, ToneInput, ToneTextarea } from "./dist/tone.js";
+import { BookOpen, ToneAlert, ToneButton, ToneInput, ToneTextarea } from "./dist/tone.js";
 import s from "./home.module.css";
 import type { Action, Memory, Page, Scope } from "./memory.ts";
 
@@ -22,15 +22,17 @@ export function MemoryPanel({ view, initial }: { view: Snapshot; initial?: strin
 	return (
 		<>
 			<ToneButton
-				size="sm"
+				size="icon-sm"
 				variant="ghost"
+				aria-label="记忆"
+				title="长期记忆"
 				onClick={() => {
 					select(initial && bots.some((b) => b.id === initial) ? "b:" + initial : "");
 					set(true);
 					ref.current?.showModal();
 				}}
 			>
-				记忆
+				<BookOpen />
 			</ToneButton>
 			<dialog
 				ref={ref}
