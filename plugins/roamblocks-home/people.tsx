@@ -1,16 +1,18 @@
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import { useLinks } from "@earendil-works/pi-roam/v1/web";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { Contact } from "./contacts.ts";
-import { type Snapshot, type Task, unsafeRollback } from "./contract.ts";
+import { type ListenerView, type Snapshot, type Task, unsafeRollback } from "./contract.ts";
 import { CreateBot } from "./create-bot.tsx";
 import {
 	Download,
 	Folder,
 	GitBranch,
 	History,
+	Inbox,
 	Layers,
+	MessageCircle,
 	Plus,
 	RotateCcw,
 	Search,
@@ -25,7 +27,25 @@ import {
 } from "./dist/tone.js";
 import s from "./home.module.css";
 import { MemoryPanel } from "./memory-panel.tsx";
+import {
+	type LinkedRow,
+	type LinkedSource,
+	lastActivity,
+	linkedFor,
+	RUN_STATES,
+	roomOf,
+	runReason,
+	SIDEBAR_INTERVAL,
+	scheduleNote,
+	taskRows,
+	treeName,
+	treeStatus,
+	useIsolatedOpen,
+	useIsolatedRuns,
+	useMonitor,
+} from "./navigation.tsx";
 import { Portrait } from "./portrait.tsx";
+import { time } from "./progress.tsx";
 
 export function ProjectLinks({ bot, leave }: { bot: Contact; leave: () => void }) {
 	const links = useLinks();
@@ -36,8 +56,8 @@ export function ProjectLinks({ bot, leave }: { bot: Contact; leave: () => void }
 					key={f.project}
 					variant="ghost"
 					size="sm"
-					aria-label={"打开项目 " + f.label}
-					title={"打开项目 " + f.label}
+					aria-label={`打开项目 ${f.label}`}
+					title={`打开项目 ${f.label}`}
 					onClick={() => {
 						links.open({ kind: "workspace", workspace: f.project }, { kind: "app", app: CodingApp });
 						leave();
@@ -53,42 +73,168 @@ export function ProjectLinks({ bot, leave }: { bot: Contact; leave: () => void }
 function Details({
 	bot,
 	id,
-	running,
+	rows,
 	focusTask,
 	current,
+	listen,
+	selected,
+	monitor,
+	root,
+	linked,
+	openLinked,
+	runs,
 }: {
 	bot: Contact;
 	id: string;
-	running: Task[];
+	rows: Task[];
 	focusTask: (task: Task) => void;
 	current?: string;
+	listen?: (bot: Contact) => void;
+	selected: boolean;
+	monitor?: ListenerView;
+	root: string;
+	linked?: LinkedRow[];
+	openLinked?: (row: LinkedRow) => void;
+	runs?: boolean;
 }) {
-	const panel = useRef<HTMLElement>(null);
-	useLayoutEffect(() => {
-		panel.current?.scrollIntoView({ block: "nearest" });
-	}, []);
+	const summary = useMonitor(root, listen && !monitor ? bot : undefined, true, SIDEBAR_INTERVAL);
+	const state = monitor ?? summary;
+	const at = lastActivity(state.log);
+	const opener = useIsolatedOpen(root, runs ? bot : undefined);
+	const isolated = useIsolatedRuns(root, runs ? bot : undefined, SIDEBAR_INTERVAL, opener.tick);
 	return (
-		<section ref={panel} id={id} className={s.details} aria-label={bot.name + " 的会话"}>
-			{running.map((t) => {
-				const branch = t.delivery?.branch ?? t.branch ?? t.brief;
-				const label = [...(t.delivery?.issues.map((n) => "#" + n) ?? []), branch].join(" ");
-				return (
+		<ul id={id} className={s.details} aria-label={`${bot.name} 的会话`}>
+			{listen && (
+				<li>
 					<ToneButton
-						size="sm"
 						variant="ghost"
-						key={t.id}
-						title={label + " · " + t.brief}
-						aria-current={current === t.delivery?.room?.session && current ? "page" : undefined}
-						aria-label={(t.delivery?.room?.session ? "进入任务会话 " : "查看工作树 ") + label + " " + t.brief}
-						onClick={() => focusTask(t)}
+						size="sm"
+						aria-current={selected ? "page" : undefined}
+						data-live={state.status === "监听中"}
+						title={state.status}
+						aria-label={`项目监听 · ${state.status}${at > 0 ? ` · 最近活动 ${time(at)}` : " · 暂无活动"}`}
+						onClick={() => listen(bot)}
 					>
-						<GitBranch />
-						<span>{label}</span>
-						{t.state === "pending" && <small>回报暂存</small>}
+						<Inbox />
+						<span>项目监听</span>
+						<small>{state.status}</small>
+						{at > 0 && <time dateTime={new Date(at).toISOString()}>{time(at)}</time>}
 					</ToneButton>
+				</li>
+			)}
+			{rows.map((t) => {
+				const session = roomOf(t);
+				const name = treeName(t);
+				const status = treeStatus(t, state);
+				const note = scheduleNote(t, state);
+				const shown = note === "调度未知" ? `${status} · 调度未知` : status;
+				const branch = t.delivery?.branch ?? t.branch;
+				const label = `${(session ? "进入任务会话 " : "工作树 ") + name} · ${shown}`;
+				return (
+					<li key={t.id}>
+						{session ? (
+							<ToneButton
+								size="sm"
+								variant="ghost"
+								title={branch}
+								aria-current={current && current === session ? "page" : undefined}
+								aria-label={label}
+								onClick={() => focusTask(t)}
+							>
+								<GitBranch />
+								<span>{name}</span>
+								<small>{shown}</small>
+							</ToneButton>
+						) : (
+							<p className={s.treeRow} title={branch}>
+								<GitBranch />
+								<span>{name}</span>
+								<small>{shown}</small>
+							</p>
+						)}
+					</li>
 				);
 			})}
-		</section>
+			{runs && isolated.status === "unavailable" && (
+				<li>
+					<p className={s.runNote}>隔离执行 · {isolated.reason}</p>
+				</li>
+			)}
+			{runs &&
+				isolated.rows.map((run) => {
+					const status = RUN_STATES[run.state] ?? "状态未知";
+					// A failed click is reported once; the next fresh read decides whether the row is clickable again.
+					const blocked = runReason(run);
+					const activeAt = run.lastActivity;
+					const label =
+						`隔离会话 ${run.label} · Issue #${run.issue} · ${status} · 来源 隔离 Pi` +
+						(activeAt ? ` · 最近活动 ${time(activeAt)}` : "") +
+						(blocked ? ` · ${blocked}` : "");
+					const body = (
+						<>
+							<MessageCircle />
+							<span>{run.label}</span>
+							<small>{blocked ? `${status} · ${blocked}` : status}</small>
+							<em className={s.runSource}>隔离 Pi</em>
+							{activeAt ? <time dateTime={new Date(activeAt).toISOString()}>{time(activeAt)}</time> : null}
+						</>
+					);
+					return (
+						<li key={`run-${run.id}`}>
+							{run.canOpen && !blocked ? (
+								<ToneButton
+									size="sm"
+									variant="ghost"
+									title={`隔离会话 · Issue #${run.issue}`}
+									aria-label={label}
+									onClick={() => void opener.open(run)}
+								>
+									{body}
+								</ToneButton>
+							) : (
+								<p className={s.isolatedRow} data-disabled="true" title={`隔离会话 · Issue #${run.issue}`}>
+									{body}
+								</p>
+							)}
+						</li>
+					);
+				})}
+			{opener.outcome && (
+				<li>
+					<p className={s.runNote}>{opener.outcome.reason}</p>
+				</li>
+			)}
+			{(linked ?? []).map((row) => {
+				const label = `${row.name} · ${row.status}${row.at ? ` · 最近活动 ${time(row.at)}` : ""}`;
+				const body = (
+					<>
+						<MessageCircle />
+						<span>{row.name}</span>
+						<small>{row.status}</small>
+						{row.at ? <time dateTime={new Date(row.at).toISOString()}>{time(row.at)}</time> : null}
+					</>
+				);
+				return (
+					<li key={row.key}>
+						{openLinked && row.session ? (
+							<ToneButton
+								size="sm"
+								variant="ghost"
+								title={row.name}
+								aria-label={label}
+								onClick={() => openLinked(row)}
+							>
+								{body}
+							</ToneButton>
+						) : (
+							<p className={s.linkedRow} title={row.name}>
+								{body}
+							</p>
+						)}
+					</li>
+				);
+			})}
+		</ul>
 	);
 }
 
@@ -149,6 +295,11 @@ export function Rail({
 	direct,
 	select,
 	focusTask,
+	listen,
+	listening,
+	monitor,
+	linked,
+	openLinked,
 	loading,
 	id,
 }: {
@@ -162,6 +313,11 @@ export function Rail({
 	direct?: WorkspaceId;
 	select: (id?: WorkspaceId) => void;
 	focusTask: (task: Task) => void;
+	listen: (bot: Contact) => void;
+	listening: boolean;
+	monitor?: ListenerView;
+	linked?: LinkedSource;
+	openLinked?: (row: LinkedRow) => void;
 	loading: boolean;
 	id: string;
 }) {
@@ -262,25 +418,23 @@ export function Rail({
 			<nav id={navId} aria-label="项目 Bot">
 				{view.directory.invalid && <ToneAlert tone="destructive">联系人关联需要核对</ToneAlert>}
 				{found.map((c) => {
-					const running = view.tasks.filter(
-						(t) =>
-							(t.state === "running" || (t.state === "pending" && !!t.delivery?.room)) &&
-							t.usesContact &&
-							t.botId === c.id &&
-							c.folders.some((f) => f.project === t.projectId) &&
-							(t.delivery?.room
-								? t.delivery.room.phase === "active" && !!t.delivery.room.session
-								: t.delivery?.branch || (t.treeId && t.branch)),
-					);
-
-					const groupId = detailsId + "-" + c.id;
+					const rows = taskRows(view.tasks, c);
+					const canListen =
+						c.direct === c.id &&
+						c.folders.length === 1 &&
+						view.directory.bots.some((p) => p.id === c.id && p.engineering);
+					const canRuns =
+						c.direct === c.id && c.folders.length === 1 && view.directory.bots.some((p) => p.id === c.id);
+					const selected = listening && active?.id === c.id;
+					const groupId = `${detailsId}-${c.id}`;
+					const linkedHere = linkedFor(c, linked);
 					return (
-						<div key={c.id} title={c.note ? c.name + " · " + c.note : c.name}>
+						<div key={c.id} title={c.note ? `${c.name} · ${c.note}` : c.name}>
 							<ToneListCell
 								className={s.contact}
 								density="compact"
-								aria-current={direct === c.direct ? "page" : undefined}
-								aria-controls={running.length ? groupId : undefined}
+								aria-current={!listening && direct === c.direct ? "page" : undefined}
+								aria-controls={canListen || canRuns || rows.length || linkedHere.length ? groupId : undefined}
 								title={c.name}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
 								iconSurface={false}
@@ -288,8 +442,21 @@ export function Rail({
 								haptic={false}
 								onClick={() => chat(c)}
 							/>
-							{running.length > 0 && (
-								<Details bot={c} current={direct} running={running} focusTask={focusTask} id={groupId} />
+							{(canListen || canRuns || rows.length > 0 || linkedHere.length > 0) && (
+								<Details
+									bot={c}
+									root={view.root}
+									current={direct}
+									rows={rows}
+									focusTask={focusTask}
+									id={groupId}
+									listen={canListen ? listen : undefined}
+									selected={selected}
+									monitor={active?.id === c.id ? monitor : undefined}
+									linked={linkedHere}
+									openLinked={openLinked}
+									runs={canRuns}
+								/>
 							)}
 						</div>
 					);

@@ -293,6 +293,9 @@ function prepare() {
 			"channel-panel.tsx",
 			"channel-server.ts",
 			"channel.module.css",
+			"navigation.tsx",
+			"navigation-server.ts",
+			"isolated-runs.ts",
 			"loop.ts",
 			"portrait.tsx",
 			"package.json",
@@ -322,7 +325,7 @@ function prepare() {
 			"service.ts",
 			"sessions.ts",
 		],
-		scripts: ["release.mjs", "home-junction.cjs","guard.mjs","sync-task-pr.mjs"],
+		scripts: ["release.mjs", "home-junction.cjs", "guard.mjs", "sync-task-pr.mjs", "isolated-runs.mjs"],
 		"github-loop": ["events.mjs","channels.mjs","dispatch.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
 	};
 	for (const [folder, files] of Object.entries(groups)) {

@@ -29,7 +29,7 @@ assert sys.flags.isolated and sys.flags.utf8_mode
 assert not os.getenv('GH_TOKEN') and not os.getenv('GITHUB_TOKEN')
 assert len(set(os.environ[key] for key in ['HOME','APPDATA','LOCALAPPDATA','TEMP'])) == 4
 assert Path('steps').read_text().splitlines() == ['guard', '-p coordinator', 'check --error-on-warnings .', '-p plugins/roamblocks-home', 'check --error-on-warnings .']
-assert len(list(Path('.').glob('ran-*'))) == 6
+assert len(list(Path('.').glob('ran-*'))) == 7
 mode = os.environ.get('RB_TEST_BOT', 'default')
 assert mode in ('default', 'chat')
 if mode == 'chat':
@@ -72,6 +72,7 @@ function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
 		"plugins/roamblocks-bunny/worktree.test.mjs",
 		"plugins/roamblocks-home/register.test.ts",
 		"scripts/test-home-contacts.mjs",
+		"scripts/isolated-runs.test.mjs",
 		"plugins/roamblocks-home/wake.test.ts",
 		"github-loop/example.test.mjs",
 	];

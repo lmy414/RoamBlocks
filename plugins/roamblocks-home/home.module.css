@@ -997,3 +997,143 @@
 		animation: none;
 	}
 }
+
+/* Read-only listener session and externally linked sidebar rows. */
+.monitor {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gutter);
+	width: min(var(--measure), calc(100% - 2 * var(--desk-edge)));
+	margin-inline: auto;
+	padding-block: var(--gutter);
+}
+.monitorTag {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--unit) var(--inset);
+	margin: 0;
+	font-size: var(--tone-text-xs);
+	color: var(--tone-ink-muted);
+}
+.monitorTag strong {
+	color: var(--tone-ink);
+	font-weight: 500;
+}
+.monitorTag strong[data-live="true"] {
+	color: var(--tone-accent-ink);
+}
+.monitor article {
+	display: flex;
+	flex-direction: column;
+	gap: var(--tone-space-1);
+}
+.monitor article > div {
+	display: flex;
+	align-items: baseline;
+	gap: var(--unit);
+	font-size: var(--tone-text-xs);
+	color: var(--tone-ink-muted);
+}
+.monitor article time {
+	font-variant-numeric: tabular-nums;
+}
+.monitor article p {
+	margin: 0;
+	font-size: var(--tone-text-base);
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.monitor article[data-incoming="true"] p {
+	color: var(--tone-ink);
+	font-weight: 500;
+}
+.monitor article button {
+	align-self: flex-start;
+	padding-inline: 0;
+}
+.monitorNote {
+	margin: 0;
+	font-size: var(--tone-text-sm);
+	color: var(--tone-ink-muted);
+}
+.rail .details .treeRow,
+.rail .details .linkedRow {
+	display: flex;
+	align-items: center;
+	gap: var(--unit);
+	width: 100%;
+	min-height: var(--tone-space-8);
+	margin: 0;
+	padding: var(--unit) var(--tone-space-2);
+	border-radius: var(--tone-radius-md);
+	color: var(--tone-ink-muted);
+	font-size: var(--tone-text-caption);
+}
+.rail .details .treeRow span,
+.rail .details .linkedRow span {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex: 1;
+}
+.rail .details .treeRow small,
+.rail .details .linkedRow small {
+	color: var(--tone-accent-ink);
+	font-size: var(--tone-text-xs);
+}
+.rail .details .treeRow svg,
+.rail .details .linkedRow svg {
+	width: var(--semantic-dimension-size-icon);
+	height: var(--semantic-dimension-size-icon);
+	flex: none;
+}
+.details button time,
+.rail .details .linkedRow time {
+	color: var(--tone-ink-muted);
+	font-size: var(--tone-text-xs);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Isolated instance rows: separate source, disabled reason instead of a dead click. */
+.rail .details .isolatedRow {
+	display: flex;
+	align-items: center;
+	gap: var(--unit);
+	width: 100%;
+	min-height: var(--tone-space-8);
+	margin: 0;
+	padding: var(--unit) var(--tone-space-2);
+	border-radius: var(--tone-radius-md);
+	color: var(--tone-ink-muted);
+	font-size: var(--tone-text-caption);
+}
+.rail .details .isolatedRow span {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex: 1;
+}
+.rail .details .isolatedRow small {
+	color: var(--tone-ink-muted);
+	font-size: var(--tone-text-xs);
+}
+.rail .details .isolatedRow svg {
+	width: var(--semantic-dimension-size-icon);
+	height: var(--semantic-dimension-size-icon);
+	flex: none;
+}
+.rail .details .runSource {
+	flex: none;
+	font-style: normal;
+	font-size: var(--tone-text-xs);
+	color: var(--tone-ink-muted);
+}
+.rail .details .runNote {
+	margin: 0;
+	padding: var(--unit) var(--tone-space-2);
+	font-size: var(--tone-text-xs);
+	color: var(--tone-ink-muted);
+}
