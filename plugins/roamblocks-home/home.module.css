@@ -288,10 +288,6 @@
 .options summary::-webkit-details-marker {
 	display: none;
 }
-.options .treePanel {
-	width: min(17rem, 95%);
-	color: var(--tone-ink);
-}
 .folderTitle,
 .inline,
 .main > header,
@@ -366,6 +362,10 @@
 	font-size: var(--tone-text-caption);
 	color: var(--tone-ink-muted);
 	overflow-wrap: anywhere;
+}
+.options .treePanel {
+	width: min(17rem, 95%);
+	color: var(--tone-ink);
 }
 .treePanel b {
 	font-weight: 600;
@@ -650,6 +650,15 @@
 	display: none;
 }
 
+.home .direct [data-transcript] [data-transcript-scroller] > [data-selectable] {
+	--rb-reading-text: var(--tone-text-base);
+	--rb-reading-code: var(--tone-text-caption);
+	--rb-turn-space: var(--pad);
+	--rb-block-space: var(--unit);
+	--rb-line-height: 1.65;
+	--rb-bubble-width: 85%;
+	font-family: var(--tone-font-sans);
+}
 /* Same measure and keylines for Bunny's ToneCard, the native message list and its dock.
    Pi still owns measuring rows, scrolling, command chips and the editable content. */
 .home[open] .direct [data-coding-session] [data-transcript] [data-transcript-scroller] > [data-selectable],
@@ -660,15 +669,6 @@
 	max-inline-size: calc(var(--measure) + 2 * var(--desk-edge));
 	margin-inline: auto;
 	padding-inline: var(--desk-edge);
-}
-.home .direct [data-transcript] [data-transcript-scroller] > [data-selectable] {
-	--rb-reading-text: var(--tone-text-base);
-	--rb-reading-code: var(--tone-text-caption);
-	--rb-turn-space: var(--pad);
-	--rb-block-space: var(--unit);
-	--rb-line-height: 1.65;
-	--rb-bubble-width: 85%;
-	font-family: var(--tone-font-sans);
 }
 .home[open]
 	.direct
