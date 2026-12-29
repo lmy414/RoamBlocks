@@ -174,6 +174,162 @@ function activity(task: Task) {
 		steps: task.steps,
 	};
 }
+// Only these local explanations may be shown by the project status tool.
+export const queueReasons = {
+	issue: "同一 Issue 已有任务，等待原任务释放",
+	path: "同一文件已有任务，等待原任务释放",
+	capacity: "两项并行任务尚未释放",
+	manual: "手工任务仍占用资源或缺少安全放行依据",
+};
+export class QueueBusy extends Error {}
+
+const legacyFields = new Set([
+	"id",
+	"worker",
+	"round",
+	"assignerSessionId",
+	"assignedAt",
+	"queuedAt",
+	"state",
+	"brief",
+	"input",
+	"write",
+	"steps",
+	"report",
+	"failed",
+	"key",
+]);
+// Legacy projectAction wrote files through locate(): top-level files or these project folders.
+// Keep the same canonical relative path rules so an unprovable path never grants an exception.
+const legacyFolders = ["plugins", "docs", "scripts", "postmortem", "coordinator"];
+const legacyTop = ["readme.md", "tasks.md", "agents.md", "contributing.md"];
+const legacyPart = /^[\p{L}\p{N}_@-][\p{L}\p{N}._@ -]*$/u;
+const legacyBlocked =
+	/^(?:node_modules|dist|build|out|coverage|secrets?|credentials?|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i;
+function scopePath(raw: string) {
+	if (typeof raw !== "string" || !raw || raw !== raw.trim()) return;
+	let path = raw.replaceAll("\\", "/");
+	while (path.startsWith("./")) path = path.slice(2);
+	if (!path || path.startsWith("/") || /^[a-z]:/i.test(path)) return;
+	path = path.toLowerCase();
+	const parts = path.split("/");
+	if (!parts.every((part) => part && part !== "." && part !== "..")) return;
+	return path;
+}
+function legacyPath(raw: string) {
+	const path = scopePath(raw);
+	if (!path) return;
+	const parts = path.split("/");
+	if (!parts.every((part) => legacyPart.test(part) && !/[. ]$/.test(part) && !legacyBlocked.test(part))) return;
+	if (!legacyTop.includes(path) && !legacyFolders.includes(parts[0])) return;
+	return path;
+}
+// Exact templates from the legacy projectAction/project tools; anything else keeps its reservation.
+const legacyWrite = /^(?:新建|修改) ([^\r\n]+)$/;
+const legacyFailed = /^(?:文本冲突标记检查|esbuild (?:ts|tsx|css|md) 语法检查)未通过，未写入 ([^\r\n]+)$/;
+const legacyPassed =
+	/^(?:文本冲突标记检查|esbuild (?:ts|tsx|css|md) 语法检查)通过 · 写后回读一致 · 未发布(?:\r?\n[\s\S]*)?$/;
+const legacyOther =
+	/^(?:站长交办 · 已排队|GitHub 任务 · 已排队|准备执行会话|Pi 已接收本轮|执行轮已结算 · 等待回报|执行受阻|已回报 · 待验收|查看项目目录|列出 [^\r\n]+|读取 [^\r\n]+ · 第 [1-9]\d* 行起|退回原执行者 · [\s\S]+)$/;
+function legacyScope(task: Task): string[] | undefined {
+	const written = new Set<string>();
+	for (const s of task.steps) {
+		if (typeof s?.text !== "string") return;
+		const write = legacyWrite.exec(s.text);
+		if (write) {
+			// A read-only legacy order must never carry a recorded write action.
+			if (task.write !== true) return;
+			const path = legacyPath(write[1]);
+			if (!path || !/\.(?:tsx?|css|md)$/.test(path)) return;
+			written.add(path);
+			continue;
+		}
+		const failed = legacyFailed.exec(s.text);
+		if (failed) {
+			if (!legacyPath(failed[1])) return;
+			continue;
+		}
+		if (legacyPassed.test(s.text) || legacyOther.test(s.text)) continue;
+		return;
+	}
+	return [...written];
+}
+// A settled legacy manual task without current execution resources only blocks the paths it
+// provably wrote. Unknown steps, unknown paths or any live resource keep the old reservation.
+function inactiveLegacy(b: Book, t: Task, db: DatabaseSync): string[] | undefined {
+	if (
+		t.state !== "blocked" ||
+		t.failed !== true ||
+		typeof t.write !== "boolean" ||
+		Object.keys(t).some((field) => !legacyFields.has(field)) ||
+		t.assignerSessionId !== b.root ||
+		!Number.isSafeInteger(t.round) ||
+		t.round < 1 ||
+		!Number.isSafeInteger(t.assignedAt) ||
+		!Number.isSafeInteger(t.queuedAt) ||
+		![t.id, t.worker, t.brief, t.input, t.report].every((v) => typeof v === "string" && v.trim()) ||
+		t.worker === b.root ||
+		typeof t.key !== "string" ||
+		!t.key.startsWith(t.worker + ":") ||
+		!t.key.slice(t.worker.length + 1).trim() ||
+		!b.seen.includes(t.key) ||
+		!Array.isArray(t.steps) ||
+		t.steps.at(-1)?.text !== "执行受阻" ||
+		t.steps.at(-1)?.round !== t.round ||
+		!t.steps.every(
+			(s) => s && Number.isSafeInteger(s.at) && Number.isSafeInteger(s.round) && s.round >= 1 && s.round <= t.round,
+		) ||
+		b.turns.some((turn) => turn.task === t.id || turn.id.startsWith("review-" + t.worker + "-")) ||
+		b.tasks.some((other) => other !== t && (other.id === t.id || other.worker === t.worker || other.key === t.key)) ||
+		db.prepare("SELECT 1 FROM task_sessions WHERE task=? OR worker=?").get(t.id, t.worker)
+	)
+		return;
+	if (
+		db
+			.prepare(
+				"SELECT 1 FROM bunny_worktrees WHERE id=? OR id=? OR CASE WHEN json_valid(id) THEN json_extract(id,'$[2]')=? END",
+			)
+			.get(taskTreeId(t.id), t.id, t.id)
+	)
+		return;
+	return legacyScope(t);
+}
+
+// Equal files or a directory border overlap; case-insensitive and normalized on every platform.
+const sameScope = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+const workingStates = new Set(["queued", "running", "pending"]);
+function automationWait(b: Book, db: DatabaseSync, issue: number, paths: string[]) {
+	if (!Array.isArray(paths) || !paths.length) return queueReasons.manual;
+	const files: string[] = [];
+	for (const path of paths) {
+		const file = scopePath(path);
+		if (!file) return queueReasons.manual;
+		files.push(file);
+	}
+	let count = 0;
+	for (const t of b.tasks) {
+		const d = t.delivery;
+		if (t.state === "closed" && (!d || d.released === true)) continue;
+		if (d?.issues.includes(issue)) return queueReasons.issue;
+		if (d?.automation) {
+			if (!d.automation.paths.length) return queueReasons.manual;
+			if (
+				d.automation.paths.some((p) => {
+					const path = scopePath(p);
+					return !path || files.some((file) => sameScope(path, file));
+				})
+			)
+				return queueReasons.path;
+			// Settled or paused tasks keep their issue/file exclusivity above but release a slot.
+			if (workingStates.has(t.state)) count++;
+			continue;
+		}
+		const written = inactiveLegacy(b, t, db);
+		if (!written) return queueReasons.manual;
+		if (written.some((old) => files.some((file) => sameScope(old, file)))) return queueReasons.path;
+	}
+	if (count >= 2) return queueReasons.capacity;
+}
 export class Ledger {
 	readonly db: DatabaseSync;
 	readonly root: string;
@@ -230,6 +386,9 @@ export class Ledger {
 			messages: b.messages,
 			tasks: b.tasks.map(activity),
 		};
+	}
+	automationWait(issue: number, paths: string[]) {
+		return automationWait(this.read(), this.db, issue, paths);
 	}
 	accept(owner: string, root: string, c: Command, automation?: Automation, verifyAuthority?: () => void) {
 		requireValue(
@@ -303,26 +462,20 @@ export class Ledger {
 						),
 					];
 					requireValue(issues.length <= 20);
-					// Both entry points reserve every linked issue in the same SQLite transaction.
-					// A closed task may still be waiting for its PR and owns its checkout until release.
-					requireValue(
-						!b.tasks.some(
-							(t) =>
-								t.delivery && !t.delivery.released && t.delivery.issues.some((issue) => issues.includes(issue)),
-						),
-					);
+					// Recheck after BEGIN IMMEDIATE, including reservations created during remote checks.
 					if (automation) {
 						requireValue(automation.request === c.request && issues.length === 1 && automation.paths.length > 0);
-						for (const t of b.tasks) {
-							if (t.state === "closed") continue;
-							const d = t.delivery;
-							requireValue(
-								d?.automation &&
-									!d.automation.paths.some((path) =>
-										automation.paths.some((value) => value.toLowerCase() === path.toLowerCase()),
-									),
-							);
-						}
+						const reason = automationWait(b, this.db, issues[0], automation.paths);
+						if (reason) throw new QueueBusy(reason);
+					} else {
+						requireValue(
+							!b.tasks.some(
+								(t) =>
+									t.delivery &&
+									(t.state !== "closed" || !t.delivery.released) &&
+									t.delivery.issues.some((issue) => issues.includes(issue)),
+							),
+						);
 					}
 					task.delivery = { issues, automation, room: { phase: "new" } };
 					this.db.prepare("INSERT INTO task_sessions(task,worker) VALUES(?,?)").run(task.id, task.worker);
