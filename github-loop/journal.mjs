@@ -150,6 +150,32 @@ export class Journal {
 			.prepare("INSERT OR REPLACE INTO meta VALUES(?,?)")
 			.run(key, JSON.stringify(value));
 	}
+	// Commit new credentials before resume can expose this inbox to an older CLI.
+	bindInbox({ owner, botId, projectId, repository }) {
+		const binding = { owner, botId, projectId, repository };
+		this.tx(() => {
+			assert.deepEqual(
+				this.read("channelBinding"),
+				binding,
+				"事件账本绑定不匹配",
+			);
+			const key = "privateListenerV1";
+			const prior = this.db.prepare("SELECT v FROM meta WHERE k=?").get(key);
+			if (prior) {
+				assert.deepEqual(JSON.parse(prior.v), binding, "监听绑定不匹配");
+				return;
+			}
+			// Delivery may have succeeded just before a crash left sent=0.
+			const legacy = this.db
+				.prepare("SELECT DISTINCT batch FROM inbox WHERE decision IS NULL")
+				.all();
+			const rotate = this.db.prepare(
+				"UPDATE inbox SET batch=?,sent=0 WHERE batch=? AND decision IS NULL",
+			);
+			for (const { batch } of legacy) rotate.run(randomUUID(), batch);
+			this.set(key, binding);
+		});
+	}
 	store(events, cursor) {
 		return this.tx(() => {
 			const batch = randomUUID();

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Ledger } from "../coordinator/ledger.ts";
@@ -11,6 +10,9 @@ import { operations } from "./operations.mjs";
 const paths = layout(resolve(process.argv[2]));
 if (!process.send || !existsSync(paths.config)) process.exit(1);
 const { binding } = active(paths, true);
+// Every operation, including callbacks after await, shares this monitor's original authority.
+paths.binding = Object.freeze(binding);
+paths.onBindingChange = () => process.exit(0);
 const db = new Journal(paths.file);
 const releasePaused = "本机发布未完成，自动操作暂停";
 const ledger = new Ledger(
@@ -40,51 +42,20 @@ function ask(type, batch) {
 	});
 }
 process.on("message", ({ request, ok }) => waiting.get(request)?.(ok));
-function current(diagnostic = false) {
-	const state = active(paths, diagnostic);
-	for (const key of ["owner", "botId", "projectId", "repository"])
-		if (binding[key] !== state.binding[key]) process.exit(0);
-	return state;
-}
-// The old inbox has no target column. Pin it once to the verified installation and retire
-// outstanding main-chat credentials in the same transaction. Keep rowids and completed decisions.
 let ready = false;
-function bindInbox() {
-	const { owner, projectId, botId, repository } = binding;
-	const key = "privateListenerV1";
-	db.tx(() => {
-		const prior = db.read(key);
-		if (prior !== null) {
-			if (
-				prior.owner !== owner ||
-				prior.projectId !== projectId ||
-				prior.botId !== botId ||
-				prior.repository !== repository
-			)
-				throw Error("事件账本绑定不匹配");
-			return;
-		}
-		// A crash after delivery but before db.sent() also leaves an exposed credential.
-		const legacy = db.db
-			.prepare("SELECT DISTINCT batch FROM inbox WHERE decision IS NULL")
-			.all();
-		const rotate = db.db.prepare(
-			"UPDATE inbox SET batch=?,sent=0 WHERE batch=? AND decision IS NULL",
-		);
-		for (const { batch } of legacy) rotate.run(randomUUID(), batch);
-		db.set(key, { owner, projectId, botId, repository });
-	});
-	ready = true;
-}
 async function verified(type) {
 	if (!(await ask(type))) throw Error("会话权限已变化");
-	current();
-	if (!ready) bindInbox();
+	active(paths);
+	if (!ready) {
+		db.bindInbox(binding);
+		ready = true;
+	}
 }
 async function deliver() {
 	for (const batch of db.pending()) {
-		current();
+		active(paths);
 		if (!(await ask("batch", batch))) throw Error("监听投递未确认");
+		active(paths);
 		db.sent(batch);
 	}
 }
@@ -97,7 +68,7 @@ let polling = false,
 function tick() {
 	let problem;
 	try {
-		problem = current(true).problem;
+		problem = active(paths, true).problem;
 	} catch {
 		process.exit(0);
 	}
@@ -126,7 +97,7 @@ function tick() {
 			.then((result) => {
 				if (!result) return;
 				const { cursor, events } = result;
-				current();
+				active(paths);
 				db.tx(() => {
 					db.store(events, cursor);
 					const error = db.read("error");

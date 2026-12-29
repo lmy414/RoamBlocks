@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
+	copyFileSync,
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
@@ -10,10 +12,12 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { channelLog } from "../plugins/roamblocks-home/channel-log.ts";
 import { defineChannel, pollGitHub } from "./channels.mjs";
 import { poll } from "./events.mjs";
@@ -158,6 +162,235 @@ function installation(t) {
 		reject,
 	};
 }
+
+function pausedInstallation(t) {
+	const lab = installation(t);
+	const { project, home, binding, config, write } = lab;
+	const releases = join(project, ".local", "rb-releases");
+	const current = "0.3.12";
+	const dir = join(releases, current, "github-loop");
+	mkdirSync(dir, { recursive: true });
+	for (const name of ["cli.mjs", "local.mjs", "journal.mjs"])
+		copyFileSync(join(import.meta.dirname, name), join(dir, name));
+	const state = join(releases, "state.json");
+	write(state, { current });
+	write(config, { ...binding, enabled: false });
+	write(join(home, "owner.json"), { owner: binding.owner });
+	write(join(home, "contacts.json"), {
+		owner: binding.owner,
+		bots: [binding.botId, "other-bot"].map((id) => ({
+			id,
+			name: id,
+			face: "0",
+			projects: [{ id: binding.projectId, folder: project }],
+		})),
+	});
+	function cli(...args) {
+		const result = spawnSync(
+			process.execPath,
+			[join(dir, "cli.mjs"), ...args],
+			{
+				cwd: dir,
+				env: { SystemRoot: process.env.SystemRoot },
+				windowsHide: true,
+				timeout: 10000,
+				input: JSON.stringify({ action: "dismiss", note: "old credential" }),
+			},
+		);
+		assert.ifError(result.error);
+		return result.status;
+	}
+	const read = () => JSON.parse(readFileSync(config, "utf8"));
+	return { ...lab, dir, current, state, cli, read };
+}
+
+test("首次恢复在启动监听前轮换全部未决凭据，保留已决定项和后续投递", (t) => {
+	const { seed, binding, proof, write, cli, read, withJournal } =
+		pausedInstallation(t);
+	const { sent, unsent, key, kept } = seed((db) => {
+		const sent = db.store([
+			{ id: "sent", kind: "issue" },
+			{ id: "done", kind: "issue" },
+		]);
+		db.sent(sent);
+		const [open, done] = db.inbox(sent);
+		db.decide(sent, done.key, { action: "dismiss", note: "completed" });
+		const unsent = db.store([{ id: "unsent", kind: "issue" }]);
+		return { sent, unsent, key: open.key, kept: db.inbox(sent)[1] };
+	});
+	write(proof, binding);
+	assert.equal(cli("resume"), 0);
+	assert.equal(read().enabled, true);
+	// No monitor has started. The old decision command would still accept a sent row if it retained its batch.
+	assert.equal(cli("decide", sent, String(key)), 1);
+	const batches = withJournal((db) => {
+		assert.deepEqual(db.read("privateListenerV1"), binding);
+		assert.deepEqual(db.inbox(sent), [kept]);
+		assert.deepEqual(db.inbox(unsent), []);
+		const batches = db.pending();
+		assert.equal(batches.length, 2);
+		assert.equal(new Set([sent, unsent, ...batches]).size, 4);
+		assert.equal(db.inbox(batches[0])[0].key, key);
+		for (const batch of batches) db.sent(batch);
+		db.bindInbox(binding);
+		return batches;
+	});
+	assert.equal(cli("pause"), 0);
+	assert.equal(cli("resume"), 0);
+	withJournal((db) => {
+		assert.deepEqual(db.pending(), []);
+		assert.deepEqual(
+			batches.map((batch) => db.inbox(batch)[0].event.id),
+			["sent", "unsent"],
+		);
+	});
+});
+
+test("安装异常、旧账本无证明、授权错配或轮换失败均保持暂停", (t) => {
+	const {
+		seed,
+		file,
+		binding,
+		grant,
+		config,
+		proof,
+		current,
+		state,
+		write,
+		cli,
+		read,
+		withJournal,
+	} = pausedInstallation(t);
+	const old = seed((db) => {
+		const batch = db.store([{ id: "sent", kind: "issue" }]);
+		db.sent(batch);
+		return batch;
+	});
+	const denied = () => {
+		assert.equal(cli("resume"), 1);
+		assert.equal(read().enabled, false);
+	};
+	denied();
+	write(proof, { ...binding, botId: "other-bot" });
+	denied();
+	write(proof, binding);
+	for (const patch of [
+		{ current: "0.3.11" },
+		{ installing: true },
+		{ problem: true },
+	]) {
+		write(state, { current, ...patch });
+		denied();
+	}
+	write(state, { current });
+	const db = new DatabaseSync(file);
+	try {
+		assert.equal(
+			db.prepare("SELECT 1 FROM meta WHERE k='channelBinding'").get(),
+			undefined,
+		);
+		db.exec(`CREATE TRIGGER fail_marker BEFORE INSERT ON meta WHEN NEW.k='privateListenerV1'
+			BEGIN SELECT RAISE(ABORT,'stop migration'); END`);
+	} finally {
+		db.close();
+	}
+	denied();
+	withJournal((db) => {
+		assert.equal(db.read("privateListenerV1"), null);
+		assert.equal(db.inbox(old).length, 1);
+		assert.deepEqual(db.pending(), []);
+		db.db.exec("DROP TRIGGER fail_marker");
+	});
+	write(config, { ...grant, enabled: false, botId: "other-bot" });
+	denied();
+});
+
+test("同步期间从有效 A 换绑有效 B，原监听不得派单或再调用外部命令", async (t) => {
+	const { dir, home, config, grant, write } = pausedInstallation(t);
+	write(config, grant);
+	// Redirect only this operations import to the isolated installation. No real subprocess transport.
+	const local = pathToFileURL(join(dir, "local.mjs")).href;
+	const transport = pathToFileURL(join(dir, "transport.mjs")).href;
+	writeFileSync(
+		join(dir, "transport.mjs"),
+		`let run;
+		export function route(fn){run=fn}
+		export function execFile(file,args,options,cb){run(file,args,stdout=>cb(null,{stdout}))}`,
+	);
+	const load = createRequire(import.meta.url);
+	const entry = new URL("./operations.mjs", import.meta.url).href;
+	const hooks = registerHooks({
+		resolve(specifier, context, next) {
+			if (context.parentURL === entry && specifier === "./local.mjs")
+				return { url: local, shortCircuit: true };
+			if (context.parentURL === local && specifier === "node:child_process")
+				return { url: transport, shortCircuit: true };
+			return next(specifier, context);
+		},
+	});
+	let ops, adapter;
+	try {
+		adapter = load(join(dir, "local.mjs"));
+		ops = load("./operations.mjs");
+	} finally {
+		hooks.deregister();
+	}
+	const paths = adapter.layout(join(home, ".."));
+	paths.binding = adapter.active(paths, true).binding;
+	paths.onBindingChange = t.mock.fn();
+	const { route } = load(join(dir, "transport.mjs"));
+	const reached = Promise.withResolvers();
+	const main = "a".repeat(40);
+	let calls = 0;
+	route((file, args, reply) => {
+		calls++;
+		if (file === "git") return reply(args.includes("rev-parse") ? main : "");
+		assert.equal(file, "gh");
+		if (args.at(-1).endsWith("/issues/17"))
+			return reply(
+				JSON.stringify({ number: 17, state: "open", updated_at: "v1" }),
+			);
+		assert.ok(args.at(-1).endsWith("/branches/main"));
+		reached.resolve(() => reply(JSON.stringify({ commit: { sha: main } })));
+	});
+	const db = new DatabaseSync(":memory:");
+	t.after(() => db.close());
+	const accept = t.mock.fn();
+	const wake = t.mock.fn();
+	const actions = ops.operations(
+		paths,
+		{ db, read: () => ({ tasks: [] }), accept },
+		wake,
+	);
+	const starting = actions.start({
+		issue: 17,
+		revision: "v1",
+		paths: ["docs/example.md"],
+		brief: "test",
+		request: "job-a",
+	});
+	const finish = await Promise.race([
+		reached.promise,
+		starting.then(() => assert.fail("sync skipped")),
+	]);
+	write(config, { ...grant, botId: "other-bot" });
+	assert.equal(
+		adapter.active(adapter.layout(paths.data)).contact.bot.id,
+		"other-bot",
+	);
+	finish();
+	await assert.rejects(starting, /监听授权已变化/);
+	assert.equal(accept.mock.callCount(), 0);
+	assert.equal(wake.mock.callCount(), 0);
+	assert.equal(paths.onBindingChange.mock.callCount(), 1);
+	const before = calls;
+	assert.throws(() => adapter.network(paths).git(["status"]), /监听授权已变化/);
+	assert.equal(calls, before);
+	for (const key of ["owner", "projectId", "repository"]) {
+		write(config, { ...grant, [key]: "changed" });
+		assert.throws(() => adapter.active(paths, true), /监听授权已变化/);
+	}
+});
 
 test("新库与空表直接初始化，绑定后暂停可读，缺少配置或换绑拒绝", (t) => {
 	const { config, proof, binding, grant, open, write, reject, seed } =

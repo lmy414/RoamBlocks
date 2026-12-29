@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { Journal, repoName } from "./journal.mjs";
-import { atomic, json, layout, target } from "./local.mjs";
+import { atomic, installed, json, layout, target } from "./local.mjs";
 
 function main([op, id, key]) {
 	const paths = layout(resolve(import.meta.dirname, "../../../pi-roam"));
@@ -22,9 +22,32 @@ function main([op, id, key]) {
 		return "已绑定，等待首次同步";
 	}
 	const config = json(paths.config);
-	if (op === "pause" || op === "resume") {
-		if (op === "resume") target(paths, config);
-		atomic(paths.config, { ...config, enabled: op === "resume" });
+	if (op === "pause") {
+		atomic(paths.config, { ...config, enabled: false });
+		return op;
+	}
+	if (op === "resume") {
+		const verify = () => {
+			const { current } = installed(paths);
+			assert.equal(basename(resolve(import.meta.dirname, "..")), current);
+			assert.equal(
+				import.meta.dirname,
+				join(paths.releases, current, "github-loop"),
+			);
+			assert.deepEqual(json(paths.config), config);
+			target(paths, config);
+		};
+		assert.equal(typeof config.enabled, "boolean");
+		verify();
+		const db = new Journal(paths.file);
+		try {
+			db.bindInbox(config);
+		} finally {
+			db.close();
+		}
+		// Waiting for SQLite may span a release or an authorization change. Fail closed.
+		verify();
+		if (!config.enabled) atomic(paths.config, { ...config, enabled: true });
 		return op;
 	}
 	const db = new Journal(paths.file);
