@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { progress, step } from "./flow.mjs";
+import { progress, recheckBlocked, step } from "./flow.mjs";
 import { Journal, repoName } from "./journal.mjs";
 import { confirmFeedback, deliver } from "./ship.mjs";
 
@@ -33,6 +33,7 @@ function fixture(t, round = 1) {
 	const branch = `bunny/${randomUUID()}`;
 	const job = db.save({
 		phase: "shipping",
+		...(round > 1 ? { pushedHead: head } : {}),
 		request: randomUUID(),
 		task: randomUUID(),
 		worker: randomUUID(),
@@ -102,6 +103,7 @@ function fixture(t, round = 1) {
 	const sent = [];
 	const ops = {
 		ship: (j) => deliver(bound(j), remote),
+		confirmPushedHead: (j) => confirmFeedback(j, remote),
 		failure: () => "未确认",
 		async revise(j, unchanged) {
 			if (!(await confirmFeedback(bound(j), remote))) return false;
@@ -619,9 +621,10 @@ test("a merge or rerun during the final Actions query cancels the CI revision", 
 
 test("a new approved head only advances the recorded PR tip and replaces the pushed receipt", async (t) => {
 	for (const expected of [head, base, undefined]) {
-		const { db, job, remote, run, ops, bound } = fixture(t, 2);
+		const { db, job, remote, run, ops, bound } = fixture(t);
 		db.save({
 			...job,
+			round: 2,
 			pushedHead: expected,
 			head: other,
 			approved: other,
@@ -647,4 +650,123 @@ test("a new approved head only advances the recorded PR tip and replaces the pus
 		assert.equal(guard.mock.callCount(), Number(expected === head));
 		assert.deepEqual(pushed, expected === head ? [`${other}:refs/heads/${job.branch}`] : []);
 	}
+});
+
+test("extra terminal checks with both required workflows green block once without a revision", async (t) => {
+	for (const conclusion of ["FAILURE", "CANCELLED", "SKIPPED"]) {
+		const f = checked(t);
+		await f.run();
+		f.checks.contexts.nodes.push({ __typename: "CheckRun", status: "COMPLETED", name: "extra", conclusion });
+		if (conclusion === "FAILURE") f.checks.state = "FAILURE";
+		const blocked = await f.run();
+		assert.equal(blocked.phase, "blocked");
+		assert.equal(blocked.previous, "shipping");
+		assert.match(blocked.reason, /额外检查.*重跑.*恢复/);
+		assert.deepEqual(await f.run(), blocked);
+		assert.equal(f.db.pending().length, 1);
+		assert.equal(f.db.inbox(f.db.pending()[0])[0].event.data.reason, blocked.reason);
+		assert.deepEqual(f.sent, []);
+		assert.equal(f.db.db.prepare("SELECT count(*) AS n FROM history WHERE phase='revise'").get().n, 0);
+	}
+});
+
+test("a rerun or recovery during rollup reconciliation waits without spending a round", async (t) => {
+	for (const mode of ["queued", "recovered", "pending"]) {
+		const f = checked(t);
+		await f.run();
+		f.checks.state = "FAILURE";
+		if (mode === "queued") f.workflows[1].status = "queued";
+		let reads = 0;
+		f.beforeRead = () => {
+			if (++reads === 2) f.checks.state = mode === "recovered" ? "SUCCESS" : "PENDING";
+		};
+		const next = await f.run();
+		assert.equal(next.phase, "shipping");
+		assert.equal(next.round, 1);
+		assert.deepEqual(f.sent, []);
+		assert.deepEqual(f.db.pending(), []);
+	}
+});
+
+const pushed = "已推送任务分支，等待 GitHub 同步";
+function legacy(job) {
+	return {
+		...job,
+		round: 2,
+		phase: "revise",
+		reason: "本机审查未通过",
+		head: other,
+		rejected: head,
+		review: { head: other, decision: "revise" },
+		approved: undefined,
+		tests: undefined,
+	};
+}
+
+test("a legacy revision can recover a matching prior push or a push followed by PR registration", async (t) => {
+	for (const opening of [false, true]) {
+		const f = fixture(t);
+		f.db.save({ ...f.job, pr: opening ? undefined : 8, reason: pushed });
+		if (opening) f.db.save(f.job);
+		f.db.save(legacy(f.job));
+		const recovered = await f.run();
+		assert.equal(recovered.pushedHead, head);
+		assert.equal(recovered.head, other);
+		assert.equal(recovered.phase, "revise");
+		assert.equal(f.remote.gh.mock.callCount(), 1);
+		assert.deepEqual(f.sent, []);
+		assert.equal((await f.run()).phase, "working");
+		assert.equal(f.remote.gh.mock.callCount(), 2);
+		assert.equal(f.sent.length, 1);
+	}
+});
+
+test("legacy receipt recovery refuses missing, mismatched or merely approved local history and a moved remote", async (t) => {
+	for (const key of ["request", "task", "worker", "pr", "branch", "base", "approved", "reason", "remote"]) {
+		const f = fixture(t);
+		const proof = { ...f.job, reason: pushed };
+		if (key === "remote") f.pr.headRefOid = f.repository.ref.target.oid = f.pr.commits.nodes[0].commit.oid = other;
+		else proof[key] = key === "reason" ? "等待检查" : randomUUID();
+		f.db.save(proof);
+		f.db.save(legacy(f.job));
+		const stopped = await f.run();
+		assert.equal(stopped.phase, "blocked", key);
+		assert.match(stopped.reason, /历史推送回执.*人工核对.*恢复/);
+		assert.equal(stopped.pushedHead, undefined);
+		assert.deepEqual(await f.run(), stopped);
+		assert.deepEqual(f.sent, []);
+		assert.equal(f.db.pending().length, 1);
+	}
+});
+
+test("rechecking a settled hold only reissues its current blocked notice, once and atomically", async (t) => {
+	const f = fixture(t, 3);
+	assert.equal(recheckBlocked(f.db, 7), false);
+	const blocked = await f.run();
+	const [batch] = f.db.pending();
+	assert.equal(recheckBlocked(f.db, 7), false);
+	const original = decide(f.db, "hold", 3);
+	assert.equal(recheckBlocked(f.db, 7), false);
+	await f.run();
+	const [record] = f.db.inbox(batch);
+	f.db.save({ ...blocked, task: randomUUID() });
+	assert.equal(recheckBlocked(f.db, 7), false);
+	f.db.save(blocked);
+	f.db.db.exec("CREATE TEMP TRIGGER deny BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'fail'); END");
+	assert.throws(() => recheckBlocked(f.db, 7));
+	assert.deepEqual(f.db.job(7), blocked);
+	f.db.db.exec("DROP TRIGGER deny");
+	assert.equal(recheckBlocked(f.db, 7), true);
+	assert.equal(recheckBlocked(f.db, 7), false);
+	assert.deepEqual(f.db.job(7), { ...blocked, attempt: blocked.attempt + 1 });
+	assert.deepEqual(f.db.inbox(batch), [record]);
+	assert.throws(() => f.db.decide(batch, record.key, { action: "resume", round: 3, note: "不允许改写" }));
+	assert.equal(f.db.pending().length, 1);
+	const [fresh] = f.db.inbox(f.db.pending()[0]);
+	assert.equal(fresh.decision, null);
+	assert.notEqual(fresh.event.id, original.id);
+	assert.deepEqual(fresh.event.data, original.data);
+	assert.deepEqual(f.db.commands(), []);
+	assert.equal((await f.run()).phase, "blocked");
+	assert.deepEqual(f.sent, []);
 });

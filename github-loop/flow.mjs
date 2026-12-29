@@ -41,6 +41,57 @@ function notice(db, job, kind) {
 		},
 	]);
 }
+// Reissue only a settled hold on the current notice. The old decision stays
+// immutable and the new notice has no decision or execution authority.
+export function recheckBlocked(db, issue) {
+	return db.tx(() => {
+		if (!Number.isSafeInteger(issue) || issue <= 0) return false;
+		const job = db.job(issue);
+		if (
+			job?.phase !== "blocked" ||
+			job.issue !== issue ||
+			!job.task ||
+			!job.request ||
+			!/^[a-z0-9-]+$/i.test(job.request) ||
+			!Number.isSafeInteger(job.attempt) ||
+			job.attempt < 1 ||
+			!Number.isSafeInteger(job.attempt + 1)
+		)
+			return false;
+		const row = db.db
+			.prepare(`SELECT id,item,sent,handled,decision FROM inbox
+			WHERE id GLOB ? ORDER BY rowid DESC LIMIT 1`)
+			.get(`blocked:${job.request}:*`);
+		if (
+			row?.id !== noticeId(job, "blocked") ||
+			!row.sent ||
+			!row.handled ||
+			JSON.parse(row.decision)?.action !== "hold"
+		)
+			return false;
+		const e = JSON.parse(row.item);
+		if (
+			e.id !== row.id ||
+			e.kind !== "blocked" ||
+			e.action !== "blocked" ||
+			e.number !== issue ||
+			e.sha !== job.head ||
+			e.data?.phase !== job.phase ||
+			e.data.task !== job.task ||
+			e.data.round !== job.round ||
+			e.data.pr !== job.pr ||
+			e.data.merge !== job.merge
+		)
+			return false;
+		const next = { ...job, attempt: job.attempt + 1 };
+		const exists = db.db.prepare("SELECT 1 FROM inbox WHERE id=?");
+		if (exists.get(noticeId(next, "blocked"))) return false;
+		persist(db, next);
+		assert(exists.get(noticeId(next, "blocked")));
+		return true;
+	});
+}
+
 export function block(db, job, reason) {
 	persist(db, {
 		...job,
@@ -193,8 +244,71 @@ function checkFeedback(job, feedback) {
 	);
 }
 
+// Before pushedHead existed, the loop recorded a successful push in shipping,
+// or learned the PR number on the next step after pushing the initial branch.
+// A local approval, rejected SHA or arbitrary shipping row alone proves neither.
+function historicalPush(db, job) {
+	const fields = ["request", "task", "worker", "issue", "branch", "base"];
+	if (!fields.every((key) => job[key])) return;
+	const rows = db.db.prepare(
+		"SELECT value FROM history WHERE issue=? ORDER BY rowid DESC",
+	);
+	let opened;
+	for (const row of rows.iterate(job.issue)) {
+		const old = JSON.parse(row.value);
+		if (
+			old.phase !== "shipping" ||
+			old.merge ||
+			![1, 2, 3].includes(old.round) ||
+			old.round > job.round ||
+			!fields.every((key) => old[key] === job[key]) ||
+			(old.session !== undefined && old.session !== job.session) ||
+			!old.head ||
+			old.head !== old.approved ||
+			old.review?.decision !== "pass" ||
+			!old.review.reviewer ||
+			old.review.reviewer === old.worker ||
+			old.review.head !== old.head ||
+			old.tests?.head !== old.head
+		)
+			continue;
+		if (
+			old.pr === job.pr &&
+			(old.pushedHead === old.head ||
+				old.reason === "已推送任务分支，等待 GitHub 同步")
+		)
+			return old.head;
+		if (
+			old.pr === undefined &&
+			opened?.head === old.head &&
+			opened.round === old.round &&
+			old.reason === "已推送任务分支，等待 GitHub 同步"
+		)
+			return old.head;
+		opened = old.pr === job.pr && old.reason === undefined ? old : undefined;
+	}
+}
+
 export async function step(db, job, ops) {
 	const save = (patch) => persist(db, { ...job, ...patch, errors: 0 });
+	if (
+		job.pr &&
+		!job.pushedHead &&
+		!job.feedback &&
+		(job.phase === "revise" || (job.phase === "shipping" && job.round > 1))
+	) {
+		const pushedHead = historicalPush(db, job);
+		const confirmed =
+			pushedHead && (await ops.confirmPushedHead({ ...job, pushedHead }));
+		if (!isDeepStrictEqual(db.job(job.issue), job)) return;
+		if (confirmed !== true)
+			return block(
+				db,
+				job,
+				"缺少可核验的历史推送回执。请人工核对本机任务历史、原 PR 与分支，只有同一任务的推送记录和远端当前提交一致后才能恢复",
+			);
+		return save({ pushedHead });
+	}
 	switch (job.phase) {
 		case "queued": {
 			const active = db
