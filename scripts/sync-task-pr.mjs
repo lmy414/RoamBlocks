@@ -31,7 +31,7 @@ export function saveReceipt(dir, pr) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const number=process.argv[2];
 	if(!/^[1-9]\d*$/.test(number)) throw Error("请提供 PR 编号");
-	const root=resolve(import.meta.dirname,"..");
+	const root=resolve(process.cwd());
 	const dir=join(root,".local","pi-roam","roamblocks");
 	const options={cwd:root,encoding:"utf8",timeout:30000,windowsHide:true};
 	const fields="number,url,state,headRefName,headRefOid,baseRefName,mergeCommit,closingIssuesReferences";

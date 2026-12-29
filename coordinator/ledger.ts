@@ -30,6 +30,10 @@ export type Ticket = {
 	assignedAt: number;
 	assignerSessionId: string;
 };
+// 0.3.2 decodes every key as [project, bot, id, label]. Keep automatic trees invisible on rollback.
+export function taskTreeId(id: string) {
+	return JSON.stringify([null, null, id]);
+}
 export type Delivery = {
 	issues: number[];
 	branch?: string;
@@ -342,7 +346,7 @@ export class Ledger {
 		if (task.delivery) {
 			const row = this.db
 				.prepare(
-					"SELECT w.folder,w.identity,w.branch FROM bunny_worktrees w JOIN task_sessions s ON w.id=s.task WHERE w.status='ready' AND s.task=? AND s.worker=?",
+					"SELECT w.folder,w.identity,w.branch FROM bunny_worktrees w JOIN task_sessions s ON w.id=json_array(NULL,NULL,s.task) WHERE w.status='ready' AND s.task=? AND s.worker=?",
 				)
 				.get(task.id, task.worker);
 			const [path, dev, ino] = JSON.parse(directoryIdentity(folder));

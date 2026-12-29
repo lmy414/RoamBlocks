@@ -270,7 +270,11 @@ export class TaskTrees {
 			const root = await repository(repo);
 			let tree = this.get(id);
 			if (!tree) {
-				const base = (await git(root, "rev-parse", "--verify", baseRef+"^{commit}")).trimEnd();
+				const tracking = "refs/remotes/origin/main";
+				const ref = baseRef === "refs/heads/main" &&
+					(await git(root, "for-each-ref", "--format=%(refname)", tracking)).trim() === tracking
+					? tracking : baseRef;
+				const base = (await git(root, "rev-parse", "--verify", ref + "^{commit}")).trimEnd();
 				const { folder, branch } = location(root, randomUUID());
 				this.db
 					.prepare(

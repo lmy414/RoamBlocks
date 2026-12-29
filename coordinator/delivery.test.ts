@@ -24,6 +24,9 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	git("init", "-q", "-b", "main");
 	git("add", ".");
 	git("commit", "-qm", "base");
+	git("update-ref", "refs/remotes/origin/main", "HEAD");
+	writeFileSync(file, "local only\n");
+	git("commit", "-qam", "unpublished");
 	writeFileSync(file, "active session\n");
 	const open = () => new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
 	let ledger = open();
@@ -52,6 +55,8 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.notEqual(a.worker, b.worker);
 	const [x, y] = await Promise.all([runtime.prepare(a), runtime.prepare(b)]);
 	assert.notEqual(x, y);
+	for (const row of runtime.trees.list()) assert.equal(JSON.parse(row.id)[0], null);
+	assert.equal(readFileSync(join(x, "docs/sample.md"), "utf8").trim(), "base");
 	assert.throws(() => ledger.executing(a, y));
 	assert.throws(() => ledger.executing(a, repo));
 	ledger.db.close();

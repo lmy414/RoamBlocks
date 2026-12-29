@@ -1,6 +1,6 @@
-// Local-only publisher. See docs/本机发布.md for the pinned v12 release and Pi apply references.
+// Local-only publisher. See docs/任务工作树.md for checkout and rollback constraints.
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	copyFileSync,
@@ -22,15 +22,26 @@ import { release } from "../plugins/roamblocks-home/release.ts";
 
 const src = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
+// A clean linked checkout of the merged PR can prepare an update without checking out main.
+const at = args.indexOf("--stage-for");
+const installation = at < 0 ? src : realpathSync(args[at + 1]);
 const where = args.indexOf("--data");
+if (at >= 0) {
+	assert(args[0] === "stage" && where < 0 && args.length === 3 && at === 1);
+	const git = (...params) => execFileSync("git", ["-C", src, ...params], { encoding: "utf8" }).trim();
+	assert.equal(realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))), join(installation, ".git"));
+	assert.equal(git("rev-parse", "HEAD"), git("rev-parse", "refs/remotes/origin/main"));
+	assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
+	assert(existsSync(join(installation, ".local", "rb-releases", "state.json")));
+}
 const data =
-	where < 0 ? join(src, ".local", "pi-roam") : resolve(args[where + 1]);
+	where < 0 ? join(installation, ".local", "pi-roam") : resolve(args[where + 1]);
 const [action, wanted] = args;
 const base = join(dirname(data), "rb-releases");
 const file = join(base, "state.json"),
 	config = join(data, "roamblocks", "config.json");
 const legacy = "v12";
-const official = resolve(src, ".local", "pi-roam");
+const official = resolve(installation, ".local", "pi-roam");
 const installedCopy = basename(dirname(src)) === "rb-releases";
 if (installedCopy) assert.equal(base, dirname(src), "安装器只能切换所属环境");
 else if (data !== official)
@@ -178,8 +189,8 @@ function prepare() {
 	const out = pathOf(version);
 	mkdirSync(base, { recursive: true });
 	mkdirSync(dirname(config), { recursive: true });
-	const modules = realpathSync(join(src, ".local", "roam", "node_modules"));
-	const project = data === official ? src : join(dirname(data), "fixture");
+	const modules = realpathSync(join(installation, ".local", "roam", "node_modules"));
+	const project = data === official ? installation : join(dirname(data), "fixture");
 	if (!existsSync(config)) {
 		const provider = read(join(data, "models.json")).providers.Magpie;
 		const model =
@@ -206,6 +217,7 @@ function prepare() {
 	assert.equal(read(config).project, project);
 	assert.deepEqual(snapshot(), state.installed);
 	checkLink(state.current);
+	if (at >= 0) assert(!state.next, "已有待安装版本，保留原包");
 	assert(!state.installing && !state.builds[version], "版本已固定或正在更新");
 	if (state.current !== legacy) {
 		// The published engineering pilot kept its original number. Its source is 0.3.1.
@@ -284,7 +296,7 @@ function prepare() {
 	const pkg = join(temporary, "coordinator", "package.json");
 	put(pkg, { ...read(pkg), version });
 	const tsc = join(
-		src,
+		installation,
 		"plugins",
 		"roamblocks-starter",
 		"node_modules",
@@ -431,7 +443,14 @@ async function switchTo() {
 try {
 	if (action === "stage") {
 		assert(!installedCopy);
-		prepare();
+		mkdirSync(base, { recursive: true });
+		const lock = join(base, "switch.lock");
+		writeFileSync(lock, String(process.pid), { flag: "wx" });
+		try {
+			prepare();
+		} finally {
+			unlinkSync(lock);
+		}
 	} else if (action === "status") {
 		const state = read(file);
 		checkLink(state.current);

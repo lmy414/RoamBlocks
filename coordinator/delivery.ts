@@ -6,7 +6,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { promisify } from "node:util";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
-import type { Ledger, Task } from "./ledger.ts";
+import { type Ledger, type Task, taskTreeId } from "./ledger.ts";
 
 const run = promisify(execFile);
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -49,7 +49,7 @@ export class Deliveries {
 	async prepare(task: Task) {
 		if (!task.delivery) return this.repo;
 		this.ledger.verifyProject(task);
-		const tree = await this.trees.prepare(task.id, this.repo, "refs/heads/main");
+		const tree = await this.trees.prepare(taskTreeId(task.id), this.repo, "refs/heads/main");
 		this.ledger.verifyProject(task);
 		if (task.delivery.branch && task.delivery.branch !== tree.branch) throw Error("branch");
 		if (!task.delivery.branch)
@@ -65,7 +65,7 @@ export class Deliveries {
 		const current = this.ledger.executing(task, folder);
 		const d = current.delivery;
 		if (!d) return;
-		const state = await this.trees.inspect(task.id);
+		const state = await this.trees.inspect(taskTreeId(task.id));
 		const prior = d.head ?? state.base;
 		const paths = (state.changes ?? []).map((row) => row.slice(3));
 		const message = "feat(task): 交付 " + d.issues.map((i) => "#" + i).join(" ") + " 第 " + task.round + " 轮改动";
@@ -95,7 +95,7 @@ export class Deliveries {
 			await git(folder, "diff", "--cached", "--check");
 			const tree = (await git(folder, "write-tree")).trim();
 			await guard(folder);
-			const ready = await this.trees.inspect(task.id);
+			const ready = await this.trees.inspect(taskTreeId(task.id));
 			if (ready.head !== prior || ready.branch !== d.branch || (await git(folder, "write-tree")).trim() !== tree)
 				throw Error("checkout changed");
 			this.ledger.updateDelivery(task, { pendingTree: tree }, "暂存差异与提交门禁通过");
@@ -106,7 +106,7 @@ export class Deliveries {
 			if (!oid.test(commit)) throw Error("commit");
 			await git(folder, "update-ref", "--no-deref", "refs/heads/" + state.branch, commit, prior);
 		}
-		const result = await this.trees.inspect(task.id);
+		const result = await this.trees.inspect(taskTreeId(task.id));
 		if (!result.head || result.dirty || result.head === state.base || result.branch !== d.branch)
 			throw Error("no clean commit");
 		this.ledger.updateDelivery(
@@ -132,7 +132,7 @@ export class Deliveries {
 			const stat = await lstat(file);
 			if (!stat.isFile() || stat.size > 65536) throw Error("receipt");
 			const pr = JSON.parse(await readFile(file, "utf8"));
-			const tree = this.trees.get(task.id);
+			const tree = this.trees.get(taskTreeId(task.id));
 			if (
 				!tree ||
 				tree.repo !== this.repo ||
@@ -164,7 +164,7 @@ export class Deliveries {
 					{ pr: pr.number, merged, hold: undefined },
 					"已核验合并 · PR #" + pr.number,
 				);
-			await this.trees.release(task.id, d.head);
+			await this.trees.release(taskTreeId(task.id), d.head);
 			this.ledger.updateDelivery(task, { released: true, hold: undefined }, "工作树已回收 · 保留分支和执行记录");
 		} catch {
 			const status = this.ledger.read().tasks.find((t) => t.id === task.id)?.delivery;
