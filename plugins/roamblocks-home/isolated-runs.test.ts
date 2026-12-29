@@ -49,6 +49,19 @@ function fixture(t: TestContext) {
 		home,
 		dir,
 		registry: (doc: unknown) => writeFileSync(join(home, "isolated-runs.json"), JSON.stringify(doc)),
+		/** 撤销凭据：<登记键>.json，凭据先落盘，清单被并发写回也按它压制。 */
+		revoked: (id: string, doc: unknown) => {
+			mkdirSync(join(home, "isolated-revoked"), { recursive: true });
+			writeFileSync(
+				join(home, "isolated-revoked", `${id}.json`),
+				typeof doc === "string" ? doc : JSON.stringify(doc),
+			);
+		},
+		/** 第二台及以后的实例清单：按端口命名，形状与原清单相同。 */
+		instance: (port: number, doc: unknown) => {
+			mkdirSync(join(home, "isolated-instances"), { recursive: true });
+			writeFileSync(join(home, "isolated-instances", `${port}.json`), JSON.stringify(doc));
+		},
 		status: (n: number, over: Record<string, unknown> = {}) =>
 			writeFileSync(join(dir, `run-${n}.json`), JSON.stringify(status(n, over))),
 		raw: (n: number, text: string) => writeFileSync(join(dir, `run-${n}.json`), text),
@@ -306,4 +319,153 @@ test("openIsolatedRun 拒绝脏 id 和未登记 id", (t) => {
 		assert.equal(openIsolatedRun(f.data, scope, id), null);
 	}
 	assert.equal(openIsolatedRun(f.data, scope, "run-1"), `http://127.0.0.1:${PORT}/at/w/${uuid(1)}`);
+});
+
+test("第二台实例的清单按端口合并显示，打开地址用各自端口", (t) => {
+	const f = fixture(t);
+	const other = PORT + 1;
+	f.registry(registry([entry(1)]));
+	f.instance(other, registry([entry(2)], { port: other }));
+	f.status(1);
+	f.status(2, { port: other });
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => [run.id, run.state, run.canOpen]),
+		[
+			["run-1", "working", true],
+			["run-2", "working", true],
+		],
+	);
+	assert.equal(openIsolatedRun(f.data, scope, "run-1"), `http://127.0.0.1:${PORT}/at/w/${uuid(1)}`);
+	assert.equal(openIsolatedRun(f.data, scope, "run-2"), `http://127.0.0.1:${other}/at/w/${uuid(2)}`);
+	// 状态文件的端口与该行所在清单的端口不符即整条作废，只影响该行。
+	f.status(2, { port: PORT });
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => [run.id, run.state, run.canOpen]),
+		[
+			["run-1", "working", true],
+			["run-2", "unknown", false],
+		],
+	);
+	assert.equal(openIsolatedRun(f.data, scope, "run-2"), null);
+});
+
+test("实例清单文件名与端口不符、越权、损坏只丢它自己的行", (t) => {
+	const f = fixture(t);
+	f.registry(registry([entry(1)]));
+	f.status(1);
+	// 文件名与清单里的端口不一致：这一份整份作废，不能冒充另一台实例。
+	f.instance(PORT + 1, registry([entry(2)], { port: PORT + 2 }));
+	// 越权作用域：这一份作废。
+	f.instance(PORT + 3, registry([entry(3)], { port: PORT + 3, owner: "other" }));
+	// 不是合法 JSON：这一份作废。
+	f.instance(PORT + 4, "not json");
+	// 不是「端口.json」的文件名一律不看。
+	mkdirSync(join(f.home, "isolated-instances"), { recursive: true });
+	writeFileSync(
+		join(f.home, "isolated-instances", "run-6.json"),
+		JSON.stringify(registry([entry(6)], { port: PORT + 6 })),
+	);
+	// 正常的一份照常显示。
+	f.instance(PORT + 5, registry([entry(5)], { port: PORT + 5 }));
+	f.status(5, { port: PORT + 5 });
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => run.id),
+		["run-1", "run-5"],
+	);
+});
+
+test("跨清单重复的登记键整组丢弃，合并超上限整份作废", (t) => {
+	const f = fixture(t);
+	f.registry(registry([entry(1)]));
+	f.instance(PORT + 1, registry([entry(1)], { port: PORT + 1 }));
+	f.status(1);
+	assert.deepEqual(readIsolatedRuns(f.data, scope), []);
+	assert.equal(openIsolatedRun(f.data, scope, "run-1"), null);
+	// 合并后超过单份清单的上限：整份作废，绝不截断显示。
+	const g = fixture(t);
+	g.registry(registry(Array.from({ length: 40 }, (_, i) => entry(i + 1))));
+	g.instance(
+		PORT + 1,
+		registry(
+			Array.from({ length: 25 }, (_, i) => entry(i + 41)),
+			{ port: PORT + 1 },
+		),
+	);
+	assert.deepEqual(readIsolatedRuns(g.data, scope), []);
+});
+
+test("实例清单目录是联接或不存在时没有实例行，原清单照常显示", (t) => {
+	const f = fixture(t);
+	f.registry(registry([entry(1)]));
+	f.status(1);
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => run.id),
+		["run-1"],
+	);
+	const real = join(f.home, "real-instances");
+	mkdirSync(real, { recursive: true });
+	writeFileSync(join(real, `${PORT + 1}.json`), JSON.stringify(registry([entry(2)], { port: PORT + 1 })));
+	symlinkSync(real, join(f.home, "isolated-instances"), "junction");
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => run.id),
+		["run-1"],
+	);
+});
+
+test("撤销凭据压制：清单被并发写回也不显示、不可打开，换名复活同样压制", (t) => {
+	const f = fixture(t);
+	f.registry(registry([entry(1), entry(2)]));
+	f.status(1);
+	f.status(2);
+	const receipt = (n: number, over: Record<string, unknown> = {}) => ({
+		version: 1,
+		id: `run-${n}`,
+		issue: 28,
+		port: PORT,
+		session: uuid(n),
+		workspace: uuid(n),
+		owner: scope.owner,
+		root: scope.root,
+		botId: scope.botId,
+		projectId: scope.projectId,
+		revokedAt: Date.now(),
+		receipt: "0123456789abcdef0123456789abcdef",
+		...over,
+	});
+	// 登记键被撤销：这一行不显示、不可打开。
+	f.revoked("run-1", receipt(1));
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => run.id),
+		["run-2"],
+	);
+	assert.equal(openIsolatedRun(f.data, scope, "run-1"), null);
+	// 换个登记键复活同一个会话：同样压制。
+	f.registry(registry([entry(1), entry(2), entry(3, { id: "run-9", session: uuid(1), workspace: uuid(1) })]));
+	assert.deepEqual(
+		readIsolatedRuns(f.data, scope).map((run) => run.id),
+		["run-2"],
+	);
+	// 凭据内容读不到：无法确认哪些行已撤销，整份作废。
+	f.revoked("run-2", "{");
+	assert.deepEqual(readIsolatedRuns(f.data, scope), []);
+	assert.equal(openIsolatedRun(f.data, scope, "run-2"), null);
+});
+
+test("撤销凭据份数超过上限整份作废", (t) => {
+	const f = fixture(t);
+	f.registry(registry([entry(1)]));
+	f.status(1);
+	for (let i = 0; i < 257; i++) {
+		f.revoked(`run-x${i}`, {
+			version: 1,
+			id: `run-x${i}`,
+			issue: 28,
+			port: PORT,
+			session: uuid(1000 + i),
+			workspace: uuid(1000 + i),
+			revokedAt: Date.now(),
+			receipt: "0123456789abcdef0123456789abcdef",
+		});
+	}
+	assert.deepEqual(readIsolatedRuns(f.data, scope), []);
 });

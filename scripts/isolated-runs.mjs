@@ -14,6 +14,8 @@
 // 写入目标：Home 对应 Pi 数据目录（--data）下固定位置，与 plugins/roamblocks-home/isolated-runs.ts 的读者逐项对齐：
 //   roamblocks/isolated-runs.json                 显式登记清单 {version:1,owner,root,botId,projectId,port,runs:[{id,issue,label,session,workspace,role?}]}
 //                                                 role 为可选显式角色（develop|verify|review），读者只读既有字段，不受影响
+//   roamblocks/isolated-instances/<端口>.json     第二台及以后的实例各一份，形状同上、端口各自独立；原清单非空时新端口只写这里，
+//                                                 原清单一个字节都不改，正在运行的旧观察器与 0.3.13 阅读端都不受影响
 //   roamblocks/isolated-runs/<id>.json            每条状态 {version:1,id,session,workspace,port,state,lastActivity?,observedAt}
 // 不写任何登录凭证、聊天内容或目录；不猜标题、Issue 或目录推断身份；官方停机写 offline（若源仍能核实同一会话，保留其真实过往活动），
 // 端口冲突或无法核实写 unknown，身份冲突写 unknown 并停止刷新。
@@ -23,13 +25,14 @@
 //        --owner <id> --root <路径> --botId <id> --projectId <id> --id <key> --issue <n> --label <文本>
 //        --session <uuid> --workspace <uuid> [--role develop|verify|review] [--pi-cli <pi-roam.js 入口>]
 //   node scripts/isolated-runs.mjs unregister --data <Home Pi 数据目录> --id <key> [作用域参数须与登记一致]
-//   node scripts/isolated-runs.mjs once       --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--pi-cli <入口>] [--json]
-//   node scripts/isolated-runs.mjs watch      --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--pi-cli <入口>] [--interval <毫秒>]
+//   node scripts/isolated-runs.mjs once       --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--port <n>] [--pi-cli <入口>] [--json]
+//   node scripts/isolated-runs.mjs watch      --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--port <n>] [--pi-cli <入口>] [--interval <毫秒>]
+// once/watch 缺省仍只刷新原清单（原行为不变）；给出 --port 时刷新该端口对应的那一份清单。
 // --pi-cli 缺省时按仓库内受信安装的官方入口自动解析；解析不到或无法核实按 unknown，不静默回退网页探活。
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -78,6 +81,26 @@ export const STATES = new Set([
 const SESSION_KIND = "pi.sessions.session";
 const REGISTRY = "isolated-runs.json";
 const STATUS_DIR = "isolated-runs";
+/**
+ * 第二台及以后的隔离实例各用一份清单，按端口命名。第一份清单 isolated-runs.json 保持单实例形状不变，
+ * 正在运行的旧观察器和 0.3.13 阅读端都继续可读；新端口不再改写它，而是另写一份。
+ */
+const INSTANCES_DIR = "isolated-instances";
+/** 实例清单份数上限：与阅读端 plugins/roamblocks-home/isolated-runs.ts 的 MAX_INSTANCES 一致。 */
+const MAX_INSTANCES = 16;
+/** 只认「端口.json」：没有点、斜杠或反斜杠，天然排除 .. 与任何链接。 */
+const INSTANCE_FILE = /^([1-9]\d{0,4})\.json$/;
+/**
+ * 撤销凭据目录：每撤销一条登记就落一份 <登记键>.json。撤销先落凭据再改清单，
+ * 因此任何把旧清单写回来的进程都无法恢复已撤销的任务；阅读端与心跳都按凭据压制。
+ */
+const REVOKED_DIR = "isolated-revoked";
+/** 撤销凭据份数上限：与阅读端 plugins/roamblocks-home/isolated-runs.ts 的 MAX_REVOKED 一致。 */
+const MAX_REVOKED = 256;
+/** 清单写锁：登记、撤销与清单删除共用同一把排他锁；心跳不取锁。 */
+const LOCK_FILE = "isolated-runs.lock";
+/** 持锁进程已退出或锁超过这个时间没动就接管，避免进程中断后永久卡死。 */
+const LOCK_STALE_MS = 60_000;
 
 const AGENTS = "pi.sessions.store:pi.sessions.agents";
 const CONVERSATIONS = "pi.sessions.store:pi.sessions.conversations";
@@ -102,6 +125,14 @@ function conflict(message) {
 	const error = new Error(message);
 	error.safe = true;
 	error.halt = true;
+	throw error;
+}
+
+/** 争锁失败：带稳定错误码 LOCK_CONTENTION，外部可据此区分「可重试的争锁」与其它失败。 */
+function contention(message) {
+	const error = new Error(message);
+	error.safe = true;
+	error.code = "LOCK_CONTENTION";
 	throw error;
 }
 
@@ -190,7 +221,7 @@ function runFields(run) {
 	return row;
 }
 
-// Home 数据目录：确保 roamblocks 与其下的状态目录都是真实目录（拒绝符号链接或越界路径）。
+// Home 数据目录：确保 roamblocks 与其下的状态目录、实例清单目录都是真实目录（拒绝符号链接或越界路径）。
 function prepareHome(data) {
 	const home = canonicalDir(data, "数据目录");
 	const dir = join(home, "roamblocks");
@@ -205,7 +236,20 @@ function prepareHome(data) {
 	} else {
 		mkdirSync(statusDir, { mode: 0o700 });
 	}
-	return { home, registry: join(dir, REGISTRY), statusDir };
+	const instancesDir = join(dir, INSTANCES_DIR);
+	if (existsSync(instancesDir)) {
+		if (!realDirectory(instancesDir)) fail("isolated-instances 不是普通目录");
+	} else {
+		mkdirSync(instancesDir, { mode: 0o700 });
+	}
+	return {
+		home,
+		registry: join(dir, REGISTRY),
+		statusDir,
+		instancesDir,
+		revokedDir: join(dir, REVOKED_DIR),
+		lockFile: join(dir, LOCK_FILE),
+	};
 }
 
 // 与 Home 已记录的 owner 交叉核对；存在记录而不一致时拒绝写入，避免替别的授权写入。
@@ -229,11 +273,14 @@ function writeJson(file, value) {
 	}
 }
 
-/** 读取并严格校验登记清单（与读者同规则）；不存在返回 null，损坏即拒绝。 */
-function loadRegistry(paths, scope) {
-	const text = plainFile(paths.registry);
+/**
+ * 读取并严格校验一份登记清单（与读者同规则）；不存在返回 null，损坏即拒绝。
+ * scope 给出时要求作用域逐项相等；port 给出时要求清单端口与文件名一致。
+ */
+function readManifest(file, { scope, port } = {}) {
+	const text = plainFile(file);
 	if (text === null) {
-		if (existsSync(paths.registry)) fail("登记清单不可读");
+		if (existsSync(file)) fail("登记清单不可读");
 		return null;
 	}
 	const doc = parseJson(text);
@@ -248,6 +295,7 @@ function loadRegistry(paths, scope) {
 	)
 		fail("登记清单作用域与本次不符");
 	if (!isPort(doc.port) || !Array.isArray(doc.runs) || doc.runs.length > MAX_RUNS) fail("登记清单格式不符");
+	if (port !== undefined && doc.port !== port) fail("登记清单端口与本次不符");
 	const runs = [];
 	const ids = new Set();
 	const sessions = new Set();
@@ -263,6 +311,243 @@ function loadRegistry(paths, scope) {
 		runs.push(row);
 	}
 	return { ...current, port: doc.port, runs };
+}
+
+/**
+ * 兼容旧调用与并行的回收脚本（#33）：原清单的读取与作用域核对，语义与 0.3.13 完全一致。
+ * 多实例登记、撤销与观察走 readManifest / listManifests，不再依赖这一份。
+ */
+export function loadRegistry(paths, scope) {
+	return readManifest(paths.registry, { scope });
+}
+
+/** 某端口的实例清单路径。 */
+function instanceFile(paths, port) {
+	return join(paths.instancesDir, `${port}.json`);
+}
+
+/** 列出已存在的实例清单文件名（只认「端口.json」，端口非法与超上限的不看）。 */
+function instanceNames(paths) {
+	if (!realDirectory(paths.instancesDir)) return [];
+	let names;
+	try {
+		names = readdirSync(paths.instancesDir);
+	} catch {
+		return [];
+	}
+	const files = [];
+	for (const name of [...names].sort()) {
+		const match = INSTANCE_FILE.exec(name);
+		if (!match) continue;
+		if (!isPort(Number(match[1]))) continue;
+		if (files.length >= MAX_INSTANCES) break;
+		files.push(name);
+	}
+	return files;
+}
+
+/**
+ * 读出全部清单：原清单在前，实例清单按文件名排序在后。
+ * 任何一份损坏都拒绝（无法确认全局唯一性时绝不写入），并给出可重试的原因。
+ */
+function listManifests(paths) {
+	const all = [{ kind: "legacy", file: paths.registry, doc: readManifest(paths.registry) }];
+	for (const name of instanceNames(paths)) {
+		const file = join(paths.instancesDir, name);
+		all.push({ kind: "instance", file, doc: readManifest(file, { port: Number(name.slice(0, -5)) }) });
+	}
+	return all;
+}
+
+/** 登记键按小写比较：Windows 下 dev33 与 DEV33 共用同一个状态文件，必须视为同一行。 */
+const sameId = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** 撤销凭据目录；不存在即没有凭据。 */
+function revokedDir(paths) {
+	return paths.revokedDir;
+}
+
+/** 进程是否还在：用于判断持锁进程是否已中断。 */
+function alive(pid) {
+	if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === "EPERM";
+	}
+}
+
+function readLock(file) {
+	const doc = parseJson(plainFile(file) ?? "");
+	if (!isRecord(doc)) return null;
+	return { pid: doc.pid, token: doc.token, at: doc.at };
+}
+
+/**
+ * 清单写锁：登记、撤销与清单删除共用同一把排他锁，锁内重读清单后再写，不会把别人的新登记写丢。
+ * 争锁立即失败并提示重试，绝不等待：同步子进程不会等死，冲突的两个调用不必都成功。
+ * 持锁进程已退出或锁超过 LOCK_STALE_MS 没动就接管，避免进程中断后永久卡死。
+ */
+function acquireLock(paths) {
+	const file = paths.lockFile;
+	const token = randomBytes(16).toString("hex");
+	for (let attempt = 0; attempt < 4; attempt++) {
+		try {
+			writeFileSync(file, JSON.stringify({ pid: process.pid, token, at: Date.now() }), { flag: "wx", mode: 0o600 });
+			return token;
+		} catch (error) {
+			if (error?.code !== "EEXIST") fail("登记锁不可用");
+		}
+		const held = readLock(file);
+		const stale = held === null || !alive(held.pid) || Date.now() - (isCount(held.at) ? held.at : 0) > LOCK_STALE_MS;
+		if (!stale) contention("另一进程正在登记或撤销，请稍后重试");
+		try {
+			rmSync(file, { force: true });
+		} catch {}
+	}
+	fail("登记锁不可用");
+}
+
+/** 只释放自己拿到的锁：令牌不符说明锁已被接管，不能删别人的。 */
+function releaseLock(paths, token) {
+	const held = readLock(paths.lockFile);
+	if (held === null || held.token !== token) return;
+	try {
+		rmSync(paths.lockFile, { force: true });
+	} catch {}
+}
+
+/**
+ * 撤销凭据索引：登记键与已撤销会话各一份，另记内容是否可读。
+ * - 登记键按文件名判定（文件名合法即视为已撤销），内容损坏也照样压制；
+ * - 会话按凭据内容判定，用于防止「换个登记键把已撤销的会话复活」；
+ * - 只要有一份凭据读不到内容，corrupt 即为真：自动登记无法确认是否已撤销，必须拒绝。
+ */
+function revokedIndex(paths) {
+	const dir = revokedDir(paths);
+	const index = { ids: new Map(), sessions: new Map(), corrupt: false, count: 0 };
+	if (!realDirectory(dir)) return index;
+	let names;
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return index;
+	}
+	for (const name of [...names].sort()) {
+		if (!name.endsWith(".json")) continue;
+		const id = name.slice(0, -5);
+		if (!ID.test(id)) continue;
+		index.count++;
+		const doc = parseJson(plainFile(join(dir, name)) ?? "");
+		const ok =
+			isRecord(doc) &&
+			doc.version === VERSION &&
+			doc.id === id &&
+			isCount(doc.revokedAt) &&
+			typeof doc.session === "string" &&
+			UUID.test(doc.session) &&
+			typeof doc.workspace === "string" &&
+			UUID.test(doc.workspace) &&
+			doc.session === doc.workspace;
+		if (!ok) {
+			index.corrupt = true;
+			index.ids.set(id.toLowerCase(), { revokedAt: null, clearable: false, session: null });
+			continue;
+		}
+		index.ids.set(id.toLowerCase(), { revokedAt: doc.revokedAt, clearable: true, session: doc.session });
+		index.sessions.set(doc.session.toLowerCase(), { id, revokedAt: doc.revokedAt });
+	}
+	return index;
+}
+
+/** 写一份撤销凭据。凭据先落盘，之后才改清单：任何把旧清单写回来的进程都无法恢复这一行。 */
+function writeRevocation(paths, row, port, scope, now) {
+	const dir = revokedDir(paths);
+	if (existsSync(dir)) {
+		if (!realDirectory(dir)) fail("isolated-revoked 不是普通目录");
+	} else {
+		mkdirSync(dir, { mode: 0o700 });
+	}
+	if (revokedIndex(paths).count >= MAX_REVOKED) fail("撤销凭据过多，请先清理旧的撤销凭据");
+	const doc = {
+		version: VERSION,
+		id: row.id,
+		issue: row.issue,
+		port,
+		session: row.session,
+		workspace: row.workspace,
+		owner: scope.owner,
+		root: scope.root,
+		botId: scope.botId,
+		projectId: scope.projectId,
+		revokedAt: now,
+		receipt: randomBytes(16).toString("hex"),
+	};
+	writeJson(join(dir, `${row.id}.json`), doc);
+	return doc;
+}
+
+/** 显式重新登记后清除该键的凭据（含大小写变体）；只有登记成功写入清单后才调用。 */
+function clearRevocation(paths, id) {
+	const dir = revokedDir(paths);
+	if (!realDirectory(dir)) return;
+	let names;
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (!name.endsWith(".json")) continue;
+		if (!sameId(name.slice(0, -5), id)) continue;
+		try {
+			rmSync(join(dir, name), { force: true });
+		} catch {}
+	}
+}
+
+/**
+ * 供外部核对的撤销凭据：只返回内容逐项合法、文件名与内容一致的凭据。
+ * 两次轮询之间完成登记又撤销的行在这里留有记录，不会因为清单里没有它就无从判断。
+ */
+export function revokedRuns(data, scope) {
+	const home = canonicalDir(data, "数据目录");
+	const dir = join(home, "roamblocks", REVOKED_DIR);
+	if (!realDirectory(dir)) return [];
+	let names;
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return [];
+	}
+	const rows = [];
+	for (const name of [...names].sort()) {
+		if (!name.endsWith(".json")) continue;
+		const id = name.slice(0, -5);
+		if (!ID.test(id)) continue;
+		const doc = parseJson(plainFile(join(dir, name)) ?? "");
+		if (!isRecord(doc) || doc.version !== VERSION || doc.id !== id) continue;
+		if (!isCount(doc.issue) || !isPort(doc.port)) continue;
+		if (typeof doc.session !== "string" || !UUID.test(doc.session)) continue;
+		if (typeof doc.workspace !== "string" || !UUID.test(doc.workspace)) continue;
+		if (!isCount(doc.revokedAt) || typeof doc.receipt !== "string" || doc.receipt.length < 16) continue;
+		if (scope !== undefined) {
+			const current = { owner: doc.owner, root: doc.root, botId: doc.botId, projectId: doc.projectId };
+			if (!isRecord(current) || !["owner", "root", "botId", "projectId"].every((k) => current[k] === scope[k]))
+				continue;
+		}
+		rows.push({
+			id: doc.id,
+			issue: doc.issue,
+			port: doc.port,
+			session: doc.session,
+			workspace: doc.workspace,
+			revokedAt: doc.revokedAt,
+			receipt: doc.receipt,
+		});
+	}
+	return rows;
 }
 
 // 只读打开隔离 Pi 的官方数据存储；只查询会话运行状态与工作区身份所需的列，不读取消息正文或凭据。
@@ -666,6 +951,10 @@ function stateFile(entry, port, observed, now, statusDir) {
 
 // 写入单条状态文件。目标是目录、链接或不是普通文件时拒绝覆盖，且只让本行失败，绝不写穿到链接目标。
 function writeStatus(paths, entry, port, observed, now) {
+	// 已撤销的登记键或会话不再写状态文件：心跳不得把撤销过的任务写回可打开状态。
+	const revoked = revokedIndex(paths);
+	if (revoked.corrupt || revoked.ids.has(entry.id.toLowerCase()) || revoked.sessions.has(entry.session.toLowerCase()))
+		fail("本行已撤销");
 	const file = join(paths.statusDir, `${entry.id}.json`);
 	try {
 		const stat = lstatSync(file);
@@ -691,6 +980,13 @@ function parseInterval(value) {
 }
 
 // 显式本地登记：先核对来源中的真实会话/工作区身份，再写入或更新登记条目与本条初始状态。
+//
+// 多实例规则（每条都可重试，失败时不写任何文件）：
+// - 端口已有对应清单（原清单或实例清单）时，只在该清单内追加或更新，作用域不可改；
+// - 端口没有对应清单时：原清单为空或不存在就写原清单（原行为不变）；原清单非空就另写一份
+//   isolated-instances/<端口>.json，原清单一个字节都不改，正在运行的旧观察器不受影响；
+// - 登记键、会话与工作区在全部清单之间全局唯一：同一登记键重复登记是原地更新，不会出现第二行；
+//   登记键已属于另一台实例时拒绝，先撤销再登记。
 export async function registerRun(input, { probe, piCli } = {}) {
 	if (!isRecord(input)) fail("缺少参数");
 	const scope = scopeOf(input);
@@ -720,39 +1016,105 @@ export async function registerRun(input, { probe, piCli } = {}) {
 		db?.close();
 	}
 	const paths = prepareHome(data);
-	const existing = loadRegistry(paths, undefined);
-	// 现有非空清单只能在同一作用域、同一端口下追加或更新；不同作用域/端口明确拒绝并保留原记录，避免旧 watcher 串写。
-	if (existing !== null && existing.runs.length > 0) {
-		const current = scopeOf(existing);
-		if (
-			current.owner !== scope.owner ||
-			current.root !== scope.root ||
-			current.botId !== scope.botId ||
-			current.projectId !== scope.projectId
-		)
-			fail("现有登记清单非空，不能更改作用域");
-		if (existing.port !== port) fail("现有登记清单非空，不能更换端口");
-	}
-	for (const row of existing?.runs ?? []) {
-		if (row.id === entry.id) {
-			if (row.session !== entry.session || row.workspace !== entry.workspace) fail("同 id 的会话身份已变化");
-		} else if (row.session === entry.session || row.workspace === entry.workspace) {
-			fail("同一会话已登记为其它行");
+	const startedAt = Date.now();
+	// 自动登记是默认模式：永远不清撤销凭据。只有显式 revive 才是人工重新登记。
+	const revive = input.revive === true;
+	const token = acquireLock(paths);
+	try {
+		for (let attempt = 0; attempt < 3; attempt++) {
+			// 锁内核对撤销凭据：登记键与会话都要查，防止换个登记键把已撤销的会话复活。
+			const revoked = revokedIndex(paths);
+			if (revoked.corrupt) fail("撤销凭据不可读，无法确认是否已撤销");
+			const byId = revoked.ids.get(entry.id.toLowerCase());
+			const bySession = revoked.sessions.get(entry.session.toLowerCase());
+			if (byId !== undefined || bySession !== undefined) {
+				if (!revive) fail("该登记键或会话已撤销，自动登记不会恢复已撤销的任务");
+				if (byId === undefined || !byId.clearable) fail("撤销凭据不可读，无法确认是否已撤销");
+				if (bySession !== undefined && !sameId(bySession.id, entry.id))
+					fail("该会话已由另一登记键撤销，不能换名恢复");
+				// 人工恢复只允许原身份：凭据里的会话必须与本次登记的会话一致。
+				if (byId.session !== entry.session) fail("撤销凭据与会话身份不符，人工恢复只允许原身份");
+				if (byId.revokedAt > startedAt) fail("该登记键在本次登记期间被撤销，请重试");
+			}
+			const all = listManifests(paths);
+			const legacy = all[0].doc;
+			const same = all.find((item) => item.doc !== null && item.doc.port === port);
+			let target = same;
+			if (target === undefined) {
+				// 原清单一旦存在（哪怕已撤销到空），主端口归属就不变：其它端口只写自己的实例清单。
+				if (legacy !== null) {
+					if (all.length - 1 >= MAX_INSTANCES) fail("实例清单过多，先撤销不再使用的实例");
+					target = { kind: "instance", file: instanceFile(paths, port), doc: null };
+				} else {
+					target = all[0];
+				}
+			}
+			// 目标清单非空时作用域不可改：同一份清单只服务一个作用域，旧 watcher 不会串写。
+			if (target.doc !== null && target.doc.runs.length > 0) {
+				const current = scopeOf(target.doc);
+				if (
+					current.owner !== scope.owner ||
+					current.root !== scope.root ||
+					current.botId !== scope.botId ||
+					current.projectId !== scope.projectId
+				)
+					fail("现有登记清单非空，不能更改作用域");
+			}
+			// 锁内全局唯一：登记键按小写比较（Windows 下大小写变体共用状态文件），会话与工作区逐项比较。
+			// runFields 已要求 session 与 workspace 是同一个叶子会话工作区，因此会话唯一即工作区唯一。
+			for (const item of all) {
+				for (const row of item.doc?.runs ?? []) {
+					if (item.file === target.file && sameId(row.id, entry.id)) {
+						if (row.session !== entry.session || row.workspace !== entry.workspace) fail("同 id 的会话身份已变化");
+						continue;
+					}
+					if (sameId(row.id, entry.id)) fail("该登记键已登记在另一台实例，先撤销再登记");
+					if (row.session === entry.session || row.workspace === entry.workspace) fail("同一会话已登记为其它行");
+				}
+			}
+			const kept = (target.doc?.runs ?? []).filter((row) => !sameId(row.id, entry.id));
+			const others = all.reduce(
+				(sum, item) => sum + (item.file === target.file ? 0 : (item.doc?.runs.length ?? 0)),
+				0,
+			);
+			if (others + kept.length + 1 > MAX_RUNS) fail("登记条目过多");
+			writeJson(target.file, { version: VERSION, ...scope, port, runs: [...kept, entry] });
+			// 写后复核：并发的写回若把这一行盖掉，按最新清单重试；仍不成立就失败并提示重试。
+			const after = readManifest(target.file, { port });
+			if (after === null || !after.runs.some((row) => sameId(row.id, entry.id) && row.session === entry.session)) {
+				if (attempt === 2) fail("登记清单被并发修改，请重试");
+				continue;
+			}
+			// 写入后再核对一次凭据：期间新出现的撤销不得清除，也不得当作已恢复。
+			const again = revokedIndex(paths);
+			if (again.corrupt) fail("撤销凭据不可读，无法确认是否已撤销");
+			const nowId = again.ids.get(entry.id.toLowerCase());
+			const nowSession = again.sessions.get(entry.session.toLowerCase());
+			if (nowId !== undefined || nowSession !== undefined) {
+				if (!revive || nowId === undefined || !nowId.clearable || nowId.revokedAt > startedAt)
+					fail("该登记键或会话在本次登记期间被撤销，请重试");
+				if (nowSession !== undefined && !sameId(nowSession.id, entry.id))
+					fail("该会话已由另一登记键撤销，不能换名恢复");
+				if (nowId.session !== entry.session) fail("撤销凭据与会话身份不符，人工恢复只允许原身份");
+				clearRevocation(paths, entry.id);
+			}
+			break;
 		}
+	} finally {
+		releaseLock(paths, token);
 	}
-	const runs = (existing?.runs ?? []).filter((row) => row.id !== entry.id);
-	if (runs.length >= MAX_RUNS) fail("登记条目过多");
-	runs.push(entry);
-	const registry = { version: VERSION, ...scope, port, runs };
-	writeJson(paths.registry, registry);
 	const now = Date.now();
 	const instance = await runProbe(probeFor({ probe, piCli }, input.piCli), source, port);
 	const observed = await observeRun(source, port, entry, now, instance);
 	writeStatus(paths, entry, port, observed, now);
+	// 返回形状与 0.3.13 保持一致：并行的回收脚本（#33）与既有调用方都按原形状使用。
 	return { entry, state: observed.state };
 }
 
-// 显式撤销登记：移除条目并删除对应状态文件；其余条目保留。
+// 显式撤销登记：在全部清单中定位该登记键，先落撤销凭据，再取清单写锁、锁内重读清单后才改清单，
+// 并删除对应状态文件；其余条目与清单保留。
+// 凭据先落盘，因此撤销永远生效；清单写入必须持锁并在锁内重读，绝不把并发的登记写丢。
+// 争锁立即失败并提示重试：此时凭据已压制该行，重试即可完成清单清理。
 export function unregisterRun(input) {
 	if (!isRecord(input)) fail("缺少参数");
 	const id = typeof input.id === "string" && ID.test(input.id) ? input.id : fail("id 格式不符");
@@ -762,36 +1124,87 @@ export function unregisterRun(input) {
 		input.owner !== undefined || input.root !== undefined || input.botId !== undefined || input.projectId !== undefined
 			? scopeOf(input)
 			: undefined;
-	const existing = loadRegistry(paths, scope);
-	if (existing === null) fail("尚无登记清单");
-	const runs = existing.runs.filter((row) => row.id !== id);
-	if (runs.length === existing.runs.length) fail("登记中没有这一行");
-	writeJson(paths.registry, { version: VERSION, ...scopeOf(existing), port: existing.port, runs });
-	const file = join(paths.statusDir, `${id}.json`);
+	const all = listManifests(paths);
+	if (all.every((item) => item.doc === null)) fail("尚无登记清单");
+	const hits = all.filter((item) => item.doc !== null && item.doc.runs.some((row) => sameId(row.id, id)));
+	if (hits.length === 0) fail("登记中没有这一行");
+	if (hits.length > 1) fail("该登记键出现在多份清单，先核对再撤销");
+	const target = hits[0];
+	if (scope !== undefined) {
+		const current = scopeOf(target.doc);
+		if (
+			current.owner !== scope.owner ||
+			current.root !== scope.root ||
+			current.botId !== scope.botId ||
+			current.projectId !== scope.projectId
+		)
+			fail("登记清单作用域与本次不符");
+	}
+	const row = target.doc.runs.find((item) => sameId(item.id, id));
+	// 凭据先落盘：撤销永远生效，不依赖锁，也不怕清单被并发写回。
+	writeRevocation(paths, row, target.doc.port, scopeOf(target.doc), Date.now());
+	// 清单写入必须持锁，并在锁内重读：绝不把并发的登记写丢。争锁即失败并提示重试，此时凭据已压制该行。
+	const token = acquireLock(paths);
 	try {
-		const stat = lstatSync(file);
-		if (stat.isFile() && !stat.isSymbolicLink()) rmSync(file);
-	} catch {}
+		const fresh = listManifests(paths);
+		const hit = fresh.find((item) => item.doc !== null && item.doc.runs.some((item2) => sameId(item2.id, id)));
+		if (hit !== undefined) {
+			const runs = hit.doc.runs.filter((item2) => !sameId(item2.id, id));
+			writeJson(hit.file, { version: VERSION, ...scopeOf(hit.doc), port: hit.doc.port, runs });
+			// 实例清单撤销到空就删掉，避免空清单占满实例配额。
+			if (hit.kind === "instance" && runs.length === 0) {
+				try {
+					rmSync(hit.file, { force: true });
+				} catch {}
+			}
+		}
+		const file = join(paths.statusDir, `${id}.json`);
+		try {
+			const stat = lstatSync(file);
+			if (stat.isFile() && !stat.isSymbolicLink()) rmSync(file);
+		} catch {}
+	} finally {
+		releaseLock(paths, token);
+	}
+	// 返回形状与 0.3.13 保持一致：并行的回收脚本（#33）与既有调用方都按原形状使用。
 	return { removed: id };
 }
 
+/**
+ * 选定要观察的清单：缺省仍是原清单（原行为不变）；给出 --port 时按端口选原清单或对应实例清单。
+ * 返回 file 供常驻观察绑定，端口或清单位置变化即停止，绝不串写另一台实例的状态文件。
+ */
 function registryOf(input) {
 	if (!isRecord(input)) fail("缺少参数");
 	const data = canonicalDir(input.data, "数据目录");
 	const source = canonicalDir(input.source, "隔离实例数据目录");
 	const paths = prepareHome(data);
-	const registry = loadRegistry(paths, undefined);
-	return { data, source, paths, registry };
+	const port = input.port === undefined ? undefined : Number(input.port);
+	if (port !== undefined && !isPort(port)) fail("port 格式不符");
+	const legacy = readManifest(paths.registry);
+	if (port === undefined || (legacy !== null && legacy.port === port))
+		return { data, source, paths, registry: legacy, file: paths.registry, port };
+	const file = instanceFile(paths, port);
+	return { data, source, paths, registry: readManifest(file, { port }), file, port };
 }
 
 // 一次核实模式：重读登记，按当前真实来源刷新每条状态并落盘；不存在或损坏的登记不会凭空创建。
 export async function observeOnce(input, { now = () => Date.now(), probe, piCli } = {}) {
-	const { source, paths, registry } = registryOf(input);
-	if (registry === null) return [];
+	const { source, paths, registry, port } = registryOf(input);
+	// 缺省沿用原行为：没有原清单就返回空结果，绝不凭空创建。显式给出端口却没有那份清单时明确失败，避免以为已经刷新过。
+	if (registry === null) {
+		if (port !== undefined) fail("尚无该端口的登记清单");
+		return [];
+	}
 	const results = [];
+	// 已撤销的行不再刷新：清单被并发写回也不恢复它们。
+	const revoked = revokedIndex(paths);
+	const rows = registry.runs.filter(
+		(row) => !revoked.ids.has(row.id.toLowerCase()) && !revoked.sessions.has(row.session.toLowerCase()),
+	);
 	// 一轮只核对实例一次，避免多会话时串行超时累加；结果供本轮各行共用。
 	const instance = await runProbe(probeFor({ probe, piCli }, input.piCli), source, registry.port);
-	for (const entry of registry.runs) {
+	for (const entry of rows) {
 		const at = now();
 		try {
 			const observed = await observeRun(source, registry.port, entry, at, instance);
@@ -827,16 +1240,20 @@ export async function watchRuns(input, { signal, announce = () => {}, probe, piC
 	let pinned;
 	for (;;) {
 		if (signal?.aborted) return;
-		const { source, paths, registry } = registryOf(input);
-		if (registry === null) fail("尚无登记清单");
-		// 旧 watcher 只能写启动时同一作用域与端口；清单被换作用域/端口后立即停止，绝不串写旧文件。
-		const mark = `${registry.owner}\n${registry.root}\n${registry.botId}\n${registry.projectId}\n${registry.port}`;
+		const { source, paths, registry, file, port } = registryOf(input);
+		if (registry === null) fail(port === undefined ? "尚无登记清单" : "尚无该端口的登记清单");
+		// 旧 watcher 只能写启动时同一份清单、同一作用域与端口；清单被换作用域/端口或换了位置后立即停止，绝不串写旧文件。
+		const mark = `${file}\n${registry.owner}\n${registry.root}\n${registry.botId}\n${registry.projectId}\n${registry.port}`;
 		if (pinned === undefined) pinned = mark;
 		else if (pinned !== mark) fail("登记清单作用域或端口已变化，停止观察");
-		const live = new Set(registry.runs.map((row) => row.id));
+		const revoked = revokedIndex(paths);
+		const rows = registry.runs.filter(
+			(row) => !revoked.ids.has(row.id.toLowerCase()) && !revoked.sessions.has(row.session.toLowerCase()),
+		);
+		const live = new Set(rows.map((row) => row.id));
 		for (const id of [...halted]) if (!live.has(id)) halted.delete(id);
 		const instance = await runProbe(roundProbe, source, registry.port);
-		for (const entry of registry.runs) {
+		for (const entry of rows) {
 			if (halted.has(entry.id)) continue;
 			const at = Date.now();
 			try {
@@ -872,6 +1289,7 @@ const FLAGS = new Set([
 	"pi-cli",
 	"interval",
 	"json",
+	"revive",
 ]);
 
 function parseArgs(argv) {
@@ -884,6 +1302,19 @@ function parseArgs(argv) {
 		if (!FLAGS.has(name)) fail("未知参数");
 		if (name === "json") {
 			options.json = true;
+			continue;
+		}
+		// revive 是人工重新登记的显式开关：既接受裸 --revive，也接受 --revive true / --revive false。
+		if (name === "revive") {
+			if (options.revive !== undefined) fail("参数重复");
+			const next = rest[i + 1];
+			if (next !== undefined && !next.startsWith("--")) {
+				if (next !== "true" && next !== "false") fail("revive 取值不符");
+				options.revive = next === "true";
+				i++;
+			} else {
+				options.revive = true;
+			}
 			continue;
 		}
 		if (i + 1 >= rest.length) fail("参数缺少取值");
@@ -906,6 +1337,16 @@ export async function main(argv) {
 	if (command === "unregister") {
 		const result = unregisterRun(options);
 		console.log(`removed ${result.removed}`);
+		return 0;
+	}
+	if (command === "revoked") {
+		const scope =
+			options.owner !== undefined || options.root !== undefined || options.botId !== undefined || options.projectId !== undefined
+				? scopeOf(options)
+				: undefined;
+		const rows = revokedRuns(options.data, scope);
+		if (options.json) console.log(JSON.stringify(rows));
+		else for (const row of rows) console.log(`${row.id} ${row.port} ${row.revokedAt}`);
 		return 0;
 	}
 	if (command === "once") {

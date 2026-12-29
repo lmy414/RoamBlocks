@@ -19,6 +19,7 @@ const { SessionControl, SessionWorkspace } = await import(`${base}/plugins/sessi
 const {
 	registerRun,
 	unregisterRun,
+	revokedRuns,
 	observeOnce,
 	observeRun,
 	watchRuns,
@@ -620,7 +621,7 @@ test("瞬时存储异常只写 unknown 并在下一轮恢复，不永久跳过�
 	assert.notEqual(bad.halt, true);
 });
 
-test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写；空清单才可换", { timeout: 60_000 }, async (t) => {
+test("非空清单拒绝更换作用域；新端口另写实例清单，旧清单与旧 watcher 不受影响；空清单才可换端口", { timeout: 60_000 }, async (t) => {
 	const home = newHome();
 	const first = await newSession(["ok"]);
 	const second = await newSession(["ok"]);
@@ -629,13 +630,16 @@ test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写�
 	await reg({ ...base, id: "dev-28", label: "开发 #28", session: first, workspace: first });
 	const registryFile = join(home, "roamblocks", "isolated-runs.json");
 	const original = readFileSync(registryFile, "utf8");
-	// 非空清单：换端口登记被拒绝且原记录原样保留。
-	await assert.rejects(reg({ ...base, id: "dev-29", label: "第二行", session: second, workspace: second, port: otherPort }), /不能更换端口/);
-	assert.equal(readFileSync(registryFile, "utf8"), original);
 	// 非空清单：换作用域登记被拒绝且原记录原样保留。
 	await assert.rejects(reg({ ...base, id: "dev-29", label: "改作用域", session: second, workspace: second, root: "C:/other-root" }), /不能更改作用域/);
 	assert.equal(readFileSync(registryFile, "utf8"), original);
-	// 旧 watcher 绑定启动时的作用域与端口：清单端口变化后立即停止，且不写新端口的旧状态文件。
+	// 新端口：另写一份实例清单，原清单一个字节都不改（旧观察器与 0.3.13 阅读端都继续按原样工作）。
+	await reg({ ...base, id: "dev-29", label: "第二行", session: second, workspace: second, port: otherPort });
+	assert.equal(readFileSync(registryFile, "utf8"), original);
+	const instanceFile = join(home, "roamblocks", "isolated-instances", `${otherPort}.json`);
+	assert.deepEqual(readJson(instanceFile).runs.map((row) => row.id), ["dev-29"]);
+	assert.equal(readJson(instanceFile).port, otherPort);
+	// 旧 watcher 绑定启动时的清单位置、作用域与端口：清单端口变化后立即停止，且不写新端口的旧状态文件。
 	const controller = new AbortController();
 	const lines = [];
 	let changed = false;
@@ -656,13 +660,144 @@ test("非空清单拒绝更换作用域或端口，旧 watcher 停止不串写�
 	await assert.rejects(watch, /作用域或端口已变化/);
 	assert.deepEqual(lines, ["dev-28 idle"]);
 	assert.equal(readJson(join(home, "roamblocks", "isolated-runs", "dev-28.json")).port, server.port);
-	// 显式撤销到空清单后，才允许用新端口重新登记。
+	// 原清单撤销到空后，主端口归属仍然不变：新端口只写自己的实例清单，不会占用空的主清单。
 	const home2 = newHome();
 	await reg({ ...base, data: home2, id: "dev-28", label: "开发 #28", session: first, workspace: first });
 	unregisterRun({ data: home2, id: "dev-28" });
 	const reset = await reg({ ...base, data: home2, id: "dev-29", label: "新端口", session: second, workspace: second, port: otherPort });
 	assert.equal(reset.entry.id, "dev-29");
-	assert.equal(readJson(join(home2, "roamblocks", "isolated-runs.json")).port, otherPort);
+	assert.equal(readJson(join(home2, "roamblocks", "isolated-runs.json")).port, server.port);
+	assert.deepEqual(readJson(join(home2, "roamblocks", "isolated-instances", `${otherPort}.json`)).runs.map((row) => row.id), ["dev-29"]);
+});
+
+test("人工恢复只允许原身份：换会话的 revive 被拒且不清旧凭据；CLI 的 --revive 与 --revive true 都生效", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const first = await newSession(["ok"]);
+	const second = await newSession(["ok"]);
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session: first, workspace: first });
+	unregisterRun({ data: home, id: "dev-33" });
+	// 换登记键复活同一会话：拒绝。
+	await assert.rejects(reg({ ...base, id: "renamed", label: "换名", session: first, workspace: first }), /已撤销/);
+	// 同一登记键但换了会话：人工恢复也拒绝，且旧凭据必须保留。
+	await assert.rejects(reg({ ...base, id: "dev-33", label: "换会话", session: second, workspace: second, revive: true }), /只允许原身份/);
+	assert.equal(revokedRuns(home, scope()).length, 1);
+	assert.deepEqual(readIsolatedRuns(home, scope()), []);
+	// 原身份 + 显式 revive：恢复并清除凭据。
+	await reg({ ...base, id: "dev-33", label: "人工恢复", session: first, workspace: first, revive: true });
+	assert.deepEqual(revokedRuns(home, scope()), []);
+	assert.deepEqual(readIsolatedRuns(home, scope()).map((run) => run.id), ["dev-33"]);
+	// 争锁失败带稳定错误码，外部可据此区分可重试的争锁。
+	const lockFile = join(home, "roamblocks", "isolated-runs.lock");
+	writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: "other", at: Date.now() }));
+	const blocked = await reg({ ...base, id: "dev-34", label: "争锁", session: second, workspace: second }).then(
+		() => null,
+		(error) => error,
+	);
+	assert.equal(blocked?.code, "LOCK_CONTENTION");
+	rmSync(lockFile, { force: true });
+	// CLI：裸 --revive 与 --revive true 都必须生效。
+	const cliHome = newHome();
+	const cliSession = await newSession(["ok"]);
+	const args = [
+		"register",
+		"--data",
+		cliHome,
+		"--source",
+		server.dataDir,
+		"--port",
+		String(server.port),
+		"--owner",
+		scope().owner,
+		"--root",
+		scope().root,
+		"--botId",
+		scope().botId,
+		"--projectId",
+		scope().projectId,
+		"--id",
+		"dev-35",
+		"--issue",
+		"35",
+		"--label",
+		"命令行恢复",
+		"--session",
+		cliSession,
+		"--workspace",
+		cliSession,
+	];
+	const runCli = (extraArgs) =>
+		new Promise((done) => {
+			execFile(process.execPath, [scriptPath, ...args, ...extraArgs], { encoding: "utf8", windowsHide: true }, (error, stdout, stderr) =>
+				done({ error, stdout, stderr }),
+			);
+		});
+	assert.equal((await runCli([])).error, null);
+	unregisterRun({ data: cliHome, id: "dev-35" });
+	const bare = await runCli(["--revive"]);
+	assert.equal(bare.error, null, String(bare.stderr));
+	assert.deepEqual(readIsolatedRuns(cliHome, scope()).map((run) => run.id), ["dev-35"]);
+	unregisterRun({ data: cliHome, id: "dev-35" });
+	const valued = await runCli(["--revive", "true"]);
+	assert.equal(valued.error, null, String(valued.stderr));
+	assert.deepEqual(readIsolatedRuns(cliHome, scope()).map((run) => run.id), ["dev-35"]);
+});
+
+test("多实例：按端口分清单登记，重复登记不重复，跨实例冲突拒绝，撤销只动所在清单", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const a = await newSession(["ok"]);
+	const b = await newSession(["ok"]);
+	const otherPort = server.port === 1 ? 2 : server.port - 1;
+	const thirdPort = otherPort === 1 ? 2 : otherPort - 1;
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	const legacyFile = join(home, "roamblocks", "isolated-runs.json");
+	const instanceFile = join(home, "roamblocks", "isolated-instances", `${otherPort}.json`);
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session: a, workspace: a });
+	await reg({ ...base, id: "dev-34", label: "开发 #34", session: b, workspace: b, port: otherPort });
+	assert.deepEqual(readJson(legacyFile).runs.map((row) => row.id), ["dev-33"]);
+	assert.deepEqual(readJson(instanceFile).runs.map((row) => row.id), ["dev-34"]);
+	// 重复登记同一行：原地更新，不出现第二行。
+	await reg({ ...base, id: "dev-34", label: "开发 #34 复核", session: b, workspace: b, port: otherPort });
+	assert.deepEqual(readJson(instanceFile).runs.map((row) => [row.id, row.label]), [["dev-34", "开发 #34 复核"]]);
+	// 同一登记键不能挂到另一台实例；同一会话不能登记两行。失败时不写任何文件。
+	const instanceText = readFileSync(instanceFile, "utf8");
+	await assert.rejects(reg({ ...base, id: "dev-34", label: "换实例", session: b, workspace: b, port: thirdPort }), /已登记在另一台实例/);
+	await assert.rejects(reg({ ...base, id: "dev-35", label: "重复会话", session: a, workspace: a, port: otherPort }), /同一会话已登记为其它行/);
+	assert.equal(readFileSync(instanceFile, "utf8"), instanceText);
+	assert.equal(existsSync(join(home, "roamblocks", "isolated-instances", `${thirdPort}.json`)), false);
+	// 阅读端按各自端口显示两行，打开地址用各自端口。
+	assert.deepEqual(
+		readIsolatedRuns(home, scope()).map((run) => [run.id, run.state, run.canOpen]),
+		[
+			["dev-33", "idle", true],
+			["dev-34", "idle", true],
+		],
+	);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33"), `http://127.0.0.1:${server.port}/at/w/${a}`);
+	assert.equal(openIsolatedRun(home, scope(), "dev-34"), `http://127.0.0.1:${otherPort}/at/w/${b}`);
+	// once 缺省只刷新原清单；给出 --port 才刷新对应实例清单。
+	const statusFile = join(home, "roamblocks", "isolated-runs", "dev-34.json");
+	const before = readJson(statusFile).observedAt;
+	await delay(5);
+	assert.deepEqual((await once({ data: home, source: server.dataDir })).map((row) => row.id), ["dev-33"]);
+	assert.equal(readJson(statusFile).observedAt, before);
+	assert.deepEqual((await once({ data: home, source: server.dataDir, port: otherPort })).map((row) => row.id), ["dev-34"]);
+	assert.ok(readJson(statusFile).observedAt > before);
+	// 显式给出端口却没有那份清单时明确失败，不凭空创建。
+	await assert.rejects(once({ data: home, source: server.dataDir, port: thirdPort }), /尚无该端口的登记清单/);
+	assert.equal(existsSync(join(home, "roamblocks", "isolated-instances", `${thirdPort}.json`)), false);
+	// 撤销只动所在清单：实例清单那一行与状态文件消失，原清单原样保留。
+	const legacyText = readFileSync(legacyFile, "utf8");
+	unregisterRun({ data: home, id: "dev-34" });
+	assert.equal(readFileSync(legacyFile, "utf8"), legacyText);
+	// 实例清单撤销到空即删除，不占实例配额。
+	assert.equal(existsSync(instanceFile), false);
+	assert.equal(existsSync(statusFile), false);
+	assert.equal(existsSync(join(home, "roamblocks", "isolated-runs", "dev-33.json")), true);
+	assert.throws(() => unregisterRun({ data: home, id: "dev-34" }), /没有这一行/);
+	// 作用域不符时拒绝撤销，原记录保留。
+	assert.throws(() => unregisterRun({ data: home, id: "dev-33", ...scope(), root: "C:/other-root" }), /作用域与本次不符/);
+	assert.deepEqual(readJson(legacyFile).runs.map((row) => row.id), ["dev-33"]);
 });
 
 test("一轮多会话只核对实例一次；端口冲突或无法核实写 unknown 且不可打开", { timeout: 60_000 }, async (t) => {
@@ -1013,4 +1148,110 @@ test("命令行：一次核实与恶意参数只报原因", { timeout: 60_000 },
 	assert.equal(badCli.error.code, 1);
 	assert.match(String(badCli.stderr), /Pi CLI 入口不可用/);
 	assert.equal(String(badCli.stderr).includes(runRoot), false);
+});
+
+
+test("撤销先落凭据：并发写回旧清单也不恢复，心跳不复活，自动登记拒绝，人工 revive 才恢复", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const session = await newSession(["ok"]);
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	const registryFile = join(home, "roamblocks", "isolated-runs.json");
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session, workspace: session });
+	const stale = readFileSync(registryFile, "utf8");
+	unregisterRun({ data: home, id: "dev-33" });
+	// 另一个进程把旧清单写回：行又出现在清单里，但凭据压制它。
+	writeFileSync(registryFile, stale);
+	assert.deepEqual(readIsolatedRuns(home, scope()), []);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33"), null);
+	// 心跳不得为已撤销的行写状态文件，也不得把它报成可打开。
+	assert.deepEqual(await once({ data: home, source: server.dataDir }), []);
+	assert.equal(existsSync(join(home, "roamblocks", "isolated-runs", "dev-33.json")), false);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33"), null);
+	// 凭据可核对：外部能看到这一行被撤销过。
+	const receipts = revokedRuns(home, scope());
+	assert.equal(receipts.length, 1);
+	assert.equal(receipts[0].id, "dev-33");
+	assert.equal(receipts[0].session, session);
+	assert.ok(receipts[0].receipt.length >= 16);
+	// 自动登记（不带 revive）绝不恢复已撤销的任务。
+	await assert.rejects(reg({ ...base, id: "dev-33", label: "自动恢复", session, workspace: session }), /已撤销/);
+	// 换个登记键复活同一个会话同样拒绝。
+	await assert.rejects(reg({ ...base, id: "dev-33-b", label: "换名恢复", session, workspace: session }), /已撤销/);
+	assert.deepEqual(readIsolatedRuns(home, scope()), []);
+	// 人工重新登记必须显式 revive，成功后凭据清除、行恢复可见。
+	await reg({ ...base, id: "dev-33", label: "人工恢复", session, workspace: session, revive: true });
+	assert.deepEqual(revokedRuns(home, scope()), []);
+	assert.deepEqual(readIsolatedRuns(home, scope()).map((run) => run.id), ["dev-33"]);
+});
+
+test("凭据损坏或读不到时拒绝自动登记；大小写别名与换名复活在锁内拒绝", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const session = await newSession(["ok"]);
+	const other = await newSession(["ok"]);
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session, workspace: session });
+	// Windows 下大小写变体共用同一个状态文件，必须视为同一行。
+	await assert.rejects(reg({ ...base, id: "DEV-33", label: "别名", session: other, workspace: other }), /身份已变化/);
+	assert.deepEqual(readJson(join(home, "roamblocks", "isolated-runs.json")).runs.map((row) => row.id), ["dev-33"]);
+	// 凭据损坏：无法确认是否已撤销时拒绝自动登记，不当作没撤销过。
+	unregisterRun({ data: home, id: "dev-33" });
+	writeFileSync(join(home, "roamblocks", "isolated-revoked", "dev-33.json"), "{");
+	await assert.rejects(reg({ ...base, id: "dev-34", label: "新行", session: other, workspace: other }), /撤销凭据不可读/);
+	assert.deepEqual(readIsolatedRuns(home, scope()), []);
+});
+
+test("登记锁：他人持锁时失败并可重试，持锁进程已退出时接管；空实例清单不占配额", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const session = await newSession(["ok"]);
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	const lockFile = join(home, "roamblocks", "isolated-runs.lock");
+	// 另一个存活进程持锁：登记失败并提示重试，不覆盖、不阻塞写盘。
+	writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: "other", at: Date.now() }));
+	await assert.rejects(reg({ ...base, id: "dev-33", label: "开发 #33", session, workspace: session }), /另一进程正在登记或撤销/);
+	assert.equal(existsSync(join(home, "roamblocks", "isolated-runs.json")), false);
+	// 持锁进程已退出：接管后可以登记，不会永久卡死。
+	writeFileSync(lockFile, JSON.stringify({ pid: 999999, token: "dead", at: Date.now() }));
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session, workspace: session });
+	assert.equal(existsSync(lockFile), false);
+	// 另一台实例撤销到空：实例清单删除，不占实例配额。
+	const otherPort = server.port === 1 ? 2 : server.port - 1;
+	const second = await newSession(["ok"]);
+	await reg({ ...base, id: "dev-34", label: "开发 #34", session: second, workspace: second, port: otherPort });
+	const instanceFile = join(home, "roamblocks", "isolated-instances", `${otherPort}.json`);
+	assert.equal(existsSync(instanceFile), true);
+	unregisterRun({ data: home, id: "dev-34" });
+	assert.equal(existsSync(instanceFile), false);
+	assert.deepEqual(readIsolatedRuns(home, scope()).map((run) => run.id), ["dev-33"]);
+});
+
+test("反向并发：撤销读到的旧清单不会写丢并发的登记；争锁即失败且凭据已生效", { timeout: 60_000 }, async (t) => {
+	const home = newHome();
+	const first = await newSession(["ok"]);
+	const second = await newSession(["ok"]);
+	const third = await newSession(["ok"]);
+	const otherPort = server.port === 1 ? 2 : server.port - 1;
+	const base = { data: home, source: server.dataDir, port: server.port, ...scope(), issue: 33 };
+	const legacyFile = join(home, "roamblocks", "isolated-runs.json");
+	const lockFile = join(home, "roamblocks", "isolated-runs.lock");
+	await reg({ ...base, id: "dev-33", label: "开发 #33", session: first, workspace: first });
+	// 另一进程持锁：撤销争锁立即失败并提示重试，不等待；凭据已先落盘，这一行已被压制。
+	writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: "other", at: Date.now() }));
+	assert.throws(() => unregisterRun({ data: home, id: "dev-33" }), /另一进程正在登记或撤销/);
+	assert.deepEqual(readIsolatedRuns(home, scope()), []);
+	// 撤销失败期间另一进程登记了新行：撤销重试时在锁内重读，必须保留新登记，不得写丢。
+	rmSync(lockFile, { force: true });
+	await reg({ ...base, id: "dev-34", label: "开发 #34", session: second, workspace: second });
+	unregisterRun({ data: home, id: "dev-33" });
+	assert.deepEqual(readJson(legacyFile).runs.map((row) => row.id), ["dev-34"]);
+	assert.deepEqual(readIsolatedRuns(home, scope()).map((run) => run.id), ["dev-34"]);
+	// 附加清单与最后一行删除同样不写丢：争锁失败不删清单，重试后按锁内最新内容处理。
+	await reg({ ...base, id: "dev-35", label: "开发 #35", session: third, workspace: third, port: otherPort });
+	const instanceFile = join(home, "roamblocks", "isolated-instances", `${otherPort}.json`);
+	writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: "other", at: Date.now() }));
+	assert.throws(() => unregisterRun({ data: home, id: "dev-35" }), /另一进程正在登记或撤销/);
+	assert.equal(existsSync(instanceFile), true);
+	rmSync(lockFile, { force: true });
+	unregisterRun({ data: home, id: "dev-35" });
+	assert.equal(existsSync(instanceFile), false);
+	assert.deepEqual(readIsolatedRuns(home, scope()).map((run) => run.id), ["dev-34"]);
 });
