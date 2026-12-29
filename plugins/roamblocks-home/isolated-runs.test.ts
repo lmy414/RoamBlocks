@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -248,7 +248,7 @@ test("符号链接、目录联接和非普通文件一律拒绝", (t) => {
 		],
 	);
 	// 状态文件位置是目录：不是普通文件。
-	rmdirSync(f.dir);
+	rmSync(f.dir, { recursive: true, force: true });
 	mkdirSync(join(f.dir, "run-1.json"), { recursive: true });
 	assert.equal(readIsolatedRuns(f.data, scope)[0].state, "unknown");
 	// 登记文件位置是目录联接：整份作废。
@@ -260,7 +260,7 @@ test("符号链接、目录联接和非普通文件一律拒绝", (t) => {
 	// 登记文件是文件符号链接：本机允许建时才断言。
 	const plain = join(f.home, "plain-registry.json");
 	writeFileSync(plain, JSON.stringify(registry([entry(1)])));
-	rmdirSync(join(f.home, "isolated-runs.json"));
+	rmSync(join(f.home, "isolated-runs.json"), { recursive: true, force: true });
 	try {
 		symlinkSync(plain, join(f.home, "isolated-runs.json"), "file");
 	} catch {
