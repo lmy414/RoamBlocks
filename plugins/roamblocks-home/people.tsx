@@ -94,7 +94,7 @@ function Details({
 						<span>
 							{t.delivery?.issues.map((n) => "#" + n).join(" ")} {t.brief}
 						</span>
-						<small>执行中</small>
+						<small>{t.state === "pending" ? "回报暂存" : "执行中"}</small>
 					</button>
 				);
 			})}
@@ -247,7 +247,7 @@ export function Rail({
 					const isCurrent = active?.id === c.id;
 					const running = view.tasks.filter(
 						(t) =>
-							t.state === "running" &&
+							(t.state === "running" || (t.state === "pending" && !!t.delivery?.room)) &&
 							t.usesContact &&
 							t.botId === c.id &&
 							c.folders.some((f) => f.project === t.projectId) &&
@@ -266,7 +266,7 @@ export function Rail({
 								aria-expanded={selected}
 								aria-controls={selected ? groupId : undefined}
 								title={c.name}
-								description={running.length ? running.length + " 个工作树运行中" : c.note}
+								description={running.length ? running.length + " 个任务待回报" : c.note}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
 								iconSurface={false}
 								showChevron={false}

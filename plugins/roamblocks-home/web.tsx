@@ -414,7 +414,7 @@ function Conversation({
 	function focusTask(task: Task) {
 		pick(task.botId as WorkspaceId);
 		talk(
-			task.state === "running" && task.delivery?.room?.phase === "active"
+			(task.state === "running" || task.state === "pending") && task.delivery?.room?.phase === "active"
 				? (task.delivery.room.session as WorkspaceId)
 				: undefined,
 		);
@@ -426,7 +426,7 @@ function Conversation({
 	}
 	// Never replace a different chat, or unmount a composer while someone is writing.
 	useLayoutEffect(() => {
-		if (!openedTask || openedTask.state === "running" || openedTask.state === "queued") return;
+		if (!openedTask || ["running", "queued", "pending"].includes(openedTask.state)) return;
 		const field = dialog.current?.querySelector<HTMLElement>("[data-rb-direct] [data-message]");
 		if (
 			field?.textContent?.trim() ||
@@ -603,7 +603,11 @@ function Conversation({
 							openedTask ? (
 								<h2 title={openedTask.brief}>
 									任务 {openedTask.delivery?.issues.map((n) => "#" + n).join(" ")} ·{" "}
-									{openedTask.state === "running" ? "执行中" : "已回报"}
+									{openedTask.state === "running"
+										? "执行中"
+										: openedTask.state === "pending"
+											? "回报暂存"
+											: "已回报"}
 								</h2>
 							) : (
 								active?.direct === direct && (
