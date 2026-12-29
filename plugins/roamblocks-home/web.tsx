@@ -1,6 +1,13 @@
 import { imageLinks, Markdown } from "@earendil-works/elanor-markdown/react";
-import { BACKGROUND_CONTEXT, defineFacet, PI_WORKSPACE, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { createPortal, pageHold, useHost, useMe, useSelection, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import {
+	BACKGROUND_CONTEXT,
+	defineFacet,
+	Me,
+	PI_WORKSPACE,
+	sessionOf,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import { createPortal, pageHold, useHeld, useHost, useSelection, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { SessionFrame } from "@earendil-works/pi-roam/v1/web/coding";
 import {
 	Component,
@@ -135,12 +142,69 @@ function Entry() {
 	);
 }
 function Ready() {
-	const me = useMe();
+	const me = useHeld(Me, {}, ["me"]);
 	const pi = useWorkspace(PI_WORKSPACE, ["info"]);
-	const root = pi.kind === "ready" ? pi.held.data.info : undefined;
-	return me?.kind === "person" && root?.present
-		? createPortal(<Desk key={root.workspace} pi={root.workspace} />, document.body)
-		: null;
+	const [open, show] = useState(true);
+	// Distinguish pending holds from a guest, a rejected hold or a failed connection.
+	if (me.kind !== "loading" && (me.kind !== "ready" || me.held.data.me.kind !== "person")) return null;
+	if (pi.kind !== "loading" && (pi.kind !== "ready" || !pi.held.data.info.present)) return null;
+	if (me.kind === "loading" || pi.kind === "loading")
+		return open ? createPortal(<Opening leave={() => show(false)} />, document.body) : null;
+	const root = pi.held.data.info.workspace;
+	return createPortal(<Desk key={root} pi={root} open={open} show={show} />, document.body);
+}
+
+// The host paints its own page alongside page holds. Cover it in the same commit,
+// without mounting a conversation, reading drafts or acknowledging an update.
+function Opening({ leave }: { leave: () => void }) {
+	const dialog = useRef<HTMLDialogElement>(null);
+	useLayoutEffect(() => {
+		const panel = dialog.current;
+		if (!panel) return;
+		panel.showModal();
+		// Enter during startup must not activate the escape route.
+		panel.focus({ preventScroll: true });
+		return () => panel.close();
+	}, []);
+	return (
+		<dialog
+			ref={dialog}
+			className={`${tone.scope} ${s.home}`}
+			data-rb-opening=""
+			aria-label="正在打开工作台"
+			onCancel={leave}
+		>
+			<aside className={s.rail} aria-hidden="true">
+				<div className={s.railTop}>
+					<div className={s.folderTitle}>
+						<h2>联系人</h2>
+					</div>
+					<div className={s.placeholder} />
+				</div>
+			</aside>
+			<main className={s.main}>
+				<header inert>
+					<span className={s.menu} />
+					<div className={s.identity}>
+						<span className={s.portrait} />
+						<span className={s.placeholder} />
+					</div>
+				</header>
+				<div className={s.opening}>
+					<ToneSpinner label="正在打开工作台…" />
+					<ToneButton size="sm" variant="ghost" onClick={leave}>
+						原工作台与旧任务
+					</ToneButton>
+				</div>
+				<footer className={s.column} aria-hidden="true">
+					<ToneCard className={s.composer}>
+						<div className={s.draft} />
+						<div className={s.actions} />
+					</ToneCard>
+				</footer>
+			</main>
+		</dialog>
+	);
 }
 const submitActions = {
 	chat: { text: "发送", icon: <Send /> },
@@ -981,11 +1045,10 @@ function Conversation({
 		</dialog>
 	);
 }
-function Desk({ pi }: { pi: WorkspaceId }) {
+function Desk({ pi, open, show }: { pi: WorkspaceId; open: boolean; show: (value: boolean) => void }) {
 	useLayoutEffect(bindWriting, []);
 	const host = useHost();
 	const [view, set] = useState<Snapshot>();
-	const [open, show] = useState(true);
 	const [error, report] = useState("");
 	const sequence = useRef(0);
 	const sync = useCallback(
@@ -1026,6 +1089,7 @@ function Desk({ pi }: { pi: WorkspaceId }) {
 			window.clearTimeout(timer);
 		};
 	}, [sync, active]);
+	if (open && !view && !error) return <Opening leave={() => show(false)} />;
 	if (!open || !view)
 		return view || error ? (
 			<div className={tone.scope + " " + s.back}>

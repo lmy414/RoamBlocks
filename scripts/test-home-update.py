@@ -85,6 +85,66 @@ def init():
     return port
 
 
+def check_first_paint(page, width, height, theme):
+    """Keep Pi running behind the loading desk, including during the first Home.read."""
+    probe = page.context.browser.new_page(
+        storage_state=page.context.storage_state(), viewport={"width": width, "height": height}, color_scheme=theme)
+    probe.set_default_timeout(20000)
+    errors = []
+    probe.on("pageerror", lambda _: errors.append(1))
+    queued = []
+    released = False
+
+    def proxy(ws):
+        server = ws.connect_to_server()
+
+        def receive(message):
+            # Hold the snapshot and subsequent frames in order. Never log the connection or its contents.
+            body = message.encode() if isinstance(message, str) else message
+            if not released and (queued or all(key in body for key in (b"directory", b"messages", b"tasks", b"folder"))):
+                queued.append((ws, message))
+            else:
+                ws.send(message)
+
+        server.on_message(receive)
+
+    probe.route_web_socket("**/*", proxy)
+    probe.add_init_script("""
+        window.hostFrames = 0;
+        requestAnimationFrame(function sample() {
+            const front = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+            if (document.querySelector("#root [data-frame]") &&
+                !front?.closest("dialog[open]:is([data-rb-opening],[data-rb-home])")) window.hostFrames++;
+            if (!document.querySelector("dialog[open][data-rb-home]")) requestAnimationFrame(sample);
+        });
+    """)
+    opening = probe.locator("dialog[open][data-rb-opening]")
+    desk = probe.locator("dialog[open][data-rb-home]")
+    geometry = """panel => [getComputedStyle(panel).fontSize, ...["aside", "main > header", "main > footer"].map(s => {
+        const {x, y, width, height} = panel.querySelector(s).getBoundingClientRect();
+        return [x, y, width, height];
+    })]"""
+    try:
+        probe.goto(page.url, wait_until="domcontentloaded")
+        deadline = time.monotonic() + 20
+        while not queued and time.monotonic() < deadline:
+            probe.wait_for_timeout(50)
+        assert queued, "No coordinator snapshot"
+        assert opening.count() == 1 and not desk.count(), "Workspace missing or prematurely ready"
+        before = opening.evaluate(geometry)
+        probe.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        assert probe.evaluate("window.hostFrames") == 0
+        released = True
+        for ws, message in queued:
+            ws.send(message)
+        desk.locator("textarea").wait_for()
+        assert desk.evaluate(geometry) == before, "Font or workspace geometry changed on first read"
+        assert probe.evaluate("window.hostFrames") == 0 and not errors
+        print("First paint stable", theme, before, flush=True)
+    finally:
+        probe.close()
+
+
 def check_home(page, desk):
     # The installed plugin must work without the Tone build directory or an external icon service.
     assert desk.get_attribute("data-placement") == "inline"
@@ -835,7 +895,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.8"
+    prior = "0.3.9"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
@@ -921,6 +981,8 @@ def exercise(browser, port):
     if os.environ.get("RB_TEST_BOT") in ("1", "chat"):
         check_engineering(page, desk, sample, server, errors)
         return
+    check_first_paint(page, 1370, 960, "light")
+    check_first_paint(page, 390, 844, "dark")
     check_home(page, desk)
     textbox = desk.locator("textarea")
     textbox.fill("未发送的草稿")
