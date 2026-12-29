@@ -288,7 +288,8 @@ function Conversation({
 	const menu = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		if (drawer && menu.current?.matches(":focus-visible")) {
-			dialog.current?.querySelector<HTMLInputElement>("aside input[type=search]")?.focus();
+			const rail = dialog.current?.querySelector("aside");
+			(rail?.querySelector<HTMLInputElement>("input[type=search]") ?? rail?.querySelector("button"))?.focus();
 		}
 	}, [drawer]);
 	const action = submitActions[draft.kind];

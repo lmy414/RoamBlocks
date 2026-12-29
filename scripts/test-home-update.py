@@ -184,6 +184,12 @@ def check_home(page, desk):
     assert not rail.is_visible() and send.bounding_box()["height"] >= 44
     toggle.press("Enter")
     find.wait_for()
+    assert lead.evaluate("el => el === document.activeElement")
+    page.keyboard.press("Escape")
+    lead.wait_for(state="hidden")
+    assert toggle.evaluate("el => el === document.activeElement")
+    toggle.press("Enter")
+    find.wait_for()
     assert find.bounding_box()["width"] >= 44
     find.click()
     search.wait_for()
@@ -528,6 +534,7 @@ def check_engineering(page, desk, sample, server, errors):
     contact = desk.get_by_role("button",name=name,exact=True)
     contact.wait_for()
     assert abs(contact.bounding_box()["height"] - 32) < 1
+    assert contact.evaluate("el => el.closest('[title]').title") == name + " · 维护工作台，验证改动"
     assert not desk.locator("aside nav section").count()
     desk.screenshot(path=str(ROOT/".local/created.png"))
     assert path.exists(), "registration failed"

@@ -275,13 +275,13 @@ export function Rail({
 
 					const groupId = detailsId + "-" + c.id;
 					return (
-						<div key={c.id}>
+						<div key={c.id} title={c.note ? c.name + " · " + c.note : c.name}>
 							<ToneListCell
 								className={s.contact}
 								density="compact"
 								aria-current={direct === c.direct ? "page" : undefined}
 								aria-controls={running.length ? groupId : undefined}
-								title={<span title={c.note || c.name}>{c.name}</span>}
+								title={c.name}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
 								iconSurface={false}
 								showChevron={false}

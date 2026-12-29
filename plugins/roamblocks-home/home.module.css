@@ -612,6 +612,15 @@
 	width: min(var(--measure), calc(100% - 2 * var(--desk-edge)));
 	margin-inline: auto;
 }
+.home .welcome {
+	margin-top: 20vh;
+	background: transparent;
+}
+.welcome > div:first-child {
+	border: 0;
+	box-shadow: none;
+	background: transparent;
+}
 .message {
 	margin-block: var(--pad);
 	overflow-wrap: anywhere;
@@ -663,15 +672,6 @@
 }
 .markdown pre {
 	overflow: auto;
-}
-.home .welcome {
-	margin-top: 20vh;
-	background: transparent;
-}
-.welcome > div:first-child {
-	border: 0;
-	box-shadow: none;
-	background: transparent;
 }
 .task {
 	white-space: pre-wrap;
