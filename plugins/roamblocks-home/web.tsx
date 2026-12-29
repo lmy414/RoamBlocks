@@ -280,10 +280,8 @@ function Conversation({
 			d.showModal();
 			input.current?.focus({ preventScroll: true });
 		}
-		const unbind = bindWriting(d);
 		if (isolate) isolate.inert = true;
 		return () => {
-			unbind();
 			if (isolate) isolate.inert = false;
 			d.close();
 		};
@@ -984,6 +982,7 @@ function Conversation({
 	);
 }
 function Desk({ pi }: { pi: WorkspaceId }) {
+	useLayoutEffect(bindWriting, []);
 	const host = useHost();
 	const [view, set] = useState<Snapshot>();
 	const [open, show] = useState(true);
