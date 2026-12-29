@@ -994,6 +994,11 @@ def pilot_upgrade(page):
     draft.fill("跨版本保留草稿")
     for candidate, contents in sources.items():
         candidate.write_bytes(contents)
+    # The previous installer may restore the old main-chat monitor on failure.
+    config = DATA / "roamblocks/github-loop/config.json"
+    config.parent.mkdir(exist_ok=True)
+    paused = json.dumps({"enabled": False, "botId": "fixture"})
+    config.write_text(paused, encoding="utf-8")
     release("stage")
     candidate = status()["next"]
     for previous, target, action in [(prior, candidate, "升级到 "), (candidate, prior, "回退到 "), (prior, candidate, "升级到 ")]:
@@ -1004,7 +1009,20 @@ def pilot_upgrade(page):
         check_switch(target)
         assert draft.input_value() == "跨版本保留草稿"
         assert desk.get_attribute("data-page-errors") == "0"
+        assert config.read_text(encoding="utf-8") == paused
         print("pilot switch", previous, target, "and draft recovery passed", flush=True)
+    if os.environ.get("RB_PILOT_FAILURE"):
+        desk.get_by_role("button", name="RoamBlocks " + candidate).click()
+        desk.get_by_role("button", name="回退到 " + prior).click()
+        desk.get_by_role("button", name="确认切换").click()
+        page.locator(f'dialog[data-rb-home="{prior}"]').wait_for(timeout=50000)
+        check_switch(prior)
+        page.close()
+        run(STORE / prior / "scripts/release.mjs", "activate", candidate, "--data", DATA, "--live", fail=True)
+        state = status()
+        assert state["current"] == prior and state["last"]["automatic"] and state["problem"]
+        assert config.read_text(encoding="utf-8") == paused
+        print("old installer recovered with the legacy monitor still paused", flush=True)
 
 
 def exercise(browser, port):
