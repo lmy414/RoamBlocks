@@ -185,6 +185,8 @@ def check_home(page, desk):
     toggle.press("Enter")
     find.wait_for()
     assert lead.evaluate("el => el === document.activeElement")
+    page.keyboard.press("Tab")
+    assert rail.evaluate("el => el.contains(document.activeElement)")
     page.keyboard.press("Escape")
     lead.wait_for(state="hidden")
     assert toggle.evaluate("el => el === document.activeElement")
@@ -534,7 +536,8 @@ def check_engineering(page, desk, sample, server, errors):
     contact = desk.get_by_role("button",name=name,exact=True)
     contact.wait_for()
     assert abs(contact.bounding_box()["height"] - 32) < 1
-    assert contact.evaluate("el => el.closest('[title]').title") == name + " · 维护工作台，验证改动"
+    # The live contact mark may arrive before the next directory poll supplies its profile.
+    desk.get_by_title(name + " · 维护工作台，验证改动", exact=True).get_by_role("button", name=name, exact=True).wait_for()
     assert not desk.locator("aside nav section").count()
     desk.screenshot(path=str(ROOT/".local/created.png"))
     assert path.exists(), "registration failed"
@@ -922,6 +925,8 @@ def check_engineering(page, desk, sample, server, errors):
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
     assert desk.evaluate("d=>d.scrollWidth<=d.clientWidth")
     desk.get_by_label("会话操作").click()
+    desk.locator("details[open]").get_by_text("维护工作台，验证改动", exact=True).wait_for()
+    desk.screenshot(path=str(shadow/"narrow-actions.png"))
     click("查看此 Bot 的任务")
     assert task.count()==1
     click("切换侧栏")

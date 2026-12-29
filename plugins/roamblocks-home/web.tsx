@@ -714,7 +714,8 @@ function Conversation({
 					{direct ? (
 						<>
 							{active?.direct === direct &&
-								(active.folders.length > 0 ||
+								(active.note ||
+									active.folders.length > 0 ||
 									view.tasks.some((t) => t.usesContact && t.botId === active.id)) && (
 									<details
 										key={"actions-" + direct}
@@ -734,6 +735,7 @@ function Conversation({
 											<span className={s.viewLabel}>任务</span>
 										</summary>
 										<div className={s.treePanel}>
+											{active.note && <span>{active.note}</span>}
 											{projectBot && (
 												<ToneButton
 													variant="ghost"
