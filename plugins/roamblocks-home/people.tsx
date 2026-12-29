@@ -86,14 +86,15 @@ function Details({
 						type="button"
 						key={t.id}
 						title={branch + " · " + t.brief}
-						aria-label={"查看工作树 " + branch + " " + t.brief}
+						aria-current={current === t.delivery?.room?.session && current ? "page" : undefined}
+						aria-label={(t.delivery?.room?.session ? "进入任务会话 " : "查看工作树 ") + branch + " " + t.brief}
 						onClick={() => focusTask(t)}
 					>
 						<Layers />
 						<span>
 							{t.delivery?.issues.map((n) => "#" + n).join(" ")} {t.brief}
 						</span>
-						<small>执行中</small>
+						<small>{t.state === "pending" ? "回报暂存" : "执行中"}</small>
 					</button>
 				);
 			})}
@@ -246,11 +247,13 @@ export function Rail({
 					const isCurrent = active?.id === c.id;
 					const running = view.tasks.filter(
 						(t) =>
-							t.state === "running" &&
+							(t.state === "running" || (t.state === "pending" && !!t.delivery?.room)) &&
 							t.usesContact &&
 							t.botId === c.id &&
 							c.folders.some((f) => f.project === t.projectId) &&
-							(t.delivery?.branch || (t.treeId && t.branch)),
+							(t.delivery?.room
+								? t.delivery.room.phase === "active" && !!t.delivery.room.session
+								: t.delivery?.branch || (t.treeId && t.branch)),
 					);
 
 					const selected = (isCurrent || running.length > 0) && collapsed !== c.id;
@@ -263,7 +266,7 @@ export function Rail({
 								aria-expanded={selected}
 								aria-controls={selected ? groupId : undefined}
 								title={c.name}
-								description={running.length ? running.length + " 个工作树运行中" : c.note}
+								description={running.length ? running.length + " 个任务待回报" : c.note}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
 								iconSurface={false}
 								showChevron={false}

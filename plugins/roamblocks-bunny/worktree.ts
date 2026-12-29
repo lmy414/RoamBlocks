@@ -326,7 +326,7 @@ export class TaskTrees {
 		});
 	}
 
-	async release(id: string, expectedHead?: string): Promise<TaskTree> {
+	async release(id: string, expectedHead?: string, beforeRemove?: () => Promise<void>): Promise<TaskTree> {
 		return serial(id, async () => {
 			const tree = await this.registered(id);
 			if (tree.status === "released") return tree;
@@ -357,6 +357,8 @@ export class TaskTrees {
 			if (files.some((file) => !file.startsWith("H "))) throw new Error("工作树含隐藏或未合并的索引记录");
 			await checkContents(tree.folder, "", new Set(files.map((file) => file.slice(2))));
 			if ((await verify(tree)) !== state.head) throw new Error("工作树 HEAD 已变动");
+			// Check the task session after the potentially long content walk, just before Git removes the tree.
+			await beforeRemove?.();
 			const releasing = tree.status === "ready" ? this.update(tree, "releasing") : tree;
 			await git(tree.repo, "worktree", "remove", "--", tree.folder);
 			if ((await exists(tree.folder)) || (await exists(admin))) throw new Error("工作树未完全移除");

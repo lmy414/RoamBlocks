@@ -283,10 +283,22 @@ class Model(BaseHTTPRequestHandler):
             self.server.inputs.append(json.dumps(payload["messages"],ensure_ascii=False))
         names=[t["function"]["name"] for t in payload.get("tools",[])]
         q=sum(m["role"]=="tool" for m in payload["messages"])
-        worker="change" in names
+        worker="rb_change" in names
+        if worker:
+            assert sorted(names)==["rb_change","rb_list","rb_read"]
+            print("restricted native task",q,flush=True)
         if worker and os.environ.get("RB_MEMORY"):
             self.server.worker_inputs.append(json.dumps(payload["messages"],ensure_ascii=False))
-        tool=worker and q<2
+        revision=worker and "第二轮核验" in json.dumps(payload["messages"],ensure_ascii=False)
+        probe=worker and os.environ.get("RB_STEER")
+        if probe:
+            if q==0:
+                time.sleep(5)
+            if "补充验证" in json.dumps(payload["messages"],ensure_ascii=False):
+                self.server.steered=True
+            if q>=3:
+                assert "开发任务仅允许本单项目工具" in json.dumps(payload["messages"],ensure_ascii=False)
+        tool=worker and (q<2 or (revision and q==(3 if probe else 2)) or (probe and q==2))
         if worker and not tool:
             time.sleep(6)
         delta={"role":"assistant","content":None if tool else ("已核对新建 Bot 职责字段。" if worker else "等待站长确认。")}
@@ -296,7 +308,11 @@ class Model(BaseHTTPRequestHandler):
             args={"path":"plugins/roamblocks-home/create-bot.tsx"}
             if q:
                 args.update(before="维护工作台，核对改动",after="维护工作台，验证改动")
-            delta["tool_calls"]=[dict(index=0,id="call"+str(time.time_ns()),type="function",function=dict(name="change" if q else "read",arguments=json.dumps(args)))]
+            if revision:
+                args.update(before="维护工作台，验证改动",after="维护工作台，核验改动")
+            delta["tool_calls"]=[dict(index=0,id="call"+str(time.time_ns()),type="function",function=dict(name="rb_change" if q else "rb_read",arguments=json.dumps(args)))]
+        if probe and q==2:
+            delta["tool_calls"][0]["function"]=dict(name="bash",arguments=json.dumps({"command":"echo denied"}))
         block=dict(id="reply",object="chat.completion.chunk",created=int(time.time()),model="test",choices=[dict(index=0,delta=delta,finish_reason=None)])
         raw="data: "+json.dumps(block)+"\n\n"
         block["choices"]=[dict(index=0,delta={},finish_reason="tool_calls" if tool else "stop")]
@@ -522,7 +538,7 @@ def check_engineering(page, desk, sample, server, errors):
     desk.locator("textarea").fill("核对新建 Bot 表单，将职责示例中的核对改动改为验证改动，附差异。")
     click("确认交办")
     task=desk.locator("section[data-state]")
-    running=desk.get_by_role("button", name=re.compile("^查看工作树 "))
+    running=desk.get_by_role("button", name=re.compile("^进入任务会话 "))
     running.wait_for()
     assert running.count()==1 and "#2" in running.inner_text()
     assert not desk.locator("aside").get_by_text("界面修复").count()
@@ -532,6 +548,39 @@ def check_engineering(page, desk, sample, server, errors):
     page.mouse.move(1,1)
     desk.screenshot(path=str(ROOT/".local/working.png"))
     running.click()
+    native=desk.locator('[data-rb-direct] [data-coding-session]:not([data-coding-session="'+record['id']+'"])')
+    native.wait_for()
+    session=native.get_attribute("data-coding-session")
+    assert session and session!=record["id"]
+    assert (DATA/"roamblocks/task-sessions"/(session+".json")).exists()
+    native.get_by_role("textbox",name="消息",exact=True).wait_for()
+    page.mouse.move(1,1)
+    desk.screenshot(path=str(ROOT/".local/native.png"))
+    left_at=None
+    if os.environ.get("RB_STEER"):
+        field=native.get_by_role("textbox",name="消息",exact=True)
+        field.fill("补充验证，请保留工作树。")
+        clip=native.locator('[data-composer-field] button[aria-label="附加文件"]').filter(visible=True).first
+        with page.expect_file_chooser() as chooser:
+            clip.click()
+        chooser.value.set_files({"name":"sample.txt", "mimeType":"text/plain", "buffer":b"task note"})
+        native.locator("[data-composer]").get_by_text(re.compile("sample.txt")).first.wait_for(state="attached")
+        field.press("Enter")
+        native.get_by_text(re.compile("补充验证")).first.wait_for()
+        field.fill("独立任务草稿")
+        field.blur()
+        print("sent owner message and attachment to task",flush=True)
+        running.wait_for(state="detached",timeout=35000)
+        assert field.text_content()=="独立任务草稿" and server.steered
+        print("steer, blocked shell and draft verified",flush=True)
+        if os.environ.get("RB_ARCHIVE"):
+            # Stay on the draft past one cleanup sweep. The grace period must start again on departure.
+            page.wait_for_timeout(35000)
+            assert field.text_content()=="独立任务草稿"
+            left_at=time.time()
+    running.wait_for(state="detached")
+    if native.count():
+        page.get_by_role("button",name="返回 Bunny").click()
     desk.get_by_text(re.compile("esbuild tsx")).first.wait_for()
     page.wait_for_timeout(420)
     desk.locator('section[data-state=review]').wait_for()
@@ -554,6 +603,81 @@ def check_engineering(page, desk, sample, server, errors):
     assert "维护工作台，核对改动" in sample.read_text(encoding="utf8")
     modified=[t for t in QA.glob("bunny-*") if "维护工作台，验证改动" in (t/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")]
     assert len(modified)==1 and tree_select.count()==0
+    if os.environ.get("RB_ARCHIVE"):
+        import sqlite3
+        def state():
+            with sqlite3.connect(DATA/"roamblocks/tasks.sqlite") as db:
+                row=db.execute("SELECT data FROM book WHERE id=1").fetchone()
+            return json.loads(row[0])["tasks"][0]
+        current=state()
+        room=current["delivery"]["room"]
+        assert room["session"]==session and room["phase"]=="resting"
+        assert (45 if left_at else 90) < room["after"]/1000-time.time() <=120
+        print("waiting for idle archive",flush=True)
+        while state()["delivery"]["room"]["phase"]!="archived":
+            assert time.time()<room["after"]/1000+100, "archive missed"
+            page.wait_for_timeout(1000)
+        assert time.time()>=room["after"]/1000
+        assert not left_at or time.time()-left_at>=120, "archived too soon after leaving"
+        assert modified[0].is_dir()
+        print("idle archive confirmed",flush=True)
+        click("退回补证")
+        desk.locator("textarea").fill("第二轮核验，改成核验改动。")
+        click("请原执行者补证")
+        running.wait_for()
+        running.click()
+        native.wait_for()
+        assert native.get_attribute("data-coding-session")==session
+        if os.environ.get("RB_REVOKE"):
+            # Keep the viewer present when the reply loses its project grant.
+            editor=native.get_by_role("textbox",name="消息",exact=True)
+            editor.fill("保留本轮草稿")
+            grant=path.read_bytes()
+            task_binding=DATA/"roamblocks/task-sessions"/(session+".restore")
+            assert task_binding.read_text()=="2"
+            # readDirectory requires a registered engineering profile. Keep its chat and
+            # project visible so SessionPresence still reports a viewer during compensation.
+            revoked=json.loads(grant)
+            assert revoked["bots"][0].pop("face")
+            path.write_text(json.dumps(revoked))
+            try:
+                deadline=time.monotonic()+40
+                while state()["state"]!="blocked":
+                    assert time.monotonic()<deadline
+                    page.wait_for_timeout(300)
+            finally:
+                path.write_bytes(grant)
+            assert task_binding.read_text()=="2"
+            assert editor.text_content()=="保留本轮草稿"
+            # Model a restart after a newer assignment failed before adopting the prior restore.
+            task_binding.write_text("1")
+            click("返回 Bunny")
+            assert state()["delivery"]["head"]==current["delivery"]["head"]
+            assert modified[0].is_dir()
+            deadline=time.monotonic()+180
+            while state()["delivery"]["room"]["phase"]!="archived":
+                assert time.monotonic()<deadline
+                page.wait_for_timeout(500)
+            assert not task_binding.exists()
+            print("lost authorization blocked delivery and failed restore was archived",flush=True)
+            server.shutdown()
+            server.server_close()
+            return
+        running.wait_for(state="detached")
+        if native.count():
+            click("返回 Bunny")
+        desk.locator('section[data-state=review]').wait_for()
+        again=state()
+        assert again["round"]==2 and again["worker"]==current["worker"]
+        assert not (DATA/"roamblocks/task-sessions"/(session+".restore")).exists()
+        assert again["delivery"]["room"]["session"]==session
+        assert again["delivery"]["branch"]==current["delivery"]["branch"]
+        assert "维护工作台，核验改动" in (modified[0]/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")
+        assert not errors
+        print("same private session and tree resumed after automatic archive",flush=True)
+        server.shutdown()
+        server.server_close()
+        return
     for tag in ["Bot · "+name,"项目 · RoamBlocks"]:
         desk.get_by_label("筛选任务").select_option(label=tag)
         assert task.count()==1
@@ -587,7 +711,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.6"
+    prior = "0.3.7"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
@@ -655,6 +779,7 @@ def exercise(browser, port):
         git("add",".")
         git("-c","user.email=test@example.invalid","-c","user.name=Test","commit","-qm","base")
         server=ThreadingHTTPServer(("127.0.0.1",0),Model)
+        server.steered=False
         server.inputs=[]
         server.worker_inputs=[]
         threading.Thread(target=server.serve_forever,daemon=True).start()

@@ -35,7 +35,9 @@ export function taskTreeId(id: string) {
 	return JSON.stringify([null, null, id]);
 }
 export type Automation = { request: string; paths: string[]; base: string };
+export type Room = { phase: "new" | "creating" | "active" | "resting" | "archived"; session?: string; after?: number };
 export type Delivery = {
+	room?: Room;
 	automation?: Automation;
 	issues: number[];
 	branch?: string;
@@ -300,7 +302,7 @@ export class Ledger {
 							);
 						}
 					}
-					task.delivery = { issues, automation };
+					task.delivery = { issues, automation, room: { phase: "new" } };
 					this.db.prepare("INSERT INTO task_sessions(task,worker) VALUES(?,?)").run(task.id, task.worker);
 				}
 				b.tasks.push(task);
@@ -408,6 +410,28 @@ export class Ledger {
 			step(task, note);
 		});
 	}
+	// A reply from an earlier archive attempt cannot change a revised ticket.
+	retire(ticket: Task, archived: boolean, now: number, retryAt?: number) {
+		this.change((b) => {
+			const t = b.tasks.find((t) => match(t, ticket));
+			const room = t?.delivery?.room;
+			if (
+				!t ||
+				t.state === "pending" ||
+				t.state === "running" ||
+				t.state === "queued" ||
+				room?.phase !== "resting" ||
+				!room.session ||
+				room.session !== ticket.delivery?.room?.session
+			)
+				return;
+			if (archived) {
+				room.phase = "archived";
+				delete room.after;
+				step(t, "任务会话已归档");
+			} else room.after = retryAt ?? now + 120_000;
+		});
+	}
 	attachEvidence(ticket: Ticket, prior: string, next: string) {
 		this.change((b) => {
 			const t = b.tasks.find((t) => match(t, ticket));
@@ -462,6 +486,8 @@ export class Ledger {
 			for (const t of pending) {
 				if (!t.key || b.seen.includes(t.key)) continue;
 				b.seen.push(t.key);
+				if (t.delivery?.room?.session)
+					t.delivery.room = { session: t.delivery.room.session, phase: "resting", after: Date.now() + 120_000 };
 				t.state = t.failed ? "blocked" : "review";
 				step(t, t.failed ? "执行受阻" : "已回报 · 待验收");
 				b.messages.push({

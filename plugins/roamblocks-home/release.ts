@@ -1,4 +1,4 @@
 export const release = {
-	version: "0.3.7",
-	notes: "新增长期记忆。侧栏管理 Bunny、Bot 和项目记忆，按需开启候选提取和项目共享。",
+	version: "0.3.8",
+	notes: "开发任务有独立会话。运行中可直聊，回报后自动收起，返工时恢复原会话和工作树。",
 } as const;

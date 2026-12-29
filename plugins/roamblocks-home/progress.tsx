@@ -109,7 +109,8 @@ export function Progress({
 					{task.delivery && (
 						<div aria-live="polite">
 							<p>
-								Issue {task.delivery.issues.map((n) => "#" + n).join(" · ")}　执行会话 {task.worker.slice(0, 8)}
+								Issue {task.delivery.issues.map((n) => "#" + n).join(" · ")}　执行会话{" "}
+								{(task.delivery.room?.session ?? task.worker).slice(-8)}
 							</p>
 							<p>
 								{task.delivery.branch ?? "准备独立工作树"} {task.delivery.head?.slice(0, 10)}
