@@ -333,6 +333,12 @@ def check_engineering(page, desk, sample, server, errors):
     assert json.loads(path.read_text(encoding="utf-8"))["bots"]==[record]
     page.reload()
     draft=desk.get_by_role("textbox",name="给 Bunny 写消息")
+    draft.fill("原文")
+    with page.expect_file_chooser() as chooser:
+        click("插入文本文件")
+    chooser.value.set_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"sample"})
+    page.wait_for_function("document.querySelector('[data-rb-draft]').value.endsWith('sample')")
+    assert draft.input_value()=="原文\n\nnote.txt\nsample"
     draft.fill("Bunny 草稿")
     before=page.url
     click(name)
@@ -381,6 +387,14 @@ def check_engineering(page, desk, sample, server, errors):
     click("切换到界面修复")
     trees.get_by_text("界面修复",exact=True).wait_for()
     click("关闭工作树")
+    assert not desk.locator("aside").get_by_text("项目文件夹").count()
+    desk.get_by_label("会话操作").click()
+    click("交办给此 Bot")
+    assert desk.get_by_label("交办给").input_value()==record["id"]
+    click("交办 · RoamBlocks")
+    assert draft.input_value()=="Bunny 草稿"
+    click(name)
+    desk.get_by_label("会话操作").click()
     click("打开项目 RoamBlocks")
     page.locator('[data-coding-project="'+record["projects"][0]["id"]+'"]').wait_for()
     assert not errors
@@ -398,11 +412,30 @@ def check_engineering(page, desk, sample, server, errors):
     desk.locator("textarea").fill("核对新建 Bot 表单，将职责示例中的核对改动改为验证改动，附差异。")
     click("确认交办")
     task=desk.locator("section[data-state]")
-    task.locator("button").first.click()
+    running=desk.get_by_role("button", name=re.compile("^查看工作树 "))
+    running.wait_for()
+    assert running.count()==1 and "#2" in running.inner_text()
+    assert not desk.locator("aside").get_by_text("界面修复").count()
+    click(name)
+    frame.wait_for()
+    trees.get_by_text("界面修复",exact=True).wait_for()
+    page.mouse.move(1,1)
+    desk.screenshot(path=str(ROOT/".local/working.png"))
+    running.click()
     desk.get_by_text(re.compile("esbuild tsx")).first.wait_for()
     page.wait_for_timeout(420)
     desk.locator('section[data-state=review]').wait_for()
+    running.wait_for(state="detached")
     desk.get_by_text(re.compile("任务分支已提交")).first.wait_for()
+    with page.expect_download() as download:
+        desk.get_by_role("button", name="下载 Markdown", exact=True).first.click()
+    assert download.value.path().read_text(encoding="utf-8")=="已核对新建 Bot 职责字段。"
+    desk.get_by_role("button", name="复制回答", exact=True).first.click()
+    desk.get_by_text("已复制", exact=True).first.wait_for()
+    desk.get_by_role("button", name="引用", exact=True).first.click()
+    assert "> " in draft.input_value()
+    draft.fill("")
+    page.mouse.move(1,1)
     page.wait_for_timeout(500)
     desk.screenshot(path=str(ROOT/".local/task.png"))
     task.evaluate("e=>e.scrollIntoView({block:'start'})")
@@ -421,6 +454,12 @@ def check_engineering(page, desk, sample, server, errors):
     trees.get_by_text("界面修复",exact=True).wait_for()
     page.set_viewport_size({"width": 375, "height": 812})
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    assert desk.evaluate("d=>d.scrollWidth<=d.clientWidth")
+    desk.get_by_label("会话操作").click()
+    click("查看此 Bot 的任务")
+    assert task.count()==1
+    click("切换侧栏")
+    click(name)
     click("管理工作树")
     desk.get_by_text("当前",exact=True).wait_for()
     panel = desk.get_by_role("region", name="项目工作树")
@@ -438,7 +477,7 @@ def check_engineering(page, desk, sample, server, errors):
 
 def pilot_upgrade(page):
     # Replay the previous installation, including its own installer and bridge, in an empty Pi data directory.
-    prior = "0.3.3"
+    prior = "0.3.4"
     pilot = ROOT / ".local/rb-releases" / prior
     manifest = json.loads((pilot / "manifest.json").read_text(encoding="utf-8"))
     sources = {}
@@ -471,7 +510,7 @@ def pilot_upgrade(page):
 def exercise(browser, port):
     login = re.search(r"http://127\.0\.0\.1:" + str(port) + r"/\S+", pi())
     assert login
-    page = browser.new_page(viewport={"width": 1370, "height": 960})
+    page = browser.new_page(viewport={"width": 1370, "height": 960}, permissions=["clipboard-write"])
     page.set_default_timeout(20000)
     errors = []
     page.on("pageerror", lambda _: errors.append(1))
