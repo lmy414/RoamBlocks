@@ -635,7 +635,11 @@ def check_engineering(page, desk, sample, server, errors):
             grant=path.read_bytes()
             task_binding=DATA/"roamblocks/task-sessions"/(session+".restore")
             assert task_binding.read_text()=="2"
-            path.write_text(json.dumps({"owner":json.loads(grant)["owner"],"bots":[]}))
+            # readDirectory requires a registered engineering profile. Keep its chat and
+            # project visible so SessionPresence still reports a viewer during compensation.
+            revoked=json.loads(grant)
+            assert revoked["bots"][0].pop("face")
+            path.write_text(json.dumps(revoked))
             try:
                 deadline=time.monotonic()+40
                 while state()["state"]!="blocked":
