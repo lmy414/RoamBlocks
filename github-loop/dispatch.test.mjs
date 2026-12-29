@@ -11,8 +11,9 @@ import {
 	snapshot,
 	summary,
 } from "./dispatch.mjs";
+import { poll } from "./events.mjs";
 import { block, decisions, progress } from "./flow.mjs";
-import { Journal } from "./journal.mjs";
+import { Journal, repoName } from "./journal.mjs";
 
 const receipt = (db, tasks, proof, saved) =>
 	readReceipt(db, () => tasks, proof, saved);
@@ -421,6 +422,126 @@ test("普通 Issue 和简短交办暂缓后仍待决策，只显示最新一条�
 	assert.doesNotMatch(summary(db, [], proof), /#19\b/);
 });
 
+test("无编号的真实提交事件暂缓后按类汇总，隐藏批次、提交信息及审查内容", async (t) => {
+	const db = new Journal(":memory:");
+	t.after(() => db.close());
+	const empty = async (path) =>
+		path.startsWith("actions/runs?") ? { workflow_runs: [] } : [];
+	const { cursor } = await poll(null, empty);
+	const { events } = await poll(cursor, async (path) => {
+		if (path.startsWith("branches?"))
+			return [{ name: "private-branch", commit: { sha: main } }];
+		if (path === `commits/${main}`)
+			return {
+				sha: main,
+				author: { login: "private-actor" },
+				commit: { committer: { date: revision }, message: "private message" },
+			};
+		return empty(path);
+	});
+	assert.equal(events.length, 1);
+	assert.equal(events[0].kind, "commit");
+	assert(!Object.hasOwn(events[0], "number"));
+	const batch = db.store(events);
+	assert.equal(await holdLatest(db), batch);
+	assert.equal(summary(db, [], proof), "另有 1 条提交审查待决策。");
+	const source = { channel: "github", repository: repoName };
+	const more = db.store(
+		["commit", "ci", "pr", "outage"].map((kind) => ({
+			id: `private-${kind}`,
+			kind,
+			source,
+			data: { text: "private" },
+		})),
+	);
+	db.sent(more);
+	for (const { key } of db.inbox(more))
+		db.decide(more, key, { action: "hold", note: "private note" });
+	const report = summary(db, [], proof);
+	assert.deepEqual(
+		report.split("\n").sort(),
+		[
+			"另有 2 条提交审查待决策。",
+			"另有 1 条 CI 待决策。",
+			"另有 1 条 PR 待决策。",
+			"另有 1 条监听异常待决策。",
+		].sort(),
+	);
+	assert(!report.includes(batch) && !report.includes(more));
+	assert.doesNotMatch(report, /private|aaaa|#/);
+});
+
+test("其他仓库或渠道的暂缓、待处理事件和结单都不能进入本仓库概览", async (t) => {
+	const db = setup(t);
+	await holdLatest(db);
+	for (const [i, origin] of [
+		{ source: { channel: "github", repository: "other/repo" } },
+		{ source: { channel: "other", repository: repoName } },
+		{ source: "github:other/repo" },
+		{ source: "other" },
+		{ source: null },
+		{ channel: "other" },
+		{ source: "github", repository: "other/repo" },
+		{ source: "github", repo: "other/repo" },
+	].entries()) {
+		const base = {
+			...origin,
+			data: { state: "open", source: "github", repository: repoName },
+		};
+		for (const kind of ["commit", "issue", "outage"])
+			record(
+				db,
+				{
+					...base,
+					id: `${kind}-${i}`,
+					kind,
+					number: kind === "issue" ? 25 : undefined,
+				},
+				{ action: "hold" },
+			);
+		record(db, { ...base, id: `pending-${i}`, kind: "issue", number: 26 });
+		record(
+			db,
+			{ ...base, id: `assign-${i}`, kind: "issue", number: 27 },
+			{ action: "assign", paths: order.paths },
+		);
+		record(db, { ...base, id: `end-${i}`, kind: "done" });
+	}
+	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+});
+
+test("聚合数量不受最近事件上限影响，历史候选和阻塞不重复计数", (t) => {
+	const db = setup(t);
+	for (const kind of ["candidate", "blocked"]) {
+		const key = record(
+			db,
+			{ id: kind, kind, data: { round: 1 } },
+			{ action: "hold" },
+		);
+		db.handled(key);
+	}
+	record(db, { id: "done", kind: "done" });
+	assert.equal(summary(db, [], proof), "#19 Issue 待核对");
+	for (let i = 0; i < 60; i++) {
+		record(
+			db,
+			{ id: `commit-${i}`, kind: "commit", source: `github:${repoName}` },
+			{ action: "hold" },
+		);
+		record(
+			db,
+			{ id: `issue-${i}`, kind: "issue", number: 100 + i },
+			{ action: "hold" },
+		);
+	}
+	const lines = summary(db, [], proof).split("\n");
+	assert.equal(lines.length, 50);
+	assert.deepEqual(
+		lines.filter((line) => line.startsWith("另有")),
+		["另有 60 条提交审查待决策。"],
+	);
+});
+
 test("同号评论、外来事件、未处理及失败三次的决定都不能解除暂缓", async (t) => {
 	const db = setup(t);
 	await holdLatest(db);
@@ -432,7 +553,15 @@ test("同号评论、外来事件、未处理及失败三次的决定都不能�
 		);
 		record(db, { id: `hold-${kind}`, kind, number: 20 }, { action: "hold" });
 	}
-	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+	const issueLines = () =>
+		summary(db, [], proof)
+			.split("\n")
+			.filter((line) => line.startsWith("#"));
+	assert.deepEqual(issueLines(), ["#19 Issue 已暂缓，待决策。"]);
+	const others = summary(db, [], proof)
+		.split("\n")
+		.filter((line) => line.startsWith("另有"));
+	assert.equal(others.length, 5);
 	record(db, { id: "other", kind: "issue", number: 20 }, { action: "dismiss" });
 	record(db, { id: "done", kind: "done", number: 21 });
 	const key = record(
@@ -443,9 +572,10 @@ test("同号评论、外来事件、未处理及失败三次的决定都不能�
 	assert.match(summary(db, [], proof), /#19 Issue 已暂缓/);
 	db.handled(key);
 	db.set(`command-${key}`, 3);
-	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
+	assert.deepEqual(issueLines(), ["#19 Issue 已暂缓，待决策。"]);
 	db.set(`command-${key}`, 2);
 	assert.doesNotMatch(summary(db, [], proof), /已暂缓/);
+	assert.deepEqual(summary(db, [], proof).split("\n"), others);
 });
 
 test("仅后来的有效审查决定或终态通知可解除同号 Issue 暂缓", async (t) => {

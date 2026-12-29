@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { clean } from "../coordinator/ledger.ts";
 import * as flow from "./flow.mjs";
-import { Journal, ordinary } from "./journal.mjs";
+import { Journal, ordinary, repoName } from "./journal.mjs";
 import { active, layout } from "./local.mjs";
 
 const hash = (...fields) =>
@@ -134,6 +134,18 @@ function blockedId(job) {
 	].join(":");
 }
 
+// Legacy rows in this repository's Journal have no source. Never infer a
+// channel or repository from the external payload under data.
+const localEvent = `(
+	(json_type(item,'$.channel') IS NULL OR json_extract(item,'$.channel')='github')
+	AND (json_type(item,'$.repository') IS NULL OR json_extract(item,'$.repository')=:repo)
+	AND (json_type(item,'$.repo') IS NULL OR json_extract(item,'$.repo')=:repo)
+	AND (json_type(item,'$.source') IS NULL
+		OR json_extract(item,'$.source') IN ('github', 'github:' || :repo)
+		OR (json_extract(item,'$.source.channel')='github'
+			AND json_extract(item,'$.source.repository')=:repo))
+)`;
+
 export function heldNotice(db, job) {
 	if (
 		job?.phase !== "blocked" ||
@@ -144,10 +156,10 @@ export function heldNotice(db, job) {
 		return;
 	const id = blockedId(job);
 	const row = db.db
-		.prepare(`SELECT 1 FROM inbox WHERE id=? AND sent=1
+		.prepare(`SELECT 1 FROM inbox WHERE id=? AND sent=1 AND ${localEvent}
 		AND json_extract(item,'$.kind')='blocked' AND json_extract(item,'$.number')=?
 		AND json_extract(decision,'$.action')='hold'`)
-		.get(id, job.issue);
+		.get({ repo: repoName }, id, job.issue);
 	if (row) return id;
 }
 
@@ -237,7 +249,7 @@ function heldIssues(db) {
 		json_extract(i.item,'$.action') AS action, json_extract(i.item,'$.data.state') AS state,
 		json_extract(i.decision,'$.action') AS decision
 		FROM inbox i LEFT JOIN meta m ON m.k='command-' || i.rowid
-		WHERE json_type(i.item,'$.number')='integer' AND (
+		WHERE ${localEvent} AND json_type(i.item,'$.number')='integer' AND (
 			kind IN ('done','cancelled') OR (kind='issue' AND (action='closed' OR state='closed'))
 			OR (kind IN ('issue','candidate','blocked') AND i.handled=1
 				AND COALESCE(json_extract(m.v,'$'),0)<3
@@ -251,7 +263,7 @@ function heldIssues(db) {
 		action,
 		state,
 		decision,
-	} of events.iterate()) {
+	} of events.iterate({ repo: repoName })) {
 		if (!number(issue)) continue;
 		if (
 			kind === "issue" &&
@@ -263,6 +275,29 @@ function heldIssues(db) {
 		else held.delete(issue);
 	}
 	return held;
+}
+
+// Job notices and Issue holds have their own resolution rules above. Other
+// reviews may have no number at all. Return at most one line per known kind.
+const reviewLabels = new Map([
+	["commit", "提交审查"],
+	["pr", "PR"],
+	["review", "审查意见"],
+	["comment", "评论"],
+	["ci", "CI"],
+	["outage", "监听异常"],
+]);
+
+function otherHolds(db) {
+	const counts = db.db
+		.prepare(`SELECT json_extract(item,'$.kind') AS kind, COUNT(*) AS n
+		FROM inbox WHERE handled=1 AND json_extract(decision,'$.action')='hold'
+		AND ${localEvent} AND kind IN (${Array.from(reviewLabels, () => "?").join(",")}) GROUP BY kind`)
+		.all({ repo: repoName }, ...reviewLabels.keys());
+	return counts.map(({ kind, n }) => {
+		const label = reviewLabels.get(kind);
+		return `另有 ${n} 条${kind === "pr" || kind === "ci" ? ` ${label} ` : label}待决策。`;
+	});
 }
 
 // Nothing supplied by an issue, a worker, or a reviewer belongs in the tool output.
@@ -303,18 +338,17 @@ export function summary(db, tasks, proof) {
 			.join("、");
 		if (issues) rows.push(`${issues} 页面交办，${states.get(t.state)}`);
 	}
-	for (const { event, decision } of db.commands()) {
-		if (
-			event.kind === "issue" &&
-			decision.action === "assign" &&
-			number(event.number)
-		)
-			rows.push(`#${event.number} 等待监听受理`);
+	const assigned = db.db.prepare(`SELECT json_extract(item,'$.number') AS issue
+		FROM inbox WHERE handled=0 AND json_extract(decision,'$.action')='assign'
+		AND json_extract(item,'$.kind')='issue' AND ${localEvent}`);
+	for (const { issue } of assigned.iterate({ repo: repoName })) {
+		if (number(issue)) rows.push(`#${issue} 等待监听受理`);
 	}
 	const decisions = db.db
 		.prepare(`SELECT id, json_extract(item,'$.kind') AS kind, json_extract(item,'$.number') AS issue
-		FROM inbox WHERE decision IS NULL AND handled=0 AND json_extract(item,'$.kind') IN ('issue','candidate','blocked','outage') ORDER BY rowid DESC LIMIT 40`)
-		.all();
+		FROM inbox WHERE decision IS NULL AND handled=0 AND ${localEvent}
+		AND json_extract(item,'$.kind') IN ('issue','candidate','blocked','outage') ORDER BY rowid DESC LIMIT 40`)
+		.all({ repo: repoName });
 	const labels = new Map([
 		["issue", "Issue 待核对"],
 		["candidate", "等待审查决定"],
@@ -328,7 +362,7 @@ export function summary(db, tasks, proof) {
 			rows.push((number(issue) ? `#${issue} ` : "") + labels.get(kind));
 	}
 	return (
-		[...new Set([...rows, ...held])].slice(-50).join("\n") ||
+		[...new Set([...rows, ...held, ...otherHolds(db)])].slice(-50).join("\n") ||
 		"暂无项目任务或待决策事项。"
 	);
 }
