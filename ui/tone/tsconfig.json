@@ -1,0 +1,28 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "preserve",
+		"jsx": "react-jsx",
+		"strict": true,
+		"skipLibCheck": true,
+		"declaration": true,
+		"emitDeclarationOnly": true,
+		"rootDir": "build",
+		"outDir": "build/types",
+		"paths": {
+			"react": [
+				"../../plugins/roamblocks-starter/node_modules/@types/react/index.d.ts"
+			],
+			"react/*": [
+				"../../plugins/roamblocks-starter/node_modules/@types/react/*.d.ts"
+			],
+			"@earendil-works/elanor-react": [
+				"../../plugins/roamblocks-starter/node_modules/@earendil-works/elanor-react/dist/index.d.ts"
+			],
+			"@base-ui/react/*": [
+				"../../plugins/roamblocks-starter/node_modules/@base-ui/react/*/index.d.ts"
+			]
+		}
+	},
+	"files": ["build/tone.ts"]
+}

@@ -1,0 +1,1562 @@
+/* ToneNote 95cdb924accd12f6c476fc4a340bee9fd6238240 · ui/tone/build.mjs · see THIRD_PARTY_LICENSES */
+:where(.scope) :global .tone-bevel-cta {
+  background-image: var(--tone-bevel-sheen, none);
+}
+:where(.scope) :global .tone-btn-label {
+  justify-content: inherit;
+}
+
+:where(.scope) :global .tone-btn-optical[data-size="xs"]:has(.tone-btn-label > svg:first-child) {
+  padding-inline-start: calc(var(--tone-btn-px-xs, 10px) - 2px);
+}
+:where(.scope) :global .tone-btn-optical[data-size="xs"]:has(.tone-btn-label > svg:last-child) {
+  padding-inline-end: calc(var(--tone-btn-px-xs, 10px) - 2px);
+}
+
+:where(.scope) :global .tone-btn-optical[data-size="sm"]:has(.tone-btn-label > svg:first-child) {
+  padding-inline-start: calc(var(--tone-btn-px-sm, 12px) - 2px);
+}
+:where(.scope) :global .tone-btn-optical[data-size="sm"]:has(.tone-btn-label > svg:last-child) {
+  padding-inline-end: calc(var(--tone-btn-px-sm, 12px) - 2px);
+}
+
+:where(.scope) :global .tone-btn-optical:is([data-size="md"], :not([data-size])):has(.tone-btn-label > svg:first-child) {
+  padding-inline-start: calc(var(--tone-btn-px-md, 16px) - 2px);
+}
+:where(.scope) :global .tone-btn-optical:is([data-size="md"], :not([data-size])):has(.tone-btn-label > svg:last-child) {
+  padding-inline-end: calc(var(--tone-btn-px-md, 16px) - 2px);
+}
+
+:where(.scope) :global .tone-btn-optical[data-size="lg"]:has(.tone-btn-label > svg:first-child) {
+  padding-inline-start: calc(var(--tone-btn-px-lg, 20px) - 2px);
+}
+:where(.scope) :global .tone-btn-optical[data-size="lg"]:has(.tone-btn-label > svg:last-child) {
+  padding-inline-end: calc(var(--tone-btn-px-lg, 20px) - 2px);
+}
+
+:where(.scope) :global .tone-card {
+  --tone-card-radius: var(--tone-radius-lg);
+  --tone-card-pad: var(--tone-card-p, 20px);
+  --tone-parent-radius: var(--tone-card-radius);
+  --tone-parent-pad: 4px;
+  --tone-radius-concentric: max(2px, calc(var(--tone-card-radius) - var(--tone-parent-pad, 4px)));
+  position: relative;
+  isolation: isolate;
+  background-color: var(--tone-bg-card);
+  color: var(--tone-ink);
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-card-radius);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  box-shadow: var(--tone-shadow-card);
+  font-feature-settings:
+    "cv02" 1,
+    "cv03" 1,
+    "cv04" 1;
+}
+:where(.scope) :global .tone-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.scope) :global .tone-wrap-phrase {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
+  text-wrap: pretty;
+}
+
+@supports (word-break: auto-phrase) {
+  :where(.scope) :global .tone-wrap-phrase {
+    word-break: auto-phrase;
+  }
+}
+
+/* Global zero-specificity keyboard focus-visible fallback (never overrides .tone-focus / .tone-input-focus) */
+:where(.scope) :global :where(
+  button,
+  a[href],
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--tone-accent);
+  outline-offset: 2px;
+}
+
+:where(.scope) :global .tone-focus:focus-visible {
+  outline: none;
+  box-shadow: var(--tone-shadow-focus);
+}
+
+:where(.scope) :global .tone-input-focus:focus-visible {
+  outline: none;
+}
+:where(.scope) :global .tone-touch-target {
+  position: relative;
+}
+
+@media (hover: none), (pointer: coarse) {
+  :where(.scope) :global .tone-touch-target::after {
+    content: "";
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  :where(.scope) :global [dir="rtl"] .tone-touch-target::after {
+    transform: translate(50%, -50%);
+  }
+}
+:where(.scope) :global .tone-tap-highlight-none {
+  -webkit-tap-highlight-color: transparent;
+}
+:where(.scope) :global .tone-press,
+:where(.scope) :global .tone-pressable {
+  transition:
+    transform var(--tone-dur-press-out) var(--tone-ease-press-release),
+    background-color var(--tone-dur-micro) var(--tone-ease-out),
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    opacity var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+:where(.scope) :global .tone-press-icon {
+  --tone-press-scale: var(--tone-press-scale-icon, 0.95);
+}
+
+:where(.scope) :global .tone-press-card {
+  --tone-press-scale: var(--tone-press-scale-card, 0.99);
+}
+
+:where(.scope) :global .tone-press:active:not(:disabled),
+:where(.scope) :global .tone-pressable:active:not(:disabled) {
+  transform: scale(var(--tone-press-scale, 0.98));
+  transition:
+    transform var(--tone-dur-press-in) var(--tone-ease-out),
+    background-color var(--tone-dur-instant) var(--tone-ease-out),
+    border-color var(--tone-dur-instant) var(--tone-ease-out),
+    color var(--tone-dur-instant) var(--tone-ease-out),
+    box-shadow var(--tone-dur-instant) var(--tone-ease-out),
+    opacity var(--tone-dur-instant) var(--tone-ease-out);
+}
+:where(.scope) :global .tone-control-row {
+  --tone-control-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tone-control-gap, 10px);
+}
+
+:where(.scope) :global .tone-control-row[data-multiline="true"] {
+  align-items: flex-start;
+}
+
+:where(.scope) :global .tone-control-row[data-multiline="true"] > .tone-control-row-leading {
+  margin-block-start: max(0px, calc((1.375em - var(--tone-control-size, 16px)) / 2));
+}
+
+:where(.scope) :global .tone-control-row[data-multiline="true"] > .tone-control-row-body {
+  margin-block-start: max(0px, calc((var(--tone-control-size, 16px) - 1.375em) / 2));
+}
+:where(.scope) :global .tone-field-surface {
+  border: 1px solid var(--tone-border-control-soft, var(--tone-border-strong));
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-input, var(--tone-bg-surface));
+  color: var(--tone-ink);
+  box-shadow: var(--tone-input-trough);
+  transition:
+    border-color var(--tone-dur-micro) var(--tone-ease-out),
+    box-shadow var(--tone-dur-micro) var(--tone-ease-out),
+    background-color var(--tone-dur-micro) var(--tone-ease-out);
+}
+
+:where(.scope) :global .tone-field-surface::placeholder {
+  color: var(--tone-ink-faint);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :where(.scope) :global .tone-field-surface:hover:not(:disabled):not([data-disabled="true"]):not(
+      [aria-disabled="true"]
+    ):not([aria-invalid="true"]):not([data-invalid="true"]) {
+    border-color: var(--tone-border-hover);
+  }
+}
+
+:where(.scope) :global .tone-field-surface:focus,
+:where(.scope) :global .tone-field-surface:focus-visible,
+:where(.scope) :global .tone-field-surface:focus-within,
+:where(.scope) :global .tone-field-surface:is([data-popup-open], [data-state="open"], [aria-expanded="true"]) {
+  outline: none;
+  border-color: var(--tone-control-accent, var(--tone-accent));
+  box-shadow: var(--tone-shadow-input-focus), var(--tone-input-trough);
+}
+
+:where(.scope) :global .tone-field-surface:is([aria-invalid="true"], [data-invalid="true"]) {
+  border-color: var(--tone-danger);
+}
+
+:where(.scope) :global .tone-field-surface:is([aria-invalid="true"], [data-invalid="true"]):is(
+    :focus,
+    :focus-visible,
+    :focus-within,
+    [data-popup-open],
+    [data-state="open"],
+    [aria-expanded="true"]
+  ) {
+  border-color: var(--tone-danger);
+  box-shadow: var(--tone-shadow-danger-focus), var(--tone-input-trough);
+}
+
+:where(.scope) :global .tone-field-surface:disabled,
+:where(.scope) :global .tone-field-surface[data-disabled="true"],
+:where(.scope) :global .tone-field-surface[aria-disabled="true"] {
+  background-color: var(--tone-bg-disabled, var(--tone-bg-subtle));
+  color: var(--tone-ink-disabled);
+  border-color: var(--tone-border);
+  cursor: not-allowed;
+}
+
+/* 6. Sole Vertical Navigation Active Surface (.tone-nav-item-active — Sidebars, Trees, TOC) */
+:where(.scope) :global .tone-nav-item-active {
+  border-radius: var(--tone-radius-md);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-selected);
+  color: var(--tone-ink);
+  font-weight: var(--tone-weight-medium, 500);
+}
+
+/* 7. Sole Inline Notice Surface (.tone-alert-surface — Calm Architectural Neutral Paper, Zero Pastel Wash, Zero Left Stripe) */
+:where(.scope) :global .tone-alert-surface {
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-lg);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink);
+}
+
+:where(.scope) :global .tone-alert-surface:is([data-tone="destructive"], [data-variant="destructive"]) {
+  border-color: var(--tone-danger-border);
+}
+:where(.scope) :global .tone-empty-well {
+  border: 0;
+  border-radius: var(--tone-radius-lg);
+  corner-shape: var(--tone-corner-shape, superellipse(1.75));
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink-secondary);
+}
+@keyframes rb-tone-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:where(.scope) :global .tone-spinner {
+  animation: rb-tone-spin 0.65s linear infinite;
+}
+:where(.scope) :global .tone-field-autosize {
+  min-height: var(--tone-control-h);
+}
+
+@supports (field-sizing: content) {
+  :where(.scope) :global .tone-field-autosize {
+    field-sizing: content;
+  }
+}
+:where(.scope) :global .tone-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-pill);
+  corner-shape: round;
+  background-color: var(--tone-bg-subtle);
+  color: var(--tone-ink);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-sm, 0.8125rem);
+  font-weight: 500;
+  line-height: 1;
+  user-select: none;
+}
+/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
+@layer rb-tone-properties;
+:where(.scope) {
+  --spacing: 0.25rem;
+  --container-sm: 24rem;
+  --container-xl: 36rem;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --leading-snug: 1.375;
+  --leading-relaxed: 1.625;
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+:where(.scope) :global .pointer-events-auto {
+  pointer-events: auto;
+}
+:where(.scope) :global .pointer-events-none {
+  pointer-events: none;
+}
+:where(.scope) :global .collapse {
+  visibility: collapse;
+}
+:where(.scope) :global .invisible {
+  visibility: hidden;
+}
+:where(.scope) :global .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+:where(.scope) :global .absolute {
+  position: absolute;
+}
+:where(.scope) :global .fixed {
+  position: fixed;
+}
+:where(.scope) :global .relative {
+  position: relative;
+}
+:where(.scope) :global .static {
+  position: static;
+}
+:where(.scope) :global .inset-0 {
+  inset: 0px;
+}
+:where(.scope) :global .start-0 {
+  inset-inline-start: calc(var(--spacing) * 0);
+}
+:where(.scope) :global .start-3 {
+  inset-inline-start: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .start-3\.5 {
+  inset-inline-start: calc(var(--spacing) * 3.5);
+}
+:where(.scope) :global .end-2\.5 {
+  inset-inline-end: calc(var(--spacing) * 2.5);
+}
+:where(.scope) :global .top-0 {
+  top: 0px;
+}
+:where(.scope) :global .top-6 {
+  top: calc(var(--spacing) * 6);
+}
+:where(.scope) :global .-bottom-3\.5 {
+  bottom: calc(var(--spacing) * -3.5);
+}
+:where(.scope) :global .z-0 {
+  z-index: 0;
+}
+:where(.scope) :global .z-10 {
+  z-index: 10;
+}
+:where(.scope) :global .z-20 {
+  z-index: 20;
+}
+:where(.scope) :global .col-start-1 {
+  grid-column-start: 1;
+}
+:where(.scope) :global .row-start-1 {
+  grid-row-start: 1;
+}
+:where(.scope) :global .container {
+  width: 100%;
+  @media (width >= 40rem) {
+    max-width: 40rem;
+  }
+  @media (width >= 48rem) {
+    max-width: 48rem;
+  }
+  @media (width >= 64rem) {
+    max-width: 64rem;
+  }
+  @media (width >= 80rem) {
+    max-width: 80rem;
+  }
+  @media (width >= 96rem) {
+    max-width: 96rem;
+  }
+}
+:where(.scope) :global .m-0 {
+  margin: 0px;
+}
+:where(.scope) :global .ms-0\.5 {
+  margin-inline-start: calc(var(--spacing) * 0.5);
+}
+:where(.scope) :global .ms-1 {
+  margin-inline-start: var(--spacing);
+}
+:where(.scope) :global .ms-auto {
+  margin-inline-start: auto;
+}
+:where(.scope) :global .mt-0\.5 {
+  margin-top: calc(var(--spacing) * 0.5);
+}
+:where(.scope) :global .mt-1\.5 {
+  margin-top: calc(var(--spacing) * 1.5);
+}
+:where(.scope) :global .mt-4 {
+  margin-top: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .mb-3 {
+  margin-bottom: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .block {
+  display: block;
+}
+:where(.scope) :global .flex {
+  display: flex;
+}
+:where(.scope) :global .grid {
+  display: grid;
+}
+:where(.scope) :global .hidden {
+  display: none;
+}
+:where(.scope) :global .inline {
+  display: inline;
+}
+:where(.scope) :global .inline-block {
+  display: inline-block;
+}
+:where(.scope) :global .inline-flex {
+  display: inline-flex;
+}
+:where(.scope) :global .inline-grid {
+  display: inline-grid;
+}
+:where(.scope) :global .h-4 {
+  height: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .h-5 {
+  height: calc(var(--spacing) * 5);
+}
+:where(.scope) :global .h-6 {
+  height: calc(var(--spacing) * 6);
+}
+:where(.scope) :global .h-8 {
+  height: calc(var(--spacing) * 8);
+}
+:where(.scope) :global .h-10 {
+  height: calc(var(--spacing) * 10);
+}
+:where(.scope) :global .h-16 {
+  height: calc(var(--spacing) * 16);
+}
+:where(.scope) :global .h-\[calc\(var\(--tone-control-h-lg\)-4px\)\] {
+  height: calc(var(--tone-control-h-lg) - 4px);
+}
+:where(.scope) :global .h-\[calc\(var\(--tone-control-h-md\)-4px\)\] {
+  height: calc(var(--tone-control-h-md) - 4px);
+}
+:where(.scope) :global .h-\[calc\(var\(--tone-control-h-sm\)-4px\)\] {
+  height: calc(var(--tone-control-h-sm) - 4px);
+}
+:where(.scope) :global .h-\[var\(--tone-control-h-lg\)\] {
+  height: var(--tone-control-h-lg);
+}
+:where(.scope) :global .h-\[var\(--tone-control-h-md\)\] {
+  height: var(--tone-control-h-md);
+}
+:where(.scope) :global .h-\[var\(--tone-control-h-sm\)\] {
+  height: var(--tone-control-h-sm);
+}
+:where(.scope) :global .h-full {
+  height: 100%;
+}
+:where(.scope) :global .min-h-0 {
+  min-height: 0px;
+}
+:where(.scope) :global .min-h-\[40px\] {
+  min-height: 40px;
+}
+:where(.scope) :global .min-h-\[52px\] {
+  min-height: 52px;
+}
+:where(.scope) :global .min-h-\[64px\] {
+  min-height: 64px;
+}
+:where(.scope) :global .min-h-\[68px\] {
+  min-height: 68px;
+}
+:where(.scope) :global .min-h-\[84px\] {
+  min-height: 84px;
+}
+:where(.scope) :global .min-h-\[108px\] {
+  min-height: 108px;
+}
+:where(.scope) :global .w-4 {
+  width: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .w-5 {
+  width: calc(var(--spacing) * 5);
+}
+:where(.scope) :global .w-6 {
+  width: calc(var(--spacing) * 6);
+}
+:where(.scope) :global .w-8 {
+  width: calc(var(--spacing) * 8);
+}
+:where(.scope) :global .w-10 {
+  width: calc(var(--spacing) * 10);
+}
+:where(.scope) :global .w-24 {
+  width: calc(var(--spacing) * 24);
+}
+:where(.scope) :global .w-\[calc\(var\(--tone-control-h-lg\)-4px\)\] {
+  width: calc(var(--tone-control-h-lg) - 4px);
+}
+:where(.scope) :global .w-\[calc\(var\(--tone-control-h-md\)-4px\)\] {
+  width: calc(var(--tone-control-h-md) - 4px);
+}
+:where(.scope) :global .w-\[calc\(var\(--tone-control-h-sm\)-4px\)\] {
+  width: calc(var(--tone-control-h-sm) - 4px);
+}
+:where(.scope) :global .w-\[var\(--tone-control-h-lg\)\] {
+  width: var(--tone-control-h-lg);
+}
+:where(.scope) :global .w-\[var\(--tone-control-h-md\)\] {
+  width: var(--tone-control-h-md);
+}
+:where(.scope) :global .w-\[var\(--tone-control-h-sm\)\] {
+  width: var(--tone-control-h-sm);
+}
+:where(.scope) :global .w-full {
+  width: 100%;
+}
+:where(.scope) :global .w-px {
+  width: 1px;
+}
+:where(.scope) :global .max-w-\[140px\] {
+  max-width: 140px;
+}
+:where(.scope) :global .max-w-\[180px\] {
+  max-width: 180px;
+}
+:where(.scope) :global .max-w-sm {
+  max-width: var(--container-sm);
+}
+:where(.scope) :global .max-w-xl {
+  max-width: var(--container-xl);
+}
+:where(.scope) :global .min-w-0 {
+  min-width: 0px;
+}
+:where(.scope) :global .min-w-\[20px\] {
+  min-width: 20px;
+}
+:where(.scope) :global .flex-1 {
+  flex: 1;
+}
+:where(.scope) :global .shrink-0 {
+  flex-shrink: 0;
+}
+:where(.scope) :global .-translate-x-1\/2 {
+  --rb-tw-translate-x: calc(calc(1 / 2 * 100%) * -1);
+  translate: var(--rb-tw-translate-x) var(--rb-tw-translate-y);
+}
+:where(.scope) :global .transform {
+  transform: var(--rb-tw-rotate-x, ) var(--rb-tw-rotate-y, ) var(--rb-tw-rotate-z, ) var(--rb-tw-skew-x, ) var(--rb-tw-skew-y, );
+}
+:where(.scope) :global .animate-\[tone-swap-in_var\(--tone-dur-page-enter\)_var\(--tone-ease-out\)_both\] {
+  animation: tone-swap-in var(--tone-dur-page-enter) var(--tone-ease-out) both;
+}
+:where(.scope) :global .cursor-not-allowed {
+  cursor: not-allowed;
+}
+:where(.scope) :global .cursor-pointer {
+  cursor: pointer;
+}
+:where(.scope) :global .cursor-wait {
+  cursor: wait;
+}
+:where(.scope) :global .touch-pan-y {
+  --rb-tw-pan-y: pan-y;
+  touch-action: var(--rb-tw-pan-x, ) var(--rb-tw-pan-y, ) var(--rb-tw-pinch-zoom, );
+}
+:where(.scope) :global .resize {
+  resize: both;
+}
+:where(.scope) :global .resize-none {
+  resize: none;
+}
+:where(.scope) :global .resize-y {
+  resize: vertical;
+}
+:where(.scope) :global .list-none {
+  list-style-type: none;
+}
+:where(.scope) :global .grid-rows-\[1fr\] {
+  grid-template-rows: 1fr;
+}
+:where(.scope) :global .flex-col {
+  flex-direction: column;
+}
+:where(.scope) :global .flex-wrap {
+  flex-wrap: wrap;
+}
+:where(.scope) :global .items-baseline {
+  align-items: baseline;
+}
+:where(.scope) :global .items-center {
+  align-items: center;
+}
+:where(.scope) :global .items-end {
+  align-items: flex-end;
+}
+:where(.scope) :global .items-start {
+  align-items: flex-start;
+}
+:where(.scope) :global .\[justify-content\:inherit\] {
+  justify-content: inherit;
+}
+:where(.scope) :global .justify-between {
+  justify-content: space-between;
+}
+:where(.scope) :global .justify-center {
+  justify-content: center;
+}
+:where(.scope) :global .justify-end {
+  justify-content: flex-end;
+}
+:where(.scope) :global .justify-items-center {
+  justify-items: center;
+}
+:where(.scope) :global .gap-0\.5 {
+  gap: calc(var(--spacing) * 0.5);
+}
+:where(.scope) :global .gap-1 {
+  gap: var(--spacing);
+}
+:where(.scope) :global .gap-1\.5 {
+  gap: calc(var(--spacing) * 1.5);
+}
+:where(.scope) :global .gap-2 {
+  gap: calc(var(--spacing) * 2);
+}
+:where(.scope) :global .gap-3 {
+  gap: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .gap-\[5px\] {
+  gap: 5px;
+}
+:where(.scope) :global .gap-\[inherit\] {
+  gap: inherit;
+}
+:where(.scope) :global :where(.space-y-0\.5 > :not(:last-child)) {
+  --rb-tw-space-y-reverse: 0;
+  margin-block-start: calc(calc(var(--spacing) * 0.5) * var(--rb-tw-space-y-reverse));
+  margin-block-end: calc(calc(var(--spacing) * 0.5) * calc(1 - var(--rb-tw-space-y-reverse)));
+}
+:where(.scope) :global :where(.space-y-1\.5 > :not(:last-child)) {
+  --rb-tw-space-y-reverse: 0;
+  margin-block-start: calc(calc(var(--spacing) * 1.5) * var(--rb-tw-space-y-reverse));
+  margin-block-end: calc(calc(var(--spacing) * 1.5) * calc(1 - var(--rb-tw-space-y-reverse)));
+}
+:where(.scope) :global :where(.space-y-2 > :not(:last-child)) {
+  --rb-tw-space-y-reverse: 0;
+  margin-block-start: calc(calc(var(--spacing) * 2) * var(--rb-tw-space-y-reverse));
+  margin-block-end: calc(calc(var(--spacing) * 2) * calc(1 - var(--rb-tw-space-y-reverse)));
+}
+:where(.scope) :global :where(.space-y-3\.5 > :not(:last-child)) {
+  --rb-tw-space-y-reverse: 0;
+  margin-block-start: calc(calc(var(--spacing) * 3.5) * var(--rb-tw-space-y-reverse));
+  margin-block-end: calc(calc(var(--spacing) * 3.5) * calc(1 - var(--rb-tw-space-y-reverse)));
+}
+:where(.scope) :global :where(.divide-y > :not(:last-child)) {
+  --rb-tw-divide-y-reverse: 0;
+  border-bottom-style: var(--rb-tw-border-style);
+  border-top-style: var(--rb-tw-border-style);
+  border-top-width: calc(1px * var(--rb-tw-divide-y-reverse));
+  border-bottom-width: calc(1px * calc(1 - var(--rb-tw-divide-y-reverse)));
+}
+:where(.scope) :global :where(.divide-\[var\(--tone-border-subtle\)\] > :not(:last-child)) {
+  border-color: var(--tone-border-subtle);
+}
+:where(.scope) :global .truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where(.scope) :global .overflow-hidden {
+  overflow: hidden;
+}
+:where(.scope) :global .overflow-visible {
+  overflow: visible;
+}
+:where(.scope) :global .rounded {
+  border-radius: 0.25rem;
+}
+:where(.scope) :global .rounded-\[var\(--tone-radius-lg\)\] {
+  border-radius: var(--tone-radius-lg);
+}
+:where(.scope) :global .rounded-\[var\(--tone-radius-md\)\] {
+  border-radius: var(--tone-radius-md);
+}
+:where(.scope) :global .rounded-\[var\(--tone-radius-pill\)\] {
+  border-radius: var(--tone-radius-pill);
+}
+:where(.scope) :global .rounded-\[var\(--tone-radius-sm\)\] {
+  border-radius: var(--tone-radius-sm);
+}
+:where(.scope) :global .rounded-\[var\(--tone-radius-xl\)\] {
+  border-radius: var(--tone-radius-xl);
+}
+:where(.scope) :global .rounded-full {
+  border-radius: calc(infinity * 1px);
+}
+:where(.scope) :global .rounded-t-\[var\(--tone-radius-sm\)\] {
+  border-top-left-radius: var(--tone-radius-sm);
+  border-top-right-radius: var(--tone-radius-sm);
+}
+:where(.scope) :global .border {
+  border-style: var(--rb-tw-border-style);
+  border-width: 1px;
+}
+:where(.scope) :global .border-0 {
+  border-style: var(--rb-tw-border-style);
+  border-width: 0px;
+}
+:where(.scope) :global .border-y {
+  border-block-style: var(--rb-tw-border-style);
+  border-block-width: 1px;
+}
+:where(.scope) :global .border-t {
+  border-top-style: var(--rb-tw-border-style);
+  border-top-width: 1px;
+}
+:where(.scope) :global .border-\[var\(--tone-accent-solid\)\] {
+  border-color: var(--tone-accent-solid);
+}
+:where(.scope) :global .border-\[var\(--tone-border\)\] {
+  border-color: var(--tone-border);
+}
+:where(.scope) :global .border-\[var\(--tone-border-control\)\] {
+  border-color: var(--tone-border-control);
+}
+:where(.scope) :global .border-\[var\(--tone-border-strong\)\] {
+  border-color: var(--tone-border-strong);
+}
+:where(.scope) :global .border-\[var\(--tone-border-subtle\)\] {
+  border-color: var(--tone-border-subtle);
+}
+:where(.scope) :global .border-\[var\(--tone-danger\)\] {
+  border-color: var(--tone-danger);
+}
+:where(.scope) :global .border-\[var\(--tone-danger-border\)\] {
+  border-color: var(--tone-danger-border);
+}
+:where(.scope) :global .border-\[var\(--tone-danger-solid\)\] {
+  border-color: var(--tone-danger-solid);
+}
+:where(.scope) :global .border-\[var\(--tone-info-border\)\] {
+  border-color: var(--tone-info-border);
+}
+:where(.scope) :global .border-\[var\(--tone-success-border\)\] {
+  border-color: var(--tone-success-border);
+}
+:where(.scope) :global .border-\[var\(--tone-warning-border\)\] {
+  border-color: var(--tone-warning-border);
+}
+:where(.scope) :global .border-transparent {
+  border-color: transparent;
+}
+:where(.scope) :global .bg-\[var\(--tone-accent-solid\)\] {
+  background-color: var(--tone-accent-solid);
+}
+:where(.scope) :global .bg-\[var\(--tone-bg-hover\)\] {
+  background-color: var(--tone-bg-hover);
+}
+:where(.scope) :global .bg-\[var\(--tone-bg-subtle\)\] {
+  background-color: var(--tone-bg-subtle);
+}
+:where(.scope) :global .bg-\[var\(--tone-bg-surface\)\] {
+  background-color: var(--tone-bg-surface);
+}
+:where(.scope) :global .bg-\[var\(--tone-border\)\] {
+  background-color: var(--tone-border);
+}
+:where(.scope) :global .bg-\[var\(--tone-danger-soft\)\] {
+  background-color: var(--tone-danger-soft);
+}
+:where(.scope) :global .bg-\[var\(--tone-danger-solid\)\] {
+  background-color: var(--tone-danger-solid);
+}
+:where(.scope) :global .bg-\[var\(--tone-info-soft\)\] {
+  background-color: var(--tone-info-soft);
+}
+:where(.scope) :global .bg-\[var\(--tone-primary\)\] {
+  background-color: var(--tone-primary);
+}
+:where(.scope) :global .bg-\[var\(--tone-success-soft\)\] {
+  background-color: var(--tone-success-soft);
+}
+:where(.scope) :global .bg-\[var\(--tone-warning-soft\)\] {
+  background-color: var(--tone-warning-soft);
+}
+:where(.scope) :global .bg-transparent {
+  background-color: transparent;
+}
+:where(.scope) :global .p-0 {
+  padding: 0px;
+}
+:where(.scope) :global .px-0 {
+  padding-inline: 0px;
+}
+:where(.scope) :global .px-1 {
+  padding-inline: var(--spacing);
+}
+:where(.scope) :global .px-1\.5 {
+  padding-inline: calc(var(--spacing) * 1.5);
+}
+:where(.scope) :global .px-2 {
+  padding-inline: calc(var(--spacing) * 2);
+}
+:where(.scope) :global .px-2\.5 {
+  padding-inline: calc(var(--spacing) * 2.5);
+}
+:where(.scope) :global .px-3 {
+  padding-inline: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .px-3\.5 {
+  padding-inline: calc(var(--spacing) * 3.5);
+}
+:where(.scope) :global .px-4 {
+  padding-inline: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .px-4\.5 {
+  padding-inline: calc(var(--spacing) * 4.5);
+}
+:where(.scope) :global .px-5 {
+  padding-inline: calc(var(--spacing) * 5);
+}
+:where(.scope) :global .px-6 {
+  padding-inline: calc(var(--spacing) * 6);
+}
+:where(.scope) :global .px-\[var\(--tone-card-p\)\] {
+  padding-inline: var(--tone-card-p);
+}
+:where(.scope) :global .py-0 {
+  padding-block: 0px;
+}
+:where(.scope) :global .py-0\.5 {
+  padding-block: calc(var(--spacing) * 0.5);
+}
+:where(.scope) :global .py-1 {
+  padding-block: var(--spacing);
+}
+:where(.scope) :global .py-1\.5 {
+  padding-block: calc(var(--spacing) * 1.5);
+}
+:where(.scope) :global .py-2 {
+  padding-block: calc(var(--spacing) * 2);
+}
+:where(.scope) :global .py-2\.5 {
+  padding-block: calc(var(--spacing) * 2.5);
+}
+:where(.scope) :global .py-3\.5 {
+  padding-block: calc(var(--spacing) * 3.5);
+}
+:where(.scope) :global .py-6 {
+  padding-block: calc(var(--spacing) * 6);
+}
+:where(.scope) :global .py-10 {
+  padding-block: calc(var(--spacing) * 10);
+}
+:where(.scope) :global .py-\[calc\(var\(--tone-card-p\)\*0\.6\)\] {
+  padding-block: calc(var(--tone-card-p) * 0.6);
+}
+:where(.scope) :global .py-\[var\(--tone-row-py\)\] {
+  padding-block: var(--tone-row-py);
+}
+:where(.scope) :global .ps-8 {
+  padding-inline-start: calc(var(--spacing) * 8);
+}
+:where(.scope) :global .ps-9 {
+  padding-inline-start: calc(var(--spacing) * 9);
+}
+:where(.scope) :global .pe-3 {
+  padding-inline-end: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .pe-9 {
+  padding-inline-end: calc(var(--spacing) * 9);
+}
+:where(.scope) :global .pe-14 {
+  padding-inline-end: calc(var(--spacing) * 14);
+}
+:where(.scope) :global .pe-16 {
+  padding-inline-end: calc(var(--spacing) * 16);
+}
+:where(.scope) :global .pe-24 {
+  padding-inline-end: calc(var(--spacing) * 24);
+}
+:where(.scope) :global .pt-0\.5 {
+  padding-top: calc(var(--spacing) * 0.5);
+}
+:where(.scope) :global .pt-1 {
+  padding-top: var(--spacing);
+}
+:where(.scope) :global .pt-\[calc\(var\(--tone-card-p\)\*0\.8\)\] {
+  padding-top: calc(var(--tone-card-p) * 0.8);
+}
+:where(.scope) :global .pb-2\.5 {
+  padding-bottom: calc(var(--spacing) * 2.5);
+}
+:where(.scope) :global .pb-\[calc\(var\(--tone-card-p\)\*0\.45\)\] {
+  padding-bottom: calc(var(--tone-card-p) * 0.45);
+}
+:where(.scope) :global .pb-\[calc\(var\(--tone-card-p\)\*0\.85\)\] {
+  padding-bottom: calc(var(--tone-card-p) * 0.85);
+}
+:where(.scope) :global .text-center {
+  text-align: center;
+}
+:where(.scope) :global .text-end {
+  text-align: end;
+}
+:where(.scope) :global .text-start {
+  text-align: start;
+}
+:where(.scope) :global .text-\[16px\] {
+  font-size: 16px;
+}
+:where(.scope) :global .text-\[length\:var\(--tone-text-base\)\] {
+  font-size: var(--tone-text-base);
+}
+:where(.scope) :global .text-\[length\:var\(--tone-text-caption\)\] {
+  font-size: var(--tone-text-caption);
+}
+:where(.scope) :global .text-\[length\:var\(--tone-text-sm\)\] {
+  font-size: var(--tone-text-sm);
+}
+:where(.scope) :global .text-\[length\:var\(--tone-text-xs\)\] {
+  font-size: var(--tone-text-xs);
+}
+:where(.scope) :global .leading-4 {
+  --rb-tw-leading: calc(var(--spacing) * 4);
+  line-height: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .leading-5 {
+  --rb-tw-leading: calc(var(--spacing) * 5);
+  line-height: calc(var(--spacing) * 5);
+}
+:where(.scope) :global .leading-\[1\.7\] {
+  --rb-tw-leading: 1.7;
+  line-height: 1.7;
+}
+:where(.scope) :global .leading-relaxed {
+  --rb-tw-leading: var(--leading-relaxed);
+  line-height: var(--leading-relaxed);
+}
+:where(.scope) :global .leading-snug {
+  --rb-tw-leading: var(--leading-snug);
+  line-height: var(--leading-snug);
+}
+:where(.scope) :global .font-medium {
+  --rb-tw-font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-medium);
+}
+:where(.scope) :global .font-normal {
+  --rb-tw-font-weight: var(--font-weight-normal);
+  font-weight: var(--font-weight-normal);
+}
+:where(.scope) :global .font-semibold {
+  --rb-tw-font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-semibold);
+}
+:where(.scope) :global .tracking-\[var\(--tone-tracking-heading\)\] {
+  --rb-tw-tracking: var(--tone-tracking-heading);
+  letter-spacing: var(--tone-tracking-heading);
+}
+:where(.scope) :global .break-words {
+  overflow-wrap: break-word;
+}
+:where(.scope) :global .whitespace-nowrap {
+  white-space: nowrap;
+}
+:where(.scope) :global .text-\[var\(--tone-accent-ink\)\] {
+  color: var(--tone-accent-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-ai-ink\)\] {
+  color: var(--tone-ai-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-danger\)\] {
+  color: var(--tone-danger);
+}
+:where(.scope) :global .text-\[var\(--tone-danger-ink\)\] {
+  color: var(--tone-danger-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-info-ink\)\] {
+  color: var(--tone-info-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-ink\)\] {
+  color: var(--tone-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-faint\)\] {
+  color: var(--tone-ink-faint);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-muted\)\] {
+  color: var(--tone-ink-muted);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-on-accent\)\] {
+  color: var(--tone-ink-on-accent);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-on-danger\)\] {
+  color: var(--tone-ink-on-danger);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-on-primary\)\] {
+  color: var(--tone-ink-on-primary);
+}
+:where(.scope) :global .text-\[var\(--tone-ink-secondary\)\] {
+  color: var(--tone-ink-secondary);
+}
+:where(.scope) :global .text-\[var\(--tone-success\)\] {
+  color: var(--tone-success);
+}
+:where(.scope) :global .text-\[var\(--tone-success-ink\)\] {
+  color: var(--tone-success-ink);
+}
+:where(.scope) :global .text-\[var\(--tone-warning\)\] {
+  color: var(--tone-warning);
+}
+:where(.scope) :global .text-\[var\(--tone-warning-ink\)\] {
+  color: var(--tone-warning-ink);
+}
+:where(.scope) :global .text-current {
+  color: currentcolor;
+}
+:where(.scope) :global .underline-offset-4 {
+  text-underline-offset: 4px;
+}
+:where(.scope) :global .opacity-45 {
+  opacity: 45%;
+}
+:where(.scope) :global .opacity-70 {
+  opacity: 70%;
+}
+:where(.scope) :global .opacity-100 {
+  opacity: 100%;
+}
+:where(.scope) :global .opacity-\[var\(--tone-opacity-disabled\,0\.45\)\] {
+  opacity: var(--tone-opacity-disabled,0.45);
+}
+:where(.scope) :global .shadow-\[var\(--tone-bevel-primary\)\] {
+  --rb-tw-shadow: var(--tone-bevel-primary);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .shadow-\[var\(--tone-bevel-solid\)\] {
+  --rb-tw-shadow: var(--tone-bevel-solid);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .shadow-\[var\(--tone-input-trough\)\] {
+  --rb-tw-shadow: var(--tone-input-trough);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .shadow-\[var\(--tone-shadow-xs\)\] {
+  --rb-tw-shadow: var(--tone-shadow-xs);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .shadow-none {
+  --rb-tw-shadow: 0 0 #0000;
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .outline {
+  outline-style: var(--rb-tw-outline-style);
+  outline-width: 1px;
+}
+:where(.scope) :global .blur {
+  --rb-tw-blur: blur(8px);
+  filter: var(--rb-tw-blur, ) var(--rb-tw-brightness, ) var(--rb-tw-contrast, ) var(--rb-tw-grayscale, ) var(--rb-tw-hue-rotate, ) var(--rb-tw-invert, ) var(--rb-tw-saturate, ) var(--rb-tw-sepia, ) var(--rb-tw-drop-shadow, );
+}
+:where(.scope) :global .filter {
+  filter: var(--rb-tw-blur, ) var(--rb-tw-brightness, ) var(--rb-tw-contrast, ) var(--rb-tw-grayscale, ) var(--rb-tw-hue-rotate, ) var(--rb-tw-invert, ) var(--rb-tw-saturate, ) var(--rb-tw-sepia, ) var(--rb-tw-drop-shadow, );
+}
+:where(.scope) :global .transition {
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --rb-tw-gradient-from, --rb-tw-gradient-via, --rb-tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .transition-\[border-color\,box-shadow\,background-color\] {
+  transition-property: border-color,box-shadow,background-color;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .transition-\[color\,transform\] {
+  transition-property: color,transform;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .transition-\[grid-template-rows\,opacity\] {
+  transition-property: grid-template-rows,opacity;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .transition-colors {
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --rb-tw-gradient-from, --rb-tw-gradient-via, --rb-tw-gradient-to;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .transition-opacity {
+  transition-property: opacity;
+  transition-timing-function: var(--rb-tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--rb-tw-duration, var(--default-transition-duration));
+}
+:where(.scope) :global .duration-\[var\(--tone-dur-instant\)\] {
+  --rb-tw-duration: var(--tone-dur-instant);
+  transition-duration: var(--tone-dur-instant);
+}
+:where(.scope) :global .duration-\[var\(--tone-dur-micro\)\] {
+  --rb-tw-duration: var(--tone-dur-micro);
+  transition-duration: var(--tone-dur-micro);
+}
+:where(.scope) :global .duration-\[var\(--tone-dur-panel\)\] {
+  --rb-tw-duration: var(--tone-dur-panel);
+  transition-duration: var(--tone-dur-panel);
+}
+:where(.scope) :global .ease-\[var\(--tone-ease-out\)\] {
+  --rb-tw-ease: var(--tone-ease-out);
+  transition-timing-function: var(--tone-ease-out);
+}
+:where(.scope) :global .outline-none {
+  --rb-tw-outline-style: none;
+  outline-style: none;
+}
+:where(.scope) :global .select-none {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(.scope) :global :is(:where(.group\/cell):has( > [data-slot=list-cell-action]:hover) .group-has-\[\>\[data-slot\=list-cell-action\]\:hover\]\/cell\:translate-x-0\.5) {
+  --rb-tw-translate-x: calc(var(--spacing) * 0.5);
+  translate: var(--rb-tw-translate-x) var(--rb-tw-translate-y);
+}
+:where(.scope) :global :is(:where(.group\/cell):has( > [data-slot=list-cell-action]:hover) .group-has-\[\>\[data-slot\=list-cell-action\]\:hover\]\/cell\:text-\[var\(--tone-ink-secondary\)\]) {
+  color: var(--tone-ink-secondary);
+}
+:where(.scope) :global .placeholder\:text-\[var\(--tone-ink-faint\)\]::placeholder {
+  color: var(--tone-ink-faint);
+}
+@media (hover: hover) {
+  :where(.scope) :global .hover\:border-\[var\(--tone-border-hover\)\]:hover {
+    border-color: var(--tone-border-hover);
+  }
+  :where(.scope) :global .hover\:bg-\[var\(--tone-accent-solid-hover\)\]:hover {
+    background-color: var(--tone-accent-solid-hover);
+  }
+  :where(.scope) :global .hover\:bg-\[var\(--tone-bg-hover\)\]:hover {
+    background-color: var(--tone-bg-hover);
+  }
+  :where(.scope) :global .hover\:bg-\[var\(--tone-danger-soft\)\]:hover {
+    background-color: var(--tone-danger-soft);
+  }
+  :where(.scope) :global .hover\:bg-\[var\(--tone-danger-solid-hover\)\]:hover {
+    background-color: var(--tone-danger-solid-hover);
+  }
+  :where(.scope) :global .hover\:bg-\[var\(--tone-primary-hover\)\]:hover {
+    background-color: var(--tone-primary-hover);
+  }
+  :where(.scope) :global .hover\:text-\[var\(--tone-ink\)\]:hover {
+    color: var(--tone-ink);
+  }
+  :where(.scope) :global .hover\:underline:hover {
+    text-decoration-line: underline;
+  }
+  :where(.scope) :global .hover\:opacity-100:hover {
+    opacity: 100%;
+  }
+}
+:where(.scope) :global .focus\:border-\[var\(--tone-control-accent\)\]:focus {
+  border-color: var(--tone-control-accent);
+}
+:where(.scope) :global .focus\:bg-\[var\(--tone-bg-surface\)\]:focus {
+  background-color: var(--tone-bg-surface);
+}
+:where(.scope) :global .focus\:shadow-\[var\(--tone-shadow-danger-focus\)\]:focus {
+  --rb-tw-shadow: var(--tone-shadow-danger-focus);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .focus\:shadow-\[var\(--tone-shadow-input-focus\)\]:focus {
+  --rb-tw-shadow: var(--tone-shadow-input-focus);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .active\:bg-\[var\(--tone-accent-active\)\]:active {
+  background-color: var(--tone-accent-active);
+}
+:where(.scope) :global .active\:bg-\[var\(--tone-primary-active\)\]:active {
+  background-color: var(--tone-primary-active);
+}
+:where(.scope) :global .active\:shadow-\[var\(--tone-bevel-pressed\)\]:active {
+  --rb-tw-shadow: var(--tone-bevel-pressed);
+  box-shadow: var(--rb-tw-inset-shadow), var(--rb-tw-inset-ring-shadow), var(--rb-tw-ring-offset-shadow), var(--rb-tw-ring-shadow), var(--rb-tw-shadow);
+}
+:where(.scope) :global .disabled\:cursor-not-allowed:disabled {
+  cursor: not-allowed;
+}
+:where(.scope) :global .disabled\:opacity-\[var\(--tone-opacity-disabled\,0\.45\)\]:disabled {
+  opacity: var(--tone-opacity-disabled,0.45);
+}
+:where(.scope) :global .has-\[\>\[data-slot\=list-cell-action\]\:active\]\:bg-\[var\(--tone-bg-active\)\]:has( > [data-slot=list-cell-action]:active) {
+  background-color: var(--tone-bg-active);
+}
+:where(.scope) :global .has-\[\>\[data-slot\=list-cell-action\]\:hover\]\:bg-\[var\(--tone-bg-hover\)\]:has( > [data-slot=list-cell-action]:hover) {
+  background-color: var(--tone-bg-hover);
+}
+:where(.scope) :global .data-\[ending-style\]\:grid-rows-\[0fr\][data-ending-style] {
+  grid-template-rows: 0fr;
+}
+:where(.scope) :global .data-\[ending-style\]\:opacity-0[data-ending-style] {
+  opacity: 0%;
+}
+:where(.scope) :global .data-\[ending-style\]\:duration-\[var\(--tone-dur-page-exit\)\][data-ending-style] {
+  --rb-tw-duration: var(--tone-dur-page-exit);
+  transition-duration: var(--tone-dur-page-exit);
+}
+:where(.scope) :global .data-\[ending-style\]\:ease-\[var\(--tone-ease-exit\)\][data-ending-style] {
+  --rb-tw-ease: var(--tone-ease-exit);
+  transition-timing-function: var(--tone-ease-exit);
+}
+:where(.scope) :global .data-\[starting-style\]\:grid-rows-\[0fr\][data-starting-style] {
+  grid-template-rows: 0fr;
+}
+:where(.scope) :global .data-\[starting-style\]\:opacity-0[data-starting-style] {
+  opacity: 0%;
+}
+@media (width >= 40rem) {
+  :where(.scope) :global .sm\:text-\[length\:var\(--tone-text-base\)\] {
+    font-size: var(--tone-text-base);
+  }
+  :where(.scope) :global .sm\:text-\[length\:var\(--tone-text-caption\)\] {
+    font-size: var(--tone-text-caption);
+  }
+  :where(.scope) :global .sm\:text-\[length\:var\(--tone-text-sm\)\] {
+    font-size: var(--tone-text-sm);
+  }
+}
+:where(.scope) :global .rtl\:translate-x-1\/2:where(:dir(rtl), [dir="rtl"], [dir="rtl"] *) {
+  --rb-tw-translate-x: calc(1 / 2 * 100%);
+  translate: var(--rb-tw-translate-x) var(--rb-tw-translate-y);
+}
+:where(.scope) :global :is(:where(.group\/cell):has( > [data-slot=list-cell-action]:hover) .rtl\:group-has-\[\>\[data-slot\=list-cell-action\]\:hover\]\/cell\:-translate-x-0\.5:where(:dir(rtl), [dir="rtl"], [dir="rtl"] *)) {
+  --rb-tw-translate-x: calc(var(--spacing) * -0.5);
+  translate: var(--rb-tw-translate-x) var(--rb-tw-translate-y);
+}
+:where(.scope) :global .\[\&_svg\]\:size-3 svg {
+  width: calc(var(--spacing) * 3);
+  height: calc(var(--spacing) * 3);
+}
+:where(.scope) :global .\[\&_svg\]\:size-3\.5 svg {
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+}
+:where(.scope) :global .\[\&_svg\]\:size-4 svg {
+  width: calc(var(--spacing) * 4);
+  height: calc(var(--spacing) * 4);
+}
+:where(.scope) :global .\[\&_svg\]\:size-\[15px\] svg {
+  width: 15px;
+  height: 15px;
+}
+:where(.scope) :global .\[\&_svg\]\:size-\[18px\] svg {
+  width: 18px;
+  height: 18px;
+}
+:where(.scope) :global .\[\&_svg\]\:h-\[13px\] svg {
+  height: 13px;
+}
+:where(.scope) :global .\[\&_svg\]\:h-\[14px\] svg {
+  height: 14px;
+}
+:where(.scope) :global .\[\&_svg\]\:w-\[13px\] svg {
+  width: 13px;
+}
+:where(.scope) :global .\[\&_svg\]\:w-\[14px\] svg {
+  width: 14px;
+}
+:where(.scope) :global .\[\&_svg\]\:shrink-0 svg {
+  flex-shrink: 0;
+}
+@media (hover:none),(pointer:coarse) {
+  :where(.scope) :global .\[\@media\(hover\:none\)\,\(pointer\:coarse\)\]\:h-8 {
+    height: calc(var(--spacing) * 8);
+  }
+  :where(.scope) :global .\[\@media\(hover\:none\)\,\(pointer\:coarse\)\]\:min-h-\[44px\] {
+    min-height: 44px;
+  }
+  :where(.scope) :global .\[\@media\(hover\:none\)\,\(pointer\:coarse\)\]\:w-8 {
+    width: calc(var(--spacing) * 8);
+  }
+}
+@property --rb-tw-translate-x {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0;
+}
+@property --rb-tw-translate-y {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0;
+}
+@property --rb-tw-translate-z {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0;
+}
+@property --rb-tw-rotate-x {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-rotate-y {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-rotate-z {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-skew-x {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-skew-y {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-pan-x {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-pan-y {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-pinch-zoom {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-space-y-reverse {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0;
+}
+@property --rb-tw-divide-y-reverse {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0;
+}
+@property --rb-tw-border-style {
+  syntax: "*";
+  inherits: false;
+  initial-value: solid;
+}
+@property --rb-tw-leading {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-font-weight {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-tracking {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-shadow {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0 0 #0000;
+}
+@property --rb-tw-shadow-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-shadow-alpha {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 100%;
+}
+@property --rb-tw-inset-shadow {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0 0 #0000;
+}
+@property --rb-tw-inset-shadow-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-inset-shadow-alpha {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 100%;
+}
+@property --rb-tw-ring-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-ring-shadow {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0 0 #0000;
+}
+@property --rb-tw-inset-ring-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-inset-ring-shadow {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0 0 #0000;
+}
+@property --rb-tw-ring-inset {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-ring-offset-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --rb-tw-ring-offset-color {
+  syntax: "*";
+  inherits: false;
+  initial-value: #fff;
+}
+@property --rb-tw-ring-offset-shadow {
+  syntax: "*";
+  inherits: false;
+  initial-value: 0 0 #0000;
+}
+@property --rb-tw-outline-style {
+  syntax: "*";
+  inherits: false;
+  initial-value: solid;
+}
+@property --rb-tw-blur {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-brightness {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-contrast {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-grayscale {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-hue-rotate {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-invert {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-opacity {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-saturate {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-sepia {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-drop-shadow {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-drop-shadow-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-drop-shadow-alpha {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 100%;
+}
+@property --rb-tw-drop-shadow-size {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-duration {
+  syntax: "*";
+  inherits: false;
+}
+@property --rb-tw-ease {
+  syntax: "*";
+  inherits: false;
+}
+@layer rb-tone-properties {
+  @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
+    :where(.scope) :global *, :where(.scope) :global ::before, :where(.scope) :global ::after, :where(.scope) :global ::backdrop {
+      --rb-tw-translate-x: 0;
+      --rb-tw-translate-y: 0;
+      --rb-tw-translate-z: 0;
+      --rb-tw-rotate-x: initial;
+      --rb-tw-rotate-y: initial;
+      --rb-tw-rotate-z: initial;
+      --rb-tw-skew-x: initial;
+      --rb-tw-skew-y: initial;
+      --rb-tw-pan-x: initial;
+      --rb-tw-pan-y: initial;
+      --rb-tw-pinch-zoom: initial;
+      --rb-tw-space-y-reverse: 0;
+      --rb-tw-divide-y-reverse: 0;
+      --rb-tw-border-style: solid;
+      --rb-tw-leading: initial;
+      --rb-tw-font-weight: initial;
+      --rb-tw-tracking: initial;
+      --rb-tw-shadow: 0 0 #0000;
+      --rb-tw-shadow-color: initial;
+      --rb-tw-shadow-alpha: 100%;
+      --rb-tw-inset-shadow: 0 0 #0000;
+      --rb-tw-inset-shadow-color: initial;
+      --rb-tw-inset-shadow-alpha: 100%;
+      --rb-tw-ring-color: initial;
+      --rb-tw-ring-shadow: 0 0 #0000;
+      --rb-tw-inset-ring-color: initial;
+      --rb-tw-inset-ring-shadow: 0 0 #0000;
+      --rb-tw-ring-inset: initial;
+      --rb-tw-ring-offset-width: 0px;
+      --rb-tw-ring-offset-color: #fff;
+      --rb-tw-ring-offset-shadow: 0 0 #0000;
+      --rb-tw-outline-style: solid;
+      --rb-tw-blur: initial;
+      --rb-tw-brightness: initial;
+      --rb-tw-contrast: initial;
+      --rb-tw-grayscale: initial;
+      --rb-tw-hue-rotate: initial;
+      --rb-tw-invert: initial;
+      --rb-tw-opacity: initial;
+      --rb-tw-saturate: initial;
+      --rb-tw-sepia: initial;
+      --rb-tw-drop-shadow: initial;
+      --rb-tw-drop-shadow-color: initial;
+      --rb-tw-drop-shadow-alpha: 100%;
+      --rb-tw-drop-shadow-size: initial;
+      --rb-tw-duration: initial;
+      --rb-tw-ease: initial;
+    }
+  }
+}
