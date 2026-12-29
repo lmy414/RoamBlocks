@@ -103,9 +103,13 @@ test("暂缓需人工决策，保留最近 30 条之外的所有未解事项，�
 	job(21, { phase: "working", key: 100 });
 	assert.equal(read().pending, 12);
 	event(22, "hold", "blocked");
+	job(22, { phase: "blocked", key: 1 });
+	assert.equal(read().pending, 13);
+	event(22, "dismiss");
+	assert.equal(read().events[1].result, "待人工决策");
 	assert.equal(read().pending, 13);
 	event(22, "resume", "blocked");
-	assert.equal(read().events[1].result, "已解除");
+	assert.equal(read().events[2].result, "已解除");
 	event(23, "hold", "candidate");
 	job(23, { phase: "blocked", key: 1 });
 	assert.equal(read().pending, 13);

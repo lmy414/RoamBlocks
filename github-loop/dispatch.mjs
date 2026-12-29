@@ -279,6 +279,8 @@ const reviewLabels = new Map([
 	["comment", "评论"],
 	["ci", "CI"],
 	["outage", "监听异常"],
+	["done", "交付结果"],
+	["cancelled", "任务取消"],
 ]);
 
 function otherHolds(db) {

@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Ledger } from "../coordinator/ledger.ts";
+import { channelLog } from "../plugins/roamblocks-home/channel-log.ts";
+import { pollGitHub as poll } from "./channels.mjs";
 import {
 	heldNotice,
 	receipt as readReceipt,
@@ -11,7 +20,6 @@ import {
 	snapshot,
 	summary,
 } from "./dispatch.mjs";
-import { pollGitHub as poll } from "./channels.mjs";
 import { block, decisions, progress } from "./flow.mjs";
 import { Journal, repoName } from "./journal.mjs";
 
@@ -489,7 +497,10 @@ test("其他仓库或渠道的暂缓、待处理事件和结单都不能进入�
 		{ source: "github", repo: "other/repo" },
 	].entries()) {
 		const data = { state: "open", source: "github", repository: repoName };
-		assert.throws(() => db.store([{ id: `foreign-${i}`, ...origin, kind: "issue", data }]), /渠道来源不符/);
+		assert.throws(
+			() => db.store([{ id: `foreign-${i}`, ...origin, kind: "issue", data }]),
+			/渠道来源不符/,
+		);
 		// Simulate a damaged historical row, which the normal writer already rejects.
 		for (const [kind, number, action] of [
 			["commit", undefined, "hold"],
@@ -500,8 +511,17 @@ test("其他仓库或渠道的暂缓、待处理事件和结单都不能进入�
 			["done", 19, null],
 		]) {
 			const id = `${kind}-${number}-${i}`;
-			db.db.prepare("INSERT INTO inbox(id,batch,item,sent,decision,handled) VALUES(?,?,?,1,?,?)")
-				.run(id, id, JSON.stringify({ ...origin, kind, number, data }), action && JSON.stringify({ action }), Number(action === "hold"));
+			db.db
+				.prepare(
+					"INSERT INTO inbox(id,batch,item,sent,decision,handled) VALUES(?,?,?,1,?,?)",
+				)
+				.run(
+					id,
+					id,
+					JSON.stringify({ ...origin, kind, number, data }),
+					action && JSON.stringify({ action }),
+					Number(action === "hold"),
+				);
 		}
 	}
 	assert.equal(summary(db, [], proof), "#19 Issue 已暂缓，待决策。");
@@ -522,7 +542,12 @@ test("聚合数量不受最近事件上限影响，历史候选和阻塞不重�
 	for (let i = 0; i < 60; i++) {
 		record(
 			db,
-			{ id: `commit-${i}`, kind: "commit", channel: "github", source: repoName },
+			{
+				id: `commit-${i}`,
+				kind: "commit",
+				channel: "github",
+				source: repoName,
+			},
 			{ action: "hold" },
 		);
 		record(
@@ -644,6 +669,75 @@ async function holdLatest(db) {
 	await decisions(db, {});
 	return batch;
 }
+
+test("主聊和面板只按当前阻塞通知核对暂缓，普通更新不能解除，重新核对不重复计数", async (t) => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "rb-notice-")));
+	const dir = join(home, "github-loop");
+	mkdirSync(dir);
+	writeFileSync(
+		join(dir, "config.json"),
+		JSON.stringify({ ...target, repository: repoName }),
+	);
+	const db = new Journal(join(dir, "events.sqlite"));
+	const ledger = new Ledger(
+		join(home, "tasks.sqlite"),
+		target.owner,
+		home,
+		true,
+	);
+	t.after(() => {
+		db.close();
+		ledger.db.close();
+		rmSync(home, { recursive: true, force: true, maxRetries: 4 });
+	});
+	const read = () => channelLog(home, { ...target, root: ledger.root });
+	seed(db);
+	const [initial] = db.pending();
+	db.sent(initial);
+	db.decide(initial, db.inbox(initial)[0].key, {
+		action: "dismiss",
+		note: "单独交办",
+	});
+	submit(db);
+	const ops = {
+		start: () => {
+			throw Error("offline");
+		},
+		failure: () => "offline",
+	};
+	for (let i = 0; i < 3; i++) await progress(db, ops);
+	await holdLatest(db);
+	const held = heldNotice(db, db.job(19));
+	record(
+		db,
+		{ id: "rename", kind: "issue", action: "updated" },
+		{ action: "dismiss" },
+	);
+	assert.match(summary(db, [], proof), /重新核对 #19/);
+	assert.equal(read().pending, 1);
+	assert.equal(read().events[1].result, "待人工决策");
+	assert.match(
+		submit(db, { ...other, order: recheck.order }, [], held),
+		/已登记重新核对提醒/,
+	);
+	assert.equal(read().pending, 1);
+	assert.equal(read().events[2].result, "已解除");
+	assert.equal(read().events[0].pending, true);
+	assert.match(summary(db, [], proof), /#19 等待处理阻塞/);
+	await holdLatest(db);
+	assert.equal(read().pending, 1);
+	assert.match(summary(db, [], proof), /重新核对 #19/);
+	for (const [kind, label] of [
+		["cancelled", "任务取消"],
+		["done", "交付结果"],
+	]) {
+		record(db, { id: kind, kind, number: 30 }, { action: "hold" });
+		assert(summary(db, [], proof).includes(`1 条${label}待决策`));
+		assert.equal(read().events[0].pending, true);
+	}
+	assert.equal(read().pending, 3);
+	assert(!JSON.stringify(read()).includes(held));
+});
 
 test("主聊通过真实监听事务重新核对派单前阻塞，未获得新决定前不恢复", async (t) => {
 	const db = setup(t);

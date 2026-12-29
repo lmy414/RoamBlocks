@@ -183,6 +183,12 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 		SELECT rowid AS seq, sent, handled, decision IS NULL AS pending, decision->>'action' AS choice,
 		item->>'kind' AS kind, item->>'action' AS action, item->>'number' AS number, item->>'at' AS at,
 		(SELECT v FROM meta WHERE k='command-'||inbox.rowid) AS errors,
+		CASE WHEN decision->>'action'='hold' AND item->>'kind' IN ('blocked','candidate')
+			AND item->>'id' IS NOT NULL THEN (
+			SELECT item->>'id'=printf('%s:%s:%d:%s:%s:%d', value->>'phase', value->>'request',
+				value->>'round', value->>'phase', value->>'head', value->>'attempt')
+			FROM jobs WHERE issue=item->>'number' AND value->>'request' IS NOT NULL
+			AND value->>'round'>0 AND value->>'attempt'>0) END AS currentNotice,
 		CASE WHEN decision->>'action'='hold' AND item->>'kind' IN ('issue','candidate','blocked')
 			THEN (SELECT value->>'phase' FROM jobs WHERE issue=item->>'number'
 			AND ((json_type(value,'$.key')='integer' AND value->>'key'>inbox.rowid)
@@ -191,9 +197,11 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 		.all({ repository });
 	const oldest = rows.findLast((row) => row.choice === "hold");
 	const resolved = new Map<number, number>();
+	const taskResolved = new Map<number, number>();
 	if (oldest) {
 		const later = db
-			.prepare(`SELECT item->>'number' AS issue, max(rowid) AS seq FROM inbox
+			.prepare(`SELECT item->>'number' AS issue, max(rowid) AS seq,
+			max(rowid) FILTER (WHERE item->>'kind'<>'issue') AS taskSeq FROM inbox
 			WHERE rowid>:after AND ${fromGitHub} AND (
 				item->>'kind' IN ('done','cancelled') OR (item->>'kind'='issue'
 				AND (item->>'action'='closed' OR item->>'$.data.state'='closed')) OR
@@ -204,7 +212,9 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 			.all({ repository, after: oldest.seq });
 		for (const row of later) {
 			const issue = positive(row.issue);
-			if (issue) resolved.set(issue, Math.max(resolved.get(issue) ?? 0, positive(row.seq)));
+			if (!issue) continue;
+			resolved.set(issue, positive(row.seq));
+			taskResolved.set(issue, positive(row.taskSeq));
 		}
 	}
 	return rows
@@ -223,7 +233,13 @@ function events(db: DatabaseSync, jobs: ReturnType<typeof tasks>) {
 					? row.stage !== "queued"
 					: row.stage !== "blocked" && (row.stage !== "candidate" || row.kind !== "candidate"));
 			const followsIssue = row.kind === "issue" || row.kind === "candidate" || row.kind === "blocked";
-			const released = held && followsIssue && (!!moved || (resolved.get(number) ?? 0) > seq);
+			// Dismissing an Issue update cannot resolve a blocked job or a candidate review.
+			const resolutions = row.kind === "issue" ? resolved : taskResolved;
+			// A current notice follows flow.noticeId, even before the first commit (empty head).
+			const released =
+				held &&
+				followsIssue &&
+				(row.currentNotice === null ? !!moved || (resolutions.get(number) ?? 0) > seq : !row.currentNotice);
 			const pending = !!row.pending || (held && !released);
 			const result = held
 				? released
