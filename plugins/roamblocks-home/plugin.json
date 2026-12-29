@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "dev.roamblocks.home",
-	"version": "0.3.13",
+	"version": "0.3.14",
 	"default": "on",
 	"title": "RoamBlocks",
 	"description": "站长专用的独立 Bunny、Bot 联系人与本机更新。",
