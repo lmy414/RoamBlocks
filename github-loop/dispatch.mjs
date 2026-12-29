@@ -227,16 +227,63 @@ export function receipt(db, readTasks, proof, saved) {
 	return `#${issue} 正式任务已受理，${phase(job, task)}。${moved}`;
 }
 
+// Issue holds are handled immediately, often before there is a job. Replay only
+// effective decisions and terminal events, independently of the recent inbox limit.
+function heldIssues(db) {
+	const held = new Map();
+	const events =
+		db.db.prepare(`SELECT i.rowid AS key, i.id GLOB 'owner-order:*' AS direct,
+		json_extract(i.item,'$.number') AS issue, json_extract(i.item,'$.kind') AS kind,
+		json_extract(i.item,'$.action') AS action, json_extract(i.item,'$.data.state') AS state,
+		json_extract(i.decision,'$.action') AS decision
+		FROM inbox i LEFT JOIN meta m ON m.k='command-' || i.rowid
+		WHERE json_type(i.item,'$.number')='integer' AND (
+			kind IN ('done','cancelled') OR (kind='issue' AND (action='closed' OR state='closed'))
+			OR (kind IN ('issue','candidate','blocked') AND i.handled=1
+				AND COALESCE(json_extract(m.v,'$'),0)<3
+				AND json_extract(i.decision,'$.action') IN ('assign','approve','resume','revise','dismiss','hold'))
+		) ORDER BY i.rowid`);
+	for (const {
+		key,
+		direct,
+		issue,
+		kind,
+		action,
+		state,
+		decision,
+	} of events.iterate()) {
+		if (!number(issue)) continue;
+		if (
+			kind === "issue" &&
+			decision === "hold" &&
+			action !== "closed" &&
+			state !== "closed"
+		)
+			held.set(issue, { key, direct });
+		else held.delete(issue);
+	}
+	return held;
+}
+
 // Nothing supplied by an issue, a worker, or a reviewer belongs in the tool output.
 export function summary(db, tasks, proof) {
 	const rows = [];
 	const held = [];
+	const issuesOnHold = heldIssues(db);
 	const scoped = tasks.filter((t) => matches(t, proof));
 	const jobs = db.jobs();
 	for (const job of jobs) {
 		if (!number(job.issue) || !phases.has(job.phase)) continue;
 		const task = scopedTask(scoped, job);
 		if (job.task && !task) continue;
+		const hold = issuesOnHold.get(job.issue);
+		if (
+			hold &&
+			Number.isSafeInteger(job.key) &&
+			job.key > hold.key &&
+			job.phase !== "queued"
+		)
+			issuesOnHold.delete(job.issue);
 		const round = number(job.round) ? `，第 ${job.round} 轮` : "";
 		if (heldNotice(db, job)) {
 			held.push(
@@ -246,6 +293,8 @@ export function summary(db, tasks, proof) {
 		}
 		rows.push(`#${job.issue} ${phase(job, task)}${round}`);
 	}
+	for (const [issue, { direct }] of issuesOnHold)
+		held.push(`#${issue} ${direct ? "交办" : "Issue "}已暂缓，待决策。`);
 	for (const t of scoped) {
 		if (t.delivery?.automation || !states.has(t.state)) continue;
 		const issues = t.delivery?.issues
@@ -255,7 +304,11 @@ export function summary(db, tasks, proof) {
 		if (issues) rows.push(`${issues} 页面交办，${states.get(t.state)}`);
 	}
 	for (const { event, decision } of db.commands()) {
-		if (decision.action === "assign" && number(event.number))
+		if (
+			event.kind === "issue" &&
+			decision.action === "assign" &&
+			number(event.number)
+		)
 			rows.push(`#${event.number} 等待监听受理`);
 	}
 	const decisions = db.db
@@ -323,7 +376,13 @@ export function register(
 		if (typeof recheckBlocked !== "function")
 			return "监听版本暂不支持重新核对，未发送提醒。";
 		// #21 owns the transition. Commit the replay marker together with the new outbox entry.
-		recheckBlocked(db, issue);
+		const changes = () => db.db.prepare("SELECT total_changes() AS n").get().n;
+		const beforeChanges = changes();
+		if (recheckBlocked(db, issue) === false) {
+			// A refusal must be read-only. Throw on partial writes so Journal.tx rolls back.
+			assert.equal(changes(), beforeChanges);
+			return `#${issue} 当前无法重新核对，未发送提醒。`;
+		}
 		const next = { ...job, attempt: job.attempt + 1 };
 		assert.deepEqual(db.job(issue), next);
 		assert.equal(heldNotice(db, job), before);
