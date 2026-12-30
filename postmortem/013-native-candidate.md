@@ -27,6 +27,10 @@ PR #44 于 2026-12-31 合入，0.3.17 的发布副本不再带页面：`scripts/
 
 回归方法：Windows 用 `pythonw.exe -I scripts/test-windows.pyw node github-loop/checks.test.mjs`，整组回归运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。
 
+## 补记：Windows 实测
+
+基线 `c85a6e8` 实际运行 `checkCandidate` 时，Windows 补证场景的 SQLite 临时路径 262 字符：本机 SQLite WAL 251 字符成功、252 字符失败，相同测试在原长度失败、缩到 251 通过，缩短实验目录仍保留私有父目录和随机隔离。Windows Node 组合原 300 秒总限时实测用尽，改按 `scripts/test-windows.pyw` 的 900 秒总预算，每文件最多 300 秒，候选父进程另留 30 秒等启动器收尾。以上为分项实测，不代表整个自动任务通过。
+
 ## 相关文件
 
 `github-loop/checks.mjs`、`scripts/test-native.py`、`scripts/test-home-update.py`、`scripts/release.mjs`、`docs/GitHub事件循环.md`、`postmortem/009-browser-entry.md`

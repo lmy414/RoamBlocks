@@ -5,7 +5,7 @@ import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { glob, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { worktreeRoot } from "../plugins/roamblocks-bunny/worktree.ts";
 
@@ -108,7 +108,7 @@ export function testCommand(file, args, timeout) {
 
 // Descendants (Pi, the browser, test runners) can keep pipes open after the
 // direct child exits. Bound the wait independently of both exit and close.
-function run(file, args, cwd, env, timeout = 120_000, capture = false) {
+function run(file, args, cwd, env, timeout = 120_000, capture = false, wait = timeout) {
 	return new Promise((resolve, reject) => {
 		const [program, parameters] = testCommand(file, args, timeout);
 		const child = childProcess.spawn(program, parameters, {
@@ -143,7 +143,7 @@ function run(file, args, cwd, env, timeout = 120_000, capture = false) {
 			try {
 				child.kill("SIGKILL");
 			} catch {}
-		}, timeout);
+		}, wait);
 		child.stdout?.on("data", (chunk) => {
 			size += chunk.length;
 			if (size <= 8 * 1024 * 1024) output.push(chunk);
@@ -172,7 +172,8 @@ const nodeTests = [
 ];
 
 export async function runNodeTests(root, launch, tests = nodeTests) {
-	const timeout = 300_000;
+	// Windows 组沿用 test-windows.pyw 的 900_000 外层预算；单文件仍限 300_000。其他平台不变。
+	const timeout = windows ? 900_000 : 300_000;
 	const concurrency = 3;
 	if (!windows) return launch(["--test", `--test-concurrency=${concurrency}`, ...tests], timeout);
 
@@ -184,8 +185,9 @@ export async function runNodeTests(root, launch, tests = nodeTests) {
 	for (let i = 0; i < files.length; i += concurrency) {
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) throw timedOut;
+		const limit = Math.min(remaining, 300_000);
 		const results = await Promise.allSettled(
-			files.slice(i, i + concurrency).map((file) => launch(["--test", "--test-isolation=none", file], remaining)),
+			files.slice(i, i + concurrency).map((file) => launch(["--test", "--test-isolation=none", file], limit)),
 		);
 		for (const result of results) if (result.status === "rejected") throw result.reason;
 	}
@@ -374,9 +376,11 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		assert(typeof head === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head));
 		assert.equal(typeof ui, "boolean");
 		assert.equal(folder, await realpath(folder));
-		lab = await mkdtemp(join(await worktreeRoot(repo), "rb-check-"));
+		const base = await worktreeRoot(repo);
+		// Windows: 6 random chars directly under the private worktrees parent; deeper paths use s.
+		lab = windows ? await mkdtemp(base + sep) : await mkdtemp(join(base, "rb-check-"));
 		original = await lstat(lab, { bigint: true });
-		const root = join(lab, "src");
+		const root = join(lab, windows ? "s" : "src");
 		await mkdir(root);
 		step = "本机 Git 与 Python";
 		const git = executable("git");
@@ -473,7 +477,10 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 			);
 		}
 		step = "Node 组合测试";
-		await runNodeTests(root, (args, timeout) => run(process.execPath, args, root, env, timeout));
+		await runNodeTests(root, (args, timeout) =>
+			// Leave room for test-windows.pyw to finish its job/desktop cleanup before the parent kills it.
+			run(process.execPath, args, root, env, timeout, false, windows ? timeout + 30_000 : timeout),
+		);
 		checks.push(step);
 		if (release.native) {
 			step = "隔离原生 Pi 切换与回退";

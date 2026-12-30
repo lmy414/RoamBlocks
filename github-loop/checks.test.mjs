@@ -146,7 +146,8 @@ function fixture(t, { gate = guard, script = browser, nativeScript, version = "0
 			`
 const fs = require('node:fs');
 const path = require('node:path');
-fs.appendFileSync(path.join(process.env.HOME, '..', 'src', 'steps'), process.argv.slice(2).join(' ') + '\\n');
+const target = [path.resolve('steps'), path.resolve('..', 'steps'), path.resolve('..', '..', 'steps')].find((file) => fs.existsSync(file));
+fs.appendFileSync(target, process.argv.slice(2).join(' ') + '\\n');
 `,
 		);
 	}
@@ -189,12 +190,19 @@ fs.appendFileSync(path.join(process.env.HOME, '..', 'src', 'steps'), process.arg
 test("only the reviewed tree and named dependencies enter the lab, only the new chat image leaves it", async (t) => {
 	const f = fixture(t);
 	const spawn = childProcess.spawn;
-	let lab;
+	let lab, root;
 	const testRuns = [];
+	const wrapperTimeouts = [];
 	t.mock.method(childProcess, "spawn", (file, args, options) => {
 		const step = stepArgs(file, args, options);
-		if (step[0] === "scripts/guard.mjs") lab = dirname(options.cwd);
-		if (step[0] === "--test") testRuns.push(step);
+		if (step[0] === "scripts/guard.mjs") {
+			root = options.cwd;
+			lab = dirname(root);
+		}
+		if (step[0] === "--test") {
+			testRuns.push(step);
+			if (process.platform === "win32") wrapperTimeouts.push(Number(args[4]));
+		}
 		return spawn(file, args, options);
 	});
 	for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_AUTHOR_NAME", "RB_TEST_BOT", "GH_CONFIG_DIR"]) {
@@ -209,12 +217,18 @@ test("only the reviewed tree and named dependencies enter the lab, only the new 
 	t.after(() => rmSync(result.screenshot, { force: true }));
 	assert.equal(result.head, f.head);
 	if (process.platform === "win32") {
+		assert.match(basename(lab), /^[A-Za-z0-9]{6}$/);
+		assert.equal(basename(root), "s");
+		assert.equal(dirname(lab), join(f.repo, ".local", "worktrees"));
 		assert.equal(testRuns.length, 7);
 		for (const args of testRuns) {
 			assert.equal(args[1], "--test-isolation=none");
 			assert.equal(args.length, 3);
 		}
+		assert(wrapperTimeouts.length === 7 && wrapperTimeouts.every((value) => value > 0 && value <= 300_000));
 	} else {
+		assert.match(basename(lab), /^rb-check-/);
+		assert.equal(basename(root), "src");
 		assert.equal(testRuns.length, 1);
 		assert.equal(testRuns[0][1], "--test-concurrency=3");
 	}
