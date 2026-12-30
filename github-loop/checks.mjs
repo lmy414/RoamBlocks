@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { glob, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
+
+import { worktreeRoot } from "../plugins/roamblocks-bunny/worktree.ts";
 
 const windows = process.platform === "win32";
 const devNull = windows ? "NUL" : "/dev/null";
@@ -68,11 +69,22 @@ async function environment(lab, git, python) {
 	};
 }
 
+// Use the installed launcher, never the candidate checkout's copy. The caller supplies
+// the original cwd, limited environment, stdio and timeout for the reviewed command.
+export function testCommand(file, args, timeout) {
+	if (!windows) return [file, args];
+	return [executable("pythonw"), [
+		"-I", "-S", join(import.meta.dirname, "..", "scripts", "test-windows.pyw"),
+		"--step", String(timeout), process.execPath, file, ...args,
+	]];
+}
+
 // Descendants (Pi, the browser, test runners) can keep pipes open after the
 // direct child exits. Bound the wait independently of both exit and close.
 function run(file, args, cwd, env, timeout = 120_000, capture = false) {
 	return new Promise((resolve, reject) => {
-		const child = childProcess.spawn(file, args, {
+		const [program, parameters] = testCommand(file, args, timeout);
+		const child = childProcess.spawn(program, parameters, {
 			cwd,
 			env,
 			windowsHide: true,
@@ -115,10 +127,40 @@ function run(file, args, cwd, env, timeout = 120_000, capture = false) {
 		});
 		child.once("close", (code) => {
 			clearTimeout(timer);
-			if (code !== 0 || size > 8 * 1024 * 1024) reject(Error());
+			if (windows && code === 124) reject(timedOut);
+			else if (code !== 0 || size > 8 * 1024 * 1024) reject(Error());
 			else resolve(Buffer.concat(output).toString("utf8").trimEnd());
 		});
 	});
+}
+
+const nodeTests = [
+	"coordinator/*.test.ts",
+	"plugins/roamblocks-bunny/worktree.test.mjs",
+	"plugins/roamblocks-home/*.test.ts",
+	"scripts/test-home-contacts.mjs",
+	"scripts/isolated-runs.test.mjs",
+	"github-loop/*.test.mjs",
+];
+
+export async function runNodeTests(root, launch, tests = nodeTests) {
+	const timeout = 300_000;
+	const concurrency = 3;
+	if (!windows) return launch(["--test", `--test-concurrency=${concurrency}`, ...tests], timeout);
+
+	// Node 26's process isolation spawns each file without windowsHide. Launch one hidden
+	// process per file and keep the suite's concurrency limit and shared deadline.
+	const files = await Array.fromAsync(glob(tests, { cwd: root }));
+	assert(files.length > 0, "No test files matched");
+	const deadline = Date.now() + timeout;
+	for (let i = 0; i < files.length; i += concurrency) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw timedOut;
+		const results = await Promise.allSettled(
+			files.slice(i, i + concurrency).map((file) => launch(["--test", "--test-isolation=none", file], remaining)),
+		);
+		for (const result of results) if (result.status === "rejected") throw result.reason;
+	}
 }
 
 async function dependencies(repo, root) {
@@ -177,13 +219,13 @@ export function completedBrowser(blob, mode, output) {
 export async function checkCandidate({ repo, folder, head, ui = false }) {
 	let step = "核对提交与工作树";
 	const checks = [];
-	let lab, image;
+	let lab, original, image;
 	try {
 		assert(typeof head === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head));
 		assert.equal(typeof ui, "boolean");
-		repo = await realpath(repo);
-		folder = await realpath(folder);
-		lab = await mkdtemp(join(tmpdir(), "rb-check-"));
+		assert.equal(folder, await realpath(folder));
+		lab = await mkdtemp(join(await worktreeRoot(repo), "rb-check-"));
+		original = await lstat(lab, { bigint: true });
 		const root = join(lab, "src");
 		await mkdir(root);
 		step = "本机 Git 与 Python";
@@ -269,22 +311,9 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 				join(root, pkg),
 			);
 		}
-		// Limit concurrent native Pi servers and Git worktrees on the Windows host.
-		await node(
-			"Node 组合测试",
-			[
-				"--test",
-				"--test-concurrency=3",
-				"coordinator/*.test.ts",
-				"plugins/roamblocks-bunny/worktree.test.mjs",
-				"plugins/roamblocks-home/*.test.ts",
-				"scripts/test-home-contacts.mjs",
-				"scripts/isolated-runs.test.mjs",
-				"github-loop/*.test.mjs",
-			],
-			root,
-			300_000,
-		);
+		step = "Node 组合测试";
+		await runNodeTests(root, (args, timeout) => run(process.execPath, args, root, env, timeout));
+		checks.push(step);
 		step = "隔离 Pi 构建与浏览器回退";
 		const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
 		const entry = files.split("\0").find((row) => row.endsWith("\tscripts/test-home-update.py"));
@@ -313,14 +342,20 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		if (error === missingReceipt) failure.code = "RB_BROWSER_RECEIPT";
 		throw failure;
 	} finally {
-		if (lab)
-			await rm(lab, { recursive: true, force: true, maxRetries: 3 }).catch(() => {
+		if (lab) {
+			try {
+				const current = await lstat(lab, { bigint: true });
+				assert(current.isDirectory() && current.ino && current.ino === original.ino && current.dev === original.dev);
+				assert.equal(await realpath(lab), lab);
+				await rm(lab, { recursive: true, maxRetries: 3 });
+			} catch {
 				throw Error("清理隔离测试目录失败，已阻止发布");
-			});
+			}
+		}
 	}
 	let screenshot;
 	if (image) {
-		screenshot = join(tmpdir(), `rb-chat-${randomUUID()}.png`);
+		screenshot = join(await worktreeRoot(repo), `rb-chat-${randomUUID()}.png`);
 		await writeFile(screenshot, image, { flag: "wx", mode: 0o600 }).catch(() => {
 			throw Error("保存模拟界面截图失败，已阻止发布");
 		});

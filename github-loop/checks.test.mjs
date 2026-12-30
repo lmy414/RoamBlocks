@@ -1,10 +1,21 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkCandidate, completedBrowser } from "./checks.mjs";
+
+function stepArgs(file, args, options) {
+	assert.equal(options.windowsHide, true);
+	if (process.platform !== "win32") return args;
+	assert.equal(basename(file).toLowerCase(), "pythonw.exe");
+	const launcher = fileURLToPath(new URL("../scripts/test-windows.pyw", import.meta.url));
+	assert.deepEqual(args.slice(0, 4), ["-I", "-S", launcher, "--step"]);
+	assert.equal(args[5], process.execPath);
+	return args.slice(7);
+}
 
 // A real, disposable Git worktree with tiny stand-ins for the compilers,
 // Node suite and browser. None of the installed Pi or browser code runs here.
@@ -12,7 +23,7 @@ const guard = `
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-const git = (...args) => execFileSync('git', args, {encoding:'utf8'});
+const git = (...args) => execFileSync('git', args, {encoding:'utf8', windowsHide:true});
 assert.equal(process.argv[2], 'all');
 assert(git('ls-files').includes('dist/tracked'));
 assert.equal(git('remote'), '');
@@ -44,7 +55,7 @@ function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "check-fixture-"));
 	t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 2 }));
 	const repo = join(base, "repo"),
-		folder = join(base, "tree");
+		folder = join(repo, ".local", "worktrees", "tree");
 	const put = (path, text) => {
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(path, text);
@@ -113,8 +124,11 @@ test("only the reviewed tree and named dependencies enter the lab, only the new 
 	const f = fixture(t);
 	const spawn = childProcess.spawn;
 	let lab;
+	const testRuns = [];
 	t.mock.method(childProcess, "spawn", (file, args, options) => {
-		if (args[0] === "scripts/guard.mjs") lab = dirname(options.cwd);
+		const step = stepArgs(file, args, options);
+		if (step[0] === "scripts/guard.mjs") lab = dirname(options.cwd);
+		if (step[0] === "--test") testRuns.push(step);
 		return spawn(file, args, options);
 	});
 	for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_AUTHOR_NAME", "RB_TEST_BOT", "GH_CONFIG_DIR"]) {
@@ -128,12 +142,79 @@ test("only the reviewed tree and named dependencies enter the lab, only the new 
 	const result = await checkCandidate({ ...f, ui: true, command: "invalid" });
 	t.after(() => rmSync(result.screenshot, { force: true }));
 	assert.equal(result.head, f.head);
+	if (process.platform === "win32") {
+		assert.equal(testRuns.length, 7);
+		for (const args of testRuns) {
+			assert.equal(args[1], "--test-isolation=none");
+			assert.equal(args.length, 3);
+		}
+	} else {
+		assert.equal(testRuns.length, 1);
+		assert.equal(testRuns[0][1], "--test-concurrency=3");
+	}
 	assert.equal(result.checks.at(-1), "复核提交与工作树");
 	assert.equal(readFileSync(result.screenshot).toString("base64"), png);
 	assert(lab && !existsSync(lab));
+	assert.equal(dirname(lab), join(f.repo, ".local", "worktrees"));
+	assert.equal(dirname(result.screenshot), dirname(lab));
+	assert.equal(f.git("status", "--porcelain"), "");
+	await assert.rejects(checkCandidate({ ...f, repo: f.folder }), /核对提交与工作树/);
+	assert(!existsSync(join(f.folder, ".local")));
 	assert.equal(readFileSync(join(f.folder, "dist/private"), "utf8"), "must stay in original");
 	assert.equal(readFileSync(join(f.repo, ".local/pi-roam/plugins/roamblocks-ui/plugin"), "utf8"), "keep");
 	assert.equal(f.git("-C", f.folder, "status", "--porcelain"), "");
+});
+
+test("Windows launcher verifies the inactive desktop and preserves the test result", { skip: process.platform !== "win32" }, (t) => {
+	const root = mkdtempSync(join(tmpdir(), "rb-window-test-"));
+	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 2 }));
+	for (const name of ["scripts", "github-loop", ".local"]) mkdirSync(join(root, name));
+	mkdirSync(join(root, "plugins/roamblocks-bunny"), { recursive: true });
+	for (const name of ["scripts/test-windows.pyw", "scripts/test-node.mjs", "github-loop/checks.mjs", "plugins/roamblocks-bunny/worktree.ts"])
+		copyFileSync(new URL(`../${name}`, import.meta.url), join(root, name));
+	symlinkSync(dirname(process.execPath), join(root, ".local/node26"), "junction");
+	const verify = `import runpy
+assert runpy.run_path('scripts/test-windows.pyw')['in_test_desktop']()
+`;
+	writeFileSync(join(root, "check.test.mjs"), `import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+test('sample', () => execFileSync('pythonw.exe', ['-I', '-S', '-c', ${JSON.stringify(verify)}], { windowsHide: true }));
+`);
+	writeFileSync(join(root, "scripts/test-home-update.py"), `${verify}
+from pathlib import Path
+Path('started').touch()
+print('expected failure')
+raise SystemExit(1)
+`);
+	for (const [args, status, message] of [
+		[["node", "check.test.mjs"], 0, "sample"],
+		[["browser"], 1, "expected failure"],
+	]) {
+		const result = childProcess.spawnSync("pythonw.exe", ["-I", "scripts/test-windows.pyw", ...args], {
+			cwd: root,
+			windowsHide: true,
+			stdio: "ignore",
+			timeout: 30000,
+		});
+		assert.equal(result.status, status);
+		const logs = readdirSync(join(root, ".local")).filter((name) => name.endsWith(".log"));
+		assert.equal(logs.length, 1);
+		const log = join(root, ".local", logs[0]);
+		const output = readFileSync(log, "utf8");
+		assert(output.includes(message));
+		assert.equal(output.trimEnd().split(/\r?\n/).at(-1), `exit=${status}`);
+		rmSync(log);
+	}
+	const marker = join(root, "started");
+	rmSync(marker);
+	const blocked = childProcess.spawnSync("pythonw.exe", ["-I", "-S", "-c", `import runpy, sys
+main = runpy.run_path('scripts/test-windows.pyw')['main']
+def deny(): raise RuntimeError('desktop unavailable')
+main.__globals__['in_test_desktop'] = deny
+sys.exit(main(['browser']))
+`], { cwd: root, windowsHide: true, stdio: "ignore", timeout: 30_000 });
+	assert.equal(blocked.status, 125);
+	assert(!existsSync(marker));
 });
 
 test("the default check returns no image and a stale screenshot cannot stand in for a UI run", async (t) => {
@@ -195,7 +276,7 @@ test("a timed out script blocks publishing and stops the wait", { timeout: 15_00
 	const spawn = childProcess.spawn;
 	let runningGuard = false;
 	t.mock.method(childProcess, "spawn", (file, args, options) => {
-		runningGuard = args[0] === "scripts/guard.mjs";
+		runningGuard = stepArgs(file, args, options)[0] === "scripts/guard.mjs";
 		return spawn(file, args, options);
 	});
 	t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) =>
@@ -220,7 +301,7 @@ test("checks the original HEAD again even when it moves to a commit with the sam
 	);
 	const spawn = childProcess.spawn;
 	t.mock.method(childProcess, "spawn", (file, args, options) => {
-		if (args.includes("scripts/test-home-update.py"))
+		if (stepArgs(file, args, options).includes("scripts/test-home-update.py"))
 			f.git("-C", f.folder, "update-ref", "HEAD", replacement, f.head);
 		return spawn(file, args, options);
 	});

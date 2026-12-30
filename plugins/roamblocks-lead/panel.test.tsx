@@ -31,7 +31,17 @@ it("绑定、切换档案布局、返回总管", async () => {
 							: [],
 				})),
 			},
-			builtIns: ["things", "transcript", "mentions", "preferences"],
+			builtIns: [
+				"things",
+				"transcript",
+				"mentions",
+				"preferences",
+				"coding",
+				"chrome",
+				"commands",
+				"layout",
+				"sessions",
+			],
 			facets: [{ name: "dev.roamblocks.lead", facet: web }],
 			serve: [standIn(InstructionsKind, ({ self }) => ({ text: () => value.watch(self), set: async () => null }))],
 			answers(call) {

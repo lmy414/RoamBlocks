@@ -1,0 +1,830 @@
+/* 面板宽度由 Pi 分栏决定，分栏的 body 已经是行内尺寸容器。 */
+[data-rb-panel] {
+	--rb-inset: var(--semantic-dimension-space-padding-medium);
+	--rb-font: calc(var(--semantic-typography-ui-tertiary-font-size) * 13 / 12);
+	--rb-control: calc(var(--semantic-typography-ui-tertiary-font-size) * 25 / 24);
+	--rb-meta: calc(var(--semantic-typography-ui-tertiary-font-size) * 11 / 12);
+	--rb-control-line: calc(var(--semantic-dimension-size-x-small) * 35 / 32);
+	--rb-icon: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	--rb-button: calc(var(--rb-line) - var(--semantic-dimension-space-padding-x-small));
+	--rb-gap: var(--semantic-dimension-space-gap-small);
+	--rb-line: var(--semantic-dimension-size-medium);
+	--rb-row: var(--rb-line);
+	--rb-body-line: calc(var(--semantic-dimension-size-x-small) * 5 / 4);
+	--rb-tint: color-mix(
+		in oklab,
+		var(--semantic-color-background-fill-secondary) 55%,
+		var(--semantic-color-background-canvas)
+	);
+	--rb-rule: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	--rb-round: var(--semantic-dimension-radius-small);
+	--rb-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+/* A 的四种行高分别由 Elanor 的 24 px 与 32 px 推导。 */
+html[data-rb-layout="A"] [data-rb-panel="files"] {
+	--rb-row: calc(var(--semantic-dimension-size-small) * 91 / 96);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="changes"] {
+	--rb-row: var(--semantic-dimension-size-small);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="preview"] {
+	--rb-row: calc(var(--semantic-dimension-size-small) * 13 / 12);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="terminals"] {
+	--rb-row: calc(var(--semantic-dimension-size-medium) * 29 / 32);
+}
+
+html[data-rb-layout="B"] [data-rb-panel] {
+	--rb-inset: var(--semantic-dimension-space-padding-small);
+	--rb-gap: var(--semantic-dimension-space-gap-x-small);
+	--rb-line: calc(var(--semantic-dimension-size-medium) - var(--semantic-dimension-space-padding-x-small));
+}
+
+html[data-rb-layout="C"] [data-rb-panel] {
+	--rb-control: var(--semantic-typography-ui-secondary-font-size);
+	--rb-icon: var(--semantic-dimension-size-x-small);
+	--rb-inset: var(--semantic-dimension-space-padding-x-large);
+	--rb-gap: var(--semantic-dimension-space-gap-medium);
+	--rb-line: var(--semantic-dimension-size-large);
+}
+
+:is([data-rb-panel="files"], [data-rb-panel="preview"], [data-rb-panel="terminals"], [data-rb-panel="changes"]) {
+	padding: var(--rb-gap) var(--rb-inset);
+}
+
+[data-rb-panel]
+	:is([data-files-entry], [data-terminals-list] [data-terminals-item], [data-vcs-tree-file], [data-vcs-tree-folder]) {
+	min-block-size: var(--rb-row);
+	border-radius: var(--rb-round);
+}
+
+[data-rb-panel]
+	:is(
+		[data-files-entry],
+		[data-terminals-list] [data-terminals-item],
+		[data-vcs-tree-file],
+		[data-vcs-tree-folder]
+	):hover {
+	background-color: var(--rb-hover);
+}
+
+[data-rb-panel] :is([data-files-entry], [data-terminals-list] [data-terminals-item])[data-current] {
+	background-color: var(--semantic-color-background-fill-secondary);
+	font-weight: var(--semantic-typography-ui-label-font-weight);
+}
+
+[data-rb-panel] :is(.toolbar, .back, .path, .segments) {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+	font: var(--rb-control) / var(--rb-control-line) var(--semantic-font-family-ui);
+}
+
+[data-rb-panel] :is(.toolbar, .path) {
+	position: relative;
+}
+
+[data-rb-panel] .back {
+	justify-content: end;
+}
+
+[data-rb-panel] :is(.toolbar, .back, .path) button[data-size="sm"],
+[data-rb-panel] .segment,
+[data-rb-panel] .native {
+	box-sizing: border-box;
+	min-block-size: var(--rb-button);
+	block-size: auto;
+	padding: 0 var(--rb-gap);
+	font: var(--rb-control) / var(--rb-control-line) var(--semantic-font-family-ui);
+	border-radius: var(--rb-round);
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+	background-color: transparent;
+}
+
+[data-rb-panel] :is(.toolbar, .back, .path) button:hover,
+[data-rb-panel] .segment:hover,
+[data-rb-panel] .native:hover:not(:disabled) {
+	background-color: var(--rb-hover);
+	color: var(--semantic-color-text-primary);
+}
+
+[data-rb-panel] :is(.toolbar, .back, .native) svg {
+	inline-size: var(--rb-icon);
+	block-size: var(--rb-icon);
+}
+
+[data-rb-panel] .toolbar > button:has(> svg, > .target) {
+	inline-size: var(--rb-button);
+	padding: 0;
+}
+
+[data-rb-panel] .native[data-icon-button] {
+	min-inline-size: var(--rb-button);
+	inline-size: var(--rb-button);
+	padding: 0;
+}
+
+[data-rb-panel] .native:is([aria-disabled="true"], :disabled) {
+	color: var(--semantic-color-text-secondary);
+}
+
+[data-rb-panel] .compact {
+	font-size: var(--rb-control);
+	line-height: var(--rb-control-line);
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel] .cell {
+	min-block-size: var(--rb-row);
+	font-size: var(--rb-font);
+	line-height: var(--rb-body-line);
+	padding-block: 0;
+	padding-inline-end: var(--rb-gap);
+	gap: var(--rb-gap);
+	justify-content: start;
+}
+
+[data-rb-panel] .scroll {
+	overscroll-behavior: contain;
+	scroll-padding-block: var(--rb-gap);
+}
+
+[data-rb-panel] .cell:focus-visible,
+[data-rb-panel] .native:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
+}
+
+html[data-rb-layout="A"] [data-rb-panel="files"] [data-files-rows] > [role="tree"] {
+	gap: 0;
+}
+
+html[data-rb-layout="A"] [data-rb-panel] .cell .native {
+	--rb-button: var(--rb-row);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="changes"] [data-vcs-file] > header {
+	--rb-button: calc(var(--rb-row) - var(--semantic-dimension-border-width-default));
+}
+
+html[data-rb-layout="A"] [data-rb-panel="changes"] [data-vcs-file] > header [data-vcs-open-file] {
+	min-inline-size: 0;
+	padding: 0;
+	justify-content: start;
+}
+
+[data-rb-panel] :is(.results, .fullPath) {
+	position: absolute;
+	inset-block-start: 100%;
+	inset-inline-end: 0;
+	z-index: 2;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--rb-gap);
+	padding: var(--rb-gap);
+	border: var(--rb-rule);
+	border-radius: var(--rb-round);
+	background: var(--semantic-color-background-surface);
+	box-shadow: 0 var(--rb-gap) var(--rb-inset) var(--semantic-color-background-activity);
+	color: var(--semantic-color-text-primary);
+	overflow: auto;
+	max-block-size: min(45vh, calc(9 * var(--rb-line)));
+}
+
+[data-rb-panel] .results {
+	inline-size: min(18rem, 82cqi);
+}
+
+[data-rb-panel] .results input {
+	block-size: var(--rb-line);
+	min-block-size: 0;
+	font: inherit;
+	padding-inline: var(--rb-gap);
+}
+
+[data-rb-panel] .count {
+	font-size: var(--rb-meta);
+	line-height: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	color: var(--semantic-color-text-secondary);
+	padding-inline: var(--rb-gap);
+}
+
+[data-rb-panel] .results .result {
+	display: flex;
+	align-items: center;
+	gap: var(--rb-gap);
+	min-block-size: var(--rb-line);
+	font: inherit;
+	color: inherit;
+	background: transparent;
+	border: 0;
+	border-radius: var(--rb-round);
+	padding: 0 var(--rb-gap);
+	cursor: pointer;
+}
+
+[data-rb-panel] .result > span:first-child {
+	font-size: var(--rb-meta);
+	color: var(--semantic-color-text-secondary);
+}
+
+[data-rb-panel] .result > span:last-child {
+	text-align: start;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+[data-rb-panel] .results .result:is(:hover, :focus-visible, [data-highlighted]) {
+	background: var(--rb-hover);
+}
+
+[data-rb-panel] .toolbar:has(> .results) {
+	z-index: 2;
+}
+
+.target {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+	border: var(--semantic-dimension-border-width-medium) solid currentColor;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+}
+
+.target::after {
+	content: "";
+	inline-size: var(--semantic-dimension-size-xxx-small);
+	block-size: var(--semantic-dimension-size-xxx-small);
+	border-radius: 50%;
+	background-color: currentColor;
+}
+
+/* 文件。路径与目录操作独占一行，长目录在树内滚动。 */
+[data-rb-panel="files"] > div:has(> [data-files-path]) {
+	flex: 1;
+	min-block-size: 0;
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="files"] [data-files-path] {
+	flex: 1;
+	min-block-size: 0;
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="files"] [data-files-path] > div:has(> [data-files-crumbs]) {
+	padding-block-end: var(--rb-gap);
+	border-block-end: var(--rb-rule);
+}
+
+[data-rb-panel="files"] [data-files-crumbs] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	flex: 1;
+	min-inline-size: 0;
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="files"] [data-files-crumbs] > ol {
+	min-inline-size: 0;
+	flex-wrap: nowrap;
+}
+
+[data-rb-panel="files"] [data-files-rows] {
+	flex: 1;
+	min-block-size: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	scroll-padding-block: var(--rb-gap);
+	padding-block-end: var(--rb-gap);
+}
+
+[data-rb-panel="files"] [data-files-rows] > :is(span, p):only-child,
+[data-rb-panel="files"] [data-files-rows] > :is(span, p):has(+ [role="tree"]:empty) {
+	margin: auto;
+	padding: var(--rb-inset);
+	color: var(--semantic-color-text-secondary);
+	text-align: center;
+}
+
+/* 文件预览。原生下载、查看器和更多菜单随文件信息一起排在预览前。 */
+[data-rb-panel="preview"] [data-files-foot] {
+	order: -1;
+	block-size: auto;
+	min-block-size: var(--rb-row);
+	padding-block-end: 0;
+	border-block-start: 0;
+	border-block-end: var(--rb-rule);
+	margin-block-end: var(--rb-gap);
+	gap: var(--rb-gap);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="preview"] [data-files-foot] {
+	--rb-button: calc(var(--rb-row) - var(--semantic-dimension-border-width-default));
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+html[data-rb-layout="A"] [data-rb-panel="preview"] [data-files-foot] button {
+	min-block-size: var(--rb-button);
+}
+
+[data-rb-panel="preview"] .path {
+	order: -1;
+	flex: 1;
+	flex-wrap: nowrap;
+}
+
+[data-rb-panel="preview"] .fullPath {
+	inset-inline-start: 0;
+	inset-inline-end: auto;
+	min-inline-size: 100%;
+	max-inline-size: 90cqi;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+[data-rb-panel="preview"] .name {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font: inherit;
+	user-select: text;
+}
+
+[data-rb-panel="preview"] [data-files-foot]:has(.path) > [data-files-facts] {
+	flex: 0 1 auto;
+	max-inline-size: 35%;
+}
+
+/* 终端。保留 Pi 的横向分隔条、可调宽度和终端自己的尺寸计算。 */
+[data-rb-panel="terminals"] [data-terminals-list] {
+	container-type: inline-size;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	grid-template-rows: auto auto minmax(0, 1fr);
+	gap: 0;
+	padding-inline-start: var(--rb-gap);
+}
+
+[data-rb-panel="terminals"] [data-terminals-list] > div:has([data-terminals-new], [data-terminals-new-on]) {
+	grid-column: 2;
+	grid-row: 1;
+}
+
+[data-rb-panel="terminals"] [data-terminals-list] > :is([role="tree"], [data-terminals-none]) {
+	grid-column: 1 / -1;
+	grid-row: 2 / -1;
+	margin-block-start: var(--rb-gap);
+}
+
+[data-rb-panel="terminals"] [data-terminals-list] > .toolbar {
+	grid-column: 1;
+	grid-row: 1;
+	justify-self: start;
+}
+
+[data-rb-panel="terminals"] .results {
+	inset-inline-end: auto;
+	inset-inline-start: 0;
+	inline-size: min(18rem, 100cqi);
+}
+
+@container (inline-size < 8rem) {
+	[data-rb-panel="terminals"] [data-terminals-list] > .toolbar {
+		grid-column: 1 / -1;
+		grid-row: 2;
+		justify-self: start;
+	}
+
+	[data-rb-panel="terminals"] [data-terminals-list] > :is([role="tree"], [data-terminals-none]) {
+		grid-row: 3;
+	}
+}
+
+[data-rb-panel="terminals"] [data-terminals-list] > [role="tree"] {
+	padding-inline-end: var(--semantic-dimension-space-padding-small);
+	scroll-padding-block: var(--rb-gap);
+}
+
+[data-rb-panel="terminals"] :is([data-terminals-footer], [data-terminals-opens-footer]) {
+	padding-block-start: var(--rb-gap);
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="terminals"] :is([data-terminals-empty], [data-terminals-nowhere]) {
+	gap: var(--rb-gap);
+	padding-inline: var(--rb-gap);
+}
+
+[data-rb-panel="terminals"] [data-terminals-none] {
+	padding: var(--rb-gap);
+	text-align: center;
+}
+
+/* 更改。分支与范围共用一行，提示、提交评论和错误在下方跨栏。 */
+[data-rb-panel="changes"] [data-vcs-pane] {
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="changes"] [data-vcs-pane] > header > div:has(> [data-vcs-branch]) {
+	min-block-size: var(--rb-line);
+	flex-wrap: wrap;
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="changes"] [data-vcs-branch] {
+	flex: 1 1 9rem;
+}
+
+[data-rb-panel="changes"] [data-vcs-pane] .toolbar {
+	flex: none;
+}
+
+[data-rb-panel="changes"] [data-vcs-pane] > header > div:has(> [data-vcs-branch]) > .toolbar {
+	order: 1;
+}
+
+[data-rb-panel="changes"] [data-vcs-navigator] {
+	min-block-size: var(--rb-line);
+	padding-inline: var(--rb-gap);
+	border-radius: var(--rb-round);
+	background-color: var(--rb-tint);
+}
+
+[data-rb-panel="changes"] [data-vcs-file] {
+	border: 0;
+	border-radius: 0;
+}
+
+[data-rb-panel="changes"] [data-vcs-file] > header {
+	border-radius: var(--rb-round);
+	padding: 0 var(--rb-gap);
+	min-block-size: var(--rb-row);
+	background-color: var(--rb-tint);
+}
+
+[data-rb-panel="changes"] [data-vcs-file] > header:has([data-vcs-viewed]:checked) {
+	background-color: transparent;
+	border-block-end: var(--rb-rule);
+}
+
+[data-rb-panel="changes"] [data-vcs-diffs] > div:has(> [data-vcs-file]) {
+	gap: var(--rb-inset);
+}
+
+[data-rb-panel="changes"] [data-vcs-diffs] > :is(span, p):only-child {
+	display: block;
+	text-align: center;
+	padding: var(--rb-inset);
+}
+
+@container (inline-size >= 44rem) {
+	[data-rb-panel="changes"] [data-vcs-pane]:has(> * > [data-vcs-scope]) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-rows: auto minmax(0, 1fr);
+		align-items: start;
+	}
+
+	[data-rb-panel="changes"] [data-vcs-pane] > :has(> [data-vcs-scope]) {
+		align-self: start;
+	}
+
+	[data-rb-panel="changes"] [data-vcs-pane] > div:has(> [data-vcs-diffs]) {
+		grid-column: 1 / -1;
+		align-self: stretch;
+	}
+}
+
+/* 步骤保留原来的最后一项，供 Pi 的跟随滚动使用。 */
+[data-rb-panel="steps"]:has(> .toolbar) {
+	block-size: 100%;
+	min-block-size: 0;
+	padding-block: 0;
+}
+
+[data-rb-panel="steps"] > .toolbar {
+	order: -1;
+	flex: none;
+	min-block-size: var(--rb-line);
+	justify-content: end;
+	border-block-end: var(--rb-rule);
+}
+
+[data-rb-panel="steps"]:has(> .toolbar) > [data-transcript-steps] {
+	overflow: auto;
+	min-block-size: 0;
+	scroll-padding-block: var(--rb-gap);
+}
+
+[data-rb-panel="steps"] [data-transcript-steps] {
+	padding: var(--rb-gap) var(--rb-inset);
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="steps"] [data-transcript-steps] > div > [data-transcript-step] {
+	padding-block-end: var(--rb-gap);
+}
+
+[data-rb-panel="steps"] [data-transcript-step] > :first-child > button {
+	padding-block: 0;
+	min-block-size: var(--rb-line);
+	border-radius: var(--rb-round);
+}
+
+[data-rb-panel="steps"] [data-transcript-step] > :first-child > button[aria-expanded="true"] {
+	background-color: var(--rb-tint);
+}
+
+[data-rb-panel="steps"] [data-transcript-step] > :first-child > button:hover {
+	background-color: var(--rb-hover);
+}
+
+[data-rb-panel="context"] [data-transcript-context] {
+	padding-block: var(--rb-inset);
+}
+
+[data-rb-panel="agent"] [data-subagents-pane] {
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="agent"] [data-subagents-pane] [data-transcript-step-row] {
+	border-radius: var(--rb-round);
+	padding-block: var(--rb-gap);
+}
+
+[data-rb-panel="agent"] [data-subagents-pane] [data-transcript-step-row]:hover {
+	background-color: var(--rb-hover);
+}
+
+[data-rb-panel="agent"] [data-subagents-pane] [data-main-foot] {
+	padding-block-start: var(--rb-gap);
+	border-block-start: var(--rb-rule);
+}
+
+[data-rb-panel="agent"] [data-subagents-pane] :is([data-transcript-denied], [data-transcript-failed]) {
+	padding: var(--rb-inset);
+	overflow-wrap: anywhere;
+}
+
+/* 仅在替代按钮组挂载时收起同组入口，原节点保留事件、权限和选中状态。 */
+[data-rb-panel] :has(> .segments) > button[aria-pressed] {
+	display: none;
+}
+
+[data-rb-panel] .segments {
+	flex-wrap: wrap;
+	flex: 1;
+	padding: 0;
+}
+
+[data-rb-panel] .segments .segment {
+	flex: 1 1 auto;
+	border: 0;
+}
+
+[data-rb-panel] .segments .segment[aria-pressed="true"] {
+	background-color: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-primary);
+}
+
+[data-rb-panel] .segment:focus-visible,
+[data-rb-panel] .result:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-border-information);
+}
+
+[data-rb-panel="changes"] :is([data-vcs-layout], [data-vcs-scope]) {
+	min-block-size: var(--rb-button);
+	padding-inline: var(--rb-gap);
+}
+
+[data-rb-panel] :is([data-files-facts], [data-terminals-state], [data-terminals-where]) {
+	font-size: var(--rb-meta);
+	line-height: var(--rb-icon);
+}
+
+/* 工作台与档案保留原网格和表单。复选框由浏览器绘制原生勾选标记。 */
+[data-rb-panel] .card {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	min-inline-size: 0;
+	background: transparent;
+	border: 0;
+	border-block-start: var(--rb-rule);
+	border-radius: 0;
+	box-shadow: none;
+	font-size: var(--rb-font);
+	line-height: var(--rb-body-line);
+}
+
+[data-rb-panel] .field {
+	box-sizing: border-box;
+	max-inline-size: 100%;
+	min-inline-size: 0;
+	font: var(--rb-font) / var(--rb-body-line) var(--semantic-font-family-ui);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--rb-gap);
+	border-radius: var(--rb-round);
+}
+
+[data-rb-panel] :is(select, input).field {
+	min-block-size: var(--rb-line);
+	block-size: auto;
+}
+
+[data-rb-panel] textarea.field {
+	resize: vertical;
+	min-block-size: calc(3 * var(--rb-body-line));
+}
+
+[data-rb-panel] .check {
+	gap: var(--rb-gap);
+	font: var(--rb-font) / var(--rb-body-line) var(--semantic-font-family-ui);
+}
+
+[data-rb-panel] .box {
+	appearance: auto;
+	accent-color: var(--semantic-color-background-fill-primary-information);
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+	margin: 0;
+}
+
+[data-rb-panel] .check:has(:disabled) {
+	cursor: not-allowed;
+}
+
+[data-rb-panel] :is(.field, .box):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-default);
+}
+
+/* 工作台和总管的布局开关仍由各自的插件处理。 */
+[data-rb-panel="desk"],
+[data-rb-panel="lead"] {
+	padding: 0;
+}
+
+[data-rb-panel="desk"] > section[aria-label="总管工作台"],
+[data-rb-panel="lead"] > [data-lead] {
+	padding: var(--rb-inset);
+	gap: var(--rb-gap);
+}
+
+[data-rb-panel="desk"] > section[aria-label="总管工作台"] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-auto-rows: auto;
+	align-content: start;
+}
+
+[data-rb-panel="desk"] > section > header,
+[data-rb-panel="lead"] > [data-lead] > div:has(> strong) {
+	min-block-size: var(--rb-line);
+	padding-block-end: var(--rb-gap);
+	border-block-end: var(--rb-rule);
+}
+
+[data-rb-panel="desk"] > section > header {
+	grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+[data-rb-panel="desk"] > section > header > output:empty {
+	inline-size: 0;
+}
+
+[data-rb-panel="desk"] > section > nav[aria-label="工作台面板"],
+[data-rb-panel="desk"] > section > fieldset[aria-label="布局"],
+[data-rb-panel="lead"] [data-lead] > div:has(> [data-lead-layout]) {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: start;
+	gap: var(--rb-gap);
+	padding: 0;
+	border: 0;
+}
+
+[data-rb-panel="desk"] > section > nav[aria-label="工作台面板"] > button,
+[data-rb-panel="desk"] > section > fieldset[aria-label="布局"] > button,
+[data-rb-panel="lead"] [data-lead-layout] {
+	border-radius: var(--rb-round);
+}
+
+[data-rb-panel="desk"] > section > nav[aria-label="工作台面板"] > button {
+	flex: 1 1 auto;
+}
+
+[data-rb-panel="desk"] > section > nav[aria-label="工作台面板"] > button[aria-pressed="true"],
+[data-rb-panel="lead"] [data-lead-layout][aria-pressed="true"] {
+	background-color: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-primary);
+}
+
+[data-rb-panel="desk"] > section > div article,
+[data-rb-panel="lead"] [data-lead-view] > section {
+	padding-block: var(--rb-inset);
+}
+
+[data-rb-panel="desk"] > section > div summary,
+[data-rb-panel="lead"] [data-lead] summary {
+	padding: var(--rb-gap);
+	border-radius: var(--rb-round);
+}
+
+[data-rb-panel="desk"] > section > div summary:hover,
+[data-rb-panel="lead"] [data-lead] summary:hover {
+	background-color: var(--rb-hover);
+}
+
+@container (inline-size >= 42rem) {
+	[data-rb-panel="desk"] > section[aria-label="总管工作台"] {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+
+	[data-rb-panel="desk"] > section > :not(nav, fieldset) {
+		grid-column: 1 / -1;
+	}
+}
+
+@container (inline-size < 26rem) {
+	[data-rb-panel] {
+		--rb-inset: var(--semantic-dimension-space-padding-small);
+		--rb-gap: var(--semantic-dimension-space-gap-x-small);
+	}
+
+	[data-rb-panel="preview"] [data-files-foot] {
+		flex-wrap: wrap;
+	}
+
+	[data-rb-panel="preview"] [data-files-foot] > .path {
+		flex-basis: 100%;
+	}
+
+	[data-rb-panel="preview"] [data-files-foot]:has(.path) > [data-files-facts] {
+		flex: 1;
+		max-inline-size: none;
+	}
+
+	[data-rb-panel="terminals"] :is([data-terminals-footer], [data-terminals-opens-footer]) {
+		flex-wrap: wrap;
+	}
+
+	[data-rb-panel="terminals"] [data-terminals-where] {
+		flex: 1 1 100%;
+	}
+
+	[data-rb-panel="lead"] [data-lead-view="C"] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	[data-rb-panel="lead"] [data-lead-view="C"] > div:first-child {
+		display: flex;
+		flex-wrap: wrap;
+	}
+
+	[data-rb-panel="desk"] > section > nav[aria-label="工作台面板"] > button {
+		flex-basis: 40%;
+	}
+}
+
+@container (inline-size < 18rem) {
+	[data-rb-panel="files"] [data-files-crumbs] {
+		display: flex;
+		flex-wrap: wrap;
+	}
+
+	[data-rb-panel="files"] [data-files-crumbs] > ol {
+		flex: 1 1 100%;
+	}
+
+	[data-rb-panel="files"] .results {
+		inset-inline-start: 0;
+		inset-inline-end: auto;
+	}
+
+	[data-rb-panel] .segments .segment {
+		flex-basis: 40%;
+	}
+}
+
+@media (pointer: coarse) {
+	html[data-rb-layout] [data-rb-panel],
+	html[data-rb-layout] [data-rb-panel] :is(.cell .native, [data-vcs-file] > header, [data-files-foot]) {
+		--rb-button: var(--semantic-dimension-size-x-large);
+		--rb-line: var(--semantic-dimension-size-x-large);
+		--rb-row: var(--rb-line);
+	}
+
+	[data-rb-panel] .check {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}

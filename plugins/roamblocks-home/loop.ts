@@ -1,9 +1,16 @@
-import { type ChildProcess, fork } from "node:child_process";
+import { type ChildProcess, type ForkOptions, fork, type SpawnOptions } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { grantFor, installedLoop } from "./listener.ts";
 import { prepareListenerForWork, verifyProjectBot, wakeListener } from "./wake.ts";
+
+// Node forwards fork options to spawn. ForkOptions omits windowsHide (see Pi Roam 1.11.0 worker-process.ts).
+export const workerOptions: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
+	execArgv: [],
+	stdio: ["ignore", "ignore", "ignore", "ipc"],
+	windowsHide: true,
+};
 
 // Optional sidecar. Disabling the loop never tears down the owner-facing bridge.
 export function supervise(runtime: ServerRuntime, resume: () => void) {
@@ -18,7 +25,7 @@ export function supervise(runtime: ServerRuntime, resume: () => void) {
 			if (child || !existsSync(file)) return;
 			const target = grantFor(data, JSON.parse(readFileSync(file, "utf8")));
 			const entry = join(installedLoop(data).dir, "monitor.mjs");
-			const current = fork(entry, [data], { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+			const current = fork(entry, [data], workerOptions);
 			child = current;
 			const lifetime = new AbortController();
 			const signal = AbortSignal.any([controller.signal, lifetime.signal]);

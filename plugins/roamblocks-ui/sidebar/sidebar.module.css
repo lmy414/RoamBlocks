@@ -1,0 +1,638 @@
+/* A 默认使用 271 px。切换或操作分隔线后，直接采用 Pi 当前的宽度。 */
+[data-coding-app="desktop"] > aside[data-coding-sidebar]:not([data-collapsed]):has([data-rb-view]) {
+	--unit: var(--semantic-dimension-border-width-default);
+	--space: var(--semantic-dimension-space-padding-medium);
+	--gap: var(--semantic-dimension-space-padding-x-small);
+	--rail-inset: calc(2 * var(--space) - var(--unit));
+	--rail-row-start: var(--space);
+	--rail-row-end: var(--space);
+	--row-height: calc(var(--semantic-dimension-size-medium) - var(--unit));
+	--row-radius: calc(var(--semantic-dimension-radius-medium) + var(--unit));
+	--control: var(--rb-title-button, var(--semantic-dimension-size-small));
+	--icon: var(--rb-title-icon, var(--semantic-dimension-size-x-small));
+	--reference: calc(8 * var(--semantic-dimension-size-medium) + 2 * var(--space) - var(--unit));
+	--row-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--rail-bg: color-mix(in oklab, var(--semantic-color-background-canvas) 95%, var(--semantic-color-text-primary));
+	inline-size: var(--rail-width, calc(18rem + var(--semantic-dimension-space-padding-x-large)));
+	background: var(--rail-bg);
+}
+
+html[data-rb-layout="B"]
+	[data-coding-app="desktop"]
+	> aside[data-coding-sidebar]:not([data-collapsed]):has([data-rb-view]) {
+	--rail-inset: var(--space);
+	--row-height: calc(var(--semantic-dimension-size-medium) - var(--gap));
+}
+
+html[data-rb-layout="C"]
+	[data-coding-app="desktop"]
+	> aside[data-coding-sidebar]:not([data-collapsed]):has([data-rb-view]) {
+	--rail-inset: var(--semantic-dimension-space-padding-large);
+	--row-height: calc(var(--semantic-dimension-size-large) - var(--gap));
+}
+
+[data-coding-app="desktop"]
+	> aside[data-coding-sidebar]:not([data-collapsed]):has([data-rb-width][aria-pressed="true"]) {
+	inline-size: var(--reference);
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]),
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-browse] {
+	gap: var(--gap);
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) {
+	--rail-step: calc(var(--icon) + var(--gap));
+	--semantic-dimension-size-icon: var(--icon);
+}
+
+/* 底部工具行在 Pi 的滚动容器外，随侧栏收起。 */
+[data-rb-sidebar-bottom] {
+	flex: none;
+	padding: var(--space) var(--rail-inset) 0;
+	border-block-start: var(--unit) solid var(--semantic-color-border-secondary);
+}
+
+aside[data-coding-sidebar][data-collapsed] > [data-rb-sidebar-bottom] {
+	display: none;
+}
+
+html[data-rb-layout="A"]
+	[data-coding-app="desktop"]
+	> aside[data-coding-sidebar]:not([data-collapsed]):has(> [data-rb-sidebar-bottom]) {
+	padding-block-end: var(--rail-inset);
+	--rb-header-height: var(--shell-row);
+}
+
+html[data-rb-layout="A"]
+	[data-coding-app="desktop"]
+	> aside[data-coding-sidebar]:not([data-collapsed]):has(> [data-rb-sidebar-bottom])
+	> [data-coding-title-row] {
+	display: none;
+}
+
+html[data-rb-layout="A"] aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom]) [data-coding-rail-scroll] {
+	scroll-padding-block-start: var(--rb-header-height);
+}
+
+/* 只在替代控件就绪后隐藏对应入口，保留 Pi 的状态、弹层和权限检查。 */
+[data-coding-rail-actions]:has(> [data-rb-search]) > [data-command-menu-button],
+[data-coding-rail-actions]:has(> [data-rb-new]) > :has(> [data-coding-new]) > [data-coding-new] {
+	display: none;
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] {
+	display: grid;
+	grid-template-columns: var(--control) minmax(0, 1fr) repeat(4, auto);
+	gap: var(--gap);
+	align-items: center;
+	min-block-size: var(--control);
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] > * {
+	grid-column: 1 / -1;
+	--app-region: no-drag;
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] > [data-assistant-entry] {
+	grid-area: 2 / 1;
+	min-inline-size: 0;
+	display: flex;
+	padding: 0;
+	border: 0;
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] > [data-rb-controls] {
+	grid-area: 2 / 1 / 3 / -1;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]:has(> [data-assistant-entry])
+	> [data-rb-controls] {
+	grid-column-start: 2;
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] > [data-rb-width] {
+	grid-area: 1 / 3;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]
+	> :is([data-rb-search], [data-command-menu-button]) {
+	grid-area: 1 / 4;
+}
+
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] > [data-rb-new] {
+	grid-area: 1 / 5;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]
+	> :has(> [data-coding-new]) {
+	grid-area: 1 / 5 / 2 / 7;
+	justify-self: end;
+	padding: 0;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]:has(> [data-rb-new])
+	> :has(> [data-coding-new]) {
+	grid-area: 1 / 6;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]
+	:is(
+		[data-rb-search],
+		[data-rb-new],
+		[data-rb-width],
+		[data-coding-new-more],
+		[data-coding-new],
+		[data-command-menu-button],
+		[data-assistant-entry] > button
+	) {
+	inline-size: var(--control);
+	block-size: var(--control);
+	min-inline-size: var(--control);
+	min-block-size: var(--control);
+	padding: 0;
+	margin: 0;
+	color: var(--semantic-color-icon-secondary);
+	opacity: 1;
+	--app-region: no-drag;
+}
+
+[data-coding-rail-actions] [data-rb-width][aria-pressed="true"],
+[data-coding-rail-actions] [data-assistant-entry] > button:hover {
+	background: var(--row-hover);
+}
+
+/* 271 px 含 1 px 分隔线。顶行末端留 3 px，26 px 按钮按 30 px 节距排列。 */
+html[data-rb-layout="A"] aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom]) [data-coding-rail-actions] {
+	position: sticky;
+	margin-inline-end: calc(var(--gap) - var(--unit) - var(--rail-inset));
+	inset-block-start: 0;
+	z-index: 3;
+	--app-region: drag;
+	background: var(--rail-bg);
+	grid-template-rows: var(--shell-row);
+	grid-template-columns: minmax(0, 1fr) repeat(5, var(--control));
+	row-gap: 0;
+}
+
+html[data-rb-layout="A"]
+	aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom])
+	[data-coding-rail-actions]
+	> [data-assistant-entry] {
+	grid-area: 1 / 2;
+	justify-self: end;
+}
+
+/* 保留 Pi 创建菜单的按钮和锚点。新建代理缺席时，原生新建和更多共用末两列。 */
+html[data-rb-layout="A"] aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom])
+	[data-coding-rail-actions]:has(> [data-rb-new])
+	> :has(> [data-coding-new]) {
+	grid-area: 1 / 3;
+}
+
+html[data-rb-layout="A"]
+	aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom])
+	[data-coding-rail-actions]:has(> [data-rb-new])
+	> [data-rb-width] {
+	grid-area: 1 / 4;
+}
+
+html[data-rb-layout="A"]
+	aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom])
+	[data-coding-rail-actions]:has(> [data-rb-new])
+	> :is([data-rb-search], [data-command-menu-button]) {
+	grid-area: 1 / 5;
+}
+
+html[data-rb-layout="A"]
+	aside[data-coding-sidebar]:has(> [data-rb-sidebar-bottom])
+	[data-coding-rail-actions]
+	> [data-rb-new] {
+	grid-area: 1 / 6;
+}
+
+/* 项目树保持挂载，切换后继续沿用已展开的项目、置顶和归档。 */
+[data-coding-browse]:has([data-rb-view]) > section:has([data-rb-tree]),
+[data-coding-browse]:has([data-rb-recent]) > section:has(:is([data-coding-pinned], [data-coding-places])) {
+	display: none;
+}
+
+[data-coding-browse]:has([data-rb-view]):not(:has([data-rb-recent])) :is([data-coding-pinned], [data-coding-places]) {
+	display: block;
+}
+
+:where(html:not([data-rb-layout]))
+	:where(
+		.scope,
+		.list,
+		.menu,
+		.cell,
+		.heading,
+		.option,
+		.files,
+		.switcher,
+		.segment,
+		.picker,
+		.status,
+		.navigation,
+		.filter
+	) {
+	--rb-tone-unit: var(--semantic-dimension-border-width-default);
+	--rb-tone-gap: var(--semantic-dimension-space-padding-x-small);
+	--rb-tone-inset: var(--semantic-dimension-space-padding-small);
+	--rb-tone-control-line: calc(var(--tone-text-caption) * 1.4);
+	--rb-tone-detail-line: calc(var(--tone-text-xs) + var(--rb-tone-gap));
+	--rb-tone-body-line: calc(var(--tone-text-base) + var(--semantic-dimension-space-padding-medium));
+}
+
+.scope:has(> .anchor:empty):not(:has([data-rb-recent])) {
+	display: none;
+}
+
+.scope,
+.list {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-padding-x-small);
+	min-inline-size: 0;
+}
+
+.anchor {
+	display: contents;
+}
+
+.navigation {
+	container-type: inline-size;
+	display: flex;
+	align-items: center;
+	gap: var(--rb-tone-gap);
+	min-inline-size: 0;
+}
+
+.navigation .switcher {
+	display: flex;
+	flex: none;
+	gap: var(--rb-tone-gap);
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-inline-size: 0;
+}
+
+.navigation .segment,
+.navigation .picker,
+.navigation .filter,
+.menu .option,
+.list .heading {
+	min-block-size: var(--tone-control-h-sm);
+	block-size: var(--tone-control-h-sm);
+	padding-inline: var(--rb-tone-inset);
+	border-radius: var(--tone-radius-md);
+	font: var(--semantic-typography-ui-secondary);
+	font-size: var(--tone-text-caption);
+	line-height: var(--rb-tone-control-line);
+}
+
+.navigation .segment {
+	flex: none;
+	padding-inline: var(--rb-tone-gap);
+	color: var(--tone-ink-secondary);
+}
+
+.navigation .segment[aria-pressed="true"] {
+	color: var(--tone-ink);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	background: var(--tone-bg-input);
+	border-color: var(--tone-border);
+}
+
+.navigation .filter {
+	flex: none;
+	gap: var(--rb-tone-gap);
+	padding-inline: var(--rb-tone-gap);
+	margin-inline-start: auto;
+	white-space: nowrap;
+	color: var(--tone-ink-secondary);
+}
+
+.navigation .filter:not([data-rb-filter="recent"]) {
+	color: var(--tone-ink);
+	background: var(--tone-bg-selected);
+}
+
+.navigation .picker {
+	flex: 0 1 auto;
+	padding-inline: var(--rb-tone-gap);
+	inline-size: auto;
+	min-inline-size: 0;
+	gap: var(--rb-tone-gap);
+	border-color: transparent;
+	background: transparent;
+	color: var(--tone-ink-secondary);
+	box-shadow: none;
+}
+
+@container (width < 12rem) {
+	.navigation .picker svg {
+		display: none;
+	}
+}
+
+.navigation .picker:hover,
+.navigation .picker[aria-expanded="true"],
+.menu .option:is(:hover, [data-highlighted], [aria-current="true"]) {
+	background: var(--tone-bg-hover);
+}
+
+.navigation .picker:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+.menu {
+	min-inline-size: calc(5 * var(--semantic-dimension-size-medium));
+	max-inline-size: min(80vw, calc(10 * var(--semantic-dimension-size-medium)));
+	max-block-size: min(60vh, var(--available-height, 60vh));
+	overflow-y: auto;
+	padding: var(--rb-tone-gap);
+}
+
+.menu .options {
+	min-inline-size: 0;
+	padding: 0;
+	border: 0;
+	box-shadow: none;
+}
+
+.menu .option {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--rb-tone-gap);
+	color: var(--tone-ink);
+}
+
+.name,
+.list .project,
+[data-coding-browse]:has([data-rb-view]) [data-coding-row-name] {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.list .heading,
+.list .project,
+.note,
+.cell .status,
+.cell .time {
+	font: var(--semantic-typography-ui-tertiary);
+	font-size: var(--tone-text-xs);
+	line-height: var(--rb-tone-detail-line);
+	color: var(--tone-ink-secondary);
+}
+
+.list .heading,
+.note {
+	display: flex;
+	align-items: center;
+	justify-content: start;
+	gap: var(--rb-tone-gap);
+	margin: 0;
+	padding-inline: var(--rb-tone-inset);
+	min-block-size: var(--tone-control-h-sm);
+}
+
+.list .project {
+	margin: 0;
+	padding-inline: var(--rb-tone-inset);
+	font-weight: normal;
+}
+
+.menu svg,
+.navigation button svg,
+.scope button svg,
+.list button svg,
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-rail-actions] button svg {
+	inline-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+	block-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+	flex: none;
+}
+
+/* A 顶行仅调整 SVG 画布。26 px 按钮仍由原来的网格和间距定位。 */
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-rail-actions]
+	button
+	svg[data-rb-rail-icon] {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+}
+
+.list button.heading[aria-expanded="false"] svg {
+	transform: rotate(-90deg);
+}
+
+.list .cell {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: center;
+	min-inline-size: 0;
+	min-block-size: var(--row-height);
+	padding: 0;
+	gap: 0;
+	border-radius: var(--row-radius);
+}
+
+.list .cell[data-selected="true"] {
+	background: var(--tone-bg-input);
+	box-shadow: inset 0 0 0 var(--rb-tone-unit) var(--tone-border);
+}
+
+.list .cell > div:has(> [data-coding-row]) {
+	min-block-size: var(--row-height);
+	column-gap: var(--rb-tone-gap);
+	background: transparent;
+	border-radius: inherit;
+}
+
+.list .cell :is([data-coding-row], .link) {
+	font: var(--semantic-typography-ui-secondary);
+	font-size: var(--tone-text-base);
+	line-height: var(--rb-tone-body-line);
+	color: var(--tone-ink);
+}
+
+.cell .link {
+	display: flex;
+	align-items: center;
+	gap: var(--rb-tone-gap);
+	min-block-size: var(--row-height);
+	padding-inline: var(--rb-tone-inset);
+	text-decoration: none;
+	border-radius: inherit;
+}
+
+.cell .link[aria-current="page"] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.cell .link:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+.cell .avatar {
+	display: flex;
+	flex: none;
+}
+
+.cell .avatar > span {
+	inline-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+	block-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+	font-size: var(--tone-text-xs);
+	background: var(--tone-bg-hover);
+	color: var(--tone-ink-secondary);
+	border: 0;
+}
+
+.cell .status {
+	flex: none;
+	display: inline-flex;
+	gap: var(--rb-tone-gap);
+	padding: 0;
+	min-block-size: 0;
+	background: transparent;
+	border: 0;
+}
+
+.cell .status::before {
+	content: "";
+	block-size: var(--rb-tone-gap);
+	inline-size: var(--rb-tone-gap);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-border-information);
+}
+
+.cell .status[data-rb-status="failed"]::before {
+	background: var(--semantic-color-border-negative);
+}
+
+.cell .status[data-rb-status="working"]::before {
+	background: var(--semantic-color-border-positive);
+}
+
+/* 普通会话左边 15 px，标题再缩进 8 px。右边留 7 px 加分隔线。 */
+html[data-rb-layout="A"] .list .cell[data-rb-session] {
+	margin-inline-end: calc(-1 * var(--space));
+	margin-block-end: calc(var(--gap) - var(--unit));
+}
+html[data-rb-layout="A"] .list .cell[data-rb-session] > div:has(> .avatar, > span > .avatar) {
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+html[data-rb-layout="A"] .cell[data-rb-session] :is(.avatar, span:has(> .avatar)) {
+	display: none;
+}
+
+html[data-rb-layout="A"] .cell[data-rb-session] .status > span {
+	position: absolute;
+	inline-size: var(--rb-tone-unit);
+	block-size: var(--rb-tone-unit);
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+html[data-rb-layout="A"] .cell[data-rb-session] .status::before {
+	inline-size: calc(2 * var(--rb-tone-gap) - var(--rb-tone-unit));
+	block-size: calc(2 * var(--rb-tone-gap) - var(--rb-tone-unit));
+}
+
+.cell .link :is(.status, .time) {
+	margin-inline-start: auto;
+}
+
+.list .files {
+	position: absolute;
+	z-index: 2;
+	inset-inline-end: var(--rb-tone-gap);
+	inset-block-start: 50%;
+	translate: 0 -50%;
+	inline-size: var(--tone-control-h-sm);
+	block-size: var(--tone-control-h-sm);
+	min-block-size: 0;
+	padding: 0;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.list .cell:has([data-coding-more]) .files {
+	inset-inline-end: calc(var(--semantic-dimension-size-small) + var(--rail-row-end) + var(--rb-tone-gap));
+}
+
+.list .cell [data-coding-more] {
+	margin-inline-end: 0;
+}
+
+.list .cell:has([data-coding-row][hidden]) .files {
+	display: none;
+}
+
+@media (hover: hover) {
+	/* 未悬停时，只有状态或时间参与行宽计算。保留原生菜单按钮的键盘顺序。 */
+	.cell:not(:hover, :focus-within, :has([data-popup-open])) span:has(> [data-coding-more]) {
+		position: absolute;
+		inset-inline-end: var(--rail-row-end);
+		pointer-events: none;
+	}
+
+	.cell:is(:hover, :focus-within):has([data-coding-more]) [data-coding-row]:not([hidden]) {
+		max-inline-size: calc(100% - var(--tone-control-h-sm));
+	}
+
+	.cell:not(:hover, :focus-within) .files,
+	.cell:is(:hover, :focus-within) .link :is(.status, .time) {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
+/* Shell 的旧行首标记在当前视图内交给 Tone 头像。项目树仍由 Pi 绘制。 */
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-browse] [data-rb-initial]::before {
+	content: none;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-browse]
+	:is([data-coding-item-of], [data-coding-pinned-item], [data-coding-archived-row], [data-coding-archive]) {
+	border-block-start: 0;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-browse]
+	:is([data-coding-item-of], [data-coding-pinned-item], [data-coding-archived-row])
+	> div:has(> :is([data-coding-row], [data-coding-restore-line])),
+[data-coding-app="desktop"] [data-coding-rail]:has([data-rb-view]) [data-coding-archive-fold] {
+	min-block-size: var(--row-height);
+	border-radius: var(--row-radius);
+	column-gap: var(--gap);
+	margin-block-start: 0;
+}
+
+[data-coding-app="desktop"]
+	[data-coding-rail]:has([data-rb-view])
+	[data-coding-browse]
+	:is([data-coding-row], [data-coding-restore-line]) {
+	align-self: center;
+	margin-block-start: 0;
+}

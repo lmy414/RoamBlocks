@@ -2,9 +2,7 @@
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "dev.roamblocks.shell",
 	"version": "0.1.0",
-	"title": "Shell",
+	"title": "RoamBlocks 界面",
 	"description": "Pi Roam 窗口外壳第一版：顶栏整条（Pi 标志、左侧栏开关、标签栏、右侧栏开关），账号和第二栏的控件并进最左的侧栏。",
-	"requires": [
-		"pi.chrome"
-	]
+	"requires": ["pi.chrome"]
 }

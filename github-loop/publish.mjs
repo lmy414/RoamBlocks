@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { stageTree } from "../plugins/roamblocks-bunny/worktree.ts";
+import { testCommand } from "./checks.mjs";
 import { active, execute, json, network } from "./local.mjs";
 
 export function idle(home) {
@@ -21,7 +23,7 @@ export function idle(home) {
 	}
 }
 export function publication(paths) {
-	const { home, dir, releases, data, project } = paths;
+	const { home, releases, data, project } = paths;
 	const { sync, api, git } = network(paths);
 	const state = () => json(join(releases, "state.json"));
 	const manifest = (v) => json(join(releases, v, "manifest.json"));
@@ -96,25 +98,15 @@ export function publication(paths) {
 			const s = state();
 			assert(!s.installing && !s.problem && s.current === job.previousVersion);
 			if (!s.next) {
-				const folder = join(dir, "stage-" + job.merge);
-				// Detached, clean, never switch a person's checkout. Preserve interrupted stages for recovery.
-				if (!existsSync(folder))
-					await git(["worktree", "add", "--detach", folder, job.merge]);
-				assert(realpathSync(folder) === folder);
-				const local = (...args) => git(["-C", folder, ...args]);
-				assert.equal((await local("rev-parse", "HEAD")).trim(), job.merge);
-				assert.equal(
-					(await local("status", "--porcelain", "--ignored")).trim(),
-					"",
-				);
-				active(paths);
-				await execute(
-					folder,
-					process.execPath,
-					["scripts/release.mjs", "stage", "--stage-for", project],
-					240000,
-				);
-				await git(["worktree", "remove", "--", folder]);
+				await stageTree(project, job.merge, () => active(paths), async (folder) => {
+					const timeout = 240_000;
+					const [program, args] = testCommand(
+						process.execPath,
+						["scripts/release.mjs", "stage", "--stage-for", project],
+						timeout,
+					);
+					await execute(folder, program, args, timeout);
+				});
 			}
 			assert(
 				state().next === job.version &&

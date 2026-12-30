@@ -1,0 +1,118 @@
+/* 文件和更改的选择器挂在 Pi 面板头部，弹层由 Pi 的 Popover 挂到页面上。 */
+.trigger[data-rb-pane-picker],
+.native[data-rb-pane-picker],
+.popup[data-rb-pane-popup] {
+	--picker-line: calc(var(--semantic-dimension-size-small) * 91 / 96);
+	--picker-item: calc(var(--semantic-dimension-size-medium) - var(--semantic-dimension-space-padding-x-small));
+	--picker-font: calc(var(--semantic-typography-ui-tertiary-font-size) * 25 / 24);
+	--picker-gap: var(--semantic-dimension-space-padding-x-small);
+	--picker-inset: var(--semantic-dimension-space-padding-medium);
+	--picker-icon: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	--picker-leading: calc(var(--semantic-dimension-size-x-small) * 35 / 32);
+	box-sizing: border-box;
+	font: var(--picker-font) / var(--picker-leading) var(--semantic-font-family-ui);
+	color: var(--semantic-color-text-primary);
+}
+
+html[data-rb-layout="B"] :is(.trigger, .popup) {
+	--picker-line: var(--semantic-dimension-size-small);
+	--picker-item: var(--picker-line);
+	--picker-inset: var(--semantic-dimension-space-padding-small);
+}
+
+html[data-rb-layout="C"] :is(.trigger, .popup) {
+	--picker-line: var(--semantic-dimension-size-medium);
+	--picker-item: var(--semantic-dimension-size-large);
+	--picker-font: var(--semantic-typography-ui-secondary-font-size);
+	--picker-leading: calc(var(--semantic-dimension-size-x-small) * 5 / 4);
+}
+
+.trigger[data-rb-pane-picker] {
+	display: inline-flex;
+	align-self: start;
+	justify-content: start;
+	align-items: center;
+	gap: var(--picker-gap);
+	min-inline-size: 0;
+	inline-size: auto;
+	max-inline-size: 100%;
+	min-block-size: var(--picker-line);
+	padding: 0 var(--picker-inset);
+	background: transparent;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.trigger[data-rb-pane-picker]:is(:hover, [aria-expanded="true"]) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.trigger > span,
+.item > span {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.trigger > svg,
+.item > svg {
+	flex: none;
+	inline-size: var(--picker-icon);
+	block-size: var(--picker-icon);
+}
+
+.popup[data-rb-pane-popup] {
+	min-inline-size: 0;
+	inline-size: min(16.25rem, var(--available-width, 100vw));
+	max-inline-size: calc(100vw - 2 * var(--picker-inset));
+	padding: var(--picker-gap);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+	box-shadow: var(--tone-shadow-popover);
+}
+
+.popup .list {
+	max-block-size: min(18.75rem, calc(var(--available-height, 100vh) - 2 * var(--picker-gap)));
+	overscroll-behavior: contain;
+	scroll-padding-block: var(--picker-gap);
+}
+
+.popup .item {
+	box-sizing: border-box;
+	gap: var(--picker-gap);
+	min-block-size: var(--picker-item);
+	padding: 0 var(--picker-inset);
+	border-radius: var(--semantic-dimension-radius-small);
+	font: inherit;
+}
+
+.popup .item[aria-selected="true"] {
+	background: var(--semantic-color-background-fill-secondary);
+	font-weight: var(--semantic-typography-ui-label-font-weight);
+}
+
+.popup .item:is(:hover, :focus-visible) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.trigger[data-rb-pane-picker]:focus-visible,
+.native[data-rb-pane-picker]:focus-visible,
+.popup .item:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
+}
+
+.native[data-rb-pane-picker] {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-x-large);
+	padding-inline: var(--picker-inset);
+	background: var(--semantic-color-background-canvas);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+}

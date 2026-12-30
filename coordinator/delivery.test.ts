@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Deliveries } from "./delivery.ts";
 import { Ledger } from "./ledger.ts";
@@ -21,6 +21,7 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	const git = (...args: string[]) =>
 		execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
 			encoding: "utf8",
+			windowsHide: true,
 		}).trim();
 	git("init", "-q", "-b", "main");
 	git("add", ".");
@@ -66,6 +67,7 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.notEqual(a.worker, b.worker);
 	const [x, y] = await Promise.all([runtime.prepare(a), runtime.prepare(b)]);
 	assert.notEqual(x, y);
+	for (const dir of [x, y]) assert.equal(dirname(dir), join(repo, ".local", "worktrees"));
 	for (const row of runtime.trees.list()) assert.equal(JSON.parse(row.id)[0], null);
 	assert.equal(readFileSync(join(x, "docs/sample.md"), "utf8").trim(), "base");
 	assert.throws(() => ledger.executing(a, y));
@@ -285,6 +287,7 @@ test("automatic work requires the authorized tracking tip before reserving a tre
 	const git = (...args: string[]) =>
 		execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
 			encoding: "utf8",
+			windowsHide: true,
 		}).trim();
 	git("init", "-q", "-b", "main");
 	git("commit", "--allow-empty", "-qm", "base");
@@ -321,25 +324,31 @@ test("automatic work requires the authorized tracking tip before reserving a tre
 	const folder = await runtime.prepare(manual);
 	assert.equal(git("-C", folder, "rev-parse", "HEAD"), base);
 	assert.equal(git("rev-parse", "HEAD"), base);
+	git("update-ref", "refs/remotes/origin/main", base);
+	assert.equal(dirname(await runtime.prepare(automatic)), join(repo, ".local", "worktrees"));
 });
 
 test("a viewed legacy restore left pending on failure stays available to the next round", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "rb-restore-"));
 	const repo = join(dir, "repo");
 	mkdirSync(repo);
-	execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-	execFileSync("git", [
-		"-C",
-		repo,
-		"-c",
-		"user.name=Test",
-		"-c",
-		"user.email=test@example.invalid",
-		"commit",
-		"--allow-empty",
-		"-qm",
-		"base",
-	]);
+	execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"], { windowsHide: true });
+	execFileSync(
+		"git",
+		[
+			"-C",
+			repo,
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.invalid",
+			"commit",
+			"--allow-empty",
+			"-qm",
+			"base",
+		],
+		{ windowsHide: true },
+	);
 	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
 	t.after(() => {
 		ledger.db.close();

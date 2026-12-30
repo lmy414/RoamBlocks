@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.tone-preview",
+	"version": "0.1.0",
+	"title": "Tone UI 预览",
+	"description": "在隔离环境中试用示例 BOT 列表的三种布局。",
+	"default": "off"
+}

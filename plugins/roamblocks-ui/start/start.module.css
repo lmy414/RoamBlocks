@@ -1,0 +1,271 @@
+html:has(.enabled) {
+	--rb-start-gap: var(--semantic-dimension-space-padding-small);
+	--rb-start-row: calc(var(--semantic-dimension-size-small) * 13 / 12);
+	--rb-start-icon: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	--rb-start-control: calc(var(--semantic-typography-ui-tertiary-font-size) * 25 / 24);
+	--rb-start-line: calc(var(--semantic-dimension-size-x-small) * 35 / 32);
+	--rb-start-inset: var(--semantic-dimension-space-padding-x-large);
+	--rb-start-width: var(--semantic-dimension-size-max-width-content-medium);
+	--rb-start-heading: var(--semantic-typography-ui-primary);
+}
+
+html[data-rb-layout="B"]:has(.enabled) {
+	--rb-start-gap: var(--semantic-dimension-space-padding-x-small);
+	--rb-start-row: var(--semantic-dimension-size-small);
+	--rb-start-inset: var(--semantic-dimension-space-padding-medium);
+}
+
+html[data-rb-layout="C"]:has(.enabled) {
+	--rb-start-gap: var(--semantic-dimension-space-padding-large);
+	--rb-start-control: var(--semantic-typography-ui-secondary-font-size);
+	--rb-start-line: calc(var(--rb-start-control) * 1.4);
+	--rb-start-row: var(--semantic-dimension-size-medium);
+	--rb-start-icon: var(--semantic-dimension-size-x-small);
+	--rb-start-inset: var(--semantic-dimension-space-padding-xxx-large);
+	--rb-start-width: var(--semantic-dimension-size-max-width-content-large);
+}
+
+.entry[data-rb-start] {
+	align-items: stretch;
+	gap: var(--rb-start-gap);
+	padding: 0;
+	background: transparent;
+	text-align: start;
+	font-family: var(--semantic-font-family-ui);
+
+	& .actions {
+		flex-wrap: wrap;
+		gap: var(--rb-start-gap);
+		margin: 0;
+	}
+
+	& :is(button, .row) {
+		min-block-size: var(--rb-start-row);
+		block-size: auto;
+		inline-size: auto;
+		padding: 0 var(--rb-start-gap);
+		gap: calc(var(--semantic-dimension-space-padding-small) * 13 / 16);
+		font-size: var(--rb-start-control);
+		line-height: var(--rb-start-line);
+		color: var(--semantic-color-text-secondary);
+	}
+
+	& .pick {
+		background: transparent;
+		border: 0;
+		box-shadow: none;
+	}
+
+	& :is(button, .row):is(:hover, :focus-visible) {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+		color: var(--semantic-color-text-primary);
+	}
+
+	& :is(button, .row):focus-visible {
+		outline: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-information);
+		outline-offset: var(--semantic-dimension-border-width-small);
+	}
+
+	& svg {
+		inline-size: var(--rb-start-icon);
+		block-size: var(--rb-start-icon);
+		flex: none;
+	}
+
+	& .recent {
+		min-inline-size: 0;
+	}
+
+	& .label {
+		display: block;
+		padding-inline: var(--rb-start-gap);
+		color: var(--semantic-color-text-secondary);
+		font-size: calc(var(--semantic-typography-ui-tertiary-font-size) * 11 / 12);
+		line-height: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+		font-weight: normal;
+	}
+
+	& .row {
+		justify-content: start;
+		text-decoration: none;
+		color: var(--semantic-color-text-primary);
+	}
+
+	& .row span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+}
+
+/* 位置菜单独立挂在弹层中，保留 Pi 的搜索、高亮与选中状态。 */
+[data-command-menu] [data-command-group] > .projectTitle[id] {
+	font-size: calc(var(--semantic-typography-ui-tertiary-font-size) * 11 / 12);
+	line-height: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	color: var(--semantic-color-text-secondary);
+}
+
+[data-command-menu] [data-command-group] > .projectRow[data-command-row] {
+	display: flex;
+	justify-content: start;
+	gap: calc(var(--semantic-dimension-space-padding-small) * 13 / 16);
+	min-block-size: var(--rb-start-row);
+	padding: 0 var(--rb-start-gap);
+	font-size: var(--rb-start-control);
+	line-height: var(--rb-start-line);
+
+	& > [aria-hidden] {
+		inline-size: var(--rb-start-icon);
+		block-size: var(--rb-start-icon);
+	}
+}
+
+/* 选址、目录、重置和输入同属原生列。只在替代操作就位后移去原始问题和标记。 */
+:is([data-coding-start], [data-coding-project]) > :has([data-coding-start-composer] .entry) {
+	padding-block: var(--rb-start-inset);
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-block-size: 0;
+	overflow: auto;
+
+	& > [data-attach-drop] {
+		block-size: auto;
+		flex: none;
+		margin-block: auto;
+	}
+
+	& [data-coding-start-composer] {
+		padding-block: 0;
+		gap: var(--rb-start-gap);
+	}
+
+	& :has(> .entry) {
+		align-items: stretch;
+		text-align: start;
+		gap: var(--rb-start-gap);
+	}
+
+	& :has(> .entry) > :is(svg[aria-hidden], h2) {
+		display: none;
+	}
+
+	& [data-coding-start-places] {
+		margin-block-start: 0;
+		justify-content: start;
+		font-size: var(--rb-start-control);
+		line-height: var(--rb-start-line);
+	}
+
+	& [data-coding-start-places] button {
+		min-block-size: var(--rb-start-row);
+		block-size: auto;
+		font-size: inherit;
+		line-height: inherit;
+	}
+
+	& [data-coding-start-places] button[data-coding-where] svg {
+		inline-size: var(--rb-start-icon);
+		block-size: var(--rb-start-icon);
+	}
+}
+
+/* 只处理独立的空会话。总管欢迎词在 frame 中控制自己的位置。 */
+@media (height >= 24rem) {
+	[data-attach-drop] > :has(> .entry[data-rb-start="empty"]) {
+		& [data-transcript-edge="start"] {
+			visibility: hidden;
+		}
+
+		&::after {
+			content: "";
+			flex: 1;
+			order: 3;
+		}
+
+		& > :has([data-main-foot]) {
+			order: 2;
+		}
+
+		& > .entry {
+			order: 1;
+			align-items: center;
+			padding-block-end: var(--rb-start-gap);
+		}
+	}
+}
+
+@media (height < 24rem) {
+	[data-attach-drop] > * > .entry[data-rb-start="empty"] {
+		display: none;
+	}
+}
+
+/* 返回首页沿用实际的应用、模型、默认值和远程入口。首用引导保留它的过渡和连接流程。 */
+html:has(.enabled) [data-home-app]:is([data-home-back], [data-home-guest]) {
+	max-inline-size: var(--rb-start-width);
+	margin-inline: auto;
+	padding: var(--rb-start-inset);
+	justify-content: safe center;
+	gap: var(--rb-start-gap);
+
+	& h1 {
+		font: var(--rb-start-heading);
+		overflow-wrap: anywhere;
+	}
+
+	& :has(> [data-home-welcome]) > [inert] {
+		display: none;
+	}
+
+	& [data-home-welcome] {
+		contain: none;
+	}
+
+	& [data-stage] {
+		flex-direction: column;
+		align-items: stretch;
+		gap: var(--rb-start-gap);
+	}
+
+	& [data-map],
+	& [data-home-models] {
+		inline-size: 100%;
+	}
+
+	& [data-map] > :has(> [data-app-tile]) {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--semantic-dimension-space-gap-small);
+	}
+
+	& [data-map] [data-app-tile] {
+		flex: 1 1 12rem;
+		min-inline-size: 0;
+		min-block-size: var(--semantic-dimension-size-x-large);
+		flex-direction: row;
+		align-items: center;
+		padding: var(--semantic-dimension-space-padding-large);
+		border: none;
+		background: var(--semantic-color-background-fill-secondary);
+		overflow-wrap: anywhere;
+	}
+
+	& [data-app-tiles] [data-app-tile] {
+		border: none;
+		background: transparent;
+	}
+
+	& [data-app-tile]:hover {
+		background: var(--semantic-color-background-fill-secondary-hover);
+	}
+
+	& [data-glyph],
+	& [data-map] [data-app-tile] > :last-child {
+		display: none;
+	}
+
+	& [data-act-panel] {
+		flex: none;
+	}
+}

@@ -1,0 +1,4 @@
+Kubai Icons (line) — SVG paths in source/kubai-line-icons.json and the static HTML previews.
+
+Kubai Icons MIT license: licenses/LICENSE-ICONS
+Lucide and Feather notices and licenses: licenses/THIRD-PARTY-NOTICES.txt

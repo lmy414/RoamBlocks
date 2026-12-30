@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { BotTrees, type TreeQuery } from "./bot-trees.ts";
 import { Ledger } from "./ledger.ts";
@@ -52,6 +52,7 @@ test("two Bot sessions share no checkout, reopening preserves identity and uncom
 	const b = await trees.manage({ ...q, botId: randomUUID() });
 	assert.ok(a.move && b.move && a.move !== b.move);
 	assert.equal(a.active, "default");
+	assert.equal(dirname(a.move), join(repo, ".local", "worktrees"));
 	assert.notEqual(a.rows[0].branch, b.rows[0].branch);
 	writeFileSync(join(a.move, path), "edited");
 	assert.equal(readFileSync(join(repo, path), "utf8"), "uncommitted");
@@ -70,6 +71,7 @@ test("release protects active, occupied and dirty trees, keeps branch, and refus
 	const make = { ...q, op: "create" as const, id: randomUUID(), label: "导航" };
 	const tree = await trees.manage(make);
 	assert.ok(tree.move && own.move);
+	assert.equal(dirname(tree.move), join(repo, ".local", "worktrees"));
 	assert.equal((await trees.manage(make)).move, tree.move);
 	await assert.rejects(trees.manage({ ...make, id: randomUUID() }));
 	await assert.rejects(trees.manage({ ...make, botId: randomUUID(), op: "use" }));

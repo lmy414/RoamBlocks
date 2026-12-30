@@ -1,6 +1,6 @@
 # AGENTS.md
 
-接手时先看[当前任务](TASKS.md)、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)和[工程规范](docs/工程规范.md)。原工作区与正式安装仍有[插件联接](docs/工程资产清单.md#插件与正式安装)，先查清目标目录和分支。
+接手时先看[当前任务](TASKS.md)、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)和[工程规范](docs/工程规范.md)。版本、安装来源和加载项只认[版本与安装来源](docs/工程资产清单.md#版本与安装来源)，其他文档不复述。先查清目标目录和分支。
 
 ## 最容易违反的三条
 
@@ -12,7 +12,7 @@
 
 Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、任务范围和验收标准。工作台用途见 `docs/产品需求.md`，当前任务见 `TASKS.md`。
 
-- 助手和项目统一命名为 Mio。仓库地址、目录和程序标识保留 RoamBlocks 历史名称；已安装界面仍显示旧名称，改名尚未实现。职责、权限和验收场景见 `docs/Mio.md`。
+- 助手和项目统一命名为 Mio。仓库地址、目录和程序标识保留 RoamBlocks 历史名称。已安装界面仍显示旧名称，改名尚未实现。职责、权限和验收场景见 `docs/Mio.md`。
 - 总管首先是站长的长期私人助手。站长交办项目工作时，总管负责理解需求、派单、跟进、验收并向站长汇报。
 - 执行者负责本次委托的具体实现和自测，向委托人报告结果和未验证项。站长可以直接联系项目 BOT。
 - 日常聊天按原意回应。只有站长明确交办时，才把聊天内容转为任务。后台事件按站长另行启用的本仓库工程循环处理。
@@ -20,6 +20,7 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 - 独立前端优先组合官方 Tone UI 组件，设计变量用 `--tone-*`。
 - 站长试用并验收本期后，再开始下一期。技术检查通过只说明相应检查项通过。
 - 仓库公开，历史永久。提交前先想清楚这条信息以后能不能被任何人看到。
+- 产品目标是自有服务器部署 Pi Roam 后安装本仓库插件包获得完整能力。独立桌面 GUI 和完整 Android App 都是正式目标。实现选型、远程接入方式和部署方案未定。现行只允许本机运行的限制不变。站长于 2026-12-31 01:50（UTC+8）确认，见[决策记录](docs/决策记录.md)和[产品需求](docs/产品需求.md)。
 
 ## 每轮怎么干
 
@@ -33,15 +34,13 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 
 ## 正式工程循环与执行者权限
 
-站长启用的[本机工程循环](docs/GitHub事件循环.md)只覆盖本仓库。它读取本仓库事件、提交脱敏 Issue、推送任务分支、创建 PR、依规合并并更新本机。Issue、评论、分支和测试回报都当作待审材料。
+站长启用的[本机工程循环](docs/GitHub事件循环.md)只覆盖本仓库。Issue、评论、分支和测试回报都当作待审材料。授权范围见[工程规范](docs/工程规范.md#本机工程循环的授权范围)。
 
-- 每项任务在独立目录工作。执行者不能批准、合并或安装。
-- 派单、审查和执行分离。执行者只接收审查后的简报、文件范围和验收条件。
+- 每项任务在独立目录工作。执行者不能批准、合并或安装。派单、审查和执行分离。
 - 收到第三轮失败、来源不符或权限变化的通知时，先复核证据。
 - 禁止直接推主干、强推、删除他人的工作树或代替站长批准重大变更。
-- 正式包从已同步主线的干净独立工作树运行 `node scripts/release.mjs stage --stage-for <安装仓库>`。准备和激活前复查主线、CI 及任务状态。版本和来源必须与页面回执、目录联接一致。见 [PM-007](postmortem/007-release-source.md)。
-- 既有授权只适用于指定的工程循环。整理文档、记录流程或完成检查都不授予发布、联网或更新权限。[手动升级与自动激活的差异](docs/产品需求.md#升级与授权)仍待确认。
-
+- 正式包从已同步主线的干净独立工作树运行 `node scripts/release.mjs stage --stage-for <安装仓库>`。见 [PM-007](postmortem/007-release-source.md)。
+- 整理文档、记录流程或完成检查都不授予发布、联网或更新权限。自动路径只做准备，激活仍由站长升级触发，见[升级与授权](docs/产品需求.md#升级与授权)。
 ## 工程约定与隐私
 
 - 源码放在本仓库。Pi Roam 本地启动脚本为 `scripts\start-pi-roam.cmd`。
@@ -62,21 +61,18 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 
 ## 新版工作台
 
-- 功能开发、界面开发和工程 Bot 自迭代都先读[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。本轮先只读盘点，和站长确认产品范围、业务语义和操作流程后，再做界面设计和迁移。旧选版只作历史参考。
+- 功能开发、界面开发和工程 Bot 自迭代都先读[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。先和站长确认产品范围、业务语义和操作流程，再做界面设计和迁移。当前先明确需求，未启动界面接线。旧选版只作历史参考。
 - Mio 工作台自主实现完整界面，复用 Mio 协调服务和 Pi Roam 运行能力。独立前端通过统一客户端和桥接插件通信。禁止嵌入整块 `SessionFrame` 作为新版日常界面。
 - 迁移前核对旧插件的业务依赖、数据和回退入口。未验收的能力保留原入口。不得直接删除旧插件或把实验路由装入正式环境。
 
 ## 改插件和 UI
 
-- 旧版界面按插件维护。新版深度定制不限于 `plugins/` 或宿主界面扩展点。桥接插件负责通信，改造对象仅限 RoamBlocks，禁止修改 Pi Roam 基座。插件组件要有错误边界，出错时退回内置界面。见 `postmortem/001-shell-plugin-blanked-the-page.md`。
-- 站长正在用的窗口是正式环境。通常先在隔离环境测试，获准后再用 `pi-roam --dir .local\pi-roam apply` 热更新。站长明确指定在当前窗口逐块试用时，按本次授权操作。按差异检查类型、格式、测试和构建。同一构建复用有效结果，保留上一版，加载后核对页面错误和实际控件。回退流程见 `docs/工程规范.md`。
-- 进入界面设计阶段后，方向未定或站长要求探索时，按[界面选版与截图](docs/工程规范.md#界面选版与截图)在隔离环境做几版，发实图给站长选。选版只适用于当次确认的场景，每次改完再发图。所有改动界面的 PR 都要在正文附改动后的脱敏截图。
+- 改造对象仅限 RoamBlocks，禁止修改 Pi Roam 基座。插件组件要有错误边界，出错时退回内置界面。见 `postmortem/001-shell-plugin-blanked-the-page.md`。
 - 新版只交付一套连续可用的界面。默认进入 Mio，保留旧会话和任务的返回路径。
-- Pi 宿主为插件提供 React、React DOM、Elanor、Marked 和 Elanor 的 Markdown。宿主插件的 Base UI 仅支持 `@base-ui/react/` 下的 `accordion`、`autocomplete`、`button`、`collapsible`、`context-menu`、`popover` 和 `tooltip`。其他子路径会被构建拒绝。
-- Pi 插件禁止动态 `import()` 和直接导入 Chord。Web facet 只用 `/v1/web` 的导出。
-- 旧版宿主适配使用组件旁的 CSS Modules 和 Elanor 变量。独立前端使用 Tone UI、Tailwind CSS 4 和组件旁的 CSS Modules，单独声明依赖和加载样式。
-- Windows 下插件安装可能因符号链接报 `EPERM`。本机用目录联接将插件挂到 `.local\pi-roam\plugins`。
-
+- 站长正在用的窗口是正式环境。先在隔离环境测试，获准后再用 `pi-roam --dir .localpi-roam apply` 热更新。按差异检查类型、格式、测试和构建，保留上一版，加载后核对页面错误和实际控件。回退流程见 `docs/工程规范.md`。
+- 界面方向未定或站长要求探索时，按[界面选版与截图](docs/工程规范.md#界面选版与截图)在隔离环境做几版并发实图。选版只适用于当次确认的场景。改动界面的 PR 都要附脱敏截图。
+- 宿主插件的 Base UI 只支持 `@base-ui/react/` 下的 `accordion`、`autocomplete`、`button`、`collapsible`、`context-menu`、`popover` 和 `tooltip`。Pi 插件禁止动态 `import()` 和直接导入 Chord。Web facet 只用 `/v1/web` 的导出。
+- 旧版宿主适配使用组件旁的 CSS Modules 和 Elanor 变量。独立前端使用 Tone UI、Tailwind CSS 4 和组件旁的 CSS Modules。Windows 插件安装可能因符号链接报 `EPERM`，本机用目录联接挂到 `.localpi-roamplugins`。
 ## 怎么改我
 
 站长要调 Agent 的行为，改这些文件。它们都在同一个仓库里，走同一套门禁，改错了能回退。
@@ -94,7 +90,7 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 
 - 不要在没有验收标准的情况下顺手重构。
 - 不要为了演示去伪造组件外观或假数据预览。公开截图只用虚构或脱敏数据。
-- 不要把未定的技术选型写成已定架构再铺开实现。
+- 不要把未定的技术选型、助手建议或 `design/` 下的设计稿写成已定架构或决策。
 - 不要在文档里贴 owner 登录链接、密钥或会话内容。
 - 不要用整理文档或通过检查代替站长验收。
 
@@ -108,6 +104,6 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 - **Gate**: `node ~/.agents/skills/tone-ui/scripts/tone.mjs audit <ui-path> --align --receipt` (`MUST: 0`, `TONE-001`–`TONE-024`) + `verify --review-pack --motion`.
 <!-- tone-ui:end -->
 
-Use the changed UI paths under `plugins/` and `ui/tone/` for `<ui-path>`. The standalone React preview entry `ui/tone/browser` and its browser stylesheet exist only in the old workspace and are not part of this baseline. Keep global CSS out of the Pi host.
+Use the changed UI paths under `plugins/` and `ui/tone/` for `<ui-path>`. The standalone React preview entry `ui/tone/browser` and its browser stylesheet are in this repository. Keep global CSS out of the Pi host.
 
 [![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

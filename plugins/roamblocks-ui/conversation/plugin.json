@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.conversation",
+	"version": "0.1.0",
+	"title": "聊天阅读区",
+	"description": "调整会话记录的阅读宽度、消息气泡和 Markdown 排版，提供回答操作与下载。",
+	"default": "on"
+}

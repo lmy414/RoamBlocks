@@ -1,0 +1,923 @@
+/* 每个弹层都有自己的门户。只在 Coding 页面挂载后启用，沿用 frame 的密度。 */
+html[data-rb-menus] {
+	--rb-menu-row: calc(var(--semantic-dimension-size-small) + var(--semantic-dimension-space-padding-small));
+	--rb-menu-gap: var(--semantic-dimension-space-padding-x-small);
+	--rb-menu-unit: var(--semantic-dimension-border-width-default);
+	--rb-menu-size: var(--semantic-typography-ui-tertiary-font-size);
+	--rb-menu-base: calc(var(--rb-menu-size) + var(--rb-menu-unit));
+	--rb-menu-label: calc(var(--rb-menu-base) - var(--rb-menu-unit) / 2);
+	--rb-menu-detail: calc(var(--rb-menu-size) - var(--rb-menu-unit));
+	--rb-menu-control: var(--rb-menu-label) / 1.4 var(--semantic-font-family-ui);
+	--rb-menu-body:
+		var(--rb-menu-base) / calc(var(--rb-menu-base) + var(--semantic-dimension-space-padding-medium))
+		var(--semantic-font-family-ui);
+	--rb-menu-sub:
+		var(--rb-menu-detail) / calc(var(--rb-menu-detail) + var(--semantic-dimension-space-padding-x-small))
+		var(--semantic-font-family-ui);
+	--rb-menu-pad: var(--semantic-dimension-space-padding-large);
+	--rb-menu-radius: calc(var(--semantic-dimension-radius-medium) + var(--rb-menu-unit));
+	--rb-menu-icon: min(
+		var(--semantic-dimension-size-icon),
+		calc(var(--semantic-dimension-size-x-small) - var(--rb-menu-unit))
+	);
+	--rb-menu-muted: var(--semantic-color-text-secondary);
+	--rb-menu-fill: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--rb-menu-selected: var(--semantic-color-background-fill-ghost-neutral-active);
+	--rb-menu-surface: var(--semantic-color-background-surface);
+}
+
+html[data-rb-menus][data-rb-layout="B"] {
+	--rb-menu-row: var(--semantic-dimension-size-small);
+	--rb-menu-gap: var(--semantic-dimension-space-gap-x-small);
+	--rb-menu-pad: var(--semantic-dimension-space-padding-medium);
+}
+
+html[data-rb-menus][data-rb-layout="C"] {
+	--rb-menu-row: var(--semantic-dimension-size-large);
+	--rb-menu-base: var(--semantic-typography-ui-secondary-font-size);
+	--rb-menu-label: var(--rb-menu-base);
+	--rb-menu-detail: var(--rb-menu-size);
+	--rb-menu-gap: var(--semantic-dimension-space-gap-medium);
+	--rb-menu-pad: var(--semantic-dimension-space-padding-x-large);
+}
+
+@media (width < 48rem), (pointer: coarse) {
+	html[data-rb-menus],
+	html[data-rb-menus][data-rb-layout] {
+		--rb-menu-row: var(--semantic-dimension-size-x-large);
+	}
+}
+
+/* 搜索栏与结果各自保持固定位置。保留 Pi 的滚动视口、查询标签与快捷键菜单。 */
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) {
+	font: var(--rb-menu-control);
+	background: var(--rb-menu-surface);
+}
+
+@media (width >= 48rem) {
+	html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)):not(:has([data-command-handle])) {
+		max-inline-size: calc(20 * var(--semantic-dimension-size-medium));
+		border-radius: var(--semantic-dimension-radius-large);
+	}
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) > form[role="search"] {
+	margin: 0;
+	min-block-size: calc(var(--rb-menu-row) + var(--rb-menu-gap) * 2 + var(--rb-menu-unit));
+	padding: 0 var(--rb-menu-pad);
+	gap: var(--rb-menu-gap);
+	border: 0;
+	border-radius: var(--rb-menu-radius);
+	background: var(--semantic-color-background-fill-secondary);
+	flex-wrap: wrap;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) > form[role="search"]:focus-within {
+	box-shadow: inset 0 0 0 var(--semantic-dimension-border-width-small) var(--semantic-color-focus-ring);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) > form input {
+	min-inline-size: min(8rem, 100%);
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-command-chip] {
+	border-radius: var(--rb-menu-radius);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [role="listbox"] {
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad) var(--rb-menu-pad);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-command-group] {
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	[data-command-group]:not([data-rb-command-group])
+	> [id]:first-child {
+	padding: var(--rb-menu-pad) var(--rb-menu-gap) var(--rb-menu-gap);
+	color: var(--rb-menu-muted);
+	font: var(--rb-menu-sub);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	:is([data-command-row], [data-search-hit])[data-rb-menu-part="menu-item"] {
+	display: flex;
+	justify-content: start;
+	gap: var(--semantic-dimension-space-padding-small);
+	color: var(--semantic-color-text-primary);
+	min-block-size: var(--rb-menu-row);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad);
+	border-radius: var(--rb-menu-radius);
+	box-sizing: border-box;
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	[data-command-row][data-rb-menu-part="menu-item"]:has(+ [data-command-more]) {
+	padding-inline-end: calc(var(--semantic-dimension-size-medium) + var(--rb-menu-pad));
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	[data-command-row][data-rb-menu-part="menu-item"]
+	> [aria-hidden="true"] {
+	inline-size: var(--rb-menu-icon);
+	block-size: var(--rb-menu-icon);
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	[data-command-row][data-rb-menu-part="menu-item"]
+	> span:has([data-command-hint]) {
+	gap: var(--rb-menu-gap);
+	min-inline-size: 0;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-command-hint],
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-search-path] {
+	font: var(--rb-menu-sub);
+	color: var(--rb-menu-muted);
+}
+
+html[data-rb-menus]
+	[data-command-menu]:where(:not(.shell-side *))
+	[data-command-row][data-rb-menu-part="menu-item"]
+	> [data-command-hint] {
+	margin-inline-start: auto;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-search-hit] {
+	grid-template-columns: minmax(0, 1fr);
+	min-inline-size: 0;
+	padding: var(--rb-menu-gap) var(--semantic-dimension-space-padding-small);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-search-title] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-search-excerpt] {
+	font: var(--rb-menu-sub);
+	color: var(--rb-menu-muted);
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-key-caps] kbd {
+	font: var(--rb-menu-sub);
+	min-inline-size: 0;
+	block-size: auto;
+	padding-inline: var(--rb-menu-gap);
+	color: var(--rb-menu-muted);
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+}
+
+html[data-rb-menus] :is(.back, .find, .filter) svg {
+	inline-size: var(--rb-menu-icon);
+	block-size: var(--rb-menu-icon);
+}
+
+html[data-rb-menus] .back:dir(rtl) [data-rb-search-return] svg {
+	transform: scaleX(-1);
+}
+
+/* 只在绑定成功的 Pi 节点上调整菜单尺寸。 */
+html[data-rb-menus] [data-rb-menu-part="menu-content"] {
+	padding: var(--rb-menu-gap);
+	background: var(--rb-menu-surface);
+	border-color: var(--semantic-color-border-secondary);
+	border-radius: var(--rb-menu-radius);
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus] [data-rb-menu-part="menu-item"] {
+	min-block-size: var(--rb-menu-row);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad);
+	border-radius: var(--rb-menu-radius);
+	font: var(--rb-menu-control);
+	box-sizing: border-box;
+}
+
+html[data-rb-menus] [data-rb-menu-part="menu-item"]:is([data-disabled], [aria-disabled="true"]) {
+	color: var(--semantic-color-text-secondary);
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: default;
+}
+
+html[data-rb-menus]
+	[data-rb-menu-part="menu-item"]:is([data-tone="danger"], [data-tone="destructive"], [data-semantic="negative"]) {
+	color: var(--semantic-color-text-negative);
+}
+
+html[data-rb-menus]
+	[data-rb-menu-part="menu-content"]
+	:is(
+		[data-coding-action],
+		[data-coding-new-entry],
+		[data-coding-add-item],
+		[data-coding-add-thing],
+		[data-coding-add-new],
+		[data-coding-inbox-menu] [role="menuitem"]
+	)
+	> span
+	> svg {
+	inline-size: var(--rb-menu-icon);
+	block-size: var(--rb-menu-icon);
+}
+
+html[data-rb-menus] [data-rb-menu-part="menu-content"] [data-coding-note] {
+	padding-inline: var(--rb-menu-pad);
+	color: var(--rb-menu-muted);
+	font: var(--rb-menu-sub);
+}
+
+/* 模型正文占第一行，提供方在下方，选中标记跨行。思考级别维持单行。 */
+html[data-rb-menus]
+:is([data-providers-models]:where(:not(.shell-side *)), [data-providers-levels]:where(:not(.shell-side *))) {
+	border-radius: var(--rb-menu-radius);
+	background: var(--rb-menu-surface);
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) > :has(> [data-providers-search]) {
+	margin: var(--rb-menu-gap);
+	border-radius: var(--rb-menu-radius);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+html[data-rb-menus]
+	[data-providers-models]:where(:not(.shell-side *))
+	[data-providers-group]
+	> :first-child:not([data-providers-model]) {
+	font: var(--rb-menu-sub);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	padding-inline: var(--rb-menu-pad);
+}
+
+html[data-rb-menus]
+	:is(
+		[data-providers-models]:where(:not(.shell-side *)) [data-providers-model],
+		[data-providers-levels]:where(:not(.shell-side *)) [data-providers-level]
+	) {
+	min-block-size: var(--rb-menu-row);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad);
+	border-radius: var(--rb-menu-radius);
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) [data-providers-model] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	row-gap: 0;
+	align-items: start;
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) [data-providers-model] > span:first-of-type {
+	grid-column: 1;
+	max-inline-size: none;
+	color: var(--rb-menu-muted);
+	font: var(--rb-menu-sub);
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) [data-providers-model] > span:last-of-type {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	align-self: center;
+}
+
+html[data-rb-menus]
+	:is(
+		[data-command-row][data-rb-menu-part="menu-item"],
+		[data-search-hit],
+		[data-providers-models]:where(:not(.shell-side *)) [data-providers-model],
+		[data-providers-levels]:where(:not(.shell-side *)) [data-providers-level]
+	)[data-highlighted]:not([data-disabled]) {
+	background: var(--rb-menu-selected);
+	outline: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-primary);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-small));
+}
+
+/* 独立面板和确认框继续由 Pi 管理高度、焦点与操作。 */
+html[data-rb-menus] [data-things-confirm] :is([data-things-confirm-go], [data-things-confirm-cancel]) {
+	border-radius: var(--rb-menu-radius);
+}
+
+html[data-rb-menus] [data-things-row-sheet] > :has(> [data-sheet-close]) {
+	padding-inline: var(--rb-menu-gap);
+	padding-block-end: var(--rb-menu-pad);
+}
+
+html[data-rb-menus] [data-sheet-frame] [data-things-add-thing] [data-things-make-choices] {
+	gap: var(--rb-menu-pad);
+}
+
+html[data-rb-menus] .back {
+	display: flex;
+	align-items: center;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) .back {
+	order: 1;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-command-close] {
+	order: 2;
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) .back {
+	grid-area: 1 / 2;
+}
+
+html[data-rb-menus] [data-providers-models]:where(:not(.shell-side *)) > :has(> [data-providers-search]) {
+	grid-template-columns: minmax(0, 1fr) auto;
+	padding-block: 0;
+	min-block-size: var(--rb-menu-row);
+}
+
+html[data-rb-menus] [data-providers-search][data-rb-menu-part]::placeholder {
+	color: transparent;
+}
+
+html[data-rb-menus] :is(.back, .find, .filter) button {
+	inline-size: var(--rb-menu-row);
+	padding: 0;
+	color: var(--rb-menu-muted);
+	border-radius: var(--rb-menu-radius);
+}
+
+/* 设置总览和详情各自滚动。只有原生分组目录出现后才建立双栏。 */
+html[data-rb-menus] [data-coding-app]
+	main
+	:is([data-coding-hosted-settings], [data-coding-place-settings] > div):has(> [data-things-settings]) {
+	container: rb-settings / inline-size;
+}
+
+html[data-rb-menus] [data-coding-app] main [data-things-settings]:has(> .index) {
+	display: flex;
+	flex-direction: column;
+	gap: var(--rb-menu-pad);
+	max-inline-size: 58rem;
+	margin-inline: auto;
+}
+
+html[data-rb-menus] .index {
+	order: -1;
+	min-inline-size: 0;
+}
+
+html[data-rb-menus] .index nav {
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-x-small);
+}
+
+html[data-rb-menus] .index nav button {
+	max-inline-size: 100%;
+	justify-content: start;
+	gap: var(--rb-menu-gap);
+	flex: none;
+	min-block-size: var(--rb-menu-row);
+	padding-inline: var(--rb-menu-pad);
+	border-radius: var(--rb-menu-radius);
+	color: var(--rb-menu-muted);
+	font: var(--rb-menu-control);
+	text-align: start;
+}
+
+html[data-rb-menus] .index nav button span,
+html[data-rb-menus] .index nav button small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+html[data-rb-menus] .index button[aria-current] {
+	background: var(--rb-menu-selected);
+	color: var(--semantic-color-text-primary);
+}
+
+@container rb-settings (width >= 46rem) {
+	html[data-rb-menus] [data-coding-app] main [data-things-settings]:has(> .index) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(9rem, 22%);
+		gap: var(--semantic-dimension-space-padding-xxx-large);
+	}
+
+	html[data-rb-menus] .index {
+		order: 0;
+		align-self: start;
+		position: sticky;
+		inset-block-start: 0;
+	}
+
+	html[data-rb-menus] .index nav {
+		flex-direction: column;
+		max-block-size: 65dvh;
+	}
+
+	html[data-rb-menus] .index nav button {
+		justify-content: start;
+	}
+}
+
+html[data-rb-menus] [data-coding-app] main :is([data-things-settings], [data-coding-inbox]) [data-things-head] {
+	align-items: center;
+	padding: var(--rb-menu-pad) var(--rb-menu-gap);
+	gap: var(--rb-menu-pad);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	:is([data-things-settings], [data-coding-inbox])
+	[data-things-head]
+	> [aria-hidden="true"] {
+	background: transparent;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+	color: var(--rb-menu-muted);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	:is([data-things-settings], [data-coding-inbox])
+	[data-things-head]
+	[data-things-name] {
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> :is([data-things-workspace-settings], [data-things-thing-settings]) {
+	max-inline-size: 46rem;
+	min-inline-size: 0;
+	gap: var(--rb-menu-gap);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> :is([data-things-workspace-settings], [data-things-thing-settings])
+	> h3 {
+	padding: var(--rb-menu-pad) var(--rb-menu-gap) 0;
+	scroll-margin-block-start: var(--rb-menu-pad);
+	font: var(--rb-menu-sub);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> [data-things-workspace-settings]
+	> h3:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+html[data-rb-menus]
+	:is(
+		[data-coding-app] main [data-things-settings] > [data-things-workspace-settings],
+		[data-coding-app] main [data-things-settings] > [data-things-thing-settings]
+	)
+	> ul:has(> li > [data-iconless], > li > [data-tone], > li > button, > li > a) {
+	border: 0;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> :is([data-things-workspace-settings], [data-things-thing-settings])
+	> ul
+	> li:has(> [data-tone], > [data-iconless], > button, > a) {
+	border: 0;
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> :is([data-things-workspace-settings], [data-things-thing-settings])
+	> ul
+	> li
+	> :is(button, a):not([data-narrow]) {
+	border-radius: var(--rb-menu-radius);
+	min-block-size: var(--rb-menu-row);
+	padding-block: var(--rb-menu-gap);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-things-settings]
+	> :is([data-things-workspace-settings], [data-things-thing-settings])
+	> ul
+	> li
+	> :is(button, a)[aria-current] {
+	background: var(--rb-menu-selected);
+}
+
+/* 收件箱保留原行的整行点击层、时间与菜单位置。查找栏只访问当前列表。 */
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox] > div:has(> [data-things-head]) {
+	max-inline-size: 50rem;
+	gap: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox] h3 > [role="tablist"] {
+	margin: 0;
+	padding: 0;
+	max-inline-size: 100%;
+	display: inline-flex;
+	gap: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox] h3 > [role="tablist"] [role="tab"] {
+	font: var(--rb-menu-control);
+	min-block-size: var(--rb-menu-row);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad);
+	color: var(--rb-menu-muted);
+	border-radius: var(--rb-menu-radius);
+}
+
+html[data-rb-menus]
+	[data-coding-app]
+	main
+	[data-coding-inbox]
+	h3
+	> [role="tablist"]
+	[role="tab"][aria-selected="true"] {
+	background: var(--rb-menu-selected);
+	color: var(--semantic-color-text-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox]:has([data-rb-inbox-find]) {
+	scroll-padding-block-start: calc(var(--rb-menu-row) + 4 * var(--rb-menu-gap));
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-list] {
+	display: flex;
+	flex-direction: column;
+	container: rb-inbox / inline-size;
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-list] > ul {
+	border: 0;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+html[data-rb-menus] .find,
+html[data-rb-menus] .filter {
+	order: -1;
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--rb-menu-gap) var(--rb-menu-pad);
+	margin-block: var(--rb-menu-gap);
+	background: var(--semantic-color-background-fill-secondary);
+	border-radius: var(--rb-menu-radius);
+	color: var(--rb-menu-muted);
+}
+
+html[data-rb-menus] .filter {
+	position: static;
+	padding-block: 0;
+}
+
+html[data-rb-menus] :is(.find, .filter) input {
+	block-size: calc(var(--rb-menu-row) - var(--rb-menu-gap));
+	flex: 1;
+	min-inline-size: 0;
+	padding-inline: var(--rb-menu-gap);
+	box-shadow: none;
+	border: 0;
+	background: transparent;
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus] :is(.find, .index) output,
+html[data-rb-menus] .index small {
+	font: var(--rb-menu-sub);
+	white-space: nowrap;
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] {
+	font: var(--rb-menu-control);
+	border: 0;
+	border-radius: var(--rb-menu-radius);
+	padding: var(--rb-menu-pad);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item]:has([data-rb-inbox-hit]) {
+	background: var(--rb-menu-fill);
+	box-shadow: inset 0 0 0 var(--semantic-dimension-border-width-small) var(--semantic-color-border-primary);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] [data-coding-inbox-icon] {
+	background: transparent;
+	padding: 0;
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] [data-coding-inbox-icon] svg {
+	inline-size: var(--rb-menu-icon);
+	block-size: var(--rb-menu-icon);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-row] {
+	justify-content: start;
+	display: flex;
+	flex-direction: column;
+	align-items: start;
+	gap: var(--rb-menu-gap);
+	font: var(--rb-menu-body);
+	padding: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-coding-app] main [data-coding-inbox-row]::after {
+	border-radius: var(--rb-menu-radius);
+}
+
+@container rb-inbox (width >= 32rem) {
+	html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] > div:has(> [data-coding-inbox-row]) {
+		display: grid;
+		grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+		align-items: start;
+		column-gap: var(--rb-menu-pad);
+	}
+
+	html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] > div > :has([data-coding-inbox-title]) {
+		grid-column: 1;
+	}
+
+	html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] [data-coding-inbox-row] {
+		grid-column: 2;
+		align-self: center;
+	}
+
+	html[data-rb-menus] [data-coding-app] main [data-coding-inbox-item] > div > :nth-child(n + 3) {
+		grid-column: 1 / -1;
+	}
+}
+
+@container rb-inbox (width < 24rem) {
+	html[data-rb-menus] .find {
+		position: static;
+		flex-wrap: wrap;
+	}
+
+	html[data-rb-menus] .find input {
+		flex-basis: calc(100% - var(--semantic-dimension-size-medium));
+	}
+}
+
+/* Tone 的弹层默认居中。Pi 由自己的视口、抽屉和浮层定位。 */
+html[data-rb-menus] [data-rb-menu-part="dialog-content"] {
+	border-radius: var(--semantic-dimension-radius-large);
+	padding: var(--rb-menu-pad);
+	position: static;
+	inset: auto;
+	translate: none;
+	transform: none;
+	transition:
+		transform var(--semantic-transition-movement-popup),
+		opacity var(--semantic-transition-fade);
+	z-index: auto;
+	inline-size: min(var(--semantic-dimension-size-max-width-modal), 100%);
+	max-block-size: calc(100dvh - 2 * var(--rb-menu-pad));
+	background: var(--rb-menu-surface);
+	box-shadow: var(--semantic-shadow-popup);
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-content"][data-things-row-sheet] {
+	inline-size: min(28rem, 100%);
+	max-block-size: 85dvh;
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-content"][data-things-confirm] {
+	inline-size: min(26rem, 100%);
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-content"][data-sheet-frame="modal"] {
+	--sheet-gutter: var(--rb-menu-pad);
+	inline-size: min(40rem, 100%);
+	max-block-size: 85dvh;
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-content"][data-command-menu]:where(:not(.shell-side *)) {
+	position: fixed;
+	inset-block-start: var(--semantic-dimension-space-padding-xxxx-large);
+	inset-inline: var(--semantic-dimension-space-padding-medium);
+	z-index: var(--semantic-number-layer-overlay);
+	inline-size: auto;
+	max-block-size: min(
+		var(--semantic-dimension-size-max-height-search-dialog),
+		calc(100dvh - var(--semantic-dimension-space-padding-xxxx-large) - var(--rb-menu-pad))
+	);
+	padding: 0;
+	overflow: hidden;
+}
+
+/* 仅沿用 Pi 的开合标记，取消 Tone 自带的位移起点。 */
+@starting-style {
+	html[data-rb-menus] [data-rb-menu-part="dialog-content"] {
+		opacity: var(--semantic-number-opacity-visible);
+		transform: none;
+	}
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-content"]:is([data-starting-style], [data-ending-style]) {
+	opacity: var(--semantic-number-opacity-hidden);
+	transform: scale(var(--semantic-number-scale-popup));
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-footer"] :is([data-things-confirm-go], [data-things-confirm-cancel]) {
+	min-block-size: var(--rb-menu-row);
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-header"] {
+	margin-block-end: 0;
+	gap: var(--rb-menu-gap);
+	min-inline-size: 0;
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-header"]:is([data-things-head], header, form) {
+	justify-content: start;
+}
+
+html[data-rb-menus] [data-figure-detail] [data-rb-menu-part="dialog-header"] {
+	align-items: baseline;
+	justify-content: space-between;
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-title"] {
+	font: var(--rb-menu-body);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	min-inline-size: 0;
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-body"] {
+	font: var(--rb-menu-body);
+	color: var(--semantic-color-text-primary);
+	min-inline-size: 0;
+}
+
+html[data-rb-menus] :is([data-things-confirm], [data-things-confirm-popover]) p[data-rb-menu-part="dialog-body"] {
+	margin: 0;
+	color: var(--rb-menu-muted);
+}
+
+html[data-rb-menus] [data-rb-menu-part="dialog-footer"] {
+	flex-wrap: wrap;
+	gap: var(--rb-menu-gap);
+	margin-block-start: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-figure-detail] > section {
+	min-inline-size: min(calc(7 * var(--semantic-dimension-size-medium)), 100%);
+	gap: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-figure-detail] [data-figure-headline] {
+	font: var(--rb-menu-control);
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-rb-menus] [data-figure-detail] [data-rb-menu-part="dialog-body"] {
+	font: var(--rb-menu-control);
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-rb-menus] [data-rb-menu-part="popover-content"] {
+	border-radius: var(--rb-menu-radius);
+	padding: var(--rb-menu-pad);
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus] [data-rb-menu-part="select-content"] {
+	padding: 0;
+	font: var(--rb-menu-control);
+	border: 0;
+	box-shadow: var(--semantic-shadow-popup);
+}
+
+html[data-rb-menus] [data-rb-menu-part="select-item"] {
+	padding-block: var(--rb-menu-gap);
+	font: var(--rb-menu-control);
+	padding-inline: var(--rb-menu-pad);
+	min-block-size: var(--rb-menu-row);
+}
+
+html[data-rb-menus] [data-rb-menu-part="input"] {
+	box-sizing: border-box;
+	min-block-size: var(--rb-menu-row);
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus]
+	:is([data-command-menu]:where(:not(.shell-side *)), [data-providers-models]:where(:not(.shell-side *)))
+	[data-rb-menu-part="input"] {
+	padding: 0;
+	background: transparent;
+	box-shadow: none;
+	border: 0;
+}
+
+html[data-rb-menus] [data-command-menu]:where(:not(.shell-side *)) [data-rb-menu-part="input"] {
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus] [data-things-row-rename][data-rb-menu-part="input"] {
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: inset 0 calc(-1 * var(--rb-menu-unit)) 0 var(--semantic-color-focus-ring);
+}
+
+html[data-rb-menus] [data-rb-menu-part="select-trigger"] {
+	inline-size: auto;
+	min-block-size: var(--rb-menu-row);
+	max-inline-size: 100%;
+	font: var(--rb-menu-control);
+}
+
+html[data-rb-menus] [data-rb-menu-part="empty-state"] {
+	padding: var(--rb-menu-pad);
+	background: transparent;
+}
+
+html[data-rb-menus] [data-rb-menu-part="empty-state-title"] {
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus] [data-rb-menu-part="tabs"] {
+	gap: var(--rb-menu-gap);
+}
+
+html[data-rb-menus] [data-rb-menu-part="tabs-panel"] {
+	min-inline-size: 0;
+	font: var(--rb-menu-body);
+}
+
+html[data-rb-menus] [data-things-settings] [data-rb-menu-part="list-cell"] {
+	display: grid;
+	min-block-size: var(--rb-menu-row);
+	font: var(--rb-menu-control);
+	column-gap: var(--rb-menu-gap);
+	padding-block: var(--rb-menu-gap);
+	padding-inline-end: var(--rb-menu-pad);
+}
+
+html[data-rb-menus] [data-things-settings] [data-rb-menu-part="list-cell"][data-tone="danger"] {
+	color: var(--semantic-color-text-negative);
+}
+
+html[data-rb-menus] [data-things-settings] [data-rb-menu-part="list-cell"][data-tone="action"] {
+	color: var(--semantic-color-text-link);
+}
+
+html[data-rb-menus] [data-things-settings] [data-rb-menu-part="list-cell"][data-more] {
+	padding-inline-end: calc(var(--semantic-dimension-size-medium) + var(--rb-menu-pad));
+}
+
+html[data-rb-menus] [data-coding-inbox] :is([data-coding-inbox-reason], [data-coding-inbox-subtitle]) {
+	font: var(--rb-menu-sub);
+}
+
+html[data-rb-menus] :is(.back, .find, .filter) button {
+	min-inline-size: var(--rb-menu-row);
+	min-block-size: var(--rb-menu-row);
+}
+
+html[data-rb-menus] :is(.find, .filter) input:focus-visible,
+html[data-rb-menus] [data-providers-search][data-rb-menu-part]:focus-visible {
+	outline: var(--rb-menu-unit) solid var(--semantic-color-focus-ring);
+	outline-offset: 0;
+}
+
+@media (width < 48rem), (pointer: coarse) {
+	html[data-rb-menus] :is(.back, .find, .filter) button {
+		min-inline-size: var(--semantic-dimension-size-large);
+	}
+	html[data-rb-menus] [data-rb-menu-part="input"],
+	html[data-rb-menus] :is(.find, .filter) input {
+		font: var(--semantic-typography-ui-primary);
+	}
+}

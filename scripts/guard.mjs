@@ -51,7 +51,7 @@ const PLACEHOLDER_RE =
 	/^(?:x{3,}|\.{3,}|\*{3,}|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[A-Z_]+%|your[_-]|changeme|placeholder|example|dummy|redacted|todo|none|null|undefined|true|false|empty)/i;
 
 function git(args, options = {}) {
-	return execFileSync('git', args, { cwd: ROOT, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, ...options });
+	return execFileSync('git', args, { cwd: ROOT, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, windowsHide: true, ...options });
 }
 
 function listStaged() {

@@ -46,7 +46,7 @@ import { Bots, type Change, Home, home, Projects, type TreeView, unsafeRollback,
 import { readDirectory } from "./directory.ts";
 import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.ts";
 import { installedLoop } from "./listener.ts";
-import { supervise } from "./loop.ts";
+import { supervise, workerOptions } from "./loop.ts";
 import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
@@ -206,10 +206,7 @@ class Bridge {
 	start() {
 		const entry = join(this.base, release.version, "coordinator", "host.ts");
 		if (!existsSync(entry) || !existsSync(join(this.data, "roamblocks", "config.json"))) return;
-		const child = fork(entry, [this.data], {
-			execArgv: [],
-			stdio: ["ignore", "ignore", "ignore", "ipc"],
-		});
+		const child = fork(entry, [this.data], workerOptions);
 		this.child = child;
 		this.abort.abort();
 		this.abort = new AbortController();
@@ -425,11 +422,10 @@ function installedTool(data: string, proof: DispatchProof, authorize: () => Prom
 	const local = resolve(data, "..");
 	const cwd = toolDirectory(data);
 	const child = fork(join(cwd, "dispatch.mjs"), ["project-tool"], {
+		...workerOptions,
 		execPath: join(local, "node26", process.platform === "win32" ? "node.exe" : "node"),
 		cwd,
-		execArgv: [],
 		env: { SystemRoot: process.env.SystemRoot },
-		stdio: ["ignore", "ignore", "ignore", "ipc"],
 		signal,
 	});
 	return new Promise<string>((resolve, reject) => {

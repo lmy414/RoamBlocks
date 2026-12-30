@@ -18,7 +18,10 @@ test("independent processes serialize one revision and persist across restart", 
 	async function run(op: string, text: string) {
 		const call = JSON.stringify([dir, owner, bot, { op, id: m.id, title: m.title, text, revision: 1 }]);
 		const script = `import {manage} from ${JSON.stringify(module)};try{console.log(manage(...${call}).rows[0].text)} catch(e){if(!String(e).includes('版本已变化'))throw e;console.log('conflict')}`;
-		return (await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script])).stdout.trim();
+		const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+			windowsHide: true,
+		});
+		return stdout.trim();
 	}
 	const results = await Promise.all([run("edit", "稿一"), run("edit", "稿二")]);
 	assert.equal(results.filter((v) => v === "conflict").length, 1);

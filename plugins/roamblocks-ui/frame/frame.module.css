@@ -1,0 +1,763 @@
+html[data-rb-layout] {
+	/* Elanor 的 40、24、16、12 在默认字号下分别推导出 50、26、15、11。 */
+	--rb-title-height: calc(var(--semantic-dimension-size-large) * 1.25);
+	--rb-title-button: calc(var(--semantic-dimension-size-small) * 13 / 12);
+	--rb-title-icon: calc(var(--semantic-dimension-size-x-small) * 15 / 16);
+	--rb-title-font: calc(var(--semantic-typography-ui-tertiary-font-size) * 25 / 24);
+	--rb-title-meta: calc(var(--semantic-typography-ui-tertiary-font-size) * 11 / 12);
+	--rb-title-line: calc(var(--semantic-dimension-size-x-small) * 35 / 32);
+	--rb-tab-inset: var(--semantic-dimension-space-padding-medium);
+	--rb-tab-panel: calc(var(--semantic-dimension-size-small) - var(--semantic-dimension-border-width-default));
+	--rb-tab-height: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-x-small));
+	--rb-welcome-gap: var(--semantic-dimension-space-padding-x-large);
+}
+
+html[data-rb-layout="B"] {
+	--rb-title-height: calc(var(--semantic-dimension-size-large) + var(--semantic-dimension-space-padding-x-small));
+	--rb-title-button: var(--semantic-dimension-size-small);
+	--rb-title-icon: calc(var(--semantic-dimension-size-x-small) * 7 / 8);
+	--rb-tab-inset: var(--semantic-dimension-space-padding-small);
+	--rb-tab-panel: calc(var(--semantic-dimension-size-small) - var(--semantic-dimension-space-padding-x-small));
+	--rb-tab-height: var(--semantic-dimension-size-medium);
+	--rb-welcome-gap: var(--semantic-dimension-space-padding-small);
+}
+
+html[data-rb-layout="C"] {
+	--rb-title-height: calc(var(--semantic-dimension-size-large) * 1.4);
+	--rb-title-button: var(--semantic-dimension-size-medium);
+	--rb-title-icon: var(--semantic-dimension-size-x-small);
+	--rb-title-font: var(--semantic-typography-ui-secondary-font-size);
+	--rb-title-line: calc(var(--semantic-dimension-size-x-small) * 1.25);
+	--rb-tab-inset: var(--semantic-dimension-space-padding-x-large);
+	--rb-tab-panel: var(--rb-title-button);
+	--rb-tab-height: var(--semantic-dimension-size-large);
+	--rb-welcome-gap: calc(2 * var(--semantic-dimension-space-padding-x-large));
+}
+
+/* 顶行按 Shell 的预留宽度排布，系统窗口控件高度优先。 */
+html[data-rb-layout] [data-area="main"] > main:has([data-coding-app="desktop"]),
+html[data-rb-layout] [data-coding-app="desktop"] > main,
+html[data-rb-layout] [data-coding-app="desktop"] > aside[data-coding-sidebar],
+html[data-rb-layout]:has([data-coding-app="desktop"]) [class~="shell-strip"] {
+	--shell-row: max(var(--titlebar-area-height, 0px), var(--rb-title-height));
+}
+
+html[data-rb-layout] [data-coding-area] [data-pane-tabs] :is([role="tab"], [data-pane-title]):not(.cell *) {
+	font: var(--rb-title-font) / var(--rb-title-line) var(--semantic-font-family-ui);
+}
+
+/* 顶行继承 Shell 的窗口控件预留和 Pi 的分栏定位。 */
+html[data-rb-layout] [data-area="main"] > main::before,
+html[data-rb-layout] [data-coding-title-row],
+html[data-rb-layout] [data-pane-tabs][data-shell-top] {
+	background: var(--semantic-color-background-canvas);
+}
+
+html[data-rb-layout] [data-coding-area] [data-pane-tabs][data-shell-top] {
+	block-size: var(--shell-row);
+	padding-block: calc((var(--shell-row) - var(--tab-height)) / 2);
+}
+
+html[data-rb-layout] [data-pane-tabs] {
+	--pane-inset: var(--rb-tab-inset);
+	--tab-height: var(--rb-tab-height);
+	background: var(--semantic-color-background-surface);
+}
+
+html[data-rb-layout] [data-pane-tabs] [data-pane-tab] {
+	border-radius: var(--semantic-dimension-radius-medium);
+	color: var(--semantic-color-text-secondary);
+}
+
+html[data-rb-layout] [data-coding-area] [data-pane-tabs] {
+	align-items: center;
+	gap: 0;
+	background: var(--semantic-color-background-canvas);
+}
+
+html[data-rb-layout] [data-coding-area] [data-pane-tabs]::after {
+	border: 0;
+}
+
+/* band.ref 由 Pi 持有。只在上移的顶行中抵消宿主为标题预留的高度。 */
+.band {
+	position: relative;
+	display: flex;
+	flex: none;
+	box-sizing: border-box;
+	min-inline-size: 0;
+	block-size: var(--tab-height);
+	align-items: center;
+}
+
+:where([data-title-row="up"]) .band[data-top-band] {
+	--app-region: drag;
+	block-size: var(--title-row-block-size, auto);
+	margin-block-start: calc(-1 * var(--title-row-block-size, 0px));
+	padding-left: var(--band-clear-left, 0px);
+	padding-right: var(--band-clear-right, 0px);
+}
+
+.band[data-shell-top] {
+	--app-region: drag;
+	block-size: var(--shell-row);
+	padding-left: max(var(--band-clear-left, 0px), var(--shell-clear-left, 0px));
+	padding-right: max(var(--band-clear-right, 0px), var(--shell-clear-right, 0px));
+}
+
+[data-title-row="down"] .band[data-top-band],
+.band .scroller {
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.band > .tabs {
+	display: flex;
+	flex: 0 1 auto;
+	flex-direction: row;
+	min-inline-size: 0;
+}
+
+.band > .tabs:not(:has(~ .end)),
+.band > .end {
+	margin-inline-end: auto;
+}
+
+.band > .end,
+.band > [data-pane-group-menu] {
+	--app-region: no-drag;
+	display: flex;
+	align-items: center;
+	flex: none;
+}
+
+.band > .end :focus-visible,
+.band > [data-pane-group-menu]:focus-visible {
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.band .scroller {
+	--fade-left: 0px;
+	--fade-right: 0px;
+	display: flex;
+	min-inline-size: 0;
+	align-items: center;
+}
+
+.band .scroller[data-cut~="left"] {
+	--fade-left: var(--semantic-dimension-size-scroll-area-fade);
+}
+
+.band .scroller[data-cut~="right"] {
+	--fade-right: var(--semantic-dimension-size-scroll-area-fade);
+}
+
+@media (forced-colors: none) {
+	.band .scroller[data-cut]:not(:has(:focus-visible)) {
+		mask-image: linear-gradient(
+			to right,
+			transparent,
+			var(--semantic-color-background-canvas) var(--fade-left),
+			var(--semantic-color-background-canvas) calc(100% - var(--fade-right)),
+			transparent
+		);
+	}
+}
+
+.band .list {
+	display: flex;
+	flex-wrap: nowrap;
+	flex: none;
+	align-items: center;
+	min-inline-size: 0;
+	border: none;
+}
+
+.insert {
+	flex: none;
+	align-self: center;
+	block-size: var(--rb-tab-panel);
+	inline-size: var(--semantic-dimension-border-width-medium);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-border-primary);
+}
+
+.band .group[data-size="sm"] {
+	--tone-control-h-sm: var(--rb-title-button);
+	--tone-btn-px-sm: 0;
+	inline-size: var(--rb-title-button);
+	block-size: var(--rb-title-button);
+	min-block-size: 0;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.pick {
+	min-inline-size: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+/* 让标签列表伸缩，群组菜单和＋保留在可见区域。 */
+html[data-rb-layout] [data-pane-tabs]:has(> .actions) > :has([role="tablist"]) {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	margin-inline-end: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs]:has(> .actions) > [data-pane-group-end] {
+	order: 2;
+	margin-inline: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs]:has(> .actions) > [data-pane-group-menu] {
+	order: 3;
+	margin-inline: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo] [data-pane-tab]:has(.identity) {
+	max-inline-size: none;
+	min-inline-size: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo]:has(.identity) [role="tablist"] {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo]:has(.identity) [role="tablist"] > [data-pane-tab] {
+	flex: 1;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo]:has(.identity) [role="tablist"] > [data-pane-tab] > [role="tab"] {
+	flex: 1;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo]:has(.identity) > :has([role="tablist"]) > :has([role="tablist"]) {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+/* 单聊天标签跟随顶行，其他标签采用工具面板尺寸。 */
+.cell {
+	--app-region: no-drag;
+	--cell-size: var(--rb-tab-panel);
+	position: relative;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	align-self: center;
+	min-inline-size: calc(2 * var(--semantic-dimension-size-medium));
+	max-inline-size: calc(3.75 * var(--semantic-dimension-size-large));
+	block-size: var(--cell-size);
+	margin-inline-end: calc(2 * var(--semantic-dimension-border-width-default));
+	touch-action: none;
+}
+
+[data-pane-tabs][data-pane-solo="transcript"] .cell {
+	--cell-size: var(--rb-title-button);
+}
+
+.cell > :is(.tab, .plainTab) {
+	display: flex;
+	flex: 1;
+	align-self: stretch;
+	align-items: center;
+	justify-content: flex-start;
+	min-inline-size: 0;
+	min-block-size: 0;
+	margin: 0;
+	padding: 0 var(--rb-tab-inset);
+	gap: var(--semantic-dimension-space-gap-x-small);
+	color: inherit;
+	font: var(--rb-title-font) / var(--rb-title-line) var(--semantic-font-family-ui);
+	cursor: pointer;
+}
+
+[data-pane-tabs]:not([data-pane-solo="transcript"]) .cell > :is(.tab, .plainTab) {
+	font-size: var(--rb-title-meta);
+	line-height: calc(var(--rb-title-meta) + var(--semantic-dimension-space-padding-x-small));
+}
+
+.cell > :is(.tab, .plainTab):not(:last-child) {
+	padding-inline-end: var(--semantic-dimension-space-padding-x-small);
+}
+
+.cell [data-pane-title] {
+	font: inherit;
+	min-inline-size: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.cell[data-pane-pending] [data-pane-title] {
+	font-style: italic;
+}
+
+.cell .tab::after {
+	content: none;
+}
+
+.tabIcon {
+	display: inline-flex;
+	flex: none;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.tabIcon svg,
+.trail .close svg {
+	inline-size: var(--rb-title-icon);
+	block-size: var(--rb-title-icon);
+}
+
+.unseenLabel {
+	position: absolute;
+	inline-size: var(--semantic-dimension-border-width-default);
+	block-size: var(--semantic-dimension-border-width-default);
+	clip-path: inset(50%);
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.trail {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin-inline-end: var(--semantic-dimension-space-padding-x-small);
+}
+
+.dot {
+	display: block;
+	flex: none;
+	inline-size: var(--semantic-dimension-space-padding-small);
+	block-size: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-icon-information);
+}
+
+.trail .close {
+	--tone-control-h-sm: var(--cell-size);
+	--tone-btn-px-sm: 0;
+	display: grid;
+	place-items: center;
+	inline-size: var(--cell-size);
+	block-size: var(--cell-size);
+	min-inline-size: 0;
+	min-block-size: 0;
+	padding: 0;
+	color: var(--semantic-color-icon-secondary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.trail {
+		display: grid;
+		place-items: center;
+	}
+
+	.trail > * {
+		grid-area: 1 / 1;
+	}
+
+	.cell:not(:hover, :focus-within):is(:not([data-active]), :has(.dot)) .close {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.cell:has(.close):is(:hover, :focus-within) .dot {
+		opacity: 0;
+	}
+}
+
+.cell:has(> .tab:focus-visible) {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
+}
+
+.cell .close:focus-visible {
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+/* 收紧 Tone 的外边距与选中态，保持 Elanor 的焦点环和滚动。 */
+html[data-rb-layout] [data-pane-tabs] .tabs {
+	flex-direction: row;
+	gap: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs] .list {
+	max-inline-size: none;
+	margin: 0;
+	padding: 0;
+	overflow: visible;
+	border-radius: 0;
+	gap: 0;
+}
+
+html[data-rb-layout] [data-pane-tabs] .tab[role="tab"] {
+	min-block-size: 0;
+	border: none;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	box-shadow: none;
+	color: inherit;
+	font-weight: inherit;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-focused] .cell[data-active] > .tab {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+[data-pane-tabs]:has(> .actions) [role="tab"]:has(> .identity) > [data-pane-title] {
+	display: none;
+}
+
+html[data-rb-layout] .tab > .identity {
+	pointer-events: none;
+	display: inline-flex;
+	flex-wrap: nowrap;
+	align-items: center;
+	min-inline-size: 0;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	font: inherit;
+}
+
+.project,
+.name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.project {
+	max-inline-size: 38%;
+	color: var(--semantic-color-text-secondary);
+}
+
+.project::after {
+	content: "/";
+	margin-inline-start: var(--semantic-dimension-space-gap-small);
+}
+
+.name {
+	color: var(--semantic-color-text-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+/* 单标签时标题在可用区居中，项目在左。多标签时随原生标签横向滚动。 */
+html[data-rb-layout] [data-pane-tabs][data-pane-solo="transcript"] .tab > .identity {
+	flex: 1;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+	font-size: var(--rb-title-meta);
+	line-height: calc(var(--rb-title-meta) + var(--semantic-dimension-space-padding-x-small));
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo="transcript"] .identity .project {
+	max-inline-size: 100%;
+	font-size: var(--rb-title-font);
+	line-height: var(--rb-title-line);
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo="transcript"] .identity .name {
+	grid-column: 2;
+	color: var(--semantic-color-text-secondary);
+	text-align: center;
+	font-weight: normal;
+}
+
+/* 单聊天的元信息只在 A 的主标题中出现。优先给完整计数留出中央空间。 */
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .identity[data-rb-frame-meta] {
+	line-height: calc(var(--rb-title-meta) + var(--semantic-dimension-space-padding-x-small));
+}
+
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .identity[data-rb-frame-meta="expanded"] {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 2.5fr) minmax(0, 2.5fr);
+}
+
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .identity[data-rb-frame-meta="expanded"] .name {
+	text-align: start;
+	color: var(--semantic-color-text-primary);
+	font-size: var(--rb-title-font);
+	line-height: var(--rb-title-line);
+}
+
+html[data-rb-layout="A"]
+	[data-pane-tabs][data-pane-solo="transcript"]
+	.identity[data-rb-frame-meta="expanded"]
+	.name:first-child {
+	grid-column: 1 / 3;
+}
+
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .identity[data-rb-frame-meta="collapsed"] {
+	grid-template-columns: minmax(0, 1fr) minmax(0, calc(5 * var(--semantic-dimension-size-large))) minmax(0, 1fr);
+	row-gap: 0;
+	align-self: center;
+}
+
+.identity[data-rb-frame-meta="collapsed"] .project {
+	position: absolute;
+	inline-size: var(--semantic-dimension-border-width-default);
+	block-size: var(--semantic-dimension-border-width-default);
+	clip-path: inset(50%);
+}
+
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .identity[data-rb-frame-meta="collapsed"] .name {
+	grid-row: 1;
+	font-size: var(--rb-title-font);
+	line-height: var(--rb-title-line);
+	color: var(--semantic-color-text-primary);
+}
+
+.count {
+	grid-column: 3;
+	justify-self: center;
+	inline-size: max-content;
+	max-inline-size: 100%;
+	overflow: hidden;
+	text-align: center;
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.identity[data-rb-frame-meta="collapsed"] .count {
+	grid-column: 2;
+	grid-row: 2;
+}
+
+/* 以完整分栏为准，百分比在身份行内换算。左右列始终留在当前按钮内。 */
+html[data-rb-layout="A"] [data-pane-tabs][data-pane-solo="transcript"] .tab > .identity[data-rb-frame-center] {
+	--rb-frame-radius: min(
+		calc(2.5 * var(--semantic-dimension-size-large)),
+		calc(var(--rb-frame-center) / 2),
+		calc(100% - var(--rb-frame-center))
+	);
+	--rb-frame-leading: calc(var(--rb-frame-center) - var(--rb-frame-radius));
+	column-gap: 0;
+	grid-template-columns: minmax(0, var(--rb-frame-leading)) minmax(0, calc(2 * var(--rb-frame-radius))) minmax(0, 1fr);
+}
+
+html[data-rb-layout="A"]
+	[data-pane-tabs][data-pane-solo="transcript"]
+	.tab
+	> .identity[data-rb-frame-center][data-rb-frame-meta="expanded"] {
+	--rb-frame-radius: min(
+		calc(3 * var(--semantic-dimension-size-large)),
+		calc(var(--rb-frame-center) / 2),
+		calc(100% - var(--rb-frame-center))
+	);
+	grid-template-columns:
+		minmax(0, calc(var(--rb-frame-leading) * 0.4))
+		minmax(0, calc(var(--rb-frame-leading) * 0.6))
+		minmax(0, calc(2 * var(--rb-frame-radius)))
+		minmax(0, 1fr);
+}
+
+/* 两行标题需要 17.5 + 15 的空间。保持按钮高度，让滚动视窗容纳两行。 */
+.band[data-pane-solo="transcript"]:has(.identity[data-rb-frame-meta="collapsed"]) .scroller {
+	min-block-size: var(--rb-tab-height);
+}
+
+.band[data-pane-solo="transcript"] .tab:has(.identity[data-rb-frame-meta="collapsed"]) {
+	overflow: visible;
+}
+
+.actions {
+	display: contents;
+	--app-region: no-drag;
+}
+
+.navigation {
+	display: flex;
+	flex: none;
+	order: -1;
+}
+
+.actions .more {
+	order: 1;
+}
+
+html[data-rb-layout] .actions button[data-size="sm"],
+html[data-rb-layout] .control button[data-size="sm"],
+html[data-rb-layout] [data-coding-area] [data-pane-tabs] :is([data-pane-group-menu], [data-pane-group-end] button),
+html[data-rb-layout] [class~="shell-strip-end"] [class~="shell-strip-toggle-end"] {
+	flex: none;
+	--tone-btn-px-sm: 0;
+	--tone-control-h-sm: var(--rb-title-button);
+	--tone-radius-md: var(--semantic-dimension-radius-medium);
+	inline-size: var(--rb-title-button);
+	block-size: var(--rb-title-button);
+	min-block-size: 0;
+	min-inline-size: 0;
+	padding: 0;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.welcome svg,
+.actions button svg,
+.control button svg,
+.band .group svg,
+html[data-rb-layout] [data-coding-area] [data-pane-tabs] :is([data-pane-group-menu], [data-pane-group-end] button) svg,
+html[data-rb-layout] [class~="shell-strip"] button svg {
+	inline-size: var(--rb-title-icon);
+	block-size: var(--rb-title-icon);
+}
+
+/* 单标签的第二个省略号仍是 Pi 的组菜单，聚焦或悬停时原位显现。 */
+@media (hover: hover) and (pointer: fine) {
+	html[data-rb-layout]
+		[data-pane-tabs][data-pane-solo="transcript"]:has(> .actions .more):not(:hover, :focus-within)
+		> [data-pane-group-menu]:not([aria-expanded="true"]) {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
+html[data-rb-layout] [class~="shell-strip"] button {
+	border-radius: var(--semantic-dimension-radius-medium);
+}
+
+html[data-rb-layout]
+	[class~="shell-strip-end"]:has(> .control [data-rb-frame-toggle])
+	> [class~="shell-strip-slot"]
+	> [class~="shell-strip-toggle-end"] {
+	display: none;
+}
+
+html[data-rb-layout] [data-pane-tabs] [data-pane-tab]::before {
+	border: none;
+}
+
+html[data-rb-layout] [data-pane-tabs] [data-pane-tab][data-active] {
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-primary);
+}
+
+html[data-rb-layout] [data-pane-tabs][data-pane-solo="transcript"] [data-pane-tab][data-active] {
+	background: transparent;
+}
+
+html[data-rb-layout] [data-pane-tabs][data-focused] [data-active] [data-pane-title] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+html[data-rb-layout] [class~="shell-strip"] button {
+	color: var(--semantic-color-icon-secondary);
+}
+
+@media (hover: hover) {
+	html[data-rb-layout] [data-pane-tabs] [data-pane-tab]:hover,
+	html[data-rb-layout] [data-pane-tabs][data-pane-solo="transcript"] [data-pane-tab][data-active]:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+		color: var(--semantic-color-text-primary);
+	}
+}
+
+@media (forced-colors: active) {
+	html[data-rb-layout] [data-pane-tabs] [data-pane-tab][data-active]::before {
+		border: var(--semantic-dimension-border-width-default) solid Highlight;
+	}
+}
+
+/* 只在同一区域内合并状态一致的开关。控制区卸载后选择器自动失效。 */
+html[data-rb-layout] [class~="shell-strip-end"]:has(> .control[data-shared-area]) > [class~="shell-strip-slot"] {
+	&
+		> [class~="shell-strip-toggle-end"][aria-expanded="true"]
+		~ [class~="shell-strip-toggle-end"][aria-expanded="true"],
+	&
+		> [class~="shell-strip-toggle-end"][aria-expanded="false"]
+		~ [class~="shell-strip-toggle-end"][aria-expanded="false"] {
+		display: none;
+	}
+}
+
+.control {
+	--app-region: no-drag;
+	display: flex;
+	flex: none;
+}
+
+.control button[aria-expanded="true"] {
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-icon-primary);
+}
+
+.actions button:focus-visible,
+.control button:focus-visible {
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.menu[role="menu"] {
+	--tone-radius-lg: var(--semantic-dimension-radius-medium);
+	min-inline-size: calc(3 * var(--semantic-dimension-size-large));
+	max-inline-size: min(80vw, calc(7 * var(--semantic-dimension-size-large)));
+	padding: var(--semantic-dimension-space-padding-x-small);
+}
+
+.menu .item {
+	font: var(--rb-title-font) / var(--rb-title-line) var(--semantic-font-family-ui);
+	min-block-size: var(--rb-title-button);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	overflow-wrap: anywhere;
+}
+
+.menu .item:is([data-disabled], [aria-disabled="true"]) {
+	color: var(--semantic-color-text-secondary);
+	opacity: 0.55;
+	cursor: default;
+}
+
+.menu .item[data-highlighted] {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-text-primary);
+}
+
+.menu [aria-current="true"] {
+	background: var(--semantic-color-background-fill-secondary-active);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+/* Lead 只在总管会话挂载欢迎词。仅在已加载的空会话中借用空的 below 行。 */
+.welcome {
+	display: none;
+	text-align: center;
+	text-wrap: balance;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-2);
+	padding-block-end: var(--rb-welcome-gap);
+	order: -1;
+}
+
+@media (height >= 24rem) {
+	html[data-rb-layout]
+		[data-attach-drop]
+		> :has(> [data-transcript] [data-transcript-scroller] [data-transcript-edge="start"]):has(
+			[data-main-foot] [data-composer-below] .welcome
+		):not(:has([data-row-key]:not([data-row-key="edge"]), [data-keyboard-up], [data-notice], [data-subagents-pane])) {
+		& [data-composer-below]:not(:has(> * > :not(.welcome))) {
+			display: contents;
+			& .welcome {
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				gap: var(--semantic-dimension-space-gap-medium);
+			}
+		}
+
+		&:has([data-composer-below]:not(:has(> * > :not(.welcome))))::after {
+			content: "";
+			flex: 1;
+		}
+	}
+}
+
+@container (inline-size < 28rem) {
+	.welcome {
+		font: var(--semantic-typography-heading-app-4);
+	}
+}
+
+html[data-rb-layout="B"] .welcome {
+	font: var(--semantic-typography-heading-app-4);
+}

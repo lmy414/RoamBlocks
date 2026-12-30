@@ -1,35 +1,67 @@
 import { Button } from "@earendil-works/elanor-react";
 import {
+	type Context,
 	defineFacet,
 	idOf,
+	MyMarks,
+	mayMake,
 	PI_WORKSPACE,
+	type SelectionRow,
 	type SessionId,
+	sessionOf,
 	type ThingListRow,
 	Translations,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ErrorLine,
 	PersonIcon,
+	pageHold,
 	plugin,
+	SheetFrame,
+	SmartToyIcon,
 	useAction,
+	useComponent,
+	useHeld,
 	useLinks,
 	useMakeIn,
 	useMe,
 	usePageSlot,
+	usePageView,
+	useSelection,
+	useSheet,
 	useThing,
 	useThings,
+	useWatch,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
-import { SessionParts, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Component, type ReactNode, useState } from "react";
+import {
+	CodingRailActions,
+	CodingRailSections,
+	type RailModel,
+	type RailRow,
+	RailRowView,
+} from "@earendil-works/pi-roam/v1/web/coding";
+import {
+	type ComposerButtonProps,
+	composerPart,
+	SessionParts,
+	sidePart,
+} from "@earendil-works/pi-roam/v1/web/transcript";
+import { Component, type ReactNode, useEffect, useState } from "react";
+import { AssistantEntry, AssistantWelcome, BotsList } from "./assistant.tsx";
+import { Bot, Bots } from "./bots.ts";
 import styles from "./lead.module.css";
 import { leadPlugin } from "./plugin.ts";
 import { sections } from "./profile.ts";
 
 const web = plugin(leadPlugin.name);
-const messages = leadPlugin.messages({ en: { title: "总管" } });
+const messages = leadPlugin.messages({
+	en: { title: "Lead", markBot: "Keep as BOT", unmarkBot: "Remove from BOTs" },
+	"zh-Hans": { title: "总管", markBot: "设为 BOT", unmarkBot: "取消 BOT" },
+});
 const binding = web.pageSlot<SessionId | null>("binding", {
 	initial: null,
 	stored: {
@@ -48,6 +80,30 @@ const layoutSlot = web.pageSlot<(typeof layouts)[number]>("layout", {
 });
 
 export default defineFacet((_host, self) => {
+	self.contribute(CodingRailSections, [
+		{ slot: "header", order: 0, part: leadPlugin.id("entry"), component: LeadRail },
+		{ slot: "body", order: 5, part: leadPlugin.id("bots"), component: BotsSection },
+	]);
+	self.contribute(CodingRailActions, [
+		{
+			id: leadPlugin.id("mark-bot"),
+			title: messages.message("markBot"),
+			order: 75,
+			icon: SmartToyIcon,
+			appliesTo: (row) => isSession(row) && !isBot(row),
+			run: (row, ctx) => setBot(row, true, ctx),
+		},
+		{
+			id: leadPlugin.id("unmark-bot"),
+			title: messages.message("unmarkBot"),
+			order: 76,
+			icon: SmartToyIcon,
+			appliesTo: (row) => isSession(row) && isBot(row),
+			run: (row, ctx) => setBot(row, false, ctx),
+		},
+	]);
+	pageHold(self, BotMarksHold);
+	composerPart(self, { slot: "below", part: leadPlugin.id("greeting"), component: LeadGreeting });
 	self.contribute(SessionParts, [
 		sidePart({
 			token: web.sidePart<undefined>("lead"),
@@ -59,13 +115,19 @@ export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 });
 
-class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
+class Guard extends Component<{ children: ReactNode; quiet?: boolean }, { failed: boolean }> {
 	state = { failed: false };
 	static getDerivedStateFromError() {
 		return { failed: true };
 	}
 	render() {
-		return this.state.failed ? <p role="alert">总管面板暂不可用，请继续使用会话聊天。</p> : this.props.children;
+		return this.state.failed ? (
+			this.props.quiet ? null : (
+				<p role="alert">总管面板暂不可用，请继续使用会话聊天。</p>
+			)
+		) : (
+			this.props.children
+		);
 	}
 }
 
@@ -80,12 +142,7 @@ export function LeadPanel({ session }: { session: SessionId }) {
 }
 
 function Identity({ session }: { session: SessionId }) {
-	const me = useMe();
-	const root = useWorkspace(PI_WORKSPACE, ["info"]);
-	const info = root.kind === "ready" ? root.held.data.info : undefined;
-	if (!me || root.kind === "loading") return <>正在读取总管入口…</>;
-	if (me.kind !== "person" || !info?.present) return <>无法确认当前账号或 Pi。</>;
-	return <Binding key={me.person} pi={info.workspace} session={session} />;
+	return <Ready>{(pi) => <Binding pi={pi} session={session} />}</Ready>;
 }
 
 function Binding({ pi, session }: { pi: WorkspaceId; session: SessionId }) {
@@ -252,4 +309,187 @@ function Existing({ session, row }: { session: SessionId; row: ThingListRow }) {
 			</Button>
 		</div>
 	);
+}
+
+// Only read a binding after the person and Pi have been identified.
+function Ready({ children }: { children: (pi: WorkspaceId) => ReactNode }) {
+	const me = useMe();
+	const root = useWorkspace(PI_WORKSPACE, ["info"]);
+	const info = root.kind === "ready" ? root.held.data.info : undefined;
+	return me?.kind === "person" && info?.present ? children(info.workspace) : null;
+}
+export function LeadRail() {
+	return (
+		<Guard>
+			<Ready>{(pi) => <Launch pi={pi} />}</Ready>
+		</Guard>
+	);
+}
+function Launch({ pi }: { pi: WorkspaceId }) {
+	const [lead, setLead] = usePageSlot(binding, pi);
+	const links = useLinks();
+	const sheet = useSheet();
+	const page = usePageView();
+	const here = page.kind === "app" || page.kind === "target" ? page.path.at(-1) : undefined;
+	const current = here?.present && here.kind === SessionWorkspace.name ? sessionOf(here.workspace) : undefined;
+	const manage = () => sheet.open("lead");
+	const open = () => (lead ? links.open({ kind: "workspace", workspace: lead }) : manage());
+	const Entry = useComponent(AssistantEntry);
+	return (
+		<>
+			{Entry ? (
+				<Entry bound={!!lead} open={open} manage={manage} />
+			) : (
+				<Button hierarchy="tertiary" onClick={manage}>
+					个人总管
+				</Button>
+			)}
+			{sheet.isOpen("lead") && (
+				<SheetFrame title="个人总管" onClose={sheet.close}>
+					{lead ? (
+						<>
+							<Button onClick={open}>打开总管会话</Button>
+							<LeadPanel session={lead} />
+						</>
+					) : (
+						<>
+							<NewLead
+								pi={pi}
+								onMade={(session) => {
+									setLead(session);
+									links.open({ kind: "workspace", workspace: session });
+								}}
+							/>
+							{current && <LeadPanel session={current} />}
+						</>
+					)}
+				</SheetFrame>
+			)}
+		</>
+	);
+}
+function NewLead({ pi, onMade }: { pi: WorkspaceId; onMade: (session: SessionId) => void }) {
+	const root = useWorkspace(pi, []);
+	const action = useAction();
+	const can = root.kind === "ready" ? root.held.can : undefined;
+	const makes = useWatch(can?.present?.makes);
+	const make = can?.make;
+	if (!make || !makes || !mayMake(makes, SessionWorkspace)) return <p>请打开一个已有会话，再设为总管。</p>;
+	return (
+		<div className={styles.stack}>
+			<p>
+				在这台电脑上新建私人会话，使用独立的临时目录。不会自动发消息。建好后，在会话的「＋ → 总管」里逐项创建档案。
+			</p>
+			<Button
+				pending={action.pending}
+				onClick={() =>
+					action.run(async (ctx) => {
+						const result = await make.makeWorkspace(
+							{ name: "个人总管", kind: SessionWorkspace.name, input: { shared: false, location: null } },
+							ctx,
+						);
+						onMade(sessionOf(result.workspace));
+					})
+				}
+			>
+				新建私人总管
+			</Button>
+			<ErrorLine text={action.error} />
+		</div>
+	);
+}
+export function LeadGreeting({ where }: ComposerButtonProps) {
+	if (!where.session || !where.conversation) return null;
+	const session = where.session;
+	return (
+		<Guard quiet>
+			<Ready>{(pi) => <Greeting pi={pi} session={session} />}</Ready>
+		</Guard>
+	);
+}
+function Greeting({ pi, session }: { pi: WorkspaceId; session: SessionId }) {
+	const [lead] = usePageSlot(binding, pi);
+	return session === lead ? <AssistantWelcome /> : null;
+}
+
+// The BOTs: the sessions the person marked, listed above the rail's own tree. The look belongs to the interface
+// plugin when it is on (its `bots-list` token); without it the marked sessions are rail rows as Pinned's are.
+
+/** A marked session's rail row: present, naming only its parent, as a Selection's row does. */
+function railRowOf(bot: SelectionRow<WorkspaceId>): RailRow {
+	return {
+		kind: "workspace",
+		workspace: bot.row,
+		workspaceKind: bot.kind,
+		name: bot.name,
+		path: [bot.parent, bot.row],
+		presence: {
+			kind: "present",
+			touchedAt: bot.touchedAt,
+			attention: bot.attention,
+			summary: bot.summary,
+			marks: bot.marks,
+		},
+		access: undefined,
+	};
+}
+
+export function BotsSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
+	const list = useSelection(Bots, { workspace: root });
+	const List = useComponent(BotsList);
+	const bots = list.kind === "ready" ? list.rows : [];
+	return (
+		<Guard quiet>
+			{List ? (
+				<List model={model} bots={bots} state={list.kind} />
+			) : list.kind === "ready" ? (
+				<div className={styles.stack} data-lead-bots="">
+					<p className={styles.note}>BOT</p>
+					{bots.length === 0 ? (
+						<p className={styles.note} data-lead-bots-empty="">
+							还没有 BOT。在会话的 ⋯ 菜单里选「设为 BOT」。
+						</p>
+					) : (
+						bots.map((bot) => <RailRowView key={bot.row} model={model} row={railRowOf(bot)} />)
+					)}
+				</div>
+			) : null}
+		</Guard>
+	);
+}
+
+function isSession(row: RailRow): row is RailRow & { readonly kind: "workspace" } {
+	return row.kind === "workspace" && row.workspaceKind === SessionWorkspace.name;
+}
+
+function isBot(row: RailRow): boolean {
+	return row.kind === "workspace" && row.presence.kind === "present" && row.presence.marks[Bot.name] === true;
+}
+
+/** The person's own marks, held once for the page, for the row menus' items. */
+let marks:
+	| {
+			set(
+				args: { workspace: WorkspaceId; row: WorkspaceId; mark: string; value: boolean },
+				ctx: Context,
+			): Promise<null>;
+	  }
+	| undefined;
+
+export function BotMarksHold() {
+	const held = useHeld(MyMarks, {}, []);
+	useEffect(() => {
+		marks = held.kind === "ready" ? held.held.plain : undefined;
+		return () => {
+			marks = undefined;
+		};
+	}, [held]);
+	return null;
+}
+
+/** A row menu's item: sets or clears the BOT mark on a session. A refusal shows above the menu's items. */
+async function setBot(row: RailRow, value: boolean, ctx: Context): Promise<void> {
+	if (row.kind !== "workspace") return;
+	if (marks === undefined) throw new Error("BOT 标记暂不可用，请稍后再试。");
+	await marks.set({ workspace: row.workspace, row: row.workspace, mark: Bot.name, value }, ctx);
 }

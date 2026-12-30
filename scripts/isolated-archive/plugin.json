@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.isolated-archive",
+	"version": "1.0.0",
+	"default": "on",
+	"title": "隔离会话归档",
+	"description": "在隔离 Pi 实例内按官方会话接口核验空闲、无人查看并归档已验收的会话，供本机回收脚本经官方本地通道调用。",
+	"requires": ["pi.sessions"]
+}

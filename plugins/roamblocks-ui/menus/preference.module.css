@@ -1,0 +1,140 @@
+/* 设置行的标题与说明可换行，右侧控件和弹层选项保留完整的可访问名称。 */
+.row[data-rb-preference-row] {
+	padding: 0;
+	min-inline-size: 0;
+	gap: 0;
+}
+
+.row .trigger[data-rb-preference-choice] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+	align-items: center;
+	gap: var(--semantic-dimension-size-icon);
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-x-large);
+	padding: var(--rb-tone-space, var(--semantic-dimension-space-padding-medium))
+		calc(var(--semantic-dimension-space-padding-large) + 2 * var(--semantic-dimension-border-width-default));
+	box-sizing: border-box;
+	border: 0;
+	border-radius: var(--tone-radius-md);
+	color: var(--tone-ink);
+	background: transparent;
+	font-family: var(--tone-font-sans);
+	font-size: var(--tone-text-base);
+	line-height: var(--rb-tone-body-line, 1.5);
+	text-align: start;
+	cursor: pointer;
+}
+
+.row .trigger:disabled {
+	cursor: default;
+}
+
+.trigger:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.text {
+	display: grid;
+	gap: calc(2 * var(--semantic-dimension-border-width-default));
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+
+.description {
+	color: var(--tone-ink-secondary);
+	font-size: var(--tone-text-xs);
+	line-height: var(--rb-tone-detail-line, 1.4);
+}
+
+.value[data-rb-preference-value] {
+	display: inline-flex;
+	justify-self: end;
+	inline-size: auto;
+	max-inline-size: 100%;
+	min-inline-size: 0;
+	min-block-size: calc(var(--tone-control-h-sm) - 2 * var(--semantic-dimension-border-width-default));
+	padding-inline: calc(
+			var(--rb-tone-space, var(--semantic-dimension-space-padding-medium)) +
+			var(--semantic-dimension-border-width-default)
+		)
+		var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	box-sizing: border-box;
+	border: none;
+	gap: var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	color: var(--tone-ink-secondary);
+	background: var(--tone-bg-subtle);
+	box-shadow: none;
+}
+
+.value > span {
+	min-inline-size: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.value svg,
+.option svg {
+	flex: none;
+	inline-size: var(--rb-tone-icon, var(--semantic-dimension-size-x-small));
+	block-size: var(--rb-tone-icon, var(--semantic-dimension-size-x-small));
+}
+
+.trigger:enabled:is(:hover, :focus-visible, [aria-expanded="true"]) .value {
+	background: var(--tone-bg-hover);
+	color: var(--tone-ink);
+}
+
+.menu[data-rb-preference-menu] {
+	min-inline-size: min(
+		var(--available-width, 100vw),
+		calc(3 * var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-medium))
+	);
+	max-inline-size: min(var(--available-width, 100vw), calc(11 * var(--semantic-dimension-size-medium)));
+	max-block-size: min(
+		var(--available-height, 100dvh),
+		calc(10 * var(--tone-control-h-sm) + var(--semantic-dimension-size-large))
+	);
+	padding: var(--rb-tone-gap, var(--semantic-dimension-space-padding-x-small));
+	overflow: auto;
+}
+
+.option[data-rb-preference-option] {
+	display: flex;
+	align-items: center;
+	min-block-size: var(--tone-control-h-sm);
+	padding: 0 var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	gap: var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	font-size: var(--tone-text-caption);
+	line-height: var(--rb-tone-control-line, 1.4);
+}
+
+.option[data-rb-preference-option] > span:first-child {
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+
+.option[data-rb-preference-option][data-highlighted] {
+	background: var(--tone-bg-hover);
+	color: var(--tone-ink);
+}
+
+.option[aria-checked="true"] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.failure {
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	overflow-wrap: anywhere;
+}
+
+html[data-rb-layout="B"] .row .trigger[data-rb-preference-choice] {
+	min-block-size: var(--semantic-dimension-size-large);
+}
+
+html[data-rb-layout="C"] .row .trigger[data-rb-preference-choice] {
+	min-block-size: calc(var(--semantic-dimension-size-x-large) + var(--semantic-dimension-space-padding-medium));
+}

@@ -2,14 +2,25 @@
 	"name": "roamblocks-tone-build",
 	"private": true,
 	"type": "module",
+	"scripts": {
+		"build:browser": "node browser.mjs"
+	},
 	"devDependencies": {
+		"@fontsource-variable/instrument-sans": "^6.0.0",
+		"@ibm/plex-mono": "^2.5.0",
+		"@luzixu/mi-sans": "^0.1.2",
 		"@tailwindcss/oxide": "4.3.5",
 		"@types/react": "19.3.0",
 		"clsx": "2.1.1",
+		"inter-ui": "^4.1.1",
 		"lucide-react": "1.91.0",
 		"motion": "15.0.2",
 		"postcss": "8.5.35",
 		"tailwind-merge": "3.7.3",
 		"tailwindcss": "4.3.5"
+	},
+	"dependencies": {
+		"@floating-ui/react": "^0.27.20",
+		"tinykeys": "^4.0.1"
 	}
 }

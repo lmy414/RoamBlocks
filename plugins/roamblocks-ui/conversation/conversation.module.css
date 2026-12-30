@@ -1,0 +1,584 @@
+/* 页面卸载标记后，所有规则自动失效。 */
+html:has(.enabled) [data-transcript] [data-transcript-scroller] > [data-selectable] {
+	--rb-turn-space: var(--semantic-dimension-space-padding-xx-large);
+	--rb-block-space: var(--semantic-dimension-space-padding-large);
+	--rb-line-height: 1.65;
+	--rb-bubble-width: 80%;
+	--rb-paper: color-mix(
+		in oklab,
+		var(--semantic-color-background-canvas) 55%,
+		var(--semantic-color-background-fill-secondary)
+	);
+	--rb-divider: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+
+	background-color: var(--semantic-color-background-canvas);
+
+	/* 只调整行内布局。列表的滚动锚点、分页和屏外渲染由 Pi 管理。 */
+	& > [data-row-key] > article[data-transcript-user] {
+		margin-block-end: var(--rb-block-space);
+
+		& > div:first-child {
+			max-inline-size: 100%;
+			line-height: var(--rb-line-height);
+			overflow-wrap: anywhere;
+		}
+
+		& > .bubble {
+			display: flex;
+			flex-direction: column;
+			align-items: stretch;
+			justify-content: start;
+			gap: var(--semantic-dimension-space-gap-x-small);
+		}
+	}
+
+	& > [data-row-key] > article[data-transcript-user="own"][data-align="end"] {
+		grid-template-columns: minmax(0, 1fr) auto fit-content(var(--rb-bubble-width));
+		margin-block-end: var(--rb-turn-space);
+
+		& > div:first-child {
+			background-color: var(--semantic-color-background-fill-secondary);
+			border-radius: var(--semantic-dimension-space-padding-xx-large);
+			border-start-end-radius: var(--semantic-dimension-radius-small);
+			padding-block: var(--semantic-dimension-space-padding-medium);
+			padding-inline: var(--semantic-dimension-space-padding-large);
+		}
+
+		& [data-transcript-images] {
+			max-inline-size: 100%;
+		}
+
+		& [data-transcript-quoted] {
+			background: transparent;
+			border-inline-start: var(--rb-divider);
+			border-radius: 0;
+		}
+	}
+
+	/* 原生发送者行供组件回退时使用。 */
+	& > [data-row-key] > article[data-transcript-user][data-align="start"] {
+		grid-template-columns: minmax(0, 1fr) auto 0;
+
+		& > div:first-child {
+			background: transparent;
+			padding: 0;
+		}
+
+		& [data-transcript-sender]:not([data-rb-sender]) {
+			font: var(--semantic-typography-ui-secondary);
+			font-weight: var(--semantic-font-weight-ui-emphasis);
+			color: var(--semantic-color-text-secondary);
+			margin-block-end: var(--semantic-dimension-space-gap-x-small);
+		}
+
+		& [data-transcript-sender]:not([data-rb-sender]) [data-transcript-sender-open] {
+			max-inline-size: 100%;
+			gap: var(--semantic-dimension-space-gap-x-small);
+			padding: var(--semantic-dimension-space-padding-x-small);
+			border-radius: var(--semantic-dimension-radius-medium);
+			white-space: normal;
+			text-align: start;
+		}
+
+		& [data-transcript-sender]:not([data-rb-sender]) [data-transcript-sender-open]:is(:hover, :focus-visible) {
+			background: var(--semantic-color-background-fill-ghost-neutral-hover);
+			color: var(--semantic-color-text-primary);
+		}
+	}
+
+	& > [data-row-key] > article[data-transcript-answer] {
+		min-inline-size: 0;
+		background: transparent;
+		text-align: start;
+	}
+
+	& > [data-row-key] > article[data-transcript-answer="final"] {
+		margin-block-end: var(--rb-block-space);
+	}
+
+	& > [data-row-key] > article:is([data-transcript-answer], [data-transcript-user]) [data-transcript-markdown] {
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
+
+		& :is(img, video) {
+			max-inline-size: 100%;
+			block-size: auto;
+		}
+
+		& :is(ul, ol) {
+			padding-inline-start: var(--semantic-dimension-space-padding-xx-large);
+		}
+
+		& blockquote {
+			background: transparent;
+			border-inline-start: var(--rb-divider);
+			padding-inline-start: var(--semantic-dimension-space-padding-large);
+		}
+
+		& :is(p, li, blockquote) {
+			font-size: var(--semantic-typography-ui-primary-font-size);
+			line-height: var(--rb-line-height);
+		}
+
+		& :is(h1, h2, h3, h4, h5, h6) {
+			font-size: var(--semantic-typography-ui-primary-font-size);
+			font-weight: var(--semantic-font-weight-ui-emphasis);
+			line-height: 1.4;
+			letter-spacing: normal;
+		}
+
+		& :is(h1, h2) {
+			font-size: 1.25em;
+		}
+
+		& h3 {
+			font-size: 1.125em;
+		}
+
+		& :is(p, ul, ol, blockquote, table, [data-code-snippet]) + :is(h1, h2, h3, h4, h5, h6) {
+			margin-block-start: var(--rb-turn-space);
+		}
+
+		& :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol) {
+			margin-block-start: var(--semantic-dimension-space-padding-medium);
+		}
+
+		& :is(p, ul, ol, blockquote) + :is(p, ul, ol, blockquote, [data-code-snippet]) {
+			margin-block-start: var(--rb-block-space);
+		}
+
+		& li + li {
+			margin-block-start: var(--semantic-dimension-space-padding-x-small);
+		}
+
+		/* 保留表格和代码的横向滚动区，以及复制按钮的预留空间。 */
+		& table {
+			inline-size: 100%;
+			background-color: var(--rb-paper);
+			border: var(--rb-divider);
+			font: var(--semantic-typography-ui-secondary);
+		}
+
+		& thead {
+			background-color: var(--semantic-color-background-fill-secondary);
+		}
+
+		& :is(th, td):is(:first-child, :last-child) {
+			padding-inline: var(--semantic-dimension-space-padding-large);
+		}
+
+		& [data-code-snippet] {
+			background-color: var(--rb-paper);
+			border: var(--rb-divider);
+			border-radius: var(--semantic-dimension-radius-large);
+		}
+
+		& [data-code-snippet] pre {
+			padding-block: var(--rb-block-space);
+		}
+	}
+}
+
+html[data-rb-layout="B"]:has(.enabled) [data-transcript] [data-transcript-scroller] > [data-selectable] {
+	max-inline-size: var(--semantic-dimension-size-max-width-content-large);
+	--rb-turn-space: var(--semantic-dimension-space-padding-large);
+	--rb-block-space: var(--semantic-dimension-space-padding-medium);
+	--rb-line-height: 1.5;
+	--rb-bubble-width: 85%;
+}
+
+html[data-rb-layout="C"]:has(.enabled) [data-transcript] [data-transcript-scroller] > [data-selectable] {
+	--rb-turn-space: var(--semantic-dimension-space-padding-xxx-large);
+	--rb-block-space: var(--semantic-dimension-space-padding-x-large);
+	--rb-line-height: 1.8;
+}
+
+@container (inline-size <= 36rem) {
+	html:has(.enabled) [data-transcript] [data-transcript-scroller] > [data-selectable] {
+		--rb-bubble-width: 92%;
+		--rb-turn-space: var(--semantic-dimension-space-padding-x-large);
+	}
+}
+
+/* 30px 是聊天分栏内的边距。Pi 的输入列和记录列分别位于自己的尺寸容器内。 */
+html:has(.enabled):not([data-rb-layout="B"], [data-rb-layout="C"]) {
+	--rb-reading-inset: calc(
+		var(--semantic-dimension-size-medium) -
+		var(--semantic-dimension-space-padding-x-small) /
+		2
+	);
+	--rb-reading-text: calc(
+		var(--semantic-typography-ui-tertiary-font-size) +
+		var(--semantic-dimension-border-width-default)
+	);
+	--rb-reading-code: calc(var(--rb-reading-text) - var(--semantic-dimension-border-width-default) / 2);
+	--rb-reading-note: calc(
+		var(--semantic-typography-ui-tertiary-font-size) -
+		var(--semantic-dimension-border-width-default)
+	);
+
+	& :is([data-transcript] [data-transcript-scroller] > [data-selectable], :has(> [data-main-foot])) {
+		--transcript-column-padding: var(--rb-reading-inset);
+		--transcript-composer-hang: 0;
+		--transcript-composer-hang-inset: 0px;
+		max-inline-size: none;
+		padding-inline: var(--transcript-column-padding);
+	}
+
+	& [data-transcript] [data-transcript-scroller] > [data-selectable] {
+		--rb-turn-space: var(--semantic-dimension-size-large);
+		--rb-block-space: var(--semantic-dimension-space-padding-medium);
+		--rb-line-height: 1.615385;
+		--rb-bubble-width: 90%;
+
+		& > [data-row-key] > article[data-transcript-answer] {
+			margin-inline: var(--rb-reading-text);
+		}
+
+		& > [data-row-key] > article[data-transcript-user="own"][data-align="end"] > div:first-child {
+			--rb-bubble-radius: calc(var(--semantic-dimension-size-small) * 19 / 24);
+			font-size: var(--rb-reading-text);
+			line-height: var(--rb-line-height);
+			min-block-size: calc(var(--rb-reading-text) * 3);
+			padding-block: calc(var(--semantic-dimension-space-padding-medium) * 9 / 8);
+			padding-inline: var(--rb-reading-text);
+			border-radius: var(--rb-bubble-radius);
+			border-start-end-radius: var(--semantic-dimension-radius-small);
+		}
+
+		&
+			> [data-row-key]
+			> article[data-transcript-user]
+			:is(time, [data-transcript-note], [data-transcript-sender]:not([data-rb-sender])) {
+			font-size: var(--rb-reading-note);
+			line-height: 1.363636;
+		}
+
+		& > [data-row-key] > article:is([data-transcript-answer], [data-transcript-user]) [data-transcript-markdown] {
+			font-size: var(--rb-reading-text);
+			line-height: var(--rb-line-height);
+
+			& :is(p, li, blockquote, table, th, td, h4, h5, h6) {
+				font-size: var(--rb-reading-text);
+				line-height: var(--rb-line-height);
+			}
+
+			& h1 {
+				font-size: calc(var(--rb-reading-text) * 1.35);
+			}
+
+			& :is(h2, h3) {
+				font-size: calc(var(--rb-reading-text) * 15.5 / 13);
+			}
+
+			& :is(h1, h2, h3) {
+				line-height: 1.35;
+			}
+
+			& :is(p, ul, ol, blockquote, table, [data-code-snippet]) + :is(h1, h2, h3, h4, h5, h6) {
+				margin-block-start: var(--semantic-dimension-space-padding-x-large);
+			}
+
+			& :is(ul, ol) {
+				padding-inline-start: var(--semantic-dimension-size-small);
+			}
+
+			& li + li {
+				margin-block-start: calc(var(--semantic-dimension-space-padding-small) / 2);
+			}
+
+			& .table {
+				font-size: var(--rb-reading-code);
+				line-height: 1.52;
+				--tone-row-py: var(--semantic-dimension-space-padding-small);
+				--tone-text-sm: var(--rb-reading-code);
+				--tone-border-subtle: var(--semantic-color-border-secondary);
+
+				& :is(th, td) {
+					padding-block: var(--tone-row-py);
+					padding-inline: var(--rb-reading-text);
+					font-size: inherit;
+					line-height: inherit;
+				}
+
+				& th {
+					color: var(--semantic-color-text-primary);
+					font-weight: var(--semantic-font-weight-ui-emphasis);
+				}
+			}
+
+			& [data-code-snippet] {
+				--semantic-typography-code-primary: var(--rb-reading-code) / 1.52 var(--semantic-font-family-code);
+				border-radius: var(--semantic-dimension-space-padding-large);
+
+				& pre {
+					padding-block: var(--rb-reading-text);
+					padding-inline-start: var(--rb-reading-text);
+				}
+
+				& code {
+					font-size: var(--rb-reading-code);
+					line-height: 1.52;
+				}
+			}
+		}
+	}
+
+	& :is(.foot, .tools, .codeTools) {
+		--rb-action-size: var(--semantic-dimension-size-small);
+	}
+
+	& .actions button svg {
+		inline-size: var(--rb-reading-text);
+		block-size: var(--rb-reading-text);
+	}
+
+	& :is(.foot time, .actions output, .tools output, .codeTools output) {
+		font-size: var(--rb-reading-note);
+		line-height: 1.363636;
+	}
+}
+
+@container (inline-size <= 42rem) {
+	html:has(.enabled):not([data-rb-layout="B"], [data-rb-layout="C"])
+		:is([data-transcript] [data-transcript-scroller] > [data-selectable], :has(> [data-main-foot])) {
+		--transcript-column-padding: var(--semantic-dimension-space-padding-x-large);
+	}
+}
+
+@container (inline-size <= 28rem) {
+	html:has(.enabled):not([data-rb-layout="B"], [data-rb-layout="C"]) {
+		& :is([data-transcript] [data-transcript-scroller] > [data-selectable], :has(> [data-main-foot])) {
+			--transcript-column-padding: var(--semantic-dimension-space-padding-large);
+		}
+
+		&
+			[data-transcript]
+			[data-transcript-scroller]
+			> [data-selectable]
+			> [data-row-key]
+			> article[data-transcript-answer] {
+			margin-inline: 0;
+		}
+	}
+}
+
+/* 表格的滚动层保留 Pi 的原生横向滚动和边缘渐隐。 */
+html:has(.enabled) [data-transcript-user] .quoted {
+	display: block;
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+html:has(.enabled) [data-transcript-markdown] {
+	& .wrap {
+		border: 0;
+		border-radius: 0;
+		box-shadow: none;
+		background: transparent;
+	}
+
+	& .code {
+		padding: 0;
+		color: var(--semantic-color-text-code);
+		font-family: var(--semantic-font-family-code);
+	}
+
+	& .code:has(.codeTools) pre {
+		padding-inline-end: calc(var(--semantic-dimension-size-large) * 2);
+	}
+
+	& .code .nativeCopy,
+	& .code .codeTools button {
+		min-block-size: 0;
+		min-inline-size: 0;
+		inline-size: var(--semantic-dimension-size-small);
+		block-size: var(--semantic-dimension-size-small);
+		padding: 0;
+		background: transparent;
+		color: var(--semantic-color-icon-secondary);
+		box-shadow: none;
+	}
+
+	& .code :is(.nativeCopy, .codeTools button):is(:hover, :focus-visible) {
+		color: var(--semantic-color-text-primary);
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+
+	& .code :is(.nativeCopy, .codeTools button) svg {
+		inline-size: var(--semantic-dimension-size-x-small);
+		block-size: var(--semantic-dimension-size-x-small);
+	}
+
+	& .table :is(th, td)[data-align="end"] {
+		text-align: end;
+	}
+
+	& .table :is(th, td)[data-align="center"] {
+		text-align: center;
+	}
+
+	& .table {
+		--tone-border-subtle: var(--semantic-color-border-secondary);
+	}
+
+	&:is([data-revealing] *, [data-truncated]:not([data-expanded]) *) :is(.tools, .codeTools) {
+		visibility: hidden;
+	}
+}
+
+.codeTools {
+	position: absolute;
+	inset-block-start: var(--semantic-dimension-space-padding-small);
+	inset-inline-end: calc(var(--semantic-dimension-size-small) + var(--semantic-dimension-space-padding-x-large));
+	display: flex;
+	align-items: center;
+	user-select: none;
+
+	& output {
+		color: var(--semantic-color-text-secondary);
+		font: var(--semantic-typography-ui-tertiary);
+		background: var(--semantic-color-background-fill-secondary);
+	}
+
+	& output::before {
+		content: attr(data-feedback);
+	}
+}
+
+.tools {
+	--rb-action-size: var(--semantic-dimension-size-medium);
+	display: flex;
+	justify-content: end;
+	align-items: center;
+	gap: 0;
+	user-select: none;
+	color: var(--semantic-color-icon-secondary);
+	margin-block: var(--semantic-dimension-space-padding-medium);
+	min-inline-size: 0;
+
+	& output::before {
+		content: attr(data-feedback);
+	}
+
+	& output {
+		color: var(--semantic-color-text-secondary);
+		font: var(--semantic-typography-ui-tertiary);
+		margin-inline-end: var(--semantic-dimension-space-gap-small);
+	}
+
+	& button {
+		flex: none;
+		inline-size: var(--rb-action-size);
+		block-size: var(--rb-action-size);
+		min-block-size: 0;
+		padding: 0;
+		color: inherit;
+	}
+
+	& button svg {
+		inline-size: calc(var(--semantic-dimension-size-x-small) * 14 / 16);
+		block-size: calc(var(--semantic-dimension-size-x-small) * 14 / 16);
+	}
+}
+
+@container (inline-size <= 22rem) {
+	.tools,
+	.codeTools {
+		display: none;
+	}
+}
+
+/* 操作行占据自己的空间。键盘、触屏和鼠标共用同一组控件。 */
+.foot {
+	--rb-action-size: var(--semantic-dimension-size-medium);
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	margin-block-start: var(--semantic-dimension-space-padding-medium);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.foot[data-arrived] {
+	animation: arrive var(--semantic-transition-fade-content) backwards;
+}
+
+@keyframes arrive {
+	from {
+		opacity: 0;
+	}
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin-inline-start: calc((var(--semantic-dimension-size-x-small) - var(--rb-action-size)) / 2);
+
+	& button {
+		margin: 0;
+		padding: 0 var(--semantic-dimension-space-padding-x-small);
+		min-inline-size: var(--rb-action-size);
+		min-block-size: var(--rb-action-size);
+		inline-size: auto;
+		block-size: auto;
+		border-radius: var(--semantic-dimension-space-padding-medium);
+		color: var(--semantic-color-icon-secondary);
+	}
+
+	& button:is(:hover, :focus-visible) {
+		background-color: var(--semantic-color-background-fill-ghost-neutral-hover);
+		color: var(--semantic-color-text-primary);
+	}
+
+	& button svg {
+		inline-size: var(--semantic-dimension-size-x-small);
+		block-size: var(--semantic-dimension-size-x-small);
+	}
+
+	& output {
+		font: var(--semantic-typography-ui-tertiary);
+		color: var(--semantic-color-text-secondary);
+	}
+
+	& output:empty {
+		position: absolute;
+	}
+}
+
+.foot time {
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	white-space: normal;
+}
+
+html[data-rb-layout="B"] .foot {
+	margin-block-start: var(--semantic-dimension-space-padding-small);
+}
+
+html[data-rb-layout="C"] .foot {
+	margin-block-start: var(--semantic-dimension-space-padding-large);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	article[data-transcript-answer]:not(:hover, :focus-within)
+		.foot:not(:has(output:not(:empty), [data-copy-state="copied"], [data-copy-state="error"])) {
+		opacity: var(--semantic-number-opacity-message-pending);
+	}
+}
+
+@media (pointer: coarse) {
+	html:has(.enabled) :is(.foot, .tools, .codeTools) {
+		--rb-action-size: var(--semantic-dimension-size-x-large);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.foot[data-arrived] {
+		animation: none;
+	}
+}

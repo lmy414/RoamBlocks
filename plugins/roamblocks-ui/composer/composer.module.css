@@ -1,0 +1,602 @@
+/* Pi 的面板是命名容器。列宽由会话插件决定，桌面只调整输入框本身。 */
+@media (pointer: fine) {
+	/* Pi 另给面板留 6px。桌面底部只补足目标间距，保留系统安全区。 */
+	[data-main-foot]:has(> [data-composer]:not([data-keyboard-up]) .shortcut) {
+		--dock-room: calc(var(--semantic-dimension-space-padding-large) + var(--semantic-dimension-border-width-default));
+		padding-block-end: max(
+			calc(var(--dock-room) - var(--semantic-dimension-space-padding-small)),
+			var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+		);
+	}
+
+	[data-composer]:has(.shortcut) {
+		--unit: var(--semantic-dimension-border-width-default);
+		--inset: var(--semantic-dimension-space-padding-x-small);
+		--writing: var(--semantic-dimension-space-padding-medium);
+		--radius: calc(var(--semantic-dimension-space-padding-x-large) + var(--unit));
+		--control: calc(var(--semantic-dimension-size-small) + 2 * var(--unit));
+		--row-height: calc(var(--control) + 3.3 * var(--unit));
+		--gap: calc(var(--semantic-dimension-space-gap-x-small) * 0.8);
+		--icon: var(--semantic-dimension-space-padding-x-large);
+		--edge: var(--semantic-color-border-secondary);
+		--line: var(--unit) solid var(--edge);
+		--body-size: calc(var(--semantic-typography-ui-tertiary-font-size) + var(--unit));
+		--label-size: calc(var(--semantic-typography-ui-tertiary-font-size) - var(--unit));
+		--composer-hang: 0;
+		gap: 0;
+	}
+
+	html[data-rb-layout="B"] [data-composer]:has(.shortcut) {
+		--writing: var(--semantic-dimension-space-padding-x-small);
+		--radius: var(--semantic-dimension-space-padding-large);
+		--control: var(--semantic-dimension-size-small);
+	}
+
+	html[data-rb-layout="C"] [data-composer]:has(.shortcut) {
+		--inset: var(--semantic-dimension-space-padding-medium);
+		--writing: var(--semantic-dimension-space-padding-large);
+		--control: var(--semantic-dimension-size-medium);
+	}
+
+	[data-composer]:has(.shortcut):has([data-composer-field]:focus-within, [data-composer-footer]:focus-within) {
+		--edge: var(--semantic-color-border-primary);
+	}
+
+	[data-composer]:has(.shortcut):has([data-composer-field][data-drag-over]) {
+		--edge: var(--semantic-color-border-information);
+	}
+
+	[data-composer]:has(.shortcut) > [data-composer-field] {
+		--composer-padding: var(--inset);
+		--composer-prompt-padding: var(--writing);
+		--composer-indent: var(--semantic-dimension-space-padding-small);
+		border: var(--line);
+		border-radius: var(--radius);
+		background: var(--semantic-color-background-surface);
+		padding: var(--inset);
+		gap: var(--unit);
+	}
+
+	[data-composer]:has(.shortcut) [data-composer-field] > :has([data-message]) {
+		font-size: var(--body-size);
+		line-height: calc(var(--body-size) + var(--semantic-dimension-space-padding-medium));
+		min-inline-size: 0;
+	}
+
+	[data-composer]:has(.shortcut) [data-message] {
+		font-size: var(--body-size);
+		line-height: calc(var(--body-size) + var(--semantic-dimension-space-padding-medium));
+		min-block-size: calc(2lh + 2 * var(--writing));
+	}
+
+	html[data-rb-layout="B"] [data-composer]:has(.shortcut) [data-message] {
+		min-block-size: calc(1lh + 2 * var(--writing));
+	}
+
+	html[data-rb-layout="C"] [data-composer]:has(.shortcut) [data-message] {
+		min-block-size: calc(3lh + 2 * var(--writing));
+	}
+
+	[data-composer]:has(.shortcut) > :not(:empty) + [data-composer-field] {
+		margin-block-start: var(--semantic-dimension-space-gap-small);
+	}
+
+	/* below 与面板同级。仅有欢迎词时去掉容器盒，保留 frame 对欢迎词的显示与排序。 */
+	[data-main-foot]
+		> [data-composer]:has(.shortcut)
+		+ [data-composer-below]:has(> * > [data-lead-welcome]):not(:has(> * > :not([data-lead-welcome]))) {
+		display: contents;
+	}
+
+	[data-composer-field] > :has(.shortcut) {
+		justify-content: flex-start;
+		flex-wrap: wrap;
+		min-block-size: var(--row-height);
+		gap: var(--gap);
+	}
+
+	.shortcut {
+		display: contents;
+	}
+
+	[data-composer]:has(.shortcut) :is(.shortcut > button, .native, .select) {
+		--tone-control-h: var(--control);
+		--tone-control-h-sm: var(--control);
+		--tone-btn-px-sm: var(--semantic-dimension-space-padding-none);
+		--tone-text-sm: calc(var(--body-size) - var(--unit) / 2);
+		--tone-text-caption: var(--label-size);
+		box-sizing: border-box;
+		min-block-size: 0;
+		block-size: var(--control);
+		margin-block: 0;
+		padding: 0 var(--inset);
+		border-radius: var(--semantic-dimension-radius-medium);
+		border-color: transparent;
+		box-shadow: none;
+		gap: var(--gap);
+		font-size: var(--label-size);
+		line-height: calc(var(--label-size) + var(--semantic-dimension-space-padding-x-small));
+	}
+
+	[data-composer-field] > :has(.shortcut) :where(.shortcut > button, .native) {
+		margin-inline: 0;
+	}
+
+	[data-composer-field] > :has(.shortcut) :is(.shortcut > button, .native) {
+		flex: none;
+		inline-size: var(--control);
+		padding: 0;
+		font-size: calc(var(--body-size) - var(--unit) / 2);
+		line-height: calc(var(--body-size) + 4.5 * var(--unit));
+	}
+
+	[data-composer]:has(.shortcut) :is(.shortcut > button, .native, .select) svg {
+		inline-size: var(--icon);
+		block-size: var(--icon);
+	}
+
+	[data-composer]:has(.shortcut) :is(.native, .select):not([data-composer-send], [aria-pressed="true"]) {
+		color: var(--semantic-color-text-secondary);
+		background: transparent;
+	}
+
+	@media (hover: hover) {
+		[data-composer]:has(.shortcut)
+			:is(.shortcut > button, .native, .select):hover:not(
+				:disabled,
+				[data-disabled],
+				[aria-disabled="true"],
+				[data-composer-send]
+			) {
+			background-color: var(--semantic-color-background-fill-ghost-neutral-hover);
+			color: var(--semantic-color-text-primary);
+		}
+	}
+
+	[data-composer]:has(.shortcut)
+		:is(.native, .select):is([data-popup-open], [aria-expanded="true"], [aria-pressed="true"]) {
+		background-color: var(--semantic-color-background-fill-ghost-neutral-active);
+		color: var(--semantic-color-text-primary);
+	}
+
+	[data-composer]:has(.shortcut) :is(.shortcut > button, .native, .select):focus-visible {
+		outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+		outline-offset: var(--unit);
+	}
+
+	[data-composer-field] > :has(.shortcut) .native::before {
+		inline-size: var(--control);
+		block-size: var(--control);
+	}
+
+	[data-composer-field] > :has(.shortcut) :is([data-composer-send], [data-composer-stop])::before {
+		background: transparent;
+		box-shadow: none;
+	}
+
+	/* 分行时附件和聊天模式靠左，只有最后的发送或停止吸收剩余宽度。 */
+	[data-composer-field] > :has(.shortcut) :is([data-composer-attach], [data-composer-chat-mode]) {
+		margin-inline-end: 0;
+	}
+
+	[data-composer-field] > :has(.shortcut) :is([data-composer-send], [data-composer-stop]) {
+		margin-inline-start: auto;
+		border-radius: var(--semantic-dimension-radius-full);
+	}
+
+	[data-composer-field] > :has(.shortcut) [data-composer-send]:not(:disabled) {
+		background-color: var(--semantic-color-background-fill-inverse);
+		color: var(--semantic-color-icon-on-inverse-fill);
+	}
+
+	[data-composer-field] > :has(.shortcut) [data-composer-send]:hover:not(:disabled) {
+		background-color: var(--semantic-color-background-fill-inverse-hover);
+	}
+
+	[data-composer-field] > :has(.shortcut) [data-composer-send]:disabled {
+		background-color: var(--semantic-color-background-fill-secondary);
+		color: var(--semantic-color-icon-secondary);
+	}
+
+	.mention {
+		order: -4;
+	}
+	[data-composer-field] > :has(.shortcut) :is([data-composer-attach], .attach) {
+		order: -3;
+	}
+
+	/* Elanor 的图标按钮自带 inline-flex。显式让隐藏的入口退出布局和键盘顺序。 */
+	[data-composer-field] > :has(.shortcut) :is([data-composer-attach], [data-rb-attach])[hidden] {
+		display: none;
+	}
+
+	[data-composer-field] > :has(.shortcut) .attach::before {
+		inline-size: var(--control);
+		block-size: var(--control);
+	}
+	.files {
+		order: -2;
+	}
+	.command {
+		order: -1;
+	}
+
+	/* 命令补全只在空草稿的开头触发。输入法组合期间也不插入符号。 */
+	[data-composer-field]:not([data-empty]) .command,
+	[data-composer-field]:has([data-message]:is([data-disabled], [data-readonly])) .shortcut {
+		display: none;
+	}
+
+	[data-composer-field]:has([data-message][data-composing]) .shortcut button {
+		visibility: hidden;
+	}
+
+	[data-composer]:has(.shortcut) > [data-composer-field]:has(+ [data-composer-footer]) {
+		border-end-start-radius: 0;
+		border-end-end-radius: 0;
+		border-block-end: none;
+	}
+
+	[data-composer]:has(.shortcut) > [data-composer-footer] {
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--gap);
+		margin: 0;
+		padding: var(--gap) var(--inset) var(--inset);
+		border: var(--line);
+		border-block-start: none;
+		border-radius: 0 0 var(--radius) var(--radius);
+		background: var(--semantic-color-background-surface);
+	}
+
+	/* 主会话和子会话的页脚保留 Pi 原位分组。Shell 的可见性锚点独立于这两组。 */
+	[data-composer]:has(.shortcut)
+		> [data-composer-footer]
+		> :has(
+			[data-providers-picker],
+			[data-composer-figures],
+			[data-sessions-location],
+			[data-sessions-where],
+			[data-error-line]
+		),
+	[data-composer]:has(.shortcut) [data-composer-figures] {
+		display: flex;
+		align-items: center;
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		gap: var(--gap);
+	}
+
+	[data-composer]:has(.shortcut) > [data-composer-footer] > :has([data-providers-picker]) {
+		flex: 0 1 auto;
+	}
+
+	[data-composer]:has(.shortcut)
+		> [data-composer-footer]
+		> :has([data-composer-figures], [data-sessions-location], [data-sessions-where], [data-error-line]) {
+		margin-inline-start: auto;
+		justify-content: flex-end;
+		flex-wrap: wrap;
+	}
+
+	[data-composer]:has(.shortcut) [data-composer-footer] [data-error-line] {
+		order: 1;
+		flex: 0 1 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-picker] {
+		inline-size: auto;
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		font-size: var(--label-size);
+		line-height: calc(var(--label-size) + var(--semantic-dimension-space-padding-x-small));
+	}
+
+	[data-composer]:has(.shortcut) .select[data-providers-picker="pick"] {
+		--picker-icon: calc(var(--icon) - var(--unit));
+		gap: calc(5 * var(--unit));
+		padding-inline: calc(9.75 * var(--unit));
+		font-weight: 500;
+	}
+
+	[data-composer]:has(.shortcut) .select :is(.symbol, .arrow) {
+		display: inline-flex;
+		flex: none;
+		pointer-events: none;
+		color: var(--semantic-color-icon-secondary);
+	}
+
+	[data-composer]:has(.shortcut) .select :is(.symbol, .arrow) svg {
+		inline-size: var(--picker-icon);
+		block-size: var(--picker-icon);
+	}
+
+	.symbol {
+		order: -1;
+	}
+	.arrow {
+		order: 1;
+	}
+
+	.select:is([data-popup-open], [aria-expanded="true"]) .arrow {
+		transform: rotate(180deg);
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-thinking] {
+		order: -1;
+		flex: none;
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-model-trigger] {
+		flex: 0 1 auto;
+		min-inline-size: 0;
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-model-trigger] > :has([data-providers-name]) {
+		min-inline-size: 0;
+		max-inline-size: calc(200 * var(--unit));
+	}
+
+	/* 参考工具行的 36 × 13px 阈值。低于 468px 时保留原生标签供辅助技术读取。 */
+	@container (inline-size < 29.25rem) {
+		[data-composer]:has(.shortcut) [data-providers-model-trigger]:has(> .symbol) {
+			padding-inline: var(--inset);
+		}
+
+		[data-composer]:has(.shortcut) [data-providers-model-trigger]:has(> .symbol) > :has([data-providers-name]) {
+			position: absolute;
+			inline-size: var(--unit);
+			block-size: var(--unit);
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		[data-composer]:has(.shortcut) [data-providers-model-trigger] > .arrow {
+			display: none;
+		}
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-name] {
+		min-inline-size: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	[data-composer]:has(.shortcut) [data-providers-picker="read"] {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	[data-composer]:has(.shortcut) [data-composer-figures] {
+		margin: 0;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+
+	[data-composer]:has(.shortcut) [data-figure] {
+		align-items: center;
+		font-variant-numeric: tabular-nums;
+	}
+
+	[data-composer]:has(.shortcut) [data-figure]::after {
+		inset-block: 0;
+	}
+
+	/* Tone 的轨道默认占满一行。上下文读数沿用 Pi 的行内尺寸和 Elanor 的告警色。 */
+	[data-figure="context"] [role="meter"] > .track {
+		display: block;
+		inline-size: var(--semantic-dimension-size-x-large);
+		block-size: var(--semantic-dimension-size-xxx-small);
+		--tone-bg-stage: var(--semantic-color-background-fill-secondary);
+	}
+
+	[data-figure="context"] [role="meter"] .indicator {
+		display: block;
+		--tone-primary: var(--semantic-color-background-fill-primary);
+	}
+
+	[data-figure="context"] [data-semantic="warning"] .indicator {
+		--tone-primary: var(--semantic-color-border-warning);
+	}
+
+	[data-figure="context"] [data-semantic="negative"] .indicator {
+		--tone-primary: var(--semantic-color-border-negative);
+	}
+
+	@media (forced-colors: active) {
+		[data-figure="context"] [role="meter"] .indicator {
+			--tone-primary: Highlight;
+		}
+	}
+
+	/* 圆环仅接管 A 的视觉呈现。强制色及其他布局沿用原生横条和读数。 */
+	.gauge {
+		display: none;
+	}
+
+	@media (forced-colors: none) {
+		html:not([data-rb-layout="B"], [data-rb-layout="C"])
+			[data-composer]:has(.shortcut)
+			[data-figure="context"]:has(> .gauge) {
+			& > :is([role="meter"], [data-figure-value]) {
+				position: absolute;
+				inline-size: var(--unit);
+				block-size: var(--unit);
+				overflow: hidden;
+				clip-path: inset(50%);
+			}
+
+			& > .gauge {
+				display: inline-flex;
+				align-items: center;
+				gap: var(--gap);
+				pointer-events: none;
+				color: var(--semantic-color-background-fill-primary);
+				font-size: var(--label-size);
+				line-height: calc(var(--label-size) + var(--semantic-dimension-space-padding-x-small));
+			}
+
+			& > .gauge[data-rb-context-gauge="warning"] {
+				color: var(--semantic-color-border-warning);
+			}
+
+			& > .gauge[data-rb-context-gauge="negative"] {
+				color: var(--semantic-color-border-negative);
+			}
+
+			& .gauge svg {
+				inline-size: calc(var(--icon) - 2 * var(--unit));
+				block-size: calc(var(--icon) - 2 * var(--unit));
+				flex: none;
+			}
+
+			& .ringTrack {
+				stroke: var(--semantic-color-border-secondary);
+			}
+		}
+	}
+
+	/* 与 Pi 的上下文读数和缓存入口使用同一容器断点。 */
+	@container (inline-size <= 40rem) {
+		.gauge .percent {
+			display: none;
+		}
+	}
+
+	/* 补全菜单在 portal 中。保留 Elanor 的滚动上限、定位和键盘高亮。 */
+	.popup[data-suggestions] {
+		min-inline-size: 0;
+		padding: var(--semantic-dimension-space-padding-x-small);
+		font: var(--semantic-typography-ui-tertiary);
+		font-size: calc(
+			var(--semantic-typography-ui-tertiary-font-size) +
+			var(--semantic-dimension-border-width-default) /
+			2
+		);
+		line-height: 1.4;
+	}
+
+	.popup .option[role="option"] {
+		box-sizing: border-box;
+		justify-content: flex-start;
+		gap: var(--semantic-dimension-space-gap-x-small);
+		padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+		font-size: inherit;
+		line-height: inherit;
+	}
+
+	.popup .option:is([data-highlighted], [aria-selected="true"]) {
+		background-color: var(--semantic-color-background-fill-secondary-hover);
+		color: var(--semantic-color-text-primary);
+	}
+
+	.popup .option:is([data-stale], [data-disabled], [aria-disabled="true"]) {
+		background-color: transparent;
+		color: var(--semantic-color-text-secondary);
+		cursor: default;
+	}
+
+	.popup .key {
+		min-inline-size: var(--semantic-dimension-size-icon);
+		block-size: var(--semantic-dimension-size-icon);
+		padding: 0 var(--semantic-dimension-space-padding-xx-small);
+		font-size: calc(
+			var(--semantic-typography-ui-tertiary-font-size) -
+			var(--semantic-dimension-border-width-default)
+		);
+	}
+
+	/* 页脚占中间轨道。主输入框保留原生滚动区、附件和发送按钮的实际 DOM 顺序。 */
+	[data-composer]:has(.shortcut[data-rb-single-row]):has(> [data-composer-footer]):not(:has([data-error-line])) {
+		display: grid;
+		grid-template-columns: repeat(5, auto) minmax(0, 1fr) auto;
+		grid-template-rows: auto auto auto;
+
+		& > * {
+			grid-column: 1 / -1;
+		}
+		& > [data-composer-field] {
+			grid-row: 2;
+		}
+		& > [data-composer-footer] {
+			grid-row: 3;
+		}
+	}
+
+	/* 只查询面板的子项。Elanor 的 [data-composer] 自身是 inline-size 容器。 */
+	@container (inline-size >= 36rem) {
+		[data-composer]:has(.shortcut[data-rb-single-row]):has(> [data-composer-footer]):not(:has([data-error-line])) {
+			& > [data-composer-field]:has(+ [data-composer-footer]) {
+				display: grid;
+				grid-row: 2 / 4;
+				grid-template-columns: subgrid;
+				grid-template-rows: subgrid;
+				border: var(--line);
+				border-radius: var(--radius);
+			}
+
+			& [data-composer-field]:has(+ [data-composer-footer]) > :has([data-message]) {
+				grid-column: 1 / -1;
+				grid-row: 1;
+			}
+
+			& [data-composer-field]:has(+ [data-composer-footer]) > :has(.shortcut) {
+				display: grid;
+				grid-template-columns: subgrid;
+				grid-column: 1 / -1;
+				grid-row: 2;
+				column-gap: 0;
+			}
+
+			&
+				[data-composer-field]
+				:is(.mention, [data-composer-attach], .attach, .files, .command, [data-composer-chat-mode]) {
+				grid-row: 1;
+				margin-inline-end: var(--gap);
+			}
+
+			& .mention {
+				grid-column: 1;
+			}
+			& :is([data-composer-attach], .attach) {
+				grid-column: 2;
+			}
+			& .files {
+				grid-column: 3;
+			}
+			& .command {
+				grid-column: 4;
+			}
+			& [data-composer-chat-mode] {
+				grid-column: 5;
+			}
+			& [data-composer-field] :is([data-composer-send], [data-composer-stop]) {
+				grid-column: 7;
+				grid-row: 1;
+				justify-self: end;
+			}
+
+			& > [data-composer-footer] {
+				grid-column: 6;
+				align-self: center;
+				min-inline-size: 0;
+				margin: 0 var(--gap) calc(var(--inset) + var(--unit)) 0;
+				padding: 0;
+				border: none;
+				background: transparent;
+				flex-wrap: nowrap;
+			}
+
+			& > [data-composer-footer] > :has([data-composer-figures], [data-sessions-location], [data-sessions-where]),
+			& [data-composer-figures] {
+				flex: none;
+				flex-wrap: nowrap;
+			}
+		}
+	}
+}

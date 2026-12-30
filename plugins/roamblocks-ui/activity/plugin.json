@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.activity",
+	"version": "0.1.0",
+	"title": "工具步骤",
+	"description": "在聊天摘要旁展开工具参数、执行状态和结果。",
+	"requires": ["pi.transcript", "pi.sessions"],
+	"default": "on"
+}
