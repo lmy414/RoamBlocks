@@ -3,8 +3,15 @@ import { join } from "node:path";
 import { type FacetHost, forbidden, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { channelLog, readLedger, repository } from "./channel-log.ts";
-import { ChannelRecords, type ListenerView, ProjectNavigation, type ProjectScope } from "./contract.ts";
+import {
+	ChannelRecords,
+	type ListenerView,
+	ProjectNavigation,
+	type ProjectScope,
+	RunConversation,
+} from "./contract.ts";
 import { readBook } from "./directory.ts";
+import { accessConversation } from "./isolated-chat.ts";
 import { openIsolatedRun, readIsolatedRuns } from "./isolated-runs.ts";
 import { verifyTaskView } from "./navigation-server.ts";
 import { approved } from "./register.ts";
@@ -117,6 +124,33 @@ function isolatedScope(data: string, { owner, root, botId, projectId }: ProjectS
 
 export function serveChannels(host: FacetHost<PiRoamPrincipal>) {
 	host.serve(
+		RunConversation,
+		({ id, binding, ...scope }, principal, _admitted, self) => {
+			if (principal?.kind !== "person") throw forbidden("仅站长可用");
+			const runtime = self.registry(ServerRuntime);
+			const target = { ...scope, owner: principal.person };
+			const resolve = () => {
+				const data = runtime.value.dataDir;
+				isolatedScope(data, target);
+				const address = openIsolatedRun(data, target, id, binding);
+				if (!address) throw Error();
+				return { data, repo: approved(data), address };
+			};
+			return {
+				read: ({ revision }, ctx) => accessConversation(resolve, { kind: "read", revision }, ctx.abortSignal),
+				send: async (input, ctx) => {
+					await accessConversation(resolve, { kind: "send", ...input }, ctx.abortSignal);
+					return null;
+				},
+				stop: async ({ revision }, ctx) => {
+					await accessConversation(resolve, { kind: "stop", revision }, ctx.abortSignal);
+					return null;
+				},
+			};
+		},
+		{ admit: admitOwner, untraced: true },
+	);
+	host.serve(
 		ProjectNavigation,
 		(_params, principal, _admitted, self) => {
 			if (principal?.kind !== "person") throw forbidden("仅站长可用");
@@ -135,11 +169,11 @@ export function serveChannels(host: FacetHost<PiRoamPrincipal>) {
 						throw forbidden("无法核对隔离运行");
 					}
 				},
-				openRun: async ({ id, ...scope }, ctx) => {
+				openRun: async ({ id, binding, ...scope }, ctx) => {
 					try {
 						isolatedScope(runtime.value.dataDir, { ...scope, owner });
 						ctx.abortSignal?.throwIfAborted();
-						return openIsolatedRun(runtime.value.dataDir, { ...scope, owner }, id);
+						return !!openIsolatedRun(runtime.value.dataDir, { ...scope, owner }, id, binding);
 					} catch {
 						throw forbidden("无法核对隔离运行");
 					}

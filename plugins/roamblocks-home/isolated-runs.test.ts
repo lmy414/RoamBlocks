@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { openIsolatedRun, readIsolatedRuns } from "./isolated-runs.ts";
+import { openIsolatedRun as openBound, readIsolatedRuns } from "./isolated-runs.ts";
 
 const scope = { owner: "owner-1", root: "root-1", botId: "bot-1", projectId: "project-1" };
 const PORT = 19138;
@@ -37,6 +37,11 @@ const status = (n: number, over: Record<string, unknown> = {}) => ({
 	observedAt: Date.now(),
 	...over,
 });
+
+function openIsolatedRun(data: string, target: typeof scope, id: string) {
+	const row = readIsolatedRuns(data, target).find((item) => item.id === id);
+	return openBound(data, target, id, row?.binding ?? "");
+}
 
 function fixture(t: TestContext) {
 	const data = realpathSync(mkdtempSync(join(tmpdir(), "isolated-runs-")));
@@ -283,6 +288,33 @@ test("符号链接、目录联接和非普通文件一律拒绝", (t) => {
 	assert.deepEqual(readIsolatedRuns(f.data, scope), []);
 });
 
+test("同编号三行分别固定到实例和原会话，登记 id 在点击前被复用时拒绝旧行", (t) => {
+	const f = fixture(t);
+	const rows = [entry(1, { issue: 33 }), entry(2, { issue: 34 }), entry(3, { issue: 33 })];
+	f.registry(registry(rows));
+	for (const n of [1, 2, 3]) f.status(n);
+	const seen = readIsolatedRuns(f.data, scope);
+	assert.equal(new Set(seen.map((row) => row.binding)).size, 3);
+	for (const [i, row] of seen.entries()) {
+		assert.ok(row.binding);
+		assert.equal(openBound(f.data, scope, row.id, row.binding), `http://127.0.0.1:${PORT}/at/w/${uuid(i + 1)}`);
+	}
+	const first = seen[0];
+	const current = () => openBound(f.data, scope, first.id, first.binding!);
+	f.status(1, { state: "reviewing" });
+	assert.ok(current());
+	f.registry(registry([entry(1, { issue: 33, session: uuid(4), workspace: uuid(4) })]));
+	f.status(1, { session: uuid(4), workspace: uuid(4) });
+	assert.equal(current(), null);
+	f.registry(registry(rows, { port: PORT + 1 }));
+	f.status(1, { port: PORT + 1 });
+	assert.equal(current(), null);
+	assert.notEqual(readIsolatedRuns(f.data, scope)[0].binding, first.binding);
+	f.registry(registry([entry(1, { issue: 33, label: "新标题" })]));
+	f.status(1);
+	assert.equal(current(), null);
+});
+
 test("openIsolatedRun 精确跳到对应会话的官方到达地址，不带查询串和令牌", (t) => {
 	const f = fixture(t);
 	f.registry(registry([entry(1), entry(2)]));
@@ -327,6 +359,14 @@ test("第二台实例的清单按端口合并显示，打开地址用各自端�
 	f.registry(registry([entry(1)]));
 	f.instance(other, registry([entry(2)], { port: other }));
 	f.status(1);
+	f.status(2, { port: other });
+	const [first, second] = readIsolatedRuns(f.data, scope);
+	assert.ok(first.binding && second.binding);
+	assert.equal(openBound(f.data, scope, second.id, first.binding), null);
+	assert.equal(openBound(f.data, scope, second.id, second.binding), `http://127.0.0.1:${other}/at/w/${uuid(2)}`);
+	f.status(2, { port: other, state: "offline" });
+	assert.equal(openBound(f.data, scope, second.id, second.binding), null);
+	assert.equal(readIsolatedRuns(f.data, scope)[1].binding, undefined);
 	f.status(2, { port: other });
 	assert.deepEqual(
 		readIsolatedRuns(f.data, scope).map((run) => [run.id, run.state, run.canOpen]),
@@ -432,8 +472,12 @@ test("撤销凭据压制：清单被并发写回也不显示、不可打开，�
 		receipt: "0123456789abcdef0123456789abcdef",
 		...over,
 	});
+	const [first, second] = readIsolatedRuns(f.data, scope);
+	assert.ok(first.binding && second.binding);
 	// 登记键被撤销：这一行不显示、不可打开。
 	f.revoked("run-1", receipt(1));
+	assert.equal(openBound(f.data, scope, first.id, first.binding), null);
+	assert.ok(openBound(f.data, scope, second.id, second.binding));
 	assert.deepEqual(
 		readIsolatedRuns(f.data, scope).map((run) => run.id),
 		["run-2"],
