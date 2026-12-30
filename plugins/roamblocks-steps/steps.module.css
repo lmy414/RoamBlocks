@@ -1,0 +1,62 @@
+.panel {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	padding: var(--semantic-dimension-space-padding-small);
+	overflow-wrap: anywhere;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	box-sizing: border-box;
+}
+.panel summary {
+	cursor: pointer;
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+.panel pre {
+	font: var(--semantic-typography-code-primary);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	margin: 0;
+	padding-inline-start: var(--semantic-dimension-space-padding-medium);
+}
+.panel pre + pre {
+	margin-block-start: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+}
+.panel select {
+	font: inherit;
+	color: inherit;
+	background: var(--semantic-color-background-canvas);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+.panel[data-layout="A"] {
+	border-inline-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+.panel[data-layout="B"] details {
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	margin-block: var(--semantic-dimension-space-gap-small);
+}
+.panel[data-layout="C"] summary {
+	padding-block: 0;
+}
+.panel[data-layout="C"] details {
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+.panel [data-error="true"] {
+	color: var(--semantic-color-text-negative);
+}
+.panel footer {
+	text-align: end;
+	color: var(--semantic-color-text-secondary);
+}
+.preview {
+	display: block;
+	color: var(--semantic-color-text-secondary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding-inline-start: var(--semantic-dimension-space-padding-medium);
+}
+.panel details[open] .preview {
+	display: none;
+}

@@ -166,6 +166,28 @@
 	gap: var(--semantic-dimension-space-gap-small);
 }
 
+/*
+ * The owner's Plugins status and the connection status in the side bar: the icon and its live status alone, as the
+ * phone bar shows them (`web.tsx` gives each its words as a tooltip). Their full labels are wider than the column and
+ * would lie over the rail beside it; the label stays in the accessibility tree, where the status names the link.
+ */
+.shell-side [data-plugins-link] {
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	padding: 0;
+	justify-content: center;
+}
+
+.shell-side :is([data-plugins-chip], [data-connection]) > span:not([data-plugins-count]) {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
 .shell-side-link {
 	display: grid;
 	place-items: center;
@@ -221,4 +243,55 @@
 	position: absolute;
 	inline-size: 1px;
 	block-size: 1px;
+}
+
+/* Desktop: keep the actual search, new and more triggers (including their menus).
+ * Other header contributions, like the owl, keep a full row. The phone is untouched. */
+[data-coding-app="desktop"] [data-coding-rail-actions] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+}
+
+[data-coding-app="desktop"] [data-coding-rail-actions] > * {
+	grid-column: 1 / -1;
+}
+
+[data-coding-app="desktop"] [data-coding-rail-actions] > [data-command-menu-button] {
+	grid-area: 1 / 1;
+}
+
+[data-coding-app="desktop"] [data-coding-rail-actions] > :has(> [data-coding-new]) {
+	grid-area: 1 / 2;
+	justify-self: start;
+	padding: 0;
+}
+
+[data-coding-app="desktop"] [data-coding-rail-actions] :is([data-command-menu-button], [data-coding-new]) {
+	justify-content: center;
+	padding: 0;
+	gap: 0;
+	min-inline-size: var(--semantic-dimension-size-medium);
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+}
+
+/* Keep New's name in the accessibility tree. */
+[data-coding-app="desktop"] [data-coding-rail-actions] [data-coding-new-label],
+[data-coding-app="desktop"] [data-coding-rail-actions] > [data-command-menu-button] > span:not([aria-hidden]) {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	clip-path: inset(50%);
+	overflow: hidden;
+}
+
+[data-coding-app="desktop"] [data-coding-rail-actions] [data-coding-new-more] {
+	opacity: 1;
+	margin: 0;
+}
+
+/* The tree stays mounted when folded, so expanded projects keep their state. */
+[data-coding-browse]:has([data-rb-tree="folded"]) :is([data-coding-pinned], [data-coding-places]) {
+	display: none;
 }

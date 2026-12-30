@@ -1,0 +1,71 @@
+/* 只借用空的 below 行，宿主已经把每个条目设为 display: contents。 */
+[data-composer-below]:has(.welcome):not(:has(> * > :not(.welcome))) {
+	display: contents;
+}
+.welcome {
+	display: none;
+	order: -1;
+	flex-direction: column;
+	text-align: center;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding-block-end: var(--semantic-dimension-space-gap-medium);
+	color: var(--semantic-color-text-primary);
+	text-wrap: balance;
+	overflow-wrap: anywhere;
+}
+
+/* 只认已加载且只有起点的主会话。保留原生滚动区，用等高的底部留白居中。 */
+[data-attach-drop]
+	> :not([data-subagents-pane]):has([data-main-foot] .welcome):has(
+		> [data-transcript] [data-transcript-scroller] [data-transcript-edge="start"]
+	):not(:has([data-row-key]:not([data-row-key="edge"]), [data-keyboard-up])) {
+	& .welcome {
+		display: flex;
+	}
+	& [data-transcript-edge="start"] {
+		visibility: hidden;
+	}
+	&::after {
+		content: "";
+		flex: 1;
+	}
+	& [data-main-foot] {
+		--transcript-composer-hang: 0;
+		max-inline-size: calc(var(--semantic-dimension-size-max-width-popover) + var(--semantic-dimension-size-icon));
+		margin-inline: auto;
+	}
+}
+
+.avatar {
+	flex: none;
+	inline-size: calc(3.5 * var(--semantic-dimension-size-small));
+	aspect-ratio: 1;
+	border-radius: 26%;
+	overflow: hidden;
+}
+.copy {
+	display: grid;
+	min-inline-size: 0;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+.copy strong {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-2);
+}
+@media (height < 24rem) {
+	.welcome .avatar,
+	.welcome .copy > span {
+		display: none;
+	}
+}
+@container (inline-size < 28rem) {
+	.avatar {
+		inline-size: var(--semantic-dimension-size-x-large);
+	}
+	.copy strong {
+		font: var(--semantic-typography-heading-app-4);
+	}
+}

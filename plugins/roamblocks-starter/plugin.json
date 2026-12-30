@@ -3,5 +3,5 @@
 	"name": "dev.roamblocks.starter",
 	"version": "0.1.0",
 	"title": "Starter",
-	"description": "RoamBlocks 的插件骨架：验证 Pi Roam 里自举编辑器的插件环"
+	"description": "Pi Roam 计数器示例插件，用于验证服务端和页面交互。"
 }

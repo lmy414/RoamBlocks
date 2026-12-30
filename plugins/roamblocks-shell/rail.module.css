@@ -1,0 +1,49 @@
+.header {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.tree,
+.layout {
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	cursor: pointer;
+}
+
+.tree {
+	display: flex;
+	flex: 1 0 auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-block-size: var(--semantic-dimension-size-medium);
+}
+
+.layout {
+	margin-inline-start: auto;
+	min-block-size: var(--semantic-dimension-size-small);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.layout option {
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+}
+
+.header :is(button, select):hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-text-primary);
+}
+
+.header :is(button, select):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+.tree[aria-expanded="true"] svg {
+	transform: rotate(90deg);
+}

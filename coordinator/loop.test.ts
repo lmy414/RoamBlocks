@@ -25,7 +25,8 @@ for (const legacy of [true, false])
 			const file = plugin + "writing.ts",
 				other = plugin + "contacts.ts";
 			for (const f of [file, other]) writeFileSync(join(repo, f), "export const value=1;\n");
-			const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+			const git = (...args: string[]) =>
+				execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", windowsHide: true }).trim();
 			git("init", "-q", "-b", "main");
 			git("add", ".");
 			git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");

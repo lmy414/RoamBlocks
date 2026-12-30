@@ -1,0 +1,129 @@
+.stack,
+.compact,
+.split,
+.entry,
+.field,
+.filters {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.stack p,
+.timeline {
+	margin: 0;
+}
+
+.timeline {
+	padding-inline-start: var(--semantic-dimension-space-padding-large);
+}
+
+.stack label {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.stack :is(input, textarea, select, .pick) {
+	box-sizing: border-box;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-canvas);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	font: inherit;
+}
+
+.stack textarea {
+	resize: vertical;
+}
+
+.stack :focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.stack summary,
+.pick {
+	cursor: pointer;
+	text-align: start;
+}
+
+.stack summary {
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+
+.stack details,
+.entry {
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.entry,
+.timeline li {
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+
+.note,
+.source {
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.source {
+	display: block;
+}
+
+.field,
+.raw {
+	white-space: pre-wrap;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.compact {
+	gap: 0;
+}
+
+.compact summary {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+}
+
+.compact .source {
+	display: inline;
+	margin-inline-start: var(--semantic-dimension-space-gap-small);
+}
+
+.pick[aria-pressed="true"] {
+	border-color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+@container (min-width: 28rem) {
+	.filters {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.filters label:last-child {
+		grid-column: 1 / -1;
+	}
+}
+
+@container (min-width: 40rem) {
+	.split {
+		grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	}
+	.filters {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+	.filters label:last-child {
+		grid-column: auto;
+	}
+}

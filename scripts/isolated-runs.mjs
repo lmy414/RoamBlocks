@@ -25,15 +25,20 @@
 //        --owner <id> --root <路径> --botId <id> --projectId <id> --id <key> --issue <n> --label <文本>
 //        --session <uuid> --workspace <uuid> [--role develop|verify|review] [--pi-cli <pi-roam.js 入口>]
 //   node scripts/isolated-runs.mjs unregister --data <Home Pi 数据目录> --id <key> [作用域参数须与登记一致]
+//   node scripts/isolated-runs.mjs accept     --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> --id <key> --receipt <本机合并回执.json> [--pi-cli <入口>]
+//   node scripts/isolated-runs.mjs accept     --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> --id <key> --integration-receipt <集成 PR 回执.json>
+//        --branch <任务分支> --head <任务头提交> [--pi-cli <入口>]
 //   node scripts/isolated-runs.mjs once       --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--port <n>] [--pi-cli <入口>] [--json]
 //   node scripts/isolated-runs.mjs watch      --data <Home Pi 数据目录> --source <隔离 Pi 数据目录> [--port <n>] [--pi-cli <入口>] [--interval <毫秒>]
 // once/watch 缺省仍只刷新原清单（原行为不变）；给出 --port 时刷新该端口对应的那一份清单。
 // --pi-cli 缺省时按仓库内受信安装的官方入口自动解析；解析不到或无法核实按 unknown，不静默回退网页探活。
+// accept（#33）：实例在运行、会话身份可核、本机合并回执逐项吻合时，把验收写进 roamblocks/isolated-acceptance/<key>.json；
+// 回收见 scripts/isolated-retire.mjs 与 docs/隔离会话回收.md。
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
@@ -81,6 +86,8 @@ export const STATES = new Set([
 const SESSION_KIND = "pi.sessions.session";
 const REGISTRY = "isolated-runs.json";
 const STATUS_DIR = "isolated-runs";
+/** 验收记录目录（#33）：与状态文件分开存放，读者只读状态目录，互不影响。 */
+export const ACCEPT_DIR = "isolated-acceptance";
 /**
  * 第二台及以后的隔离实例各用一份清单，按端口命名。第一份清单 isolated-runs.json 保持单实例形状不变，
  * 正在运行的旧观察器和 0.3.13 阅读端都继续可读；新端口不再改写它，而是另写一份。
@@ -102,11 +109,13 @@ const LOCK_FILE = "isolated-runs.lock";
 /** 持锁进程已退出或锁超过这个时间没动就接管，避免进程中断后永久卡死。 */
 const LOCK_STALE_MS = 60_000;
 
-const AGENTS = "pi.sessions.store:pi.sessions.agents";
-const CONVERSATIONS = "pi.sessions.store:pi.sessions.conversations";
-const WORKSPACES = "pi.things.store:pi.things.workspaces";
-const REQUESTS = "pi.things.store:pi.things.requests";
-const REQUEST_ADDRESSEES = "pi.things.store:pi.things.request-addressees";
+/** 隔离实例运行时存储里本脚本与回收脚本共用的官方表名（只读查询用）。 */
+export const AGENTS = "pi.sessions.store:pi.sessions.agents";
+export const CONVERSATIONS = "pi.sessions.store:pi.sessions.conversations";
+export const SETTINGS = "pi.sessions.store:pi.sessions.settings";
+export const WORKSPACES = "pi.things.store:pi.things.workspaces";
+export const REQUESTS = "pi.things.store:pi.things.requests";
+export const REQUEST_ADDRESSEES = "pi.things.store:pi.things.request-addressees";
 /** 运行中的回合自 startedAt 起超过此阈值仍无结束，按运行时字段判为卡住（stalled）；只依据运行时记录的开始时间，不看标题。 */
 export const STALL_MS = 20 * 60_000;
 
@@ -137,7 +146,7 @@ function contention(message) {
 }
 
 // 规范绝对路径：读者会拒绝 realpath 不一致的文件，因此写入前要求目录本身是规范真实路径。
-function canonicalDir(dir, label) {
+export function canonicalDir(dir, label) {
 	if (typeof dir !== "string" || !dir || !isAbsolute(dir) || /^[/\\]{2}/.test(dir))
 		fail(`${label}需为绝对路径`);
 	const abs = resolve(dir);
@@ -160,7 +169,7 @@ function realDirectory(path) {
 	}
 }
 
-function plainFile(path) {
+export function plainFile(path) {
 	try {
 		const stat = lstatSync(path);
 		if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_BYTES) return null;
@@ -222,7 +231,7 @@ function runFields(run) {
 }
 
 // Home 数据目录：确保 roamblocks 与其下的状态目录、实例清单目录都是真实目录（拒绝符号链接或越界路径）。
-function prepareHome(data) {
+export function prepareHome(data) {
 	const home = canonicalDir(data, "数据目录");
 	const dir = join(home, "roamblocks");
 	if (existsSync(dir)) {
@@ -253,14 +262,14 @@ function prepareHome(data) {
 }
 
 // 与 Home 已记录的 owner 交叉核对；存在记录而不一致时拒绝写入，避免替别的授权写入。
-function checkOwner(data, owner) {
+export function checkOwner(data, owner) {
 	const file = join(data, "roamblocks", "owner.json");
 	if (!existsSync(file)) return;
 	const doc = parseJson(plainFile(file) ?? "");
 	if (!isRecord(doc) || typeof doc.owner !== "string" || doc.owner !== owner) fail("与当前 owner 不符");
 }
 
-function writeJson(file, value) {
+export function writeJson(file, value) {
 	const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
 	try {
 		writeFileSync(tmp, JSON.stringify(value), { flag: "wx", mode: 0o600 });
@@ -361,6 +370,8 @@ function listManifests(paths) {
 
 /** 登记键按小写比较：Windows 下 dev33 与 DEV33 共用同一个状态文件，必须视为同一行。 */
 const sameId = (a, b) => a.toLowerCase() === b.toLowerCase();
+/** 作用域逐项相等。 */
+const sameScope = (a, b) => a.owner === b.owner && a.root === b.root && a.botId === b.botId && a.projectId === b.projectId;
 
 /** 撤销凭据目录；不存在即没有凭据。 */
 function revokedDir(paths) {
@@ -455,7 +466,13 @@ function revokedIndex(paths) {
 			index.ids.set(id.toLowerCase(), { revokedAt: null, clearable: false, session: null });
 			continue;
 		}
-		index.ids.set(id.toLowerCase(), { revokedAt: doc.revokedAt, clearable: true, session: doc.session });
+		index.ids.set(id.toLowerCase(), {
+			revokedAt: doc.revokedAt,
+			clearable: true,
+			session: doc.session,
+			port: doc.port,
+			scope: { owner: doc.owner, root: doc.root, botId: doc.botId, projectId: doc.projectId },
+		});
 		index.sessions.set(doc.session.toLowerCase(), { id, revokedAt: doc.revokedAt });
 	}
 	return index;
@@ -551,7 +568,7 @@ export function revokedRuns(data, scope) {
 }
 
 // 只读打开隔离 Pi 的官方数据存储；只查询会话运行状态与工作区身份所需的列，不读取消息正文或凭据。
-function openStore(source) {
+export function openStore(source) {
 	const store = join(source, "server", "store.sqlite");
 	let stat;
 	try {
@@ -599,7 +616,7 @@ function readIdentity(db, session) {
 	return { agentThing: agentRows[0].agentThing, parent: row.parent };
 }
 
-function parseRunState(value) {
+export function parseRunState(value) {
 	if (typeof value !== "string") return null;
 	const doc = parseJson(value);
 	if (!isRecord(doc) || typeof doc.kind !== "string") return null;
@@ -712,8 +729,25 @@ function readState(db, session, agentThing, now, role) {
 	return { state, lastActivity: latest > 0 ? Math.min(latest, now) : undefined };
 }
 
+/**
+ * 正式安装包的官方依赖位置：包根必须是 `rb-releases/<版本>`，同级有 `manifest.json`（发布清单），
+ * 依赖联接在上一级 `rb-releases/node_modules`。只认这一级，不向任意上级目录扩大。
+ */
+function releasedModules(root) {
+	const parent = resolve(root, "..");
+	if (basename(parent) !== "rb-releases") return null;
+	try {
+		const manifest = lstatSync(join(root, "manifest.json"));
+		if (!manifest.isFile() || manifest.isSymbolicLink()) return null;
+	} catch {
+		return null;
+	}
+	return join(parent, "node_modules", "@earendil-works", "pi-roam", "dist", "pi-roam.js");
+}
+
 // 解析本机官方 Pi CLI 入口：显式给出时严格校验为已存在的普通文件，否则按受信安装位置自动查找；不打印路径。
-function resolvePiCli(explicit) {
+// `root` 缺省为本脚本所在仓库或正式包的根目录，仅供测试指向临时布局。
+export function resolvePiCli(explicit, root = REPO_ROOT) {
 	if (explicit !== undefined) {
 		if (typeof explicit !== "string" || !explicit || !isAbsolute(explicit) || /^[/\\]{2}/.test(explicit))
 			fail("Pi CLI 入口不可用");
@@ -728,7 +762,14 @@ function resolvePiCli(explicit) {
 	}
 	for (const relative of PI_CLI_CANDIDATES) {
 		try {
-			const real = realpathSync(join(REPO_ROOT, relative));
+			const real = realpathSync(join(root, relative));
+			if (statSync(real).isFile()) return real;
+		} catch {}
+	}
+	const released = releasedModules(root);
+	if (released !== null) {
+		try {
+			const real = realpathSync(released);
 			if (statSync(real).isFile()) return real;
 		} catch {}
 	}
@@ -1171,6 +1212,262 @@ export function unregisterRun(input) {
 }
 
 /**
+ * 某登记键的撤销凭据与预期是否一致（#33 回收的安全重试用）：
+ * - "none"：没有凭据，也没有该会话的凭据；
+ * - "match"：凭据与预期的会话、端口、作用域逐项一致（凭据已落、登记未清，可安全重试）；
+ * - "mismatch"：凭据存在但与预期不符、该会话已由别的登记键撤销，或凭据读不到内容。
+ */
+export function revocationState(paths, { id, session, port, scope }) {
+	const index = revokedIndex(paths);
+	if (index.corrupt) return "mismatch";
+	const byId = index.ids.get(id.toLowerCase());
+	if (byId === undefined) return index.sessions.has(session.toLowerCase()) ? "mismatch" : "none";
+	if (!byId.clearable || byId.session !== session || !isPort(byId.port) || !isPort(port)) return "mismatch";
+	return sameScope(byId.scope, scope) ? "match" : "mismatch";
+}
+
+/** 隔离实例运行时存储里该会话工作区是否已归档（只读）。 */
+function archivedSession(source, session) {
+	const db = openStore(source);
+	try {
+		const rows = db.one(`SELECT archived FROM "${WORKSPACES}" WHERE workspace = ?`, [session]);
+		return rows.length === 1 && Number(rows[0].archived) === 1;
+	} catch {
+		fail("隔离实例数据存储结构不符");
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * 仅撤销预期身份（#33 回收专用）：在登记写锁内核对全部清单后，只撤销与预期逐项相符的那一行。
+ * 与 unregisterRun 的区别：普通撤销按 id 与作用域定位；本函数还要求清单文件、端口、作用域、
+ * 行身份（会话、工作区、Issue）与会话归档状态都与调用方给出的预期一致，任何一项不符都拒绝，
+ * 且不写凭据、不改清单、不删状态文件。登记已清时只有凭据与预期一致才视为本路径上次完成，
+ * 否则什么都不做。凭据已落而登记未清时沿用原凭据，只补清单清理。
+ * 返回 { removed, file, port, retried }；removed 为 null 表示没有可撤销的预期条目。
+ */
+export function unregisterExpected(input) {
+	if (!isRecord(input)) fail("缺少参数");
+	const id = typeof input.id === "string" && ID.test(input.id) ? input.id : fail("id 格式不符");
+	const session = typeof input.session === "string" && UUID.test(input.session) ? input.session : fail("session 格式不符");
+	const workspace = typeof input.workspace === "string" && UUID.test(input.workspace) ? input.workspace : fail("workspace 格式不符");
+	if (session !== workspace) fail("会话与工作区不符");
+	if (!isCount(input.issue)) fail("issue 格式不符");
+	if (!isPort(input.port)) fail("port 格式不符");
+	if (typeof input.file !== "string" || !isAbsolute(input.file) || /^[/\\]{2}/.test(input.file)) fail("清单路径需为绝对路径");
+	if (!isRecord(input.scope)) fail("缺少作用域");
+	const scope = scopeOf(input.scope);
+	const data = canonicalDir(input.data, "数据目录");
+	const source = canonicalDir(input.source, "隔离实例数据目录");
+	const paths = prepareHome(data);
+	const token = acquireLock(paths);
+	try {
+		const hits = listManifests(paths).filter(
+			(item) => item.doc !== null && item.doc.runs.some((row) => sameId(row.id, id)),
+		);
+		if (hits.length > 1) fail("该登记键出现在多份清单，先核对再撤销");
+		const state = revocationState(paths, { id, session, port: input.port, scope });
+		if (state === "mismatch") fail("撤销凭据与预期身份不符");
+		if (hits.length === 0) return { removed: null, file: null, port: input.port, retried: state === "match" };
+		const target = hits[0];
+		if (target.file !== input.file) fail("登记清单位置与预期不符");
+		if (target.doc.port !== input.port) fail("登记端口与预期不符");
+		const current = scopeOf(target.doc);
+		if (!sameScope(current, scope)) fail("登记作用域与预期不符");
+		const row = target.doc.runs.find((item) => sameId(item.id, id));
+		if (row.session !== session || row.workspace !== workspace || row.issue !== input.issue) fail("登记行身份与预期不符");
+		if (!archivedSession(source, session)) fail("会话尚未归档");
+		// 凭据优先：没有凭据才新写；已有一致的凭据原样沿用，只补清单清理。
+		if (state === "none") writeRevocation(paths, row, target.doc.port, current, Date.now());
+		const runs = target.doc.runs.filter((item) => !sameId(item.id, id));
+		writeJson(target.file, { version: VERSION, ...current, port: target.doc.port, runs });
+		// 实例清单撤销到空就删掉，避免空清单占满实例配额。
+		if (target.kind === "instance" && runs.length === 0) {
+			try {
+				rmSync(target.file, { force: true });
+			} catch {}
+		}
+		const file = join(paths.statusDir, `${row.id}.json`);
+		try {
+			const stat = lstatSync(file);
+			if (stat.isFile() && !stat.isSymbolicLink()) rmSync(file);
+		} catch {}
+		return { removed: id, file: target.file, port: target.doc.port, retried: state === "match" };
+	} finally {
+		releaseLock(paths, token);
+	}
+}
+
+/**
+ * 只读路径（不创建目录）：回收脚本按登记目录定位清单与撤销凭据时使用。
+ */
+export function registryPaths(roamblocks) {
+	return {
+		registry: join(roamblocks, REGISTRY),
+		instancesDir: join(roamblocks, INSTANCES_DIR),
+		revokedDir: join(roamblocks, REVOKED_DIR),
+	};
+}
+
+/**
+ * 在全部清单中定位一个登记键（#33 验收与回收用）：恰好一行才返回，没有返回 null，
+ * 多份清单都命中即拒绝。返回所在清单的文件、端口、作用域与清单本身，调用方据此限定到同一台实例。
+ */
+export function locateRun(paths, id) {
+	const hits = listManifests(paths).filter(
+		(item) => item.doc !== null && item.doc.runs.some((row) => sameId(row.id, id)),
+	);
+	if (hits.length > 1) fail("该登记键出现在多份清单，先核对再撤销");
+	if (hits.length === 0) return null;
+	const target = hits[0];
+	return {
+		file: target.file,
+		kind: target.kind,
+		port: target.doc.port,
+		scope: scopeOf(target.doc),
+		doc: target.doc,
+		row: target.doc.runs.find((row) => sameId(row.id, id)),
+	};
+}
+
+/** 某登记键或会话是否已有撤销凭据（#33 回收用）：凭据读不到内容时也按已撤销处理。 */
+export function isRevoked(paths, { id, session } = {}) {
+	const index = revokedIndex(paths);
+	if (index.corrupt) return true;
+	return (
+		(id !== undefined && index.ids.has(id.toLowerCase())) ||
+		(session !== undefined && index.sessions.has(session.toLowerCase()))
+	);
+}
+
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/([1-9]\d{0,8})$/;
+const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/issues\/([1-9]\d{0,8})$/;
+
+/**
+ * 读取并严格核对本机已合并 PR 回执（`scripts/sync-task-pr.mjs` 用 `gh pr view` 写入的同一格式）。
+ * 只认普通文件；PR 必须已合并、目标是 main、任务提交与合并提交都是完整对象编号、关联 Issue 可核。
+ */
+export function receiptOf(file) {
+	if (typeof file !== "string" || !file || !isAbsolute(file) || /^[/\\]{2}/.test(file)) fail("合并回执需为绝对路径");
+	const text = plainFile(resolve(file));
+	if (text === null) fail("合并回执不可读");
+	const doc = parseJson(text);
+	if (!isRecord(doc)) fail("合并回执格式不符");
+	const pr = doc.number;
+	if (!isCount(pr)) fail("合并回执缺少 PR 编号");
+	const url = PR_URL.exec(typeof doc.url === "string" ? doc.url : "");
+	if (url === null || Number(url[1]) !== pr) fail("合并回执的 PR 地址不符");
+	if (doc.state !== "MERGED") fail("PR 尚未合并");
+	if (doc.baseRefName !== "main") fail("PR 目标不是 main");
+	const branch = doc.headRefName;
+	if (typeof branch !== "string" || !BRANCH.test(branch) || branch.includes("..") || branch.startsWith("refs/"))
+		fail("合并回执的任务分支不符");
+	const head = doc.headRefOid;
+	const merge = isRecord(doc.mergeCommit) ? doc.mergeCommit.oid : undefined;
+	if (typeof head !== "string" || !OID.test(head)) fail("合并回执的任务提交不符");
+	if (typeof merge !== "string" || !OID.test(merge) || merge === head) fail("合并回执的合并提交不符");
+	if (!Array.isArray(doc.closingIssuesReferences)) fail("合并回执缺少关联 Issue");
+	const issues = new Set();
+	for (const row of doc.closingIssuesReferences) {
+		const found = ISSUE_URL.exec(isRecord(row) && typeof row.url === "string" ? row.url : "");
+		if (found !== null) issues.add(Number(found[1]));
+	}
+	return { pr, branch, head, merge, issues, doc };
+}
+
+function prepareAcceptance(home) {
+	const dir = join(home, "roamblocks", ACCEPT_DIR);
+	if (existsSync(dir)) {
+		if (!realDirectory(dir)) fail("isolated-acceptance 不是普通目录");
+	} else {
+		mkdirSync(dir, { mode: 0o700 });
+	}
+	return dir;
+}
+
+/**
+ * 显式登记验收（#33）：一行已登记的隔离执行只有在实例运行、会话身份可核、且本机合并回执逐项吻合时，
+ * 才写入一条验收记录。合并回执只证明交付；离线、停机、身份冲突或回执不符一律不写。
+ * 记录里的 PR、分支、任务提交与合并提交在回收时再与 Git 逐项复核。
+ */
+export async function acceptRun(input, { probe, piCli } = {}) {
+	if (!isRecord(input)) fail("缺少参数");
+	const id = typeof input.id === "string" && ID.test(input.id) ? input.id : fail("id 格式不符");
+	const data = canonicalDir(input.data, "数据目录");
+	const source = canonicalDir(input.source, "隔离实例数据目录");
+	const paths = prepareHome(data);
+	// 多实例：登记行可能在本实例清单里。按登记键在全部清单中定位，端口与作用域取自该清单。
+	const located = locateRun(paths, id);
+	if (located === null) {
+		if (listManifests(paths).every((item) => item.doc === null)) fail("尚无登记清单");
+		fail("登记中没有这一行");
+	}
+	const registry = located.doc;
+	const entry = located.row;
+	checkOwner(data, registry.owner);
+	// 已撤销的登记键或会话不能登记验收：撤销凭据优先于任何清单内容。
+	if (isRevoked(paths, { id, session: entry.session })) fail("该登记键或会话已撤销，不能登记验收");
+	// 直合：任务回执自带任务分支与头。组合交付：凭据是集成 PR 回执，任务分支与头必须显式给出。
+	const integration = input.integrationReceipt !== undefined;
+	if (integration === (input.receipt !== undefined)) fail("需且只需给出合并回执或集成 PR 回执之一");
+	const receipt = receiptOf(integration ? input.integrationReceipt : input.receipt);
+	if (!receipt.issues.has(entry.issue)) fail("合并回执没有关联这一行的 Issue");
+	let branch = receipt.branch;
+	let head = receipt.head;
+	if (integration) {
+		branch = input.branch;
+		head = input.head;
+		if (typeof branch !== "string" || !BRANCH.test(branch) || branch.includes("..") || branch.startsWith("refs/"))
+			fail("组合交付需显式给出任务分支");
+		if (typeof head !== "string" || !OID.test(head) || head === receipt.merge) fail("组合交付需显式给出任务头提交");
+	}
+	// 离线、暂停或无法核实的实例不能作为已验收：必须官方 status 认定在运行。
+	const instance = await runProbe(probeFor({ probe, piCli }, input.piCli), source, located.port);
+	if (instance.status !== "running") fail("隔离实例未在运行，不能登记验收");
+	let db;
+	try {
+		db = openStore(source);
+		readIdentity(db, entry.session);
+	} finally {
+		db?.close();
+	}
+	const dir = prepareAcceptance(paths.home);
+	const file = join(dir, `${id}.json`);
+	const record = {
+		version: VERSION,
+		id,
+		issue: entry.issue,
+		session: entry.session,
+		workspace: entry.workspace,
+		pr: receipt.pr,
+		branch,
+		head,
+		merge: receipt.merge,
+		owner: registry.owner,
+		acceptedAt: Date.now(),
+	};
+	// 组合交付：保留真实集成 PR 证据（回执对象原样留存），回收时逐次复核后交给回收模块。
+	if (integration) {
+		record.delivery = "integration";
+		record.integration = { headRefName: receipt.branch, headRefOid: receipt.head, receipt: receipt.doc };
+	}
+	const previous = plainFile(file);
+	if (previous !== null) {
+		const doc = parseJson(previous);
+		if (!isRecord(doc)) fail("已有验收记录不可读");
+		const { acceptedAt: before, ...kept } = doc;
+		const { acceptedAt: now, ...next } = record;
+		if (JSON.stringify(kept) !== JSON.stringify(next)) fail("已有验收记录且内容不同");
+		return { ...record, acceptedAt: before };
+	}
+	writeJson(file, record);
+	return record;
+}
+
+/**
  * 选定要观察的清单：缺省仍是原清单（原行为不变）；给出 --port 时按端口选原清单或对应实例清单。
  * 返回 file 供常驻观察绑定，端口或清单位置变化即停止，绝不串写另一台实例的状态文件。
  */
@@ -1286,6 +1583,10 @@ const FLAGS = new Set([
 	"session",
 	"workspace",
 	"role",
+	"receipt",
+	"integration-receipt",
+	"branch",
+	"head",
 	"pi-cli",
 	"interval",
 	"json",
@@ -1337,6 +1638,12 @@ export async function main(argv) {
 	if (command === "unregister") {
 		const result = unregisterRun(options);
 		console.log(`removed ${result.removed}`);
+		return 0;
+	}
+	if (command === "accept") {
+		if (piCli !== undefined) resolvePiCli(piCli);
+		const result = await acceptRun({ ...options, integrationReceipt: options["integration-receipt"] }, { piCli });
+		console.log(`accepted ${result.id} pr ${result.pr} head ${result.head.slice(0, 10)}`);
 		return 0;
 	}
 	if (command === "revoked") {

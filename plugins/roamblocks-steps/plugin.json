@@ -1,0 +1,7 @@
+{
+	"name": "dev.roamblocks.steps",
+	"version": "0.1.0",
+	"title": "会话内步骤",
+	"description": "在本次摘要下查看工具执行和思考记录。",
+	"requires": ["pi.transcript", "pi.sessions"]
+}

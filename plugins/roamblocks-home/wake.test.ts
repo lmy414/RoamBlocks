@@ -134,7 +134,8 @@ async function fixture(s: TestServer, ctx: Context) {
 			folder: string;
 		};
 	const cli = join(dirName, "github-loop/cli.mjs");
-	const status = () => JSON.parse(execFileSync(process.execPath, [cli, "status"], { encoding: "utf8" }));
+	const status = () =>
+		JSON.parse(execFileSync(process.execPath, [cli, "status"], { encoding: "utf8", windowsHide: true }));
 	const seed = () => {
 		const { Journal } = createRequire(cli)("./journal.mjs");
 		const db = new Journal(join(dir, "github-loop/events.sqlite"));
@@ -525,7 +526,7 @@ test(
 		assert.deepEqual(kept, completed);
 		assert.equal(new Set([old, unconfirmed, first, second]).size, 4);
 		const inbox = (id = first) =>
-			JSON.parse(execFileSync(process.execPath, [cli, "inbox", id], { encoding: "utf8" }));
+			JSON.parse(execFileSync(process.execPath, [cli, "inbox", id], { encoding: "utf8", windowsHide: true }));
 		const doneRows = inbox(old);
 		assert.equal(doneRows.length, 1);
 		assert.equal(doneRows[0].decision.action, "dismiss");
@@ -551,7 +552,10 @@ test(
 		const decision = { action: "hold", note: "需站长核对范围" };
 		for (const id of [first, second]) {
 			const [item] = inbox(id);
-			execFileSync(process.execPath, [cli, "decide", id, String(item.key)], { input: JSON.stringify(decision) });
+			execFileSync(process.execPath, [cli, "decide", id, String(item.key)], {
+				input: JSON.stringify(decision),
+				windowsHide: true,
+			});
 			assert.deepEqual(inbox(id)[0].decision, decision);
 		}
 		assert.deepEqual(status().pending, []);
@@ -571,7 +575,11 @@ test(
 			await verifyProjectBot(runtime, otherTarget, t.signal);
 			await assert.rejects(wake(probe, otherTarget), /绑定异常/);
 			// A different Bot cannot read the journal, even through a status request.
-			const denied = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", timeout: 10000 });
+			const denied = spawnSync(process.execPath, [cli, "status"], {
+				encoding: "utf8",
+				timeout: 10000,
+				windowsHide: true,
+			});
 			assert.equal(denied.status, 1);
 			assert.equal(denied.stdout, "");
 			assert.deepEqual(meta("channelBinding"), channel);

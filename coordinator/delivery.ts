@@ -45,7 +45,7 @@ export class Deliveries {
 	readonly receipts: string;
 	constructor(ledger: Ledger, repo: string, dir: string) {
 		this.ledger = ledger;
-		this.trees = new TaskTrees(ledger.db);
+		this.trees = new TaskTrees(ledger.db, repo);
 		this.repo = repo;
 		this.receipts = join(dir, "merged-pr");
 	}

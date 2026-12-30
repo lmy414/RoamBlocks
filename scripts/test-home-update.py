@@ -7,18 +7,35 @@ import runpy
 import socket
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = ROOT / ".local/node26/node.exe"
 PI = ROOT / ".local/roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
+# A background runner may have no console to inherit. Keep its output pipes without opening one.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# A direct Python invocation must also enter the private desktop before importing Playwright.
+if __name__ == "__main__" and os.name == "nt":
+    launcher = Path(__file__).with_name("test-windows.pyw").resolve()
+    if not runpy.run_path(str(launcher))["in_test_desktop"]():
+        result = subprocess.run(
+            [Path(sys.executable).with_name("pythonw.exe"), "-I", "-S", launcher, "--step", "900000",
+             NODE, sys.executable, "-I", "-X", "utf8", Path(__file__).resolve(), *sys.argv[1:]],
+            cwd=ROOT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+        )
+        raise SystemExit(result.returncode)
+
 # Run only the GitHub listener regression with a disposable native Pi and a loopback model.
 # Exit before the upgrade fixture links any installed plugins or launches a browser.
 if __name__ == "__main__" and os.environ.get("RB_TEST_BOT") == "listener":
     subprocess.run(
-        [NODE, "--test", "plugins/roamblocks-home/wake.test.ts"], cwd=ROOT, check=True,
+        [NODE, "--test", "--test-isolation=none", "plugins/roamblocks-home/wake.test.ts"],
+        cwd=ROOT, check=True, creationflags=NO_WINDOW,
         env={**os.environ, "PATH": str(NODE.parent) + os.pathsep + os.environ["PATH"]},
+        creationflags=NO_WINDOW,
     )
     raise SystemExit(0)
 
@@ -35,7 +52,7 @@ NAME = "roamblocks-home"
 
 
 def run(*args, fail=False):
-    p = subprocess.run([NODE, *args], cwd=ROOT, capture_output=True, timeout=100)
+    p = subprocess.run([NODE, *args], cwd=ROOT, capture_output=True, timeout=100, creationflags=NO_WINDOW)
     if (p.returncode != 0) != fail:
         # Never print Pi's output: even the normal start contains a private sign-in.
         raise RuntimeError("Local check failed: " + Path(args[0]).name + " " + str(args[1]))
@@ -67,11 +84,22 @@ def check_switch(version):
 
 def init():
     (QA / "fixture").mkdir(parents=True)
+    scripts = ("release.mjs", "home-junction.cjs", "guard.mjs", "sync-task-pr.mjs", "isolated-runs.mjs",
+        "isolated-retire.mjs", "isolated-retire-host.mjs", "worktree-retirement.mjs",
+        "test-windows.pyw")
     for part in ["plugins/roamblocks-home", "plugins/roamblocks-home/dist", "scripts", "coordinator", "github-loop"]:
         (shadow / part).mkdir(parents=True)
         for f in (ROOT / part).iterdir():
-            if f.is_file() and (part != "scripts" or f.name in ("release.mjs", "home-junction.cjs", "guard.mjs", "sync-task-pr.mjs")):
+            if f.is_file() and (part != "scripts" or f.name in scripts):
                 (shadow / part / f.name).write_bytes(f.read_bytes())
+    # The manifest also ships the archive companion plugin and the two retirement manuals.
+    for part in ["scripts/isolated-archive", "docs"]:
+        (shadow / part).mkdir(parents=True)
+    for f in (ROOT / "scripts/isolated-archive").iterdir():
+        if f.is_file():
+            (shadow / "scripts/isolated-archive" / f.name).write_bytes(f.read_bytes())
+    for name in ["隔离会话回收.md", "历史工作树回收.md"]:
+        (shadow / "docs" / name).write_bytes((ROOT / "docs" / name).read_bytes())
     engine = Path("plugins/roamblocks-bunny/worktree.ts")
     (shadow / engine).parent.mkdir()
     (shadow / engine).write_bytes((ROOT / engine).read_bytes())
@@ -173,7 +201,7 @@ def check_home(page, desk):
     assert send.is_disabled() and send.locator(".lucide-arrow-up").is_visible()
     metrics = [rail.bounding_box()["width"], send.bounding_box()["width"], main.locator("footer").bounding_box()["height"]]
     print("Desktop rail, send, composer", metrics, flush=True)
-    assert abs(metrics[0]-196) < 1 and abs(metrics[1]-26) < 1 and abs(metrics[2]-75) <= 2
+    assert abs(metrics[0]-256) < 1 and abs(metrics[1]-26) < 1 and abs(metrics[2]-75) <= 2
     search = desk.get_by_role("searchbox", name="查找 Bot")
     search.fill("无此联系人")
     desk.get_by_text("未找到 Bot", exact=True).wait_for()
@@ -697,7 +725,9 @@ def check_engineering(page, desk, sample, server, errors):
     tx=frame.get_by_role("textbox",name="消息",exact=True)
     trees=desk.get_by_role("button",name="管理工作树")
     trees.get_by_text("默认工作树",exact=True).wait_for()
-    assert len(list(QA.glob("bunny-*")))==1
+    worktrees = QA / "RoamBlocks/.local/worktrees"
+    assert not list(QA.glob("bunny-*"))
+    assert len(list(worktrees.glob("bunny-*")))==1
     tx.fill("私聊隔离测试")
     tx.press("Enter")
     if os.environ.get("RB_TEST_BOT") == "chat":
@@ -716,7 +746,7 @@ def check_engineering(page, desk, sample, server, errors):
     desk.get_by_label("工作树名称").fill("界面修复")
     click("新建并切换")
     trees.get_by_text("界面修复",exact=True).wait_for()
-    assert len(list(QA.glob("bunny-*")))==2
+    assert len(list(worktrees.glob("bunny-*")))==2
     desk.screenshot(path=str(shadow/"direct.png"))
     page.keyboard.press("Escape")
     page.reload()
@@ -866,7 +896,7 @@ def check_engineering(page, desk, sample, server, errors):
     assert desk.evaluate("d=>d.scrollWidth <= d.clientWidth")
     desk.screenshot(path=str(ROOT/".local/chat-compact.png"))
     assert "维护工作台，核对改动" in sample.read_text(encoding="utf8")
-    modified=[t for t in QA.glob("bunny-*") if "维护工作台，验证改动" in (t/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")]
+    modified=[t for t in worktrees.glob("bunny-*") if "维护工作台，验证改动" in (t/sample.relative_to(QA/"RoamBlocks")).read_text(encoding="utf8")]
     assert len(modified)==1 and tree_select.count()==0
     if os.environ.get("RB_ARCHIVE"):
         import sqlite3
@@ -1069,7 +1099,7 @@ def exercise(browser, port):
         sample.parent.mkdir(parents=True)
         sample.write_bytes((ROOT/"plugins/roamblocks-home/create-bot.tsx").read_bytes())
         def git(*args):
-            subprocess.run(["git","-C",repo,*args],check=True,capture_output=True)
+            subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, creationflags=NO_WINDOW)
         (repo/"scripts").mkdir()
         (repo/"scripts/guard.mjs").write_bytes((ROOT/"scripts/guard.mjs").read_bytes())
         git("init","-q","-b","main")

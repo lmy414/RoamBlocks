@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.navigation",
+	"version": "0.1.0",
+	"title": "工作台导航",
+	"description": "在工作台第二栏浏览总管、BOT、项目与会话。",
+	"default": "on"
+}

@@ -3,20 +3,19 @@
 //
 // In place of the chrome's title bar (`TitleBarView`) this draws a strip across the window's top and the side bar at
 // the window's start, below it. The strip holds the Pi mark and the rail's collapse control at its start, the page's
-// tab bands inside it, and the right side bar's control before the window's buttons. The side bar holds New, Search
-// and the statuses at its head, the rail's Inbox and Settings and the account at its foot.
+// tab bands inside it, and the right side bar's control before the window's buttons. The side bar holds the statuses
+// at its head, the rail's Inbox and Settings and the account at its foot. Search and New are the rail's alone (the
+// native controls, `shell.css`): one place for each, not a second pair here.
 //
 // In place of the rail's foot (`RailFootView`) it puts the rail's Inbox and Settings into the side bar and the rail's
-// collapse control into the strip. The rail's own collapsed column is not drawn at all: its New is a press on the
-// rail's own New control, its Search the command menu's button. The right side bar's control is drawn from inside
-// the session (`ComposerFooterView`), where its side views are known.
+// collapse control into the strip. The rail's own collapsed column is not drawn at all. The right side bar's control
+// is drawn from inside the session (`ComposerFooterView`), where its side views are known.
 //
 // A phone keeps its own bar and the rail's drawer.
 
 import { IconButton, Sidebar } from "@earendil-works/elanor-react";
 import { defineFacet, type ThingId } from "@earendil-works/pi-roam/v1";
 import {
-	AddIcon,
 	CloseIcon,
 	Components,
 	componentOf,
@@ -32,6 +31,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { PersonInitial, TitleBarView, type TitleBarViewProps } from "@earendil-works/pi-roam/v1/web/chrome";
 import {
+	CodingRailSections,
 	type RailFootModel,
 	RailFootView,
 	type SessionTab,
@@ -39,16 +39,31 @@ import {
 	type SessionTabs,
 	useSessionTabs,
 } from "@earendil-works/pi-roam/v1/web/coding";
-import { CommandMenuButton } from "@earendil-works/pi-roam/v1/web/commands";
 import { ComposerFooterView, type ComposerFooterViewProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { Component, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AssistantEntry, AssistantWelcome, BotsList } from "./assistant.tsx";
+import { BotsList as BotsListView } from "./bots.tsx";
+import { Entry } from "./entry.tsx";
+import { Guard } from "./guard.tsx";
+import { shellPlugin } from "./plugin.ts";
+import { TreeToggle } from "./rail.tsx";
+import { canReopen, repairCurrentArea, repairSavedAreas } from "./recovery.ts";
+import { Welcome } from "./welcome.tsx";
 import "./shell.css";
 
 export default defineFacet((_host, self) => {
+	repairCurrentArea();
 	self.contribute(Components, [
+		componentOf(AssistantEntry, Entry),
+		componentOf(AssistantWelcome, Welcome),
+		componentOf(BotsList, BotsListView),
 		componentOf(TitleBarView, SideBar, { replaces: true }),
 		componentOf(RailFootView, ShellFoot, { replaces: true }),
 		componentOf(ComposerFooterView, ShellFooter, { replaces: true }),
+	]);
+	// One fold for both native sections, after BOTs (5) and before Pinned (10) and Places (50).
+	self.contribute(CodingRailSections, [
+		{ slot: "body", order: 8, part: shellPlugin.id("tree"), component: TreeToggle },
 	]);
 	pageHold(self, Shell);
 });
@@ -90,6 +105,8 @@ function usePlaces(): Places {
  */
 export function SideBar(model: TitleBarViewProps) {
 	const { BuiltIn } = model;
+	const nav = useRef<HTMLElement>(null);
+	useStatusTitles(nav);
 	if (model.form === "phone") return <BuiltIn {...model} />;
 	return (
 		<Guard fallback={<BuiltIn {...model} />}>
@@ -100,10 +117,8 @@ export function SideBar(model: TitleBarViewProps) {
 			<div className="shell-strip shell-strip-end">
 				<span className="shell-strip-slot" ref={(element) => setPlace("end", element)} />
 			</div>
-			<nav aria-label="Pi" className="shell-side">
+			<nav aria-label="Pi" className="shell-side" ref={nav}>
 				<div className="shell-side-group">
-					<New />
-					<CommandMenuButton tipSide="inline-end" />
 					{model.plugins}
 					{model.connection}
 				</div>
@@ -234,7 +249,8 @@ function RightToggle({ tabs }: { readonly tabs: SessionTabs }) {
 			tabs.close(views.map((view) => view.pane));
 			return;
 		}
-		const first = tabs.entries[0];
+		const first = tabs.entries.find((entry) => canReopen(entry.part, tabs.entries));
+		if (lastPick?.kind === "part" && !canReopen(lastPick.part, tabs.entries)) lastPick = undefined;
 		const pick = lastPick ?? (first === undefined ? undefined : { kind: "part" as const, part: first.part });
 		if (pick !== undefined) tabs.open(pick);
 	};
@@ -252,19 +268,29 @@ function RightToggle({ tabs }: { readonly tabs: SessionTabs }) {
 }
 
 /**
- * What the page shows instead of the shell's own drawing when that throws: the built-in bar, or nothing. A failure
- * here must never take the page down with it.
+ * The side bar's statuses say their words in a tooltip too: the narrow column draws their icons alone. Each status
+ * names itself (`aria-label`) as the page changes it; the title follows on its link, or on the status where it has none.
  */
-class Guard extends Component<{ readonly fallback: ReactNode; readonly children: ReactNode }, { failed: boolean }> {
-	state = { failed: false };
-
-	static getDerivedStateFromError() {
-		return { failed: true };
-	}
-
-	render() {
-		return this.state.failed ? this.props.fallback : this.props.children;
-	}
+function useStatusTitles(nav: RefObject<HTMLElement | null>) {
+	useLayoutEffect(() => {
+		const element = nav.current;
+		if (element === null) return;
+		const title = () => {
+			try {
+				for (const status of element.querySelectorAll<HTMLElement>("[data-plugins-chip], [data-connection]")) {
+					const words = status.getAttribute("aria-label");
+					const holder = status.closest<HTMLElement>("[data-plugins-link]") ?? status;
+					if (words !== null && holder.title !== words) holder.title = words;
+				}
+			} catch {
+				// A tooltip is a nicety: a failure here must never take the page down.
+			}
+		};
+		const changes = new MutationObserver(title);
+		changes.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label"] });
+		title();
+		return () => changes.disconnect();
+	}, [nav]);
 }
 
 /** The Pi mark, a link to Home. */
@@ -274,31 +300,6 @@ function Home() {
 		<a aria-label="主页" className="shell-side-link" href={href(homePath([]))}>
 			<PiMark size={20} />
 		</a>
-	);
-}
-
-/** New: a press on the rail's own New control, wherever it is drawn. Nothing where the rail offers none. */
-function New() {
-	const [offered, setOffered] = useState(false);
-	useLayoutEffect(() => {
-		const look = () => setOffered(document.querySelector("[data-coding-new]") !== null);
-		look();
-		const changes = new MutationObserver(look);
-		changes.observe(document.body, { childList: true, subtree: true });
-		return () => changes.disconnect();
-	}, []);
-	if (!offered) return null;
-	return (
-		<IconButton
-			aria-label="新建"
-			className="shell-side-button"
-			density="compact"
-			hierarchy="tertiary"
-			onClick={() => document.querySelector<HTMLElement>("[data-coding-new]")?.click()}
-			title="新建"
-		>
-			<AddIcon />
-		</IconButton>
 	);
 }
 
@@ -320,6 +321,11 @@ function Account({ account }: { readonly account: ReactNode }) {
 
 /** The page's life: the top bands kept clear of the strip and the window's buttons. */
 export function Shell() {
+	const me = useMe();
+	const person = me?.kind === "person" ? me.person : undefined;
+	useLayoutEffect(() => {
+		if (person) repairSavedAreas(person);
+	}, [person]);
 	useTopBands();
 	return null;
 }

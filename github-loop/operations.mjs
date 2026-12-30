@@ -43,7 +43,7 @@ export function operations(paths, ledger, wake, ports = {}) {
 	};
 	const { gh, api, sync, git: mainGit } = network(paths);
 	const release = publication(paths);
-	const trees = new TaskTrees(ledger.db);
+	const trees = new TaskTrees(ledger.db, project);
 	const accept = (command, automation, unchanged, locked) => {
 		const { binding, contact } = active(paths);
 		ledger.accept(

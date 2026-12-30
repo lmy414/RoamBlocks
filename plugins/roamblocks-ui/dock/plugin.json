@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.dock",
+	"version": "0.1.0",
+	"title": "会话工具栏",
+	"description": "从桌面会话右侧打开和收起文件、终端及工作台等面板。",
+	"default": "on"
+}

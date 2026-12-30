@@ -23,7 +23,7 @@ export class BotTrees {
 	private repo: string;
 	constructor(ledger: Ledger, repo: string) {
 		this.ledger = ledger;
-		this.trees = new TaskTrees(ledger.db);
+		this.trees = new TaskTrees(ledger.db, repo);
 		this.repo = repo;
 	}
 	private entries(scope: Scope) {

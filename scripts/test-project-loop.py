@@ -166,8 +166,11 @@ class ProjectLoop:
 
         def invoke(*args, decision=None):
             data = None if decision is None else json.dumps(decision).encode()
-            result = subprocess.run([self.root / ".local/node26/node.exe", cli, *args], cwd=self.repo,
-                                    input=data, capture_output=True, timeout=25)
+            result = subprocess.run(
+                [self.root / ".local/node26/node.exe", cli, *args], cwd=self.repo,
+                input=data, capture_output=True, timeout=25,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             if result.returncode:
                 raise RuntimeError("Isolated CLI failed during " + args[0])
             return json.loads(result.stdout)
@@ -237,7 +240,7 @@ class ProjectLoop:
         assert retained["delivery"] == delivery and not delivery.get("released")
         binding = json.loads((self.home / "task-sessions" / (room["session"] + ".json")).read_text(encoding="utf-8"))
         tree = Path(binding["folder"]).resolve()
-        assert tree.parent == self.shadow and tree.name.startswith("bunny-") and binding["task"] == task["id"]
+        assert tree.parent == self.repo / ".local/worktrees" and tree.name.startswith("bunny-") and binding["task"] == task["id"]
         assert (tree / DOCUMENT).read_text(encoding="utf-8") == "校对完成"
         assert book["messages"] == before["messages"] and book["turns"] == before["turns"]
         assert not self.leak and not any(value in direct.inner_text() for value in [REPORT, *hidden])

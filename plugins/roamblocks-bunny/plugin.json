@@ -1,0 +1,16 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.bunny",
+	"version": "0.2.0",
+	"title": "RoamBlocks Bunny",
+	"description": "在主对话中按需启用事项、约定、任务派发、工作树、记忆和周期提醒。",
+	"requires": [
+		"pi.harness",
+		"pi.sessions",
+		"pi.subagents",
+		"pi.agent-to-agent",
+		"pi.transcript",
+		"pi.things",
+		"pi.environments"
+	]
+}

@@ -1,0 +1,339 @@
+.rail,
+.menu,
+.hint {
+	--unit: var(--semantic-dimension-border-width-small);
+	--icon: calc(13 * var(--unit));
+	--control: var(--tone-text-caption);
+	--line: var(--rb-tone-control-line, 1.4);
+	--detail: var(--tone-text-xs);
+	--detail-line: var(--rb-tone-detail-line, 1.35);
+}
+
+.rail {
+	--button-size: calc(22.75 * var(--unit));
+	--gap: calc(1.625 * var(--unit));
+	--inset: calc(3.25 * var(--unit));
+	--edge: calc(13 * var(--unit));
+	--top: calc(3 * var(--unit));
+	--app-region: no-drag;
+	position: absolute;
+	inset-inline-end: var(--edge);
+	inset-block-start: var(--top);
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--gap);
+	box-sizing: border-box;
+	padding: calc(1.5 * var(--inset)) var(--inset);
+	max-block-size: calc(100% - var(--top) - var(--edge));
+	overflow-y: auto;
+	scrollbar-width: none;
+	background: color-mix(in srgb, var(--tone-bg-subtle) 65%, var(--tone-bg-surface));
+	border: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+	border-radius: calc(13 * var(--unit));
+}
+
+/* 顶行与区域同起点时计入顶行。区域在页头下方时仅加间隙。 */
+[data-coding-area]:has(> [data-pane-layout] > [data-title-row]) > .rail {
+	--top: calc(var(--title-row-block-size, 0px) + 3 * var(--unit));
+}
+
+[data-coding-area]:has(> [data-pane-layout] [data-shell-top]) > .rail {
+	--top: calc(47 * var(--unit));
+}
+
+html[data-rb-layout="B"] [data-coding-area]:has(> [data-pane-layout] [data-shell-top]) > .rail,
+html[data-rb-layout="C"] [data-coding-area]:has(> [data-pane-layout] [data-shell-top]) > .rail {
+	--top: var(--shell-row, var(--rb-title-height));
+}
+
+html[data-rb-layout="B"] .rail {
+	--edge: var(--semantic-dimension-space-padding-small);
+	--button-size: var(--tone-control-h-sm);
+	--icon: var(--rb-tone-icon);
+	--gap: 0px;
+	--inset: var(--semantic-dimension-space-padding-xx-small);
+}
+
+html[data-rb-layout="C"] .rail {
+	--button-size: var(--tone-control-h-sm);
+	--gap: var(--semantic-dimension-space-gap-x-small);
+	--edge: var(--semantic-dimension-space-padding-large);
+	--inset: var(--semantic-dimension-space-padding-x-small);
+	--icon: var(--rb-tone-icon);
+}
+
+[data-coding-app="desktop"] [data-coding-area]:has(> .rail) {
+	position: relative;
+	--dock-unit: var(--semantic-dimension-border-width-small);
+	--dock-space: calc(62 * var(--dock-unit));
+	--dock-panel-space: calc(52 * var(--dock-unit));
+}
+
+html[data-rb-layout="B"] [data-coding-area]:has(> .rail) {
+	--dock-space: calc(48 * var(--dock-unit));
+	--dock-panel-space: calc(42 * var(--dock-unit));
+}
+
+html[data-rb-layout="C"] [data-coding-area]:has(> .rail) {
+	--dock-space: calc(78 * var(--dock-unit));
+	--dock-panel-space: calc(68 * var(--dock-unit));
+}
+
+[data-coding-app="desktop"] [data-coding-area]:has(> .rail[data-compact]) {
+	--dock-space: calc(32 * var(--dock-unit));
+	--dock-panel-space: var(--dock-space);
+}
+
+html[data-rb-layout="C"] [data-coding-area]:has(> .rail[data-compact]) {
+	--dock-space: calc(42 * var(--dock-unit));
+}
+
+[data-coding-area]:has(> .rail:not([data-expanded])) {
+	padding-inline-end: var(--dock-space);
+}
+
+/* 横向分屏只给最右侧留位。纵向堆叠共用该边缘，嵌套布局只计算一次。 */
+[data-coding-area]:has(> .rail[data-expanded])
+	> [data-pane-layout]
+	[data-pane-body]:not(
+		[data-pane-layout] [data-pane-layout] *,
+		[data-direction="row"] > [data-share]:has(~ [data-share]) *
+	) {
+	padding-inline-end: var(--dock-panel-space);
+}
+
+/* 仅替换唯一聊天标签的＋。其他分屏仍可指定插入位置。 */
+[data-coding-area]:has(> .rail[data-replaces-add] button[data-rb-dock-more])
+	> [data-pane-layout]
+	[data-pane-tabs][data-pane-solo="transcript"]:not([data-pane-layout] [data-pane-layout] *)
+	> [data-pane-group-end]:has(> [data-coding-add]) {
+	display: none;
+}
+
+/* 满载时把分隔线上下各 1.625 px 的外距均分到常用入口与更多视图之间的五处间隙。 */
+html[data-rb-layout="A"] .rail {
+	--tool-gap: calc(var(--gap) * 1.4);
+	--separator-margin: 0px;
+}
+
+.tools {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--tool-gap, var(--gap));
+	min-block-size: 0;
+	overflow-y: auto;
+	scrollbar-width: none;
+}
+
+.rail :is(.button, .handle)[data-size="sm"] {
+	box-sizing: border-box;
+	position: relative;
+	display: grid;
+	place-items: center;
+	flex: none;
+	inline-size: var(--button-size);
+	block-size: var(--button-size);
+	min-block-size: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--tone-radius-md);
+	color: var(--tone-ink-secondary);
+}
+
+.rail :is(.button, .handle):is(:hover, [data-popup-open], [aria-pressed="true"]),
+.rail .button[data-rb-dock-toggle][aria-expanded="true"] {
+	background: var(--tone-bg-hover);
+	color: var(--tone-ink);
+}
+
+.rail .button[aria-pressed="true"] {
+	background: var(--tone-bg-surface);
+	box-shadow: var(--tone-shadow-xs);
+}
+
+.rail :is(.button, .handle):focus-visible {
+	outline: var(--semantic-dimension-border-width-medium) solid var(--tone-control-accent);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-medium));
+}
+
+.rail button > svg[data-rb-rail-icon] {
+	pointer-events: none;
+	stroke-width: 1.5;
+}
+
+.rail svg,
+.menu svg {
+	inline-size: var(--icon);
+	block-size: var(--icon);
+}
+
+.rail .separator[aria-hidden] {
+	inline-size: var(--icon);
+	block-size: var(--semantic-dimension-border-width-small);
+	margin-block: var(--separator-margin, var(--gap));
+}
+
+.rail[data-compact] {
+	inset-inline-end: 0;
+	align-items: flex-end;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+
+.rail[data-compact] .handle[data-size="sm"] {
+	order: -1;
+	inline-size: calc(12 * var(--unit));
+	block-size: calc(39 * var(--unit));
+	border-end-end-radius: 0;
+	border-start-end-radius: 0;
+}
+
+.rail[data-compact] :is(.handle, .button)[data-size="sm"] {
+	background: var(--tone-bg-subtle);
+	border: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+}
+
+.rail[data-compact] :is(.handle, .button)[data-size="sm"]:hover {
+	background: var(--tone-bg-hover);
+}
+
+.rail[data-compact] .handle svg {
+	inline-size: calc(10 * var(--unit));
+}
+
+.rail[data-compact] .handle::after {
+	content: "";
+	position: absolute;
+	inset-inline-end: 0;
+	inline-size: calc(2 * var(--unit));
+	block-size: calc(22.75 * var(--unit));
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--tone-border-strong);
+}
+
+.dot {
+	display: block;
+	inline-size: calc(6.5 * var(--unit));
+	block-size: calc(6.5 * var(--unit));
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-text-primary);
+}
+
+.rail .dot {
+	position: absolute;
+	inset-block-start: var(--inset);
+	inset-inline-end: var(--inset);
+}
+
+.positioner {
+	z-index: var(--semantic-number-layer-overlay);
+}
+
+.hint[role="tooltip"] {
+	max-inline-size: min(18rem, var(--available-width));
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+	border-radius: var(--tone-radius-md);
+	background: var(--tone-bg-surface);
+	color: var(--tone-ink);
+	font-size: var(--control);
+	line-height: var(--line);
+	overflow-wrap: anywhere;
+}
+
+.hint .keys {
+	margin-inline-start: var(--semantic-dimension-space-gap-small);
+	block-size: auto;
+	font-size: var(--detail);
+	line-height: var(--detail-line);
+	color: var(--tone-ink-secondary);
+}
+
+.menu[role="menu"] {
+	box-sizing: border-box;
+	inline-size: min(16rem, var(--available-width));
+	min-inline-size: 0;
+	max-block-size: min(65vh, var(--available-height));
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: var(--semantic-dimension-space-padding-x-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+	border-radius: var(--tone-radius-lg);
+	background: var(--tone-bg-surface);
+	color: var(--tone-ink);
+}
+
+.menu .group + .group {
+	margin-block-start: var(--semantic-dimension-space-gap-x-small);
+	padding-block-start: var(--semantic-dimension-space-padding-x-small);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+}
+
+.menu .label {
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	color: var(--tone-ink-secondary);
+	font-size: var(--detail);
+	line-height: var(--detail-line);
+}
+
+.menu .item[role="menuitem"] {
+	box-sizing: border-box;
+	min-block-size: 0;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	font-size: var(--control);
+	line-height: var(--line);
+	color: var(--tone-ink);
+}
+
+.menu .item[role="menuitem"] > span {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.menu .item[data-pending] {
+	font-style: italic;
+}
+
+.menu .item[aria-current="true"] {
+	background: var(--tone-bg-subtle);
+}
+
+.menu .item[data-highlighted] {
+	background: var(--tone-bg-hover);
+}
+
+.menu .item[aria-disabled="true"] {
+	color: var(--tone-ink-secondary);
+}
+
+[data-coding-area]:has(> .rail) > [data-pane-layout] [data-pane-divider]:not([data-pane-layout] [data-pane-layout] *) {
+	background: var(--semantic-color-border-secondary);
+}
+
+[data-coding-area]:has(> .rail)
+	> [data-pane-layout]
+	[data-pane-divider]:not([data-pane-layout] [data-pane-layout] *):is(:hover, :focus-visible) {
+	background: var(--semantic-color-border-primary);
+}
+
+/* 沿主对话所在的分屏路径隐藏相邻分栏，保留 Pi 的标签、比例和键盘调整。 */
+[data-coding-area]:has(> .rail[data-folded])
+	> [data-pane-layout]
+	> :not([data-zoomed])
+	[data-direction]:not([data-pane-layout] [data-pane-layout] *):has([data-pane-body][data-pane="transcript"])
+	> [data-share]:not(:has([data-pane-body][data-pane="transcript"])),
+[data-coding-area]:has(> .rail[data-folded])
+	> [data-pane-layout]
+	> :not([data-zoomed])
+	[data-direction]:not([data-pane-layout] [data-pane-layout] *):has([data-pane-body][data-pane="transcript"])
+	> [data-pane-divider] {
+	display: none;
+}

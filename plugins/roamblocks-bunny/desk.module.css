@@ -1,0 +1,63 @@
+.desk {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	block-size: 100%;
+	min-block-size: 0;
+	min-inline-size: 0;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-medium);
+	color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-canvas);
+	container-type: inline-size;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.header {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	white-space: nowrap;
+}
+
+.header strong {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.sync {
+	inline-size: 5em;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.row {
+	padding-block-end: var(--semantic-dimension-space-padding-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.panel {
+	min-inline-size: 0;
+}
+
+.desk [role="alert"] {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+}
+
+.desk fieldset {
+	min-inline-size: 0;
+	margin: 0;
+	border: 0;
+	padding-inline: 0;
+	padding-block-start: 0;
+}

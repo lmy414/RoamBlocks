@@ -1,0 +1,235 @@
+/* Ticker 的当前项决定摘要宽度。末端留给 Pi 的详情按钮，计时仍在摘要内。 */
+.mount,
+.scope {
+	display: contents;
+}
+
+:is([data-row-key], [data-row-key] *):has(> .mount > .scope) {
+	--gap: var(--semantic-dimension-space-padding-medium);
+	--inset: var(--semantic-dimension-space-padding-large);
+	--unit: var(--semantic-dimension-border-width-default);
+	--summary-font: calc(var(--semantic-typography-ui-tertiary-font-size) + var(--unit));
+	--line: calc(var(--summary-font) * 1.4);
+	--arrow: calc(var(--summary-font) * 0.75);
+	--summary-gap: calc(var(--summary-font) / 4);
+	--lead: calc(var(--summary-font) * 0.875);
+	--detail: calc(2 * var(--semantic-dimension-size-inline-element));
+	--hint-font: calc(var(--semantic-typography-ui-tertiary-font-size) - var(--unit));
+	display: grid;
+	grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+	align-items: center;
+}
+
+html[data-rb-layout="B"] :is([data-row-key], [data-row-key] *):has(> .mount > .scope) {
+	--gap: var(--semantic-dimension-space-padding-small);
+	--inset: var(--semantic-dimension-space-padding-medium);
+	--line: calc(var(--semantic-dimension-size-inline-element) - var(--semantic-dimension-space-padding-x-small));
+	--summary-font: var(--semantic-typography-ui-tertiary-font-size);
+	--arrow: var(--semantic-dimension-space-padding-medium);
+}
+
+html[data-rb-layout="C"] :is([data-row-key], [data-row-key] *):has(> .mount > .scope) {
+	--gap: var(--semantic-dimension-space-padding-large);
+	--inset: var(--semantic-dimension-space-padding-x-large);
+	--line: var(--semantic-dimension-size-small);
+	--summary-font: var(--semantic-typography-ui-secondary-font-size);
+	--arrow: var(--semantic-dimension-size-icon-small);
+	--hint-font: var(--semantic-typography-ui-tertiary-font-size);
+}
+
+.mount:has(> .scope) + button {
+	grid-column: 1;
+	grid-row: 1;
+	min-inline-size: 0;
+	block-size: var(--line);
+	gap: var(--summary-gap);
+	font: var(--semantic-typography-ui-secondary);
+	font-size: var(--summary-font);
+	line-height: var(--line);
+	color: var(--semantic-color-text-secondary);
+}
+
+.mount:has(> .scope) + button::before {
+	inset: 0;
+}
+
+.mount:has(> .scope) + button > .nativeDetail {
+	flex: none;
+	inline-size: calc(var(--detail) - var(--summary-gap));
+	text-align: center;
+	font-size: var(--hint-font);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* Ticker 的位移和行高共用 size-small。只在本项的滚动轨道内调整。 */
+.mount:has(> .scope) + button > :has(> :only-child > [data-semantic]) > :only-child {
+	--semantic-dimension-size-small: var(--line);
+	position: relative;
+	inset-block-start: 0;
+}
+
+.mount:has(> .scope) + button [data-semantic][aria-hidden="true"] {
+	contain: inline-size;
+}
+
+.mount:has(> .scope) + button > [aria-hidden="true"]:has(+ .nativeDetail) {
+	font-size: var(--summary-font);
+	line-height: var(--line);
+	gap: 0;
+	padding-inline-end: var(--arrow);
+	opacity: 0.6;
+}
+
+.scope > .summary {
+	grid-column: 1;
+	grid-row: 1;
+	position: relative;
+	z-index: 1;
+	display: flex;
+	justify-content: flex-end;
+	margin-inline-end: var(--detail);
+	padding: 0;
+	min-block-size: 0;
+	block-size: var(--line);
+	border: 0;
+	background: transparent;
+	color: var(--tone-ink-secondary);
+	/* 指针交给下层 Ticker，保留拖动和滚轮。键盘直接激活插件按钮。 */
+	pointer-events: none;
+}
+
+.cell .chevron > svg,
+.scope > .summary svg {
+	flex: none;
+	inline-size: var(--arrow);
+	block-size: var(--arrow);
+}
+
+.scope > .summary svg {
+	pointer-events: auto;
+	cursor: pointer;
+}
+
+.summary[aria-expanded="true"] svg {
+	transform: rotate(90deg);
+}
+
+/* 内层固定向下，开合时由 Tone 对外层独立旋转。 */
+.cell .chevron > svg {
+	transform: rotate(90deg);
+}
+
+.mount:has(> .scope) + button > :not([aria-hidden]) svg {
+	inline-size: var(--lead);
+	block-size: var(--lead);
+}
+
+.mount:has(> .scope) + button [data-semantic] > svg {
+	margin-inline-end: calc(var(--summary-gap) * 1.5);
+	margin-block-start: calc((var(--line) - var(--lead)) / 2);
+}
+
+.mount:has(> .scope) + button [data-transcript-working] {
+	margin-inline-end: calc(var(--summary-gap) / 2);
+}
+
+.mount:has(> .scope) + button > [aria-hidden="true"]:has(+ .nativeDetail) > svg {
+	display: none;
+}
+
+:is([data-row-key], [data-row-key] *):has(> .mount > .scope) > [data-transcript-thought] {
+	grid-column: 1 / -1;
+	grid-row: 2;
+}
+
+.scope > .panel {
+	grid-column: 1 / -1;
+	grid-row: 3;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	margin-block: var(--gap);
+	padding-inline-start: var(--inset);
+	border-inline-start: var(--semantic-dimension-border-width-small) solid var(--tone-border);
+	color: var(--tone-ink-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-size: var(--summary-font);
+	line-height: var(--line);
+}
+
+.panel > .locate {
+	min-block-size: 0;
+	block-size: var(--line);
+	padding-inline: var(--gap);
+	font-size: var(--hint-font);
+	color: var(--semantic-color-text-negative);
+}
+
+.panel > .steps {
+	list-style: none;
+	padding: 0;
+	margin: 0;
+	border: 0;
+}
+
+.steps > .item {
+	border: 0;
+}
+
+.item .heading {
+	display: block;
+	padding: 0;
+	font: inherit;
+	cursor: pointer;
+}
+
+.heading > .cell {
+	justify-content: start;
+	gap: var(--gap);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--gap);
+	font: inherit;
+}
+
+.cell > .status {
+	min-inline-size: 0;
+	padding: 0 var(--semantic-dimension-space-padding-x-small);
+	min-block-size: 0;
+	border: 0;
+	background: transparent;
+	color: var(--tone-ink-secondary);
+	font-size: var(--hint-font);
+	line-height: var(--rb-tone-detail-line, 1.36);
+	white-space: nowrap;
+}
+
+.cell > .status[data-state="error"],
+.cell > .status[data-state="interrupted"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.item .body {
+	padding: 0 var(--inset) var(--gap);
+	font: inherit;
+}
+
+.path {
+	color: var(--tone-ink-secondary);
+}
+
+.body > .code {
+	padding: var(--gap) var(--inset);
+	margin-block: var(--gap);
+	border: 0;
+	border-radius: var(--tone-radius-sm);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-block-size: min(18rem, 45vh);
+	overflow: auto;
+	font: var(--semantic-typography-code-secondary);
+	font-size: var(--summary-font);
+	line-height: var(--line);
+}
+
+.steps .heading:focus-visible,
+.steps .code:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--tone-control-accent);
+}

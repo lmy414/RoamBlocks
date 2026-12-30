@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.menus",
+	"version": "0.1.0",
+	"title": "工作台菜单与设置",
+	"description": "调整搜索、菜单、弹窗、设置和收件箱，按设置分组快速跳转。",
+	"default": "on"
+}

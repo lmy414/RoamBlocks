@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.start",
+	"version": "0.1.0",
+	"title": "工作台首页",
+	"description": "整理首页、新会话、项目和空对话的布局，提供写消息入口。",
+	"default": "on"
+}

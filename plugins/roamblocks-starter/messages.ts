@@ -18,5 +18,3 @@ export const messages = starterPlugin.messages({
 		increment: "+1",
 	},
 });
-
-// 自举验证注释：Agent 与站长都改这个文件。

@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "dev.roamblocks.panels",
+	"version": "0.1.0",
+	"title": "会话面板",
+	"description": "整理文件、终端、更改、步骤和总管面板，定位当前文件与终端。",
+	"default": "on"
+}

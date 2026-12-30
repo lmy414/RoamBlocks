@@ -1,0 +1,190 @@
+:where(.scope) {
+	--tone-primary: var(--semantic-color-background-fill-inverse);
+	--tone-primary-hover: var(--semantic-color-background-fill-inverse-hover);
+	--tone-ink-on-primary: var(--semantic-color-text-on-inverse-fill);
+	--tone-ink: var(--semantic-color-text-primary);
+	--tone-ink-secondary: var(--semantic-color-text-secondary);
+	--tone-ink-faint: var(--semantic-color-text-secondary);
+	--tone-ink-disabled: var(--semantic-color-text-secondary);
+	--tone-ink-on-accent: var(--semantic-color-text-on-primary-fill);
+	--tone-danger-ink: var(--semantic-color-text-negative);
+	--tone-accent: var(--semantic-color-border-information);
+	--tone-accent-solid: var(--semantic-color-background-fill-selected);
+	--tone-info-solid: var(--semantic-color-background-fill-primary-information);
+	--tone-success-solid: var(--semantic-color-background-fill-primary-positive);
+	--tone-warning-solid: var(--semantic-color-background-fill-primary-warning);
+	--tone-danger-solid: var(--semantic-color-background-fill-primary-negative);
+	--tone-bg-surface: var(--semantic-color-background-surface);
+	--tone-bg-subtle: var(--semantic-color-background-fill-secondary);
+	--tone-bg-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--tone-bg-input: var(--semantic-color-background-canvas);
+	--tone-bg-disabled: var(--semantic-color-background-fill-secondary);
+	--tone-bg-elevated: var(--semantic-color-background-surface);
+	--tone-bg-popover: var(--semantic-color-background-surface);
+	--tone-bg-card: var(--semantic-color-background-surface);
+	--tone-bg-selected: var(--semantic-color-background-fill-ghost-neutral-active);
+	--tone-bg-stage: var(--semantic-color-background-slider-track);
+	--tone-bg-muted: var(--semantic-color-background-scrim);
+	--tone-scrim: var(--tone-bg-muted);
+	--tone-border: var(--semantic-color-border-secondary);
+	--tone-border-strong: var(--semantic-color-border-primary);
+	--tone-border-subtle: var(--semantic-color-border-edge);
+	--tone-border-hover: var(--semantic-color-border-primary);
+	--tone-border-control-soft: var(--semantic-color-border-secondary);
+	--tone-border-control: var(--semantic-color-border-primary);
+	--tone-control-accent: var(--semantic-color-border-information);
+	--tone-danger: var(--semantic-color-border-negative);
+
+	--tone-font-sans: var(--semantic-font-family-ui);
+	--tone-font-display: var(--tone-font-sans);
+	--tone-font-mono: var(--semantic-font-family-code);
+	--tone-font-kbd: var(--tone-font-mono);
+	--tone-tracking-normal: normal;
+	--tone-text-lg: var(--semantic-typography-ui-primary-font-size);
+	--tone-text-caption: var(--semantic-typography-ui-secondary-font-size);
+	--tone-text-sm: var(--semantic-typography-ui-tertiary-font-size);
+	--tone-text-xs: var(--semantic-typography-ui-tertiary-font-size);
+	--tone-text-base: var(--semantic-typography-ui-primary-font-size);
+	--tone-radius-md: var(--semantic-dimension-radius-medium);
+	--tone-radius-sm: var(--semantic-dimension-radius-small);
+	--tone-radius-lg: var(--semantic-dimension-radius-large);
+	--tone-radius-xl: var(--semantic-dimension-radius-large);
+	--tone-radius-pill: var(--semantic-dimension-radius-full);
+	--tone-control-h: var(--semantic-dimension-size-large);
+	--tone-control-h-sm: var(--semantic-dimension-size-medium);
+	--tone-control-h-lg: var(--semantic-dimension-size-x-large);
+	--tone-card-p: var(--semantic-dimension-space-padding-x-large);
+	--tone-row-py: var(--semantic-dimension-space-padding-medium);
+	--tone-control-gap: var(--semantic-dimension-space-gap-small);
+	--tone-checkbox-size: var(--semantic-dimension-size-x-small);
+	--tone-btn-gap: var(--semantic-dimension-space-padding-small);
+	--tone-btn-px-md: var(--semantic-dimension-space-padding-x-large);
+	--tone-btn-px-sm: var(--semantic-dimension-space-padding-large);
+	--tone-input-px-md: var(--semantic-dimension-space-padding-large);
+	--tone-input-px-sm: var(--semantic-dimension-space-padding-medium);
+	--tone-input-px-lg: var(--semantic-dimension-space-padding-x-large);
+
+	--tone-shadow-xs: 0 1px 2px var(--semantic-color-background-activity);
+	--tone-shadow-sm: var(--tone-shadow-xs);
+	--tone-shadow-card: none;
+	--tone-specular-top: var(--tone-shadow-xs);
+	--tone-shadow-popover: var(--semantic-shadow-popup);
+	--tone-bevel-primary: var(--tone-shadow-xs);
+	--tone-bevel-solid: var(--tone-shadow-xs);
+	--tone-input-trough: inset 0 1px 2px var(--semantic-color-background-activity);
+	--tone-shadow-focus: 0 0 0 2px var(--tone-control-accent);
+	--tone-shadow-input-focus: var(--tone-shadow-focus);
+	--tone-shadow-danger-focus: 0 0 0 2px var(--tone-danger);
+	--tone-z-modal: var(--semantic-number-layer-overlay);
+	--tone-z-popover: var(--semantic-number-layer-overlay);
+	--tone-z-tooltip: var(--semantic-number-layer-overlay);
+	--tone-opacity-disabled: var(--semantic-number-opacity-disabled);
+	--tone-press-scale: var(--semantic-number-scale-popup);
+	--tone-press-scale-card: var(--semantic-number-scale-popup);
+	--tone-dur-control: var(--semantic-transition-feedback-duration);
+	--tone-dur-surface: var(--semantic-transition-movement-popup-duration);
+	--tone-dur-page-exit: var(--semantic-transition-fade-duration);
+	--tone-dur-micro: var(--semantic-transition-feedback-duration);
+	--tone-dur-press-in: var(--semantic-duration-press);
+	--tone-dur-press-out: var(--semantic-duration-press);
+	--tone-ease-out: var(--semantic-transition-feedback-timing-function);
+	--tone-ease-press-release: var(--tone-ease-out);
+	--tone-ease-dialog-spring: var(--semantic-transition-movement-popup-timing-function);
+	--tone-ease-exit: var(--semantic-transition-fade-timing-function);
+}
+
+/* 默认字号下，A 的正文、控件和辅助文字分别为 13/21、12.5/17.5、11/15。 */
+:where(html[data-rb-layout]) :where(.scope) {
+	--rb-tone-unit: var(--semantic-dimension-border-width-default);
+	--rb-tone-gap: var(--semantic-dimension-space-padding-x-small);
+	--rb-tone-inset: var(--semantic-dimension-space-padding-small);
+	--rb-tone-space: var(--semantic-dimension-space-padding-medium);
+	--rb-tone-icon: calc(var(--semantic-dimension-size-x-small) - var(--rb-tone-unit));
+	--rb-tone-body-line: calc(var(--tone-text-base) + var(--semantic-dimension-space-padding-medium));
+	--rb-tone-control-line: calc(var(--tone-text-caption) * 1.4);
+	--rb-tone-detail-line: calc(var(--tone-text-xs) + var(--rb-tone-gap));
+	--tone-text-base: calc(var(--semantic-typography-ui-tertiary-font-size) + var(--rb-tone-unit));
+	--tone-text-caption: calc(var(--tone-text-base) - var(--rb-tone-unit) / 2);
+	--tone-text-sm: var(--tone-text-caption);
+	--tone-text-xs: calc(var(--semantic-typography-ui-tertiary-font-size) - var(--rb-tone-unit));
+	--tone-text-lg: var(--semantic-typography-ui-secondary-font-size);
+	--tone-control-h-sm: calc(var(--semantic-dimension-size-small) + 2 * var(--rb-tone-unit));
+	--tone-control-h: calc(var(--tone-control-h-sm) + var(--rb-tone-inset));
+	--tone-control-h-lg: calc(var(--tone-control-h) + var(--rb-tone-inset));
+	--tone-radius-md: calc(var(--semantic-dimension-radius-medium) + var(--rb-tone-unit));
+	--tone-radius-sm: var(--semantic-dimension-radius-medium);
+	--tone-card-p: var(--semantic-dimension-space-padding-large);
+	--tone-row-py: calc(var(--rb-tone-inset) - var(--rb-tone-unit));
+	--tone-btn-gap: var(--rb-tone-gap);
+	--tone-btn-px-sm: var(--rb-tone-inset);
+	--tone-btn-px-md: var(--rb-tone-space);
+	--tone-input-px-sm: var(--rb-tone-inset);
+	--tone-input-px-md: var(--rb-tone-space);
+	--tone-input-px-lg: var(--tone-card-p);
+	--tone-input-trough: none;
+	--tone-border-strong: var(--semantic-color-border-secondary);
+	--tone-bg-card: var(--semantic-color-background-activity);
+}
+
+:where(html[data-rb-layout="B"]) :where(.scope) {
+	--rb-tone-inset: var(--semantic-dimension-space-padding-x-small);
+	--rb-tone-space: var(--semantic-dimension-space-padding-small);
+	--tone-card-p: var(--semantic-dimension-space-padding-medium);
+	--tone-control-h-sm: var(--semantic-dimension-size-small);
+	--rb-tone-icon: calc(var(--semantic-dimension-size-x-small) - 2 * var(--rb-tone-unit));
+}
+
+:where(html[data-rb-layout="C"]) :where(.scope) {
+	--rb-tone-inset: var(--semantic-dimension-space-padding-medium);
+	--rb-tone-space: var(--semantic-dimension-space-padding-large);
+	--tone-text-base: var(--semantic-typography-ui-secondary-font-size);
+	--tone-text-caption: var(--tone-text-base);
+	--tone-text-xs: var(--semantic-typography-ui-tertiary-font-size);
+	--tone-card-p: var(--semantic-dimension-space-padding-x-large);
+	--tone-control-h-sm: var(--semantic-dimension-size-medium);
+	--tone-radius-md: var(--semantic-dimension-radius-large);
+	--rb-tone-icon: var(--semantic-dimension-size-x-small);
+}
+
+.button,
+.badge {
+	min-width: 0;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.input {
+	min-width: 0;
+	max-width: 100%;
+}
+
+.initials {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.button:focus-visible,
+.input:focus-visible {
+	outline: 2px solid var(--tone-control-accent);
+	outline-offset: 2px;
+}
+
+.input[aria-invalid="true"]:focus-visible {
+	outline-color: var(--tone-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:where(.scope) {
+		--tone-dur-control: 0s;
+		--tone-dur-surface: 0s;
+		--tone-dur-page-exit: 0s;
+		--tone-press-scale-card: 1;
+		--tone-dur-micro: 0s;
+		--tone-dur-press-in: 0s;
+		--tone-dur-press-out: 0s;
+		--tone-press-scale: 1;
+	}
+}

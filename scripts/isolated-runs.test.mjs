@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -63,18 +64,39 @@ before(async () => {
 	await waitReady();
 });
 
-// 等服务真正在本机端口应答后再开始，避免重启后的瞬时未就绪被误判为离线。
-async function waitReady() {
-	const deadline = Date.now() + 15_000;
+/** 就绪等待的总预算：实测冷启动到首次有效应答约 13 秒（见 PM-012），预算取其两倍多，仍然有界。 */
+const READY_BUDGET_MS = 30_000;
+/** 只在快速失败（连接被拒、非 2xx、读体失败）之后隔这么久再试；不中止仍在进行的请求。 */
+const READY_GAP_MS = 100;
+
+/**
+ * 等服务真正在本机端口给出有效应答后再开始，避免重启后的瞬时未就绪被误判为离线。
+ * - 不给单次请求设短超时：冷启动中的请求一旦被中止就要重来。只用一把总闸控制总预算。
+ * - 仍要求 loopback 上真实收到 2xx 且响应体读完；非 2xx、连接被拒和读体失败都算未就绪。
+ * - 失败时抛出可诊断的错误：尝试次数、耗时和最近几类结果，不含地址或正文。
+ */
+async function waitReady(port = server.port, budgetMs = READY_BUDGET_MS) {
+	const startedAt = Date.now();
+	const deadline = startedAt + budgetMs;
+	const outcomes = [];
 	for (;;) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
 		try {
-			const response = await fetch(`http://127.0.0.1:${server.port}/`, { signal: AbortSignal.timeout(1_000) });
+			const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(remaining) });
 			await response.text();
-			if (response.ok) return;
-		} catch {}
-		if (Date.now() > deadline) throw new Error("测试服务未在 127.0.0.1 就绪");
-		await delay(100);
+			if (response.ok) return { attempts: outcomes.length + 1, elapsedMs: Date.now() - startedAt };
+			outcomes.push(`status ${response.status}`);
+		} catch (error) {
+			outcomes.push(error?.name === "TimeoutError" ? "总预算用尽" : `失败 ${error?.cause?.code ?? error?.name ?? "未知"}`);
+		}
+		const left = deadline - Date.now();
+		if (left <= 0) break;
+		await delay(Math.min(READY_GAP_MS, left));
 	}
+	throw new Error(
+		`测试服务未在 127.0.0.1 就绪：${outcomes.length} 次尝试，${Date.now() - startedAt} 毫秒；${outcomes.slice(-3).join("、") || "无结果"}`,
+	);
 }
 
 after(async () => {
@@ -83,6 +105,67 @@ after(async () => {
 	} finally {
 		for (const home of homes) rmSync(home, { recursive: true, force: true });
 		for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// 就绪探测自身的回归：只用本机 loopback 的最小 HTTP 服务，不依赖真实 Pi。
+function probeServer(handler) {
+	return new Promise((resolve) => {
+		const http = createHttpServer(handler);
+		http.listen(0, "127.0.0.1", () => {
+			resolve({ port: http.address().port, close: () => new Promise((done) => http.close(done)) });
+		});
+	});
+}
+
+test("就绪探测：单次慢应答不被中止，第一次真实应答即返回", async () => {
+	let hits = 0;
+	const slow = await probeServer((request, response) => {
+		hits++;
+		setTimeout(() => {
+			response.writeHead(200, { "content-type": "text/plain" });
+			response.end("ready");
+		}, 1_300);
+	});
+	try {
+		const result = await waitReady(slow.port);
+		assert.equal(hits, 1);
+		assert.equal(result.attempts, 1);
+	} finally {
+		await slow.close();
+	}
+});
+
+test("就绪探测：立即应答时一次即返回", async () => {
+	const fast = await probeServer((request, response) => {
+		response.writeHead(200, { "content-type": "text/plain" });
+		response.end("ok");
+	});
+	try {
+		assert.equal((await waitReady(fast.port)).attempts, 1);
+	} finally {
+		await fast.close();
+	}
+});
+
+test("就绪探测：非 2xx、连接被拒和不应答都在总预算内失败并给出可诊断原因", async () => {
+	const busy = await probeServer((request, response) => {
+		response.writeHead(503, { "content-type": "text/plain" });
+		response.end("no");
+	});
+	try {
+		await assert.rejects(waitReady(busy.port, 300), /未在 127\.0\.0\.1 就绪：\d+ 次尝试.*status 503/);
+	} finally {
+		await busy.close();
+	}
+	await assert.rejects(waitReady(await freePort(), 300), /未在 127\.0\.0\.1 就绪：\d+ 次尝试.*ECONNREFUSED/);
+	const silent = await probeServer(() => {});
+	const startedAt = Date.now();
+	try {
+		await assert.rejects(waitReady(silent.port, 300), /总预算用尽/);
+		assert.ok(Date.now() - startedAt < 5_000, "总预算必须是有界的");
+	} finally {
+		await silent.close();
 	}
 });
 

@@ -1,0 +1,76 @@
+/* 发送者行沿用 Message.Root 的 aria-labelledby。按钮仅在 Pi 提供会话入口时出现。 */
+.sender[data-rb-sender] {
+	--unit: var(--semantic-dimension-border-width-default);
+	--label: calc(var(--semantic-typography-ui-tertiary-font-size) - var(--unit));
+	--line: calc(var(--label) + var(--semantic-dimension-space-padding-x-small));
+	--icon: calc(var(--label) + 2 * var(--unit));
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow: visible;
+	white-space: normal;
+	font-size: var(--label);
+	line-height: var(--line);
+	color: var(--semantic-color-text-secondary);
+
+	& > button[data-transcript-sender-open] {
+		display: inline-flex;
+		min-inline-size: 0;
+		max-inline-size: 100%;
+		min-block-size: var(--line);
+		gap: var(--semantic-dimension-space-gap-x-small);
+		justify-content: start;
+		padding: 0;
+		border: 0;
+		font: inherit;
+		color: inherit;
+		text-align: start;
+	}
+
+	& svg {
+		inline-size: var(--icon);
+		block-size: var(--icon);
+		flex: none;
+		margin: 0;
+	}
+
+	& .name {
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
+		text-align: start;
+	}
+
+	& .status {
+		font: inherit;
+		flex: none;
+		padding: 0 var(--semantic-dimension-space-padding-x-small);
+		min-block-size: 0;
+		border: 0;
+		color: var(--semantic-color-text-secondary);
+		background: var(--semantic-color-background-fill-secondary);
+	}
+
+	& .status[data-rb-sender-outcome="failed"] {
+		color: var(--semantic-color-text-negative);
+	}
+
+	& .status[data-rb-sender-outcome="answered"] {
+		color: var(--semantic-color-text-positive);
+	}
+}
+
+html[data-rb-layout="B"] .sender[data-rb-sender] {
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+html[data-rb-layout="C"] .sender[data-rb-sender] {
+	--label: var(--semantic-typography-ui-tertiary-font-size);
+}
+
+@media (pointer: coarse) {
+	.sender[data-rb-sender] > button[data-transcript-sender-open] {
+		min-block-size: var(--semantic-dimension-size-medium);
+	}
+}

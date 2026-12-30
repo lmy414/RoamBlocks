@@ -29,12 +29,8 @@ const where = args.indexOf("--data");
 let source;
 if (at >= 0) {
 	assert(args[0] === "stage" && where < 0 && args.length === 3 && at === 1);
-	const git = (...params) =>
-		execFileSync("git", ["-C", src, ...params], { encoding: "utf8" }).trim();
-	assert.equal(
-		realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))),
-		join(installation, ".git"),
-	);
+	const git = (...params) => execFileSync("git", ["-C", src, ...params], { encoding: "utf8", windowsHide: true }).trim();
+	assert.equal(realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))), join(installation, ".git"));
 	source = git("rev-parse", "HEAD");
 	assert.equal(source, git("rev-parse", "refs/remotes/origin/main"));
 	assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
@@ -354,7 +350,13 @@ function prepare() {
 			"guard.mjs",
 			"sync-task-pr.mjs",
 			"isolated-runs.mjs",
+			"isolated-retire.mjs",
+			"isolated-retire-host.mjs",
+			"worktree-retirement.mjs",
+			"test-windows.pyw",
 		],
+		"scripts/isolated-archive": ["plugin.ts", "plugin.json", "server.ts", "README.md"],
+		docs: ["隔离会话回收.md", "历史工作树回收.md"],
 		"github-loop": [
 			"events.mjs",
 			"channels.mjs",

@@ -1,0 +1,121 @@
+.stack,
+.split,
+.compact,
+.item {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	color: var(--semantic-color-text-primary);
+}
+
+.stack[data-notebook-layout] {
+	container-type: inline-size;
+}
+
+@container (min-width: 36rem) {
+	.split {
+		grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+		gap: var(--semantic-dimension-space-gap-medium);
+	}
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.row > * {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+
+.title,
+.row > label:has(select),
+.choose {
+	flex: 1;
+}
+
+.stack button,
+.stack button span {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	block-size: auto;
+}
+
+.field,
+.choose {
+	box-sizing: border-box;
+	font: inherit;
+	color: inherit;
+	background: var(--semantic-color-background-canvas);
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: var(--semantic-dimension-space-padding-small);
+}
+
+.field {
+	display: block;
+	inline-size: 100%;
+	min-inline-size: 0;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	resize: vertical;
+}
+
+.choose {
+	text-align: start;
+	border: none;
+	cursor: pointer;
+}
+
+.choose:hover {
+	background: var(--semantic-color-background-fill-ghost-hover);
+}
+
+.choose[aria-pressed="true"] {
+	background: var(--semantic-color-background-fill-ghost-active);
+	font-weight: bold;
+}
+
+.stack:focus-visible,
+.stack :focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+.item {
+	padding-block: var(--semantic-dimension-space-padding-small);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.compact {
+	gap: 0;
+}
+
+.compact .item {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.compact summary {
+	cursor: pointer;
+}
+
+.body {
+	white-space: pre-wrap;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.note {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.candidates summary {
+	cursor: pointer;
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	color: var(--semantic-color-text-link);
+}

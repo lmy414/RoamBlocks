@@ -10,16 +10,18 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { TaskTrees } from "./worktree.ts";
+import { stageTree, TaskTrees, worktreeRoot } from "./worktree.ts";
 
 function git(cwd, ...args) {
 	return execFileSync("git", args, {
 		cwd,
 		encoding: "utf8",
 		shell: false,
+		windowsHide: true,
 		env: {
 			PATH: process.env.PATH,
 			SystemRoot: process.env.SystemRoot,
@@ -31,7 +33,7 @@ function git(cwd, ...args) {
 }
 
 function fixture(t) {
-	const temp = mkdtempSync(join(import.meta.dirname, "task tree "));
+	const temp = mkdtempSync(join(tmpdir(), "task tree "));
 	const repo = join(temp, "仓库 & test");
 	const file = join(temp, "tasks.sqlite");
 	let db;
@@ -80,6 +82,12 @@ test("并行任务各自基于 HEAD，重启复用，保留主仓库暂存、未
 	assert.equal(b.base, base);
 	assert.notEqual(a.branch, b.branch);
 	assert.notEqual(a.folder, b.folder);
+	for (const tree of [a, b]) {
+		assert.equal(tree.folder, join(repo, ".local", "worktrees", tree.branch.replace("/", "-")));
+		assert.equal(git(repo, "check-ignore", "--", tree.folder).length > 0, true);
+	}
+	assert.equal(git(repo, "status", "--porcelain"), before);
+	assert.equal(git(repo, "ls-files", "--", ".local"), "");
 	assert.equal(read(a.folder), "base\n");
 	writeFileSync(join(a.folder, "note.txt"), "task a\n");
 	assert.equal(read(b.folder), "base\n");
@@ -130,7 +138,7 @@ test("清理拒绝忽略文件、未跟踪文件、空目录和隐藏索引修�
 
 test("拒绝未登记任务、外部仓库、篡改路径和工作树替换", async (t) => {
 	const { trees, temp, repo, sql } = fixture(t);
-	const other = join(temp, "other");
+	const other = join(await worktreeRoot(repo), "other");
 	git(repo, "worktree", "add", "-q", "-b", "other", other);
 	const { folder } = await trees.prepare("a", repo);
 	await assert.rejects(trees.release("other"));
@@ -207,4 +215,86 @@ test("仅分支已创建时重启续建，拒绝被占用的路径和无 HEAD �
 	assert.equal(resumed.branch, a.branch);
 	assert.equal(resumed.base, a.base);
 	assert.equal(read(resumed.folder), "base\n");
+});
+
+
+test("拒绝从子树、路径穿越或目录联接创建工作树", async (t) => {
+	const { trees, repo, temp } = fixture(t);
+	const outside = join(temp, "outside");
+	mkdirSync(outside);
+	const local = join(repo, ".local");
+	symlinkSync(outside, local, "junction");
+	await assert.rejects(trees.prepare("link", repo));
+	assert.equal(existsSync(join(outside, "worktrees")), false);
+	rmSync(local, { recursive: true });
+	mkdirSync(local);
+	const root = join(local, "worktrees");
+	symlinkSync(outside, root, "junction");
+	await assert.rejects(trees.prepare("link", repo));
+	assert.deepEqual(trees.list(), []);
+	rmSync(root, { recursive: true });
+	const tree = await trees.prepare("parent", repo);
+	await assert.rejects(trees.prepare("child", tree.folder));
+	await assert.rejects(trees.prepare("escape", `${tree.folder}${sep}..${sep}..${sep}..`));
+	assert.equal(existsSync(join(tree.folder, ".local")), false);
+	assert.equal(trees.list().length, 1);
+	renameSync(root, join(local, "kept"));
+	symlinkSync(join(local, "kept"), root, "junction");
+	await assert.rejects(trees.inspect("parent"));
+	await assert.rejects(trees.release("parent"));
+	assert.equal(read(tree.folder), "base\n");
+});
+
+test("旧账本只复用原外部绑定，重启不在外部续建或删除", async (t) => {
+	const { trees, repo, temp, sql, reopen } = fixture(t);
+	const tree = await trees.prepare("old", repo);
+	const legacy = join(temp, basename(tree.folder));
+	git(repo, "worktree", "move", tree.folder, legacy);
+	sql("UPDATE bunny_worktrees SET folder=? WHERE id='old'", legacy);
+	const resumed = reopen();
+	assert.deepEqual(await resumed.prepare("old", repo), { ...tree, folder: legacy });
+	assert.equal((await resumed.inspect("old")).head, tree.base);
+	await assert.rejects(resumed.release("old"));
+	assert.equal(read(legacy), "base\n");
+	assert.equal(dirname((await resumed.prepare("new", repo)).folder), join(repo, ".local", "worktrees"));
+	git(repo, "worktree", "move", legacy, tree.folder);
+	await assert.rejects(resumed.prepare("old", repo));
+	sql("UPDATE bunny_worktrees SET status='creating',identity=NULL WHERE id='old'");
+	await assert.rejects(reopen().prepare("old", repo));
+	assert.equal(existsSync(legacy), false);
+});
+
+test("回收前重查会话核验期间出现的忽略文件", async (t) => {
+	const { trees, repo } = fixture(t);
+	const tree = await trees.prepare("a", repo);
+	const note = join(tree.folder, "private.cache");
+	await assert.rejects(trees.release("a", tree.base, async () => writeFileSync(note, "keep")));
+	assert.equal(readFileSync(note, "utf8"), "keep");
+	assert.equal(trees.get("a").status, "ready");
+});
+
+test("发布树按合并提交恢复，拒绝子树、链接和构建后残留", async (t) => {
+	const { repo, temp } = fixture(t);
+	const head = git(repo, "rev-parse", "HEAD");
+	const folder = join(repo, ".local", "worktrees", `stage-${head}`);
+	const run = (build) => stageTree(repo, head, () => {}, build);
+	await assert.rejects(stageTree(repo, "../other", () => {}, assert.fail));
+	await assert.rejects(run(async (dir) => {
+		assert.equal(dir, folder);
+		assert.equal(git(dir, "branch", "--show-current"), "");
+		await assert.rejects(stageTree(dir, head, () => {}, assert.fail));
+		throw Error("interrupted");
+	}), /interrupted/);
+	const file = join(folder, "extra.cache");
+	await assert.rejects(run(async () => writeFileSync(file, "keep")), /额外改动/);
+	await assert.rejects(run(assert.fail), /额外改动/);
+	assert.equal(readFileSync(file, "utf8"), "keep");
+	rmSync(file);
+	await run(async (dir) => assert.equal(read(dir), "base\n"));
+	assert.equal(existsSync(folder), false);
+	const other = join(temp, "other");
+	mkdirSync(other);
+	symlinkSync(other, folder, "junction");
+	await assert.rejects(run(assert.fail), /目录身份/);
+	assert.equal(existsSync(other), true);
 });

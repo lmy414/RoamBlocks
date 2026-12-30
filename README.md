@@ -1,8 +1,8 @@
 # Mio
 
-Mio 是站长基于 Pi Roam 搭建的个人工作台。站长在这里处理个人事务，和长期助理 Mio 对话，协调项目工程 Bot 的工作。仓库地址、目录和程序标识沿用 `RoamBlocks`；已安装界面仍显示旧名称，改名尚未实现。详见 [Mio 工作台与项目全景](docs/Mio.md)。
+Mio 是站长基于 Pi Roam 搭建的个人工作台。站长在这里处理个人事务，和长期助理 Mio 对话，协调项目工程 Bot 的工作。仓库地址、目录和程序标识沿用 `RoamBlocks`。已安装界面仍显示旧名称，改名尚未实现。详见 [Mio 工作台与项目全景](docs/Mio.md)。
 
-主线 Home 版本为 `0.3.16`（`plugins/roamblocks-home/release.ts` 与 `package.json`）。此前的 `0.3.15` 对应合并提交 `aef4fa6`（PR #39），`0.3.13` 对应 `80442298`（在 `0.3.12` 合并提交 `36218a1` 之上只合并 PR #28 和 PR #30）。此前本机安装核验回报确认 Home 0.3.13 曾激活并收到页面回执；当前正式窗口的版本和状态本轮未核对。Lead、Shell、Starter 仍从原工作区加载。替换源码前先看[安装来源](docs/工程资产清单.md#插件与正式安装)。产品目标、现有能力和权限见[产品需求](docs/产品需求.md)。
+正式安装的 Home 版本是 `0.3.16`。本地 `main` 比远端主线多 74 个提交，尚未发布。版本、安装来源和加载项见[版本与安装来源](docs/工程资产清单.md#版本与安装来源)。产品目标、现有能力和权限见[产品需求](docs/产品需求.md)。
 
 ## 现在能做什么
 
@@ -61,22 +61,22 @@ node scripts/guard.mjs install-hooks
 | `docs/项目自主运行.md`、`docs/GitHub事件循环.md`、`github-loop/RUNBOOK.md` | 项目 Bot 自主运行和工程循环 |
 | `docs/任务会话.md`、`docs/任务工作树.md`、`docs/会话与工作树.md`、`docs/长期记忆.md` | 任务会话、工作树和记忆 |
 | `postmortem/` | 事后分析，改代码前先搜 |
-| `plugins/` | 首页与联系人 `roamblocks-home`、总管入口 `roamblocks-lead`、窗口外壳 `roamblocks-shell`、工作树模块 `roamblocks-bunny`、骨架 `roamblocks-starter` |
+| `plugins/` | 首页与联系人 `roamblocks-home`、总管入口 `roamblocks-lead`、窗口外壳 `roamblocks-shell`、工作树模块 `roamblocks-bunny`、会话内步骤 `roamblocks-steps`、旧工作台源码 `roamblocks-ui`、骨架 `roamblocks-starter` |
 | `coordinator/` | Bunny 协调服务 |
 | `github-loop/` | 本仓库 GitHub 事件循环 |
-| `ui/tone/` | Tone UI 官方组件的构建入口 |
-| `scripts/` | 启动、门禁、本机发布和隔离测试 |
+| `ui/tone/` | Tone UI 官方组件的构建入口、独立预览入口 `browser/` 和源样式 `styles/` |
+| `scripts/` | 启动、门禁、本机发布、隔离测试、工作树迁移与回收 |
 | `.github/` | CI、PR 模板和 issue 模板 |
 
 ## 接手
 
-1. 读 `AGENTS.md`、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)和[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。
+1. 读 `AGENTS.md`、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)、[版本与安装来源](docs/工程资产清单.md#版本与安装来源)和[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。
 2. 读 `TASKS.md` 的当前任务，只做其中一条。
 3. 改动走 Issue、独立分支、PR、审查和门禁，见[参与说明](CONTRIBUTING.md)。
 
 ## 约束
 
-- 仓库公开源码和文档，工作台只在本机运行，不部署、不上线。
+- 仓库公开源码和文档。工作台现行只在本机运行，不部署、不上线。目标是自有服务器部署 Pi Roam 后安装本仓库插件包，见[产品需求](docs/产品需求.md#界面与多端使用)。实现和远程接入方式未定。
 - 只允许已授权的[本仓库工程循环](docs/GitHub事件循环.md)按规则访问 GitHub。禁止远程访问工作台或向其他服务发送数据。
 - 密钥、owner 登录链接、个人数据、日志、`.local/` 和 `node_modules/` 不提交。
 - 本仓库自有代码采用 [MIT 许可证](LICENSE)。许可证只覆盖本仓库自己的代码。

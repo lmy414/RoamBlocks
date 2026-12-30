@@ -1,0 +1,107 @@
+/* 单个结果的图标、内容和日期都在宿主选项内，键盘高亮仍由 Pi 绘制。 */
+.group[data-rb-command-group] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+}
+
+.heading[data-rb-command-heading] {
+	min-inline-size: 0;
+	padding: var(--rb-tone-gap, var(--semantic-dimension-space-padding-x-small))
+		var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	color: var(--semantic-color-text-secondary);
+	font: var(--rb-menu-sub, var(--semantic-typography-ui-tertiary));
+	font-weight: var(--semantic-font-weight-ui-selected);
+	overflow-wrap: anywhere;
+}
+
+.result[data-rb-command-result] {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: start;
+	gap: var(--rb-tone-inset, var(--semantic-dimension-space-padding-small));
+	box-sizing: border-box;
+	min-inline-size: 0;
+	inline-size: 100%;
+	padding: 0;
+	font: var(--rb-menu-control, var(--semantic-typography-ui-secondary));
+}
+
+.result[data-rb-command-result]:not(:has(.icon)) {
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.result[data-rb-command-result]:not(:has(.time)) {
+	grid-template-columns: auto minmax(0, 1fr);
+}
+
+.result[data-rb-command-result]:not(:has(.time, .icon)) {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.icon {
+	display: inline-grid;
+	place-items: center;
+	inline-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+	block-size: var(--rb-tone-control-line, var(--semantic-dimension-size-icon));
+	color: var(--semantic-color-icon-secondary);
+}
+
+.icon > svg {
+	inline-size: 100%;
+	block-size: var(--rb-tone-icon, var(--semantic-dimension-size-icon));
+}
+
+.content,
+.content > * {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow-wrap: anywhere;
+}
+
+.content [data-search-title] {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font: var(--rb-menu-control, var(--semantic-typography-ui-secondary));
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.content :is([data-search-path], [data-search-excerpt]),
+.time {
+	font: var(--rb-menu-sub, var(--semantic-typography-ui-tertiary));
+	color: var(--semantic-color-text-secondary);
+}
+
+.content [data-search-excerpt] {
+	overflow-wrap: anywhere;
+}
+
+.content [data-search-excerpt] strong {
+	color: var(--semantic-color-text-primary);
+}
+
+.time {
+	padding-block-start: var(--semantic-dimension-border-width-default);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	text-align: end;
+}
+
+@media (width < 30rem) {
+	.result[data-rb-command-result]:has(.time) {
+		row-gap: 0;
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+
+	.result[data-rb-command-result]:has(.time):not(:has(.icon)) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.time {
+		grid-column: -2 / -1;
+		justify-self: end;
+	}
+}

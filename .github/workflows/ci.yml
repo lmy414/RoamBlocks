@@ -58,7 +58,7 @@ jobs:
             "$modules/.bin/tsc" -p "$package"
             (cd "$package" && "$modules/.bin/biome" check --error-on-warnings .)
           done
-          node --test coordinator/*.test.ts plugins/roamblocks-bunny/worktree.test.mjs plugins/roamblocks-home/*.test.ts scripts/test-home-contacts.mjs scripts/isolated-runs.test.mjs github-loop/*.test.mjs
+          node --test coordinator/*.test.ts plugins/roamblocks-bunny/worktree.test.mjs plugins/roamblocks-home/*.test.ts scripts/test-home-contacts.mjs scripts/test-quiet.test.mjs scripts/isolated-runs.test.mjs scripts/isolated-retire.test.mjs scripts/worktree-retirement.test.mjs github-loop/*.test.mjs
           (cd plugins/roamblocks-home && node --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit channel-page.test.tsx navigation-page.test.tsx)
       - name: 插件构建检查
         run: npx pi-roam plugin check .
