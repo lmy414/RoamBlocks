@@ -19,9 +19,9 @@
 站长 2026-12-30 要求正式窗口恢复干净的原生 Pi Roam 界面，后台能力保留。做法、命令和实测见[原生 Pi 界面](docs/原生Pi界面.md)。
 
 - [x] 发布副本不再带页面面。0.3.17 的 `plugins/roamblocks-home` 只装服务端、worker、监听、任务和工具；源码和页面测试仍留在仓库。
-- [x] 其余界面插件用 Pi 自己的开关停用，入口 `scripts/native.mjs off`，反向为 `on`；当前发布仍含页面面时拒绝切换。
-- [x] 解决激活回执对页面的依赖。规则集中在 `plugins/roamblocks-home/receipt.ts`，没有页面时由本次发布的服务端在宿主加载后报告自己，仍然只认本次切换记录的 activation。`scripts/release.mjs` 的等待、超时和自动回退不变。
-- [x] 隔离实测：准备并激活 0.3.17、无页面时的回执、`native.mjs off` 后 12 个界面插件为 `off` 且 `dev.roamblocks.home` 为 `loaded`、229 个数据文件保留、页面回到 Pi 原生界面且没有页面错误、`on` 加 `rollback` 恢复旧工作台。见[原生 Pi 界面](docs/原生Pi界面.md#验证)。
+- [x] 其余界面插件不用停用整个插件：入口 `scripts/native.mjs off`，把每个插件目录换成不含 `web.tsx` 的副本，原件不动、不写插件开关；`on` 把联接换回原件。当前发布仍含页面面时拒绝切换。
+- [x] 解决激活回执对页面的依赖。规则集中在 `plugins/roamblocks-home/receipt.ts`，没有页面时由本次发布的服务端 fork 自己的协调程序并握手，同版本的答复才写成回执；fork 成功不算就绪，失败照样自动回退。`scripts/release.mjs` 的等待、超时和自动回退不变。
+- [x] 隔离实测：准备并激活 0.3.17、无页面时的握手回执、`native.mjs off` 后 5 个插件目录逐文件比对只剩去掉 `web.tsx` 的差异、13 个 RoamBlocks 插件仍为 `loaded`、Bunny 的 `server.ts`+`worker.ts` 等后台 facet 都在、页面回到 Pi 原生界面且没有页面错误、`on` 后联接逐条回到原件且先前停用的插件仍停用、`rollback` 恢复旧工作台。见[原生 Pi 界面](docs/原生Pi界面.md#验证)。
 - [ ] 站长执行正式切换（`release.mjs stage --stage-for .`、`activate 0.3.17`、`native.mjs off`）并核对原生界面、历史联系人和草稿。正式环境现仍为 0.3.16。
 - [ ] 切回 0.3.16 时页面回执需要打开的窗口，见[待取舍](docs/原生Pi界面.md#未验证)。
 

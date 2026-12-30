@@ -1,8 +1,10 @@
 """Exercise the native Pi switch in a disposable folder (Issue #43). No live Pi commands or shared sessions.
 
 The fixture starts as the legacy v12 workbench with the same plugin links the formal installation has, stages
-and activates the native release, turns the RoamBlocks UI plugins off, and then reads the page back.
+and activates the native release, makes the plugin folders web-less, and then reads the page back. Every check
+is about the interface being gone while the plugins — and the facets behind it — stay loaded.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = ROOT / ".local/node26/node.exe"
@@ -40,14 +41,18 @@ NATIVE = shadow / "scripts/native.mjs"
 STORE = QA / "rb-releases"
 SHOTS = shadow / "shots"
 NAME = "roamblocks-home"
-UI = ["dev.roamblocks.activity", "dev.roamblocks.bunny", "dev.roamblocks.composer", "dev.roamblocks.conversation",
-    "dev.roamblocks.dock", "dev.roamblocks.frame", "dev.roamblocks.lead", "dev.roamblocks.menus",
-    "dev.roamblocks.navigation", "dev.roamblocks.panels", "dev.roamblocks.shell", "dev.roamblocks.start",
-    "dev.roamblocks.starter"]
+# The plugin folders the formal installation links to, and the facets that keep their后台.
+FOLDERS = ["roamblocks-ui", "roamblocks-lead", "roamblocks-shell", "roamblocks-starter", "roamblocks-bunny"]
+BACKEND = {
+    "dev.roamblocks.bunny": ["server.ts", "worker.ts"],
+    "dev.roamblocks.lead": ["server.ts"],
+    "dev.roamblocks.navigation": ["server.ts"],
+    "dev.roamblocks.starter": ["server.ts"],
+}
 
 
 def run(*args, fail=False):
-    p = subprocess.run([NODE, *args], cwd=ROOT, capture_output=True, timeout=180, creationflags=NO_WINDOW)
+    p = subprocess.run([NODE, *args], cwd=ROOT, capture_output=True, timeout=600, creationflags=NO_WINDOW)
     if (p.returncode != 0) != fail:
         # Never print Pi's output: even the normal start contains a private sign-in. Keep only the program's own
         # error lines, without addresses or paths.
@@ -107,7 +112,7 @@ def init():
         run("-e", 'require("node:fs").symlinkSync(process.argv[1],process.argv[2],"junction")',
             ROOT / part, shadow / part)
     (DATA / "plugins").mkdir(parents=True)
-    for name in ["roamblocks-ui", "roamblocks-lead", "roamblocks-shell", "roamblocks-bunny"]:
+    for name in FOLDERS:
         source = (install_root() / ".local/pi-roam/plugins" / name).resolve(strict=True)
         run("-e", 'require("node:fs").symlinkSync(process.argv[1],process.argv[2],"junction")',
             source, DATA / "plugins" / name)
@@ -130,9 +135,47 @@ def plugin_states():
         for row in listed if row["origin"] == "yours"}
 
 
+def folder_tree(root):
+    """Every file of a plugin folder, as name → digest; the folder itself is resolved through its link."""
+    files = {}
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_symlink() or "node_modules" in path.parts:
+            continue
+        if path.is_file():
+            files[str(path.relative_to(root)).replace("\\", "/")] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def registered():
+    """Which folder Pi loads for each installed plugin folder, and where the installed original is."""
+    return {name: (DATA / "plugins" / name).resolve(strict=True) for name in FOLDERS}
+
+
+def originals():
+    return {"roamblocks-ui": (install_root() / ".local/pi-roam/plugins/roamblocks-ui").resolve(strict=True),
+        "roamblocks-lead": (install_root() / "plugins/roamblocks-lead").resolve(strict=True),
+        "roamblocks-shell": (install_root() / "plugins/roamblocks-shell").resolve(strict=True),
+        "roamblocks-starter": (install_root() / "plugins/roamblocks-starter").resolve(strict=True),
+        "roamblocks-bunny": (install_root() / ".local/pi-roam/plugins/roamblocks-bunny").resolve(strict=True)}
+
+
 def data_files():
-    """Every file the Pi keeps, as relative paths: the switch must not remove or rewrite any of them."""
-    return sorted(str(p.relative_to(DATA)) for p in DATA.rglob("*") if p.is_file())
+    """Every file the Pi keeps itself, as relative paths: nothing the switch does may remove or rewrite one."""
+    files = []
+    for parent, dirs, names in os.walk(DATA):
+        # The plugin folders are links to the installed trees; what is behind them is checked file by file. The
+        # build cache is the Pi's own scratch: an apply rewrites it and it holds nothing of the owner's.
+        dirs[:] = [
+            d for d in dirs
+            if not os.path.isjunction(Path(parent) / d)
+            and not (Path(parent) / d).is_symlink()
+            and not (parent == str(DATA) and d in ("cache", "logs"))
+        ]
+        for name in names:
+            path = Path(parent) / name
+            if path.is_file() and not path.is_symlink():
+                files.append(str(path.relative_to(DATA)))
+    return sorted(files)
 
 
 def check_home_backend(saved):
@@ -141,8 +184,44 @@ def check_home_backend(saved):
     assert json.loads(config.read_text())["model"] == "test"
     assert (STORE / status()["current"] / "coordinator" / "host.ts").exists()
     assert (STORE / status()["current"] / "github-loop" / "monitor.mjs").exists()
-    assert set(saved) <= set(data_files()), sorted(set(saved) - set(data_files()))
+    assert set(saved) <= set(data_files()), sorted(set(saved) - set(data_files()))[:8]
     print("backend files kept", len(saved), flush=True)
+
+
+def check_web_less(report, kept_off):
+    """The interface is gone plugin by plugin: no page facet anywhere, and every后台 facet still loaded."""
+    assert report["native"] is True and report["page"] is False, report["native"]
+    before, now, sources = registered(), {}, originals()
+    copied = sorted(report["changed"]["off"])
+    assert copied == sorted(FOLDERS), copied
+    for name in FOLDERS:
+        path = before[name]
+        now[name] = path
+        assert path != sources[name], "the link still points at the installed tree"
+        assert path.parent.name == "native", path
+        copy, original = folder_tree(path), folder_tree(sources[name])
+        # Nothing of the page facet is left, everything else is the installed file, byte for byte.
+        pages = sorted(k for k in original if Path(k).name == "web.tsx")
+        assert pages, name
+        assert [k for k in copy if Path(k).name == "web.tsx"] == [], name
+        assert sorted(copy) == sorted(k for k in original if k not in pages), name
+        for file, digest in copy.items():
+            assert digest == original[file], file
+        # The original never changed: it still carries its page facets.
+        assert sorted(k for k in folder_tree(sources[name]) if Path(k).name == "web.tsx") == pages, name
+    for name, (state, on) in plugin_states().items():
+        expected = "off" if name in kept_off else "loaded"
+        assert state == expected, (name, state, expected)
+        if name not in kept_off:
+            assert on is True, name
+    for name, facets in BACKEND.items():
+        assert report["plugins"][name]["page"] is False, name
+        assert report["plugins"][name]["facets"] == facets, (name, report["plugins"][name]["facets"])
+        assert report["plugins"][name]["state"] == "loaded", name
+    applied = json.loads((DATA / "server/last-apply.json").read_text())
+    assert not applied["stopped"] and not applied["restartNeeded"], applied
+    assert all(not host["failed"] for step in applied["steps"] for host in step["hosts"]), applied
+    print("web-less copies", len(copied), "plugins", len(report["plugins"]), flush=True)
 
 
 def page_state(page):
@@ -170,6 +249,9 @@ def exercise(browser, port):
     print("legacy workbench page loaded", flush=True)
     page.close()
     saved = data_files()
+    # One plugin is already switched off before the switch: rollback has to leave it off.
+    pi("plugin", "off", "dev.roamblocks.start", "--only")
+    assert plugin_states()["dev.roamblocks.start"] == ("off", False)
 
     release("stage")
     version = status()["next"]
@@ -178,7 +260,7 @@ def exercise(browser, port):
     assert "plugins/roamblocks-home/web.tsx" not in manifest["files"]
     print("staged native release", version, "files", len(manifest["files"]), flush=True)
 
-    # No page is open: the release has to confirm itself, and nothing may invent the receipt for it.
+    # No page is open: the release confirms itself only through its own coordinator's answer.
     release("activate", version, "--live")
     assert status()["current"] == version, "activation did not settle"
     ready = json.loads((STORE / "ready.json").read_text())
@@ -187,13 +269,9 @@ def exercise(browser, port):
     print("activated without a page", version, flush=True)
 
     off = native("off")
-    assert off["native"] is True and off["release"] == version
-    states = plugin_states()
-    for name in UI:
-        if name in states:
-            assert states[name] == ("off", False), name
-    assert len([n for n in UI if n in states]) >= 12, states
-    assert states["dev.roamblocks.home"] == ("loaded", True)
+    check_web_less(off, {"dev.roamblocks.start"})
+    # The release machinery still sees the installed trees while the switch is on.
+    assert status()["current"] == version
     check_home_backend(saved)
 
     page = context.new_page()
@@ -223,11 +301,15 @@ def exercise(browser, port):
     print("native page", json.dumps({k: state[k] for k in ("layout", "home", "shell", "panel", "frame")}), flush=True)
 
     on = native("on")
-    assert on["native"] is False
-    restored = plugin_states()
-    for name in UI:
-        if name in restored:
-            assert restored[name] == ("loaded", True), name
+    assert on["native"] is False and on["page"] is False
+    back = registered()
+    for name in FOLDERS:
+        assert back[name] == originals()[name], name
+    assert not (DATA / "roamblocks/native.json").exists() and not (DATA / "roamblocks/native").exists()
+    for name, (state, _) in plugin_states().items():
+        assert state == ("off" if name == "dev.roamblocks.start" else "loaded"), (name, state)
+    print("links restored, copies removed", flush=True)
+
     release("rollback", status()["previous"], "--live")
     assert status()["current"] == "v12"
     page.reload(wait_until="domcontentloaded")

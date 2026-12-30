@@ -86,12 +86,31 @@ function tree(root, skipModules = false) {
 const hash = (x) =>
 	createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const nativeLedger = join(data, "roamblocks", "native.json");
+// `scripts/native.mjs off` points a plugin folder at a copy with no page facet (Issue #43). The installed tree is
+// the original behind that copy: this is what a release records, checks and rolls back to.
+function installedRoots() {
+	if (!existsSync(nativeLedger)) return {};
+	const folders = read(nativeLedger).folders ?? {};
+	for (const [name, entry] of Object.entries(folders)) {
+		assert.equal(
+			realpathSync(join(data, "plugins", name)),
+			realpathSync(entry.copy),
+			"界面副本与记录不一致，请先运行 node scripts/native.mjs on",
+		);
+	}
+	return Object.fromEntries(
+		Object.entries(folders).map(([name, entry]) => [name, entry.from]),
+	);
+}
 function snapshot() {
 	const installed = {};
+	const copies = installedRoots();
 	for (const name of readdirSync(join(data, "plugins")).sort()) {
 		if (name === home) continue;
 		const p = join(data, "plugins", name);
-		const root = realpathSync(p);
+		const root = copies[name] ?? realpathSync(p);
+		assert(existsSync(root), "安装目录已不在：" + name);
 		installed[name] = { root, digest: hash(tree(root, true)) };
 	}
 	const ui = installed["roamblocks-ui"],

@@ -9,6 +9,8 @@ import { Service } from "./service.ts";
 import type { CallInput } from "./usage.ts";
 
 let sequence = 0;
+/** The version this coordinator program belongs to: the release's own, as `release.mjs verify` pinned it. */
+const host = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")).version as string;
 const replies = new Map<number, (result?: RoomResult) => void>();
 const port: RoomPort = (room) =>
 	new Promise((resolve, reject) => {
@@ -37,6 +39,7 @@ process.on(
 		session,
 		round,
 		seq,
+		handshake,
 	}: {
 		id?: number;
 		result?: RoomResult;
@@ -46,8 +49,15 @@ process.on(
 		session: string;
 		round: number;
 		seq: number;
+		handshake?: boolean;
 	}) => {
 		if (id) replies.get(id)?.(result);
+		// A release with no page facet confirms its activation here: this process was forked from the release's own
+		// coordinator program and answers with the version that program carries (see receipt.ts).
+		if (handshake) {
+			process.send?.({ seq, handshake: host });
+			return;
+		}
 		if (chat) {
 			try {
 				if (
