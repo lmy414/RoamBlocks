@@ -7,6 +7,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
@@ -359,7 +360,7 @@ test("会话绑定保护：离线会话、路径别名、子目录和隔离源�
 	await assert.rejects(inspectRetirement(options(f, { takeover: file })), /Pi 会话仍绑定该目录/);
 
 	// 路径别名（大小写与分隔符不同）同样保护。
-	makeStore(official, { agents: [{ session: "s-1", folder: f.folder.split("\\").join("/").toUpperCase() }] });
+	makeStore(official, { agents: [{ session: "s-1", folder: win ? f.folder.split("\\").join("/").toUpperCase() : `${f.folder}/.` }] });
 	await assert.rejects(inspectRetirement(options(f, { takeover: file })), /Pi 会话仍绑定该目录/);
 
 	// 绑定到子目录也保护。
@@ -670,7 +671,7 @@ test("收纳与记录不向未知目标写入：同名目标、悬空链接和�
 	mkdirSync(planB.quarantine, { recursive: true });
 	const outside = join(b.temp, "outside.log");
 	dangling(outside, join(planB.quarantine, "journal.jsonl"));
-	await assert.rejects(retireWorktree(options(b, { takeover: fileB })), /操作日志|保护目录|拒绝写入/);
+	await assert.rejects(retireWorktree(options(b, { takeover: fileB })), /操作日志|保护目录|拒绝写入|Pi 数据目录来源无法枚举或不可核实/);
 	assert.equal(existsSync(outside), false);
 	assert.equal(existsSync(b.folder), true);
 	assert.equal(readFileSync(join(b.folder, ".local", "qa", "report.txt"), "utf8"), "本地验证资料\n");
@@ -685,7 +686,8 @@ test("收纳与记录不向未知目标写入：同名目标、悬空链接和�
 	mkdirSync(elsewhere);
 	mkdirSync(join(c.repo, ".local", "worktree-retirement"), { recursive: true });
 	link(elsewhere, planC.quarantine);
-	await assert.rejects(retireWorktree(options(c, { takeover: fileC })), /保护目录|链接/);
+	await assert.rejects(retireWorktree(options(c, { takeover: fileC })), /保护目录|链接|Pi 数据目录来源无法枚举或不可核实/);
+	assert.deepEqual(readdirSync(elsewhere), []);
 	assert.equal(existsSync(c.folder), true);
 	assert.equal(readFileSync(join(c.folder, ".local", "qa", "report.txt"), "utf8"), "本地验证资料\n");
 });
@@ -810,7 +812,7 @@ test("动态目录里的同名非存储内容不阻塞，真实但读不出的�
 	const broken = join(f.repo, ".local", "broken", "server");
 	mkdirSync(broken, { recursive: true });
 	writeFileSync(join(broken, "store.sqlite"), `SQLite format 3\0${"x".repeat(64)}`);
-	await assert.rejects(inspectRetirement(options(f, { takeover: file })), /不可读或结构不符/);
+	await assert.rejects(inspectRetirement(options(f, { takeover: file })), /Pi 数据目录不可读或取证失败：broken/);
 });
 
 test("隔离模式支持组合 PR：集成回执对象证明真实 PR 头与任务合并", async (t) => {

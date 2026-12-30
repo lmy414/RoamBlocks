@@ -147,7 +147,8 @@ function dependency(folder, name, roots) {
 		check(stat(dir)?.isDirectory(), "依赖目标缺失或经由其他链接");
 	}
 	const id = ordinary(target, true);
-	check(git(folder, "check-ignore", "--no-index", "--", `${name}/`) === `${name}/`, "依赖联接未忽略");
+	const ignoredPath = windows ? `${name}/` : name;
+	check(git(folder, "check-ignore", "--no-index", "--", ignoredPath) === ignoredPath, "依赖联接未忽略");
 	return { name, target, id };
 }
 

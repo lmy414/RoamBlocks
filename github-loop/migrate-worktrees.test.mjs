@@ -62,7 +62,7 @@ function fixture(t) {
 	git(repo, "config", "user.name", "Fixture");
 	git(repo, "config", "user.email", "fixture@example.invalid");
 	writeFileSync(join(repo, "note.txt"), "base\n");
-	writeFileSync(join(repo, ".gitignore"), ".local/\n*.cache\nnode_modules/\n");
+	writeFileSync(join(repo, ".gitignore"), ".local/\n*.cache\nnode_modules\n");
 	git(repo, "add", ".");
 	git(repo, "commit", "-qm", "fixture");
 	git(repo, "worktree", "add", "-q", "-b", "topic/demo", from);
