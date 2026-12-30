@@ -253,7 +253,8 @@ async function fixture(name, issue = 33, pr = 7) {
 	await git(repo, "worktree", "add", "-q", "-b", branch, folder, base);
 	writeFileSync(join(folder, "task.txt"), "task\n");
 	await git(folder, "add", "task.txt");
-	await git(folder, "commit", "-q", "-m", "task");
+	// 同秒创建的夹具也必须有不同的提交，避免冲突回执与原件相同。
+	await git(folder, "commit", "-q", "-m", `task ${name}`);
 	const head = await git(folder, "rev-parse", "HEAD");
 	const tree = await git(folder, "rev-parse", "HEAD^{tree}");
 	const merge = await git(repo, "commit-tree", tree, "-p", base, "-p", head, "-m", "merge");
@@ -925,6 +926,7 @@ test("验收登记：实例离线、PR 未合并、Issue 不符或会话身份�
 	const again = await accept(home, "dev-33", tree.receipt);
 	assert.equal(again.acceptedAt, first.acceptedAt);
 	const other = await fixture("accept-other", 33, 7);
+	assert.notEqual(other.head, tree.head);
 	await assert.rejects(accept(home, "dev-33", other.receipt), /内容不同/);
 	// 已归档的会话身份冲突：不能再登记验收，原记录不变。
 	await host.ask("archive", session, tree.folder);
