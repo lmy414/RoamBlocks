@@ -18,12 +18,12 @@ const src = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
 const at = args.indexOf("--data");
 // A copy inside rb-releases belongs to the installation one folder up; a checkout keeps its own .local.
-const base0 = dirname(dirname(src));
+const releaseBase = dirname(src);
 const data =
 	at >= 0
 		? resolve(args[at + 1])
-		: basename(base0) === "rb-releases"
-			? resolve(base0, "..", "pi-roam")
+		: basename(releaseBase) === "rb-releases"
+			? resolve(releaseBase, "..", "pi-roam")
 			: join(src, ".local", "pi-roam");
 const [action] = args;
 const base = join(dirname(data), "rb-releases");
