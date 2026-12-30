@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkCandidate, completedBrowser } from "./checks.mjs";
+import { candidateRelease, checkCandidate, completedBrowser, completedNative, nativeRoots } from "./checks.mjs";
 
 function stepArgs(file, args, options) {
 	assert.equal(options.windowsHide, true);
@@ -51,7 +51,35 @@ out.mkdir()
 print('browser checks completed:', mode)
 `;
 
-function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
+const native = `
+from pathlib import Path
+import os, sys
+assert sys.flags.isolated and sys.flags.utf8_mode
+assert not os.getenv('GH_TOKEN') and not os.getenv('GITHUB_TOKEN')
+assert len(set(os.environ[key] for key in ['HOME','APPDATA','LOCALAPPDATA','TEMP'])) == 4
+assert Path('steps').read_text().splitlines() == ['guard', '-p coordinator', 'check --error-on-warnings .', '-p plugins/roamblocks-home', 'check --error-on-warnings .']
+assert len(list(Path('.').glob('ran-*'))) == 7
+plugins = Path('.local/pi-roam/plugins')
+names = sorted(['roamblocks-ui','roamblocks-lead','roamblocks-shell','roamblocks-starter','roamblocks-bunny'])
+assert sorted(path.name for path in plugins.iterdir()) == names
+for name in names:
+    path = plugins / name
+    assert path.is_symlink() or path.is_junction()
+    root = path.resolve(strict=True)
+    assert root.name == name
+    assert list(root.rglob('web.tsx')), name
+    files = list(root.rglob('plugin.ts'))
+    assert files, name
+    for file in files:
+        text = file.read_text()
+        assert '// origin' in text and '// native-copy' not in text, name
+assert not Path('.local/pi-roam/roamblocks').exists()
+assert not Path('.local/pi-roam/owner.json').exists()
+Path('native-ran').write_text('ok')
+print('native checks completed')
+`;
+
+function fixture(t, { gate = guard, script = browser, nativeScript, version = "0.3.16", native = false, note = "ok\n" } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "check-fixture-"));
 	t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 2 }));
 	const repo = join(base, "repo"),
@@ -78,6 +106,11 @@ function fixture(t, { gate = guard, script = browser, note = "ok\n" } = {}) {
 	put(join(repo, "dist/tracked"), "ok\n");
 	put(join(repo, "scripts/guard.mjs"), gate);
 	put(join(repo, "scripts/test-home-update.py"), script);
+	put(
+		join(repo, "plugins/roamblocks-home/plugin.json"),
+		JSON.stringify({ name: "dev.roamblocks.home", version, title: "Home", description: "fixture" }),
+	);
+	if (nativeScript !== undefined) put(join(repo, "scripts/test-native.py"), nativeScript);
 	const tests = [
 		"coordinator/example.test.ts",
 		"plugins/roamblocks-bunny/worktree.test.mjs",
@@ -116,6 +149,39 @@ const path = require('node:path');
 fs.appendFileSync(path.join(process.env.HOME, '..', 'src', 'steps'), process.argv.slice(2).join(' ') + '\\n');
 `,
 		);
+	}
+	if (native) {
+		const junction = process.platform === "win32" ? "junction" : "dir";
+		for (const name of ["ui", "lead", "shell", "bunny"])
+			rmSync(join(repo, ".local/pi-roam/plugins/roamblocks-" + name), { recursive: true, force: true });
+		const ledger = { folders: {}, switches: {} };
+		for (const [name, id, sub] of [
+			["roamblocks-ui", "dev.roamblocks.activity", "activity"],
+			["roamblocks-lead", "dev.roamblocks.lead", ""],
+			["roamblocks-shell", "dev.roamblocks.shell", ""],
+			["roamblocks-starter", "dev.roamblocks.starter", ""],
+			["roamblocks-bunny", "dev.roamblocks.bunny", ""],
+		]) {
+			const from = join(repo, ".local/original", name);
+			const copy = join(repo, ".local/pi-roam/roamblocks/native", name);
+			for (const [root, marker] of [
+				[from, "// origin"],
+				[copy, "// native-copy"],
+			]) {
+				const dir = sub ? join(root, sub) : root;
+				put(
+					join(dir, "plugin.json"),
+					JSON.stringify({ name: id, version: "0.1.0", title: id, description: id }),
+				);
+				put(join(dir, "plugin.ts"), marker);
+				if (root === from) put(join(dir, "web.tsx"), "// page");
+			}
+			ledger.folders[name] = { from, copy, plugins: [id] };
+			const link = join(repo, ".local/pi-roam/plugins", name);
+			mkdirSync(dirname(link), { recursive: true });
+			symlinkSync(copy, link, junction);
+		}
+		put(join(repo, ".local/pi-roam/roamblocks/native.json"), JSON.stringify(ledger));
 	}
 	return { repo, folder, head, git };
 }
@@ -306,4 +372,157 @@ test("checks the original HEAD again even when it moves to a commit with the sam
 		return spawn(file, args, options);
 	});
 	await assert.rejects(checkCandidate(f), /复核提交与工作树/);
+});
+
+test("native candidates run test-native.py, require its receipt and link the five originals", async (t) => {
+	const f = fixture(t, { version: "0.3.17", nativeScript: native, native: true });
+	// 离开副本、记录还在（native.mjs on 的中间态）：联接指向原件也接受。
+	const ui = join(f.repo, ".local/pi-roam/plugins/roamblocks-ui");
+	unlinkSync(ui);
+	symlinkSync(join(f.repo, ".local/original/roamblocks-ui"), ui, process.platform === "win32" ? "junction" : "dir");
+	const result = await checkCandidate(f);
+	assert.equal(result.screenshot, undefined);
+	assert(result.checks.includes("隔离原生 Pi 切换与回退"));
+	assert(!result.checks.includes("隔离 Pi 构建与浏览器回退"));
+	assert.equal(result.checks.at(-1), "复核提交与工作树");
+	assert.equal(f.git("status", "--porcelain"), "");
+	assert.equal(readFileSync(join(f.folder, "dist/private"), "utf8"), "must stay in original");
+	assert(readFileSync(join(f.repo, ".local/pi-roam/plugins/roamblocks-lead/plugin.ts"), "utf8").includes("native-copy"));
+	assert(readFileSync(join(f.repo, ".local/original/roamblocks-lead/plugin.ts"), "utf8").includes("origin"));
+});
+
+test("native candidates refuse the legacy UI screenshot instead of faking one", async (t) => {
+	const f = fixture(t, { version: "0.3.17", nativeScript: native, native: true });
+	await assert.rejects(checkCandidate({ ...f, ui: true }), {
+		code: "RB_BROWSER_RECEIPT",
+		message: /原生发布不提供旧版界面截图/,
+	});
+});
+
+test("an empty native script cannot pass the gate", async (t) => {
+	const f = fixture(t, { version: "0.3.17", nativeScript: "def exercise(): pass", native: true });
+	await assert.rejects(checkCandidate(f), {
+		code: "RB_BROWSER_RECEIPT",
+		message: /隔离原生 Pi 切换与回退失败/,
+	});
+});
+
+test("native candidates require scripts/test-native.py", async (t) => {
+	const f = fixture(t, { version: "0.3.17", native: true });
+	await assert.rejects(checkCandidate(f), /核对原生测试入口失败/);
+});
+
+test("candidateRelease reads the candidate home manifest and selects native from 0.3.17", async (t) => {
+	const base = mkdtempSync(join(tmpdir(), "check-release-"));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const put = (manifest) => {
+		mkdirSync(join(base, "plugins/roamblocks-home"), { recursive: true });
+		writeFileSync(join(base, "plugins/roamblocks-home/plugin.json"), JSON.stringify(manifest));
+	};
+	for (const [version, native] of [
+		["0.3.16", false],
+		["0.3.17", true],
+		["0.4.0", true],
+		["1.0.0", true],
+	]) {
+		put({ name: "dev.roamblocks.home", version });
+		assert.deepEqual(await candidateRelease(base), { version, native });
+	}
+	put({ name: "dev.roamblocks.other", version: "0.3.17" });
+	await assert.rejects(candidateRelease(base));
+	for (const version of ["0.3", "v0.3.17", "0.03.17", "0.3.17.1", "999999999999999999999.0.0"]) {
+		put({ name: "dev.roamblocks.home", version });
+		await assert.rejects(candidateRelease(base));
+	}
+});
+
+test("nativeRoots validates links, originals, record structure and repository boundary", async (t) => {
+	const f = fixture(t, { version: "0.3.17", native: true });
+	const names = ["roamblocks-ui", "roamblocks-lead", "roamblocks-shell", "roamblocks-starter", "roamblocks-bunny"];
+	const link = (name) => join(f.repo, ".local/pi-roam/plugins", name);
+	const original = (name) => join(f.repo, ".local/original", name);
+	const ledger = join(f.repo, ".local/pi-roam/roamblocks/native.json");
+	const saved = readFileSync(ledger, "utf8");
+	const data = JSON.parse(saved);
+	const junction = process.platform === "win32" ? "junction" : "dir";
+	const relink = (name, target) => {
+		unlinkSync(link(name));
+		symlinkSync(target, link(name), junction);
+	};
+	const roots = await nativeRoots(f.repo);
+	assert.deepEqual(Object.keys(roots).sort(), [...names].sort());
+	for (const name of names) assert.equal(roots[name], realpathSync(original(name)));
+
+	// native.mjs on 的中间态：记录还在、联接已回到原件。
+	relink("roamblocks-ui", original("roamblocks-ui"));
+	assert.equal((await nativeRoots(f.repo))["roamblocks-ui"], realpathSync(original("roamblocks-ui")));
+
+	// 部分切换：缺单项记录、联接指原件时直接用已验证原件。
+	relink("roamblocks-starter", original("roamblocks-starter"));
+	const partial = { ...data, folders: { ...data.folders } };
+	delete partial.folders["roamblocks-starter"];
+	writeFileSync(ledger, JSON.stringify(partial));
+	assert.equal((await nativeRoots(f.repo))["roamblocks-starter"], realpathSync(original("roamblocks-starter")));
+
+	// 未切换：没有记录、联接都指已验证原件。
+	for (const name of ["roamblocks-lead", "roamblocks-shell", "roamblocks-bunny"])
+		relink(name, original(name));
+	rmSync(ledger);
+	assert.equal(Object.keys(await nativeRoots(f.repo)).length, 5);
+
+	// 非普通文件、坏结构、未知插件、非预期副本和越界原件都拒绝。
+	mkdirSync(ledger);
+	await assert.rejects(nativeRoots(f.repo));
+	rmSync(ledger, { recursive: true });
+	writeFileSync(ledger, "{bad");
+	await assert.rejects(nativeRoots(f.repo));
+	writeFileSync(ledger, JSON.stringify({ folders: [] }));
+	await assert.rejects(nativeRoots(f.repo));
+	writeFileSync(ledger, JSON.stringify({}));
+	await assert.rejects(nativeRoots(f.repo));
+	writeFileSync(ledger, JSON.stringify({ folders: null }));
+	await assert.rejects(nativeRoots(f.repo));
+	writeFileSync(ledger, JSON.stringify({ ...data, folders: { ...data.folders, "roamblocks-lead": null } }));
+	await assert.rejects(nativeRoots(f.repo));
+	const altered = (name, entry) =>
+		writeFileSync(ledger, JSON.stringify({ ...data, folders: { ...data.folders, [name]: entry } }));
+	altered("roamblocks-lead", { ...data.folders["roamblocks-lead"], plugins: ["other.plugin"] });
+	await assert.rejects(nativeRoots(f.repo));
+	altered("roamblocks-lead", {
+		...data.folders["roamblocks-lead"],
+		copy: original("roamblocks-lead"),
+	});
+	await assert.rejects(nativeRoots(f.repo));
+	const outside = join(dirname(f.repo), "outside", "roamblocks-lead");
+	mkdirSync(outside, { recursive: true });
+	writeFileSync(join(outside, "plugin.json"), JSON.stringify({ name: "dev.roamblocks.lead" }));
+	writeFileSync(join(outside, "web.tsx"), "// outside");
+	relink("roamblocks-lead", outside);
+	altered("roamblocks-lead", { ...data.folders["roamblocks-lead"], from: outside });
+	await assert.rejects(nativeRoots(f.repo));
+
+	// 联接与记录不符、联接不是符号联接、web.tsx 不是普通文件都拒绝。
+	writeFileSync(ledger, saved);
+	relink("roamblocks-lead", join(f.repo, ".local/pi-roam/roamblocks/native/roamblocks-shell"));
+	await assert.rejects(nativeRoots(f.repo));
+	unlinkSync(link("roamblocks-lead"));
+	mkdirSync(link("roamblocks-lead"));
+	await assert.rejects(nativeRoots(f.repo));
+	rmSync(link("roamblocks-lead"), { recursive: true });
+	symlinkSync(original("roamblocks-lead"), link("roamblocks-lead"), junction);
+	rmSync(join(original("roamblocks-lead"), "web.tsx"));
+	mkdirSync(join(original("roamblocks-lead"), "web.tsx"));
+	await assert.rejects(nativeRoots(f.repo));
+});
+
+test("native and browser receipts stay separate", () => {
+	assert(completedNative("some line\nnative checks completed\n"));
+	assert(!completedNative(""));
+	assert(!completedNative("browser checks completed: default"));
+	assert(!completedNative("native checks completed\nextra"));
+	assert(completedNative("native checks completed\n\n"));
+	for (const mode of ["default", "chat"]) {
+		assert(!completedBrowser("unknown", mode, "native checks completed"));
+		assert(!completedBrowser("e282ed6ff8fd4ecec074897a24295d8b9cb809c1", mode, "native checks completed"));
+	}
 });

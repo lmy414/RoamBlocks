@@ -53,7 +53,7 @@ $loop = ".\.local\rb-releases\$version\github-loop\cli.mjs"
 
 基于 [RoamBlocks #6 的任务交付](https://github.com/lmy414/RoamBlocks/blob/658a464/coordinator/delivery.ts) 和 [Pi Roam 1.11.0 的会话接口](https://github.com/earendil-works/pi/blob/968e93846beaa5c881d32ed95dd8b7be072e323f/apps/roam/plugins/sessions/contract.ts)。沿用任务账本。0.3.12 起，工程主会话只作为授权身份和交办入口。后台投递只使用独立的监听会话。未修改宿主。
 
-在具备项目依赖的工作树运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。隔离升级用 `python scripts/test-home-update.py`，将 `RB_TEST_BOT` 设为 `pilot` 可复测上一版。测试不依赖真实 GitHub 写入。首次真实任务结束后核对 PR、CI、版本、回执和工作树状态。
+在具备项目依赖的工作树复测门禁与升级。Windows 用 `pythonw.exe -I scripts/test-windows.pyw node github-loop/checks.test.mjs`，整组 Node 回归也可直接运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。隔离升级用 `python scripts/test-native.py`，它自带内部隐藏桌面，隔离浏览器流程已实测通过。旧版 `python scripts/test-home-update.py` 只用于带页面的候选，将 `RB_TEST_BOT` 设为 `pilot` 可复测上一版。测试不依赖真实 GitHub 写入，整个自动任务未验证。首次真实任务结束后核对 PR、CI、版本、回执和工作树状态。
 
 #30 的排队判据在 `coordinator/ledger.ts` 的 `queueReasons`、`scopePath`、`legacyPath`、`legacyScope`、`inactiveLegacy`、`sameScope` 和 `automationWait`。`github-loop/flow.mjs` 的 `queueWait` 在预检和 Ledger 锁内共用，`github-loop/operations.mjs` 的 `start` 把锁内复核接入 `Ledger.accept`。基线是 `12f0e1a`，改动位于本分支提交。
 
@@ -62,5 +62,7 @@ $loop = ".\.local\rb-releases\$version\github-loop\cli.mjs"
 并行额度按最新 journal 阶段核对：排队预检与 Ledger 锁内使用同一判据，只把仍在推进的自动任务计为活动，不计 `blocked`、`candidate`；已结算或暂停的自动任务保留 Issue 和文件独占，不再占额度。锁内先复核监听授权和联系人，再复核 journal 占用；撤权时拒绝。
 
 回归用例在 `github-loop/scheduler.test.mjs`、`flow.test.mjs`、`operations.test.mjs`、`dispatch.test.mjs` 和 `channels.test.mjs`。在具备项目依赖的工作树运行 `node --test coordinator/*.test.ts plugins/roamblocks-home/*.test.ts github-loop/*.test.mjs`。已在隔离工作树和临时库运行上述回归，覆盖旧阻塞按路径放行、同文件、两项并行、缺少依据、同步窗口锁内复核和撤权。正式环境未启用，未在正式任务上验证放行行为。
+
+候选门禁按候选自己的发布形态选检查入口，依据是 `github-loop/checks.mjs` 的 `candidateRelease`（#46）。候选 `plugins/roamblocks-home/plugin.json` 的版本为 0.3.17 及以上时运行 `scripts/test-native.py`，只认最后一行 `native checks completed`，0.3.16 及以下保留 `scripts/test-home-update.py` 和 `completedBrowser` 回执。缺回执和原生候选的旧版界面截图请求都报 `RB_BROWSER_RECEIPT` 并阻止发布，原生候选不生成旧版界面截图。隔离目录只联五个带页面原件：有 `roamblocks/native.json` 记录时取记录的 `from`，无记录且未切换时用联接当前指向。仓库路径、带 `web.tsx` 和已知 5 个目录、14 个插件 ID 的核对由门禁的 JS 父进程 `nativeRoots` 负责，`scripts/test-native.py` 不单独执行同样的插件 ID 检查，只核对切换记录与联接、原件。不带入正式 Pi 数据或私人配置。
 
 [![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

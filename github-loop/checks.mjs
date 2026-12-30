@@ -5,7 +5,7 @@ import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { glob, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { worktreeRoot } from "../plugins/roamblocks-bunny/worktree.ts";
 
@@ -15,6 +15,33 @@ const starter = "plugins/roamblocks-starter/node_modules";
 const packages = ["coordinator", "plugins/roamblocks-home"];
 const timedOut = Symbol("timeout");
 const missingReceipt = Symbol("missing browser receipt");
+const nativeUiRefused = Symbol("native ui screenshot refused");
+// Issue #43（commit 73459f8）起 0.3.17 的发布清单不再包含 plugins/roamblocks-home/web.tsx。
+// 按受审候选自己的 plugin.json 版本选入口，不信任工作区、安装目录或调用方。
+// scripts/test-native.py 与 scripts/native.mjs 的 FOLDERS/IDS：只读取这 5 个 RoamBlocks 旧插件原件。
+const nativeFolders = [
+	"roamblocks-ui",
+	"roamblocks-lead",
+	"roamblocks-shell",
+	"roamblocks-starter",
+	"roamblocks-bunny",
+];
+const nativeIds = [
+	"dev.roamblocks.activity",
+	"dev.roamblocks.bunny",
+	"dev.roamblocks.composer",
+	"dev.roamblocks.conversation",
+	"dev.roamblocks.dock",
+	"dev.roamblocks.frame",
+	"dev.roamblocks.lead",
+	"dev.roamblocks.menus",
+	"dev.roamblocks.navigation",
+	"dev.roamblocks.panels",
+	"dev.roamblocks.shell",
+	"dev.roamblocks.start",
+	"dev.roamblocks.starter",
+	"dev.roamblocks.steps",
+];
 
 // Resolve tools in the trusted parent, never by searching the checkout's cwd.
 function executable(name) {
@@ -164,18 +191,134 @@ export async function runNodeTests(root, launch, tests = nodeTests) {
 	}
 }
 
-async function dependencies(repo, root) {
-	async function link(source, target = source) {
-		const from = await realpath(join(repo, source));
+async function dependencies(repo, root, nativePlugins) {
+	async function link(source, target) {
+		const from = await realpath(source);
 		assert.equal(basename(from), basename(source));
 		assert((await lstat(from)).isDirectory());
 		const to = join(root, target);
 		await mkdir(dirname(to), { recursive: true });
 		await symlink(from, to, "junction");
 	}
-	for (const path of [starter, ".local/node26", ".local/roam/node_modules"]) await link(path);
-	for (const pkg of packages) await link(starter, `${pkg}/node_modules`);
-	for (const plugin of ["ui", "lead", "shell", "bunny"]) await link(`.local/pi-roam/plugins/roamblocks-${plugin}`);
+	for (const path of [starter, ".local/node26", ".local/roam/node_modules"])
+		await link(join(repo, path), path);
+	for (const pkg of packages) await link(join(repo, starter), pkg + "/node_modules");
+	if (nativePlugins) {
+		for (const name of nativeFolders)
+			await link(nativePlugins[name], ".local/pi-roam/plugins/" + name);
+	} else {
+		for (const plugin of ["ui", "lead", "shell", "bunny"])
+			await link(
+				join(repo, ".local/pi-roam/plugins/roamblocks-" + plugin),
+				".local/pi-roam/plugins/roamblocks-" + plugin,
+			);
+	}
+}
+
+const samePath = (a, b) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+// The candidate's own plugin.json decides which script validates it: 0.3.17 (Issue #43) ships no web.tsx.
+export async function candidateRelease(root) {
+	const manifest = JSON.parse(
+		await readFile(join(root, "plugins/roamblocks-home/plugin.json"), "utf8"),
+	);
+	assert.equal(manifest?.name, "dev.roamblocks.home");
+	const version = manifest?.version;
+	assert(typeof version === "string" && /^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$/.test(version));
+	const [major, minor, patch] = version.split(".").map(Number);
+	assert([major, minor, patch].every(Number.isSafeInteger));
+	return { version, native: major > 0 || minor > 3 || (minor === 3 && patch >= 17) };
+}
+
+async function pluginNames(root) {
+	const names = [];
+	let pages = 0;
+	const one = async (dir) => {
+		const manifest = join(dir, "plugin.json");
+		const info = await lstat(manifest).catch(() => null);
+		if (info) {
+			assert(info.isFile());
+			const name = JSON.parse(await readFile(manifest, "utf8"))?.name;
+			assert(typeof name === "string");
+			names.push(name);
+		}
+		const page = await lstat(join(dir, "web.tsx")).catch(() => null);
+		if (page) {
+			assert(page.isFile());
+			pages++;
+		}
+	};
+	await one(root);
+	for (const child of (await readdir(root)).sort()) {
+		if (child === "node_modules") continue;
+		if ((await lstat(join(root, child))).isDirectory()) await one(join(root, child));
+	}
+	return { names, pages };
+}
+
+// native.mjs off points each installed plugin link at a page-less copy and records the original in
+// <data>/roamblocks/native.json (Issue #43). Like scripts/release.mjs installedRoots, read that record in this
+// trusted parent, accept only known folder names and links that really point at the recorded copy or original,
+// and check the original's identity and location. Only the five originals are linked into the lab; no formal
+// Pi data or private config enters it.
+export async function nativeRoots(repo) {
+	const ledger = join(repo, ".local", "pi-roam", "roamblocks", "native.json");
+	const info = await lstat(ledger).catch((error) => {
+		if (error.code === "ENOENT") return null;
+		throw error;
+	});
+	let folders = {};
+	if (info) {
+		assert(info.isFile());
+		const saved = JSON.parse(await readFile(ledger, "utf8"));
+		assert(saved && typeof saved === "object" && !Array.isArray(saved));
+		assert(saved.folders && typeof saved.folders === "object" && !Array.isArray(saved.folders));
+		folders = saved.folders;
+	}
+	const repoRoot = await realpath(repo);
+	const inside = (path) => {
+		const rel = relative(repoRoot, path);
+		return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
+	};
+	const roots = {};
+	for (const name of nativeFolders) {
+		const link = join(repo, ".local", "pi-roam", "plugins", name);
+		const installed = await lstat(link).catch(() => null);
+		assert(installed && (installed.isSymbolicLink() || installed.isDirectory()));
+		const now = await realpath(link);
+		const has = Object.hasOwn(folders, name);
+		const entry = has ? folders[name] : undefined;
+		let from;
+		if (has) {
+			assert(entry && typeof entry === "object" && !Array.isArray(entry));
+			assert(Array.isArray(entry.plugins) && entry.plugins.length > 0);
+			assert(entry.plugins.every((id) => typeof id === "string" && nativeIds.includes(id)));
+			assert(typeof entry.from === "string" && isAbsolute(entry.from));
+			assert(typeof entry.copy === "string" && isAbsolute(entry.copy));
+			const expected = join(repo, ".local", "pi-roam", "roamblocks", "native", name);
+			assert(samePath(resolve(entry.copy), resolve(expected)));
+			assert(installed.isSymbolicLink());
+			from = await realpath(entry.from);
+			const copyInfo = await lstat(entry.copy).catch(() => null);
+			let copy = null;
+			if (copyInfo) {
+				assert(copyInfo.isDirectory());
+				copy = await realpath(entry.copy);
+				assert(samePath(copy, await realpath(expected)));
+				assert(inside(copy));
+			}
+			assert(samePath(now, from) || (copy && samePath(now, copy)));
+		} else from = now;
+		assert.equal(basename(from), name);
+		assert((await lstat(from)).isDirectory());
+		assert(inside(from));
+		const { names, pages } = await pluginNames(from);
+		assert(names.length > 0 && names.every((id) => nativeIds.includes(id)));
+		assert(pages > 0);
+		if (entry) assert(entry.plugins.every((id) => names.includes(id)));
+		roots[name] = from;
+	}
+	return roots;
 }
 
 async function chatImage(local, before) {
@@ -214,6 +357,12 @@ export function completedBrowser(blob, mode, output) {
 		lines.some((line) => /^isolated upgrade click \d+\.\d+\.\d+ errors 0$/.test(line)) &&
 		lines.at(-1) === "unacknowledged switch reverted"
 	);
+}
+
+// Native releases have no page (Issue #43): only the native script's exact last line counts, separate from the
+// browser receipts (PM-009). No legacy fallback receipt can stand in for it.
+export function completedNative(output) {
+	return String(output).trimEnd().split(/\r?\n/).at(-1) === "native checks completed";
 }
 
 // The caller owns the single synthetic PNG on success. No other output leaves the lab.
@@ -296,8 +445,19 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 			assert(!/(?:\t|\/)(?:\.local|node_modules)(?:\/|$)/i.test(row));
 		}
 		await run(git, ["checkout-index", "--all"], root, objects);
+		step = "核对候选版本";
+		const release = await candidateRelease(root);
+		let nativePlugins = null;
+		if (release.native) {
+			step = "核对原生测试入口";
+			assert(files.split("\0").some((row) => row.endsWith("\tscripts/test-native.py")));
+			assert((await lstat(join(root, "scripts/test-native.py"))).isFile());
+			if (ui) throw nativeUiRefused;
+			step = "隔离原生测试依赖";
+			nativePlugins = await nativeRoots(repo);
+		}
 		step = "本机测试依赖";
-		await dependencies(repo, root);
+		await dependencies(repo, root, nativePlugins);
 		const node = async (name, args, cwd = root, timeout) => {
 			step = name;
 			await run(process.execPath, args, cwd, env, timeout);
@@ -315,30 +475,43 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		step = "Node 组合测试";
 		await runNodeTests(root, (args, timeout) => run(process.execPath, args, root, env, timeout));
 		checks.push(step);
-		step = "隔离 Pi 构建与浏览器回退";
-		const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
-		const entry = files.split("\0").find((row) => row.endsWith("\tscripts/test-home-update.py"));
-		const blob = entry?.split(" ")[1];
-		// A truncated script can still exit successfully after defining only its helpers.
-		const browser = async (mode) => {
-			const vars = mode === "default" ? env : { ...env, RB_TEST_BOT: mode };
-			const output = await run(python, script, root, vars, 360_000, true);
-			if (!completedBrowser(blob, mode, output)) throw missingReceipt;
-		};
-		await browser("default");
-		checks.push(step);
-		if (ui) {
-			step = "模拟直聊与界面截图";
-			const local = join(root, ".local");
-			const before = await readdir(local);
-			await browser("chat");
-			image = await chatImage(local, before);
+		if (release.native) {
+			step = "隔离原生 Pi 切换与回退";
+			// Native releases have no page: use test-native.py and require its own last-line receipt.
+			const output = await run(python, ["-I", "-X", "utf8", "scripts/test-native.py"], root, env, 900_000, true);
+			if (!completedNative(output)) throw missingReceipt;
 			checks.push(step);
+		} else {
+			step = "隔离 Pi 构建与浏览器回退";
+			const script = ["-I", "-X", "utf8", "scripts/test-home-update.py"];
+			const entry = files.split("\0").find((row) => row.endsWith("\tscripts/test-home-update.py"));
+			const blob = entry?.split(" ")[1];
+			// A truncated script can still exit successfully after defining only its helpers.
+			const browser = async (mode) => {
+				const vars = mode === "default" ? env : { ...env, RB_TEST_BOT: mode };
+				const output = await run(python, script, root, vars, 360_000, true);
+				if (!completedBrowser(blob, mode, output)) throw missingReceipt;
+			};
+			await browser("default");
+			checks.push(step);
+			if (ui) {
+				step = "模拟直聊与界面截图";
+				const local = join(root, ".local");
+				const before = await readdir(local);
+				await browser("chat");
+				image = await chatImage(local, before);
+				checks.push(step);
+			}
 		}
 		step = "复核提交与工作树";
 		await verify();
 		checks.push(step);
 	} catch (error) {
+		if (error === nativeUiRefused) {
+			const failure = Error("原生发布不提供旧版界面截图，已阻止发布");
+			failure.code = "RB_BROWSER_RECEIPT";
+			throw failure;
+		}
 		const failure = Error(`${step}${error === timedOut ? "超时" : "失败"}，已阻止发布`);
 		if (error === missingReceipt) failure.code = "RB_BROWSER_RECEIPT";
 		throw failure;
