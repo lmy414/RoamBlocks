@@ -247,8 +247,10 @@ test("Pi 原生纯聊天在下一次请求前切换模型，主聊和监听按�
 	const file = join(home, "tasks.sqlite");
 	const rows = () => {
 		if (!existsSync(file)) return [];
-		const db = new DatabaseSync(file, { readOnly: true });
+		const db = new DatabaseSync(file, { readOnly: true, timeout: 1000 });
 		try {
+			// Ledger opens the file before UsageStore commits its schema.
+			if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='usage_calls'").get()) return [];
 			return db.prepare("select * from usage_calls order by rowid").all();
 		} finally {
 			db.close();

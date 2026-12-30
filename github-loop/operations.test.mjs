@@ -159,7 +159,8 @@ async function installation(t) {
 	// Keep the temporary release binding on the same drive as the loaded module, under the ignored tree.
 	const tempRoot = join(import.meta.dirname, "..", ".local");
 	mkdirSync(tempRoot, { recursive: true });
-	const data = realpathSync(mkdtempSync(join(tempRoot, "rb-recovery-")));
+	// Leave room for the full supplemental review ID in Windows SQLite paths.
+	const data = realpathSync(mkdtempSync(join(tempRoot, "rb-")));
 	const home = join(data, "roamblocks");
 	const dir = join(home, "github-loop");
 	mkdirSync(dir, { recursive: true });
