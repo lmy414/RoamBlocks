@@ -159,6 +159,18 @@ def originals():
         "roamblocks-bunny": (install_root() / ".local/pi-roam/plugins/roamblocks-bunny").resolve(strict=True)}
 
 
+def with_backend():
+    """RoamBlocks plugins that keep a后台 facet. A plugin with only a page facet registers nothing once that facet
+    is gone, and Pi stops listing it; every one of these has to stay listed and loaded."""
+    kept = set()
+    for root in originals().values():
+        for folder in [root, *(d for d in root.iterdir() if d.is_dir())]:
+            manifest = folder / "plugin.json"
+            if manifest.is_file() and ((folder / "server.ts").exists() or (folder / "worker.ts").exists()):
+                kept.add(json.loads(manifest.read_text())["name"])
+    return kept | {"dev.roamblocks.home"}
+
+
 def data_files():
     """Every file the Pi keeps itself, as relative paths: nothing the switch does may remove or rewrite one."""
     files = []
@@ -209,11 +221,15 @@ def check_web_less(report, kept_off):
             assert digest == original[file], file
         # The original never changed: it still carries its page facets.
         assert sorted(k for k in folder_tree(sources[name]) if Path(k).name == "web.tsx") == pages, name
-    for name, (state, on) in plugin_states().items():
-        expected = "off" if name in kept_off else "loaded"
-        assert state == expected, (name, state, expected)
-        if name not in kept_off:
-            assert on is True, name
+    # 有后台面的插件一个都不能少，全都照旧 loaded；只剩页面面的插件撤下页面面后 Pi 不再列出它们，
+    # 也就是说没有任何 RoamBlocks 插件还在注册页面。开关一个都没被写过。
+    listed = plugin_states()
+    keep = with_backend()
+    assert set(listed) == keep, (sorted(keep - set(listed)), sorted(set(listed) - keep))
+    for name, (state, on) in listed.items():
+        assert state == "loaded" and on is True, (name, state, on)
+    assert not (set(listed) & kept_off), sorted(set(listed) & kept_off)
+    print("kept plugins", len(listed), sorted(listed), flush=True)
     for name, facets in BACKEND.items():
         assert report["plugins"][name]["page"] is False, name
         assert report["plugins"][name]["facets"] == facets, (name, report["plugins"][name]["facets"])
@@ -306,8 +322,12 @@ def exercise(browser, port):
     for name in FOLDERS:
         assert back[name] == originals()[name], name
     assert not (DATA / "roamblocks/native.json").exists() and not (DATA / "roamblocks/native").exists()
-    for name, (state, _) in plugin_states().items():
+    # 恢复后 14 个插件全回到清单：先前停用的 start 仍是 off，回退没有顺手打开它。
+    restored = plugin_states()
+    assert len(restored) == 14, sorted(restored)
+    for name, (state, on) in restored.items():
         assert state == ("off" if name == "dev.roamblocks.start" else "loaded"), (name, state)
+        assert on is (name != "dev.roamblocks.start"), (name, on)
     print("links restored, copies removed", flush=True)
 
     release("rollback", status()["previous"], "--live")

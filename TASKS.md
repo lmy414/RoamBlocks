@@ -21,8 +21,9 @@
 - [x] 发布副本不再带页面面。0.3.17 的 `plugins/roamblocks-home` 只装服务端、worker、监听、任务和工具；源码和页面测试仍留在仓库。
 - [x] 其余界面插件不用停用整个插件：入口 `scripts/native.mjs off`，把每个插件目录换成不含 `web.tsx` 的副本，原件不动、不写插件开关；`on` 把联接换回原件。当前发布仍含页面面时拒绝切换。
 - [x] 解决激活回执对页面的依赖。规则集中在 `plugins/roamblocks-home/receipt.ts`，没有页面时由本次发布的服务端 fork 自己的协调程序并握手，同版本的答复才写成回执；fork 成功不算就绪，失败照样自动回退。`scripts/release.mjs` 的等待、超时和自动回退不变。
-- [x] 隔离实测：准备并激活 0.3.17、无页面时的握手回执、`native.mjs off` 后 5 个插件目录逐文件比对只剩去掉 `web.tsx` 的差异、13 个 RoamBlocks 插件仍为 `loaded`、Bunny 的 `server.ts`+`worker.ts` 等后台 facet 都在、页面回到 Pi 原生界面且没有页面错误、`on` 后联接逐条回到原件且先前停用的插件仍停用、`rollback` 恢复旧工作台。见[原生 Pi 界面](docs/原生Pi界面.md#验证)。
-- [ ] 站长执行正式切换（`release.mjs stage --stage-for .`、`activate 0.3.17`、`native.mjs off`）并核对原生界面、历史联系人和草稿。正式环境现仍为 0.3.16。
+- [x] 隔离实测：准备并激活 0.3.17、无页面时的握手回执、`native.mjs off` 后 5 个插件目录逐文件比对只剩去掉 `web.tsx` 的差异、带后台面的 5 个 RoamBlocks 插件（含协调服务）仍为 `loaded` 且只剩页面面的不再列出、Bunny 的 `server.ts`+`worker.ts` 等后台 facet 都在、页面回到 Pi 原生界面且没有页面错误、`on` 后联接逐条回到原件且先前停用的插件仍停用、`rollback` 恢复旧工作台。见[原生 Pi 界面](docs/原生Pi界面.md#验证)。
+- [x] 归属与失败恢复（复核）：`off`/`on` 只看 RoamBlocks 自己的插件目录和插件 ID，别人的目录完全不碰，RoamBlocks 目录里混入别人的插件就整体拒绝；新联接先建好再撤旧联接，记录先落盘、确认回到原件才清账，中断后重跑同一命令接着做；热载与「后台插件都还在」的核对放进事务，任一失效或开关被改动就回退。
+- [ ] 站长执行正式切换（在独立工作树里 `release.mjs stage --stage-for <安装仓库>`，再 `activate 0.3.17`、`native.mjs off`）并核对原生界面、历史联系人和草稿。正式环境现仍为 0.3.16。
 - [ ] 切回 0.3.16 时页面回执需要打开的窗口，见[待取舍](docs/原生Pi界面.md#未验证)。
 
 ## 已安装待验收 · 项目自循环和独立模型配置（0.3.16）

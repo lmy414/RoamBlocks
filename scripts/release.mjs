@@ -87,21 +87,20 @@ const hash = (x) =>
 	createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const nativeLedger = join(data, "roamblocks", "native.json");
+const samePath = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
 // `scripts/native.mjs off` points a plugin folder at a copy with no page facet (Issue #43). The installed tree is
-// the original behind that copy: this is what a release records, checks and rolls back to.
+// the original behind that copy: this is what a release records, checks and rolls back to. A record whose folder
+// `on` already put back on its original tree is only waiting to be cleared, and reads as that tree.
 function installedRoots() {
 	if (!existsSync(nativeLedger)) return {};
-	const folders = read(nativeLedger).folders ?? {};
-	for (const [name, entry] of Object.entries(folders)) {
-		assert.equal(
-			realpathSync(join(data, "plugins", name)),
-			realpathSync(entry.copy),
-			"界面副本与记录不一致，请先运行 node scripts/native.mjs on",
-		);
+	const roots = {};
+	for (const [name, entry] of Object.entries(read(nativeLedger).folders ?? {})) {
+		const now = realpathSync(join(data, "plugins", name));
+		const from = realpathSync(entry.from);
+		if (existsSync(entry.copy) && samePath(now, realpathSync(entry.copy))) roots[name] = from;
+		else assert(samePath(now, from), "界面副本与记录不一致，请先运行 node scripts/native.mjs on");
 	}
-	return Object.fromEntries(
-		Object.entries(folders).map(([name, entry]) => [name, entry.from]),
-	);
+	return roots;
 }
 function snapshot() {
 	const installed = {};
