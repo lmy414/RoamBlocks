@@ -75,6 +75,7 @@ async function fixture(s: TestServer, ctx: Context) {
 	const dirName = join(base, release.version);
 	mkdirSync(join(dirName, "github-loop"), { recursive: true });
 	mkdirSync(join(dirName, "coordinator"));
+	mkdirSync(join(dirName, "plugins/roamblocks-home"), { recursive: true });
 	const files: Record<string, string> = {};
 	function install(key: string, fixture?: string) {
 		const bytes = fixture ?? readFileSync(resolve(import.meta.dirname, "../..", key));
@@ -87,6 +88,7 @@ async function fixture(s: TestServer, ctx: Context) {
 		"dispatch.mjs",
 		"RUNBOOK.md",
 		"monitor.mjs",
+		"schedule.mjs",
 		"journal.mjs",
 		"events.mjs",
 		"checks.mjs",
@@ -95,6 +97,7 @@ async function fixture(s: TestServer, ctx: Context) {
 	])
 		install(`github-loop/${name}`);
 	for (const name of ["ledger.ts", "routing.ts"]) install(`coordinator/${name}`);
+	install("plugins/roamblocks-home/task-wire.ts");
 	// Keep the production channel adapter and isolate the network at the API boundary.
 	install(
 		"github-loop/installed-local.mjs",
@@ -105,10 +108,13 @@ async function fixture(s: TestServer, ctx: Context) {
 		`export * from "./installed-local.mjs";
 		export function network(){return {api:async path=>path.startsWith("actions/runs?") ? {workflow_runs:[]} : []}}`,
 	);
+	// monitor.mjs constructs both ports at startup. Keep the synthetic progress handler isolated from real reviewers.
+	install("github-loop/review.mjs", "export function reviewPorts(){return {}}");
 	install("github-loop/operations.mjs", "export function operations(){return {}}");
 	install(
 		"github-loop/flow.mjs",
 		`export function block(){throw Error()}
+		export function pendingRecheck(){return false}
 		export function recheckBlocked(){throw Error("Unexpected blocked job recheck")}
 		export function progress(db){db.set("progressSeen", {commands: db.commands().length, jobs: db.jobs().length, pending: db.pending().length})}`,
 	);

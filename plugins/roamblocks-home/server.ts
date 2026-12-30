@@ -1,5 +1,15 @@
 import { type ChildProcess, fork, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import {
 	allow,
@@ -41,10 +51,10 @@ import { manage } from "./memory.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
-import { TaskFiles } from "./task-contract.ts";
+import { ChatMeter, type ChatSample, chatBinding, TaskFiles } from "./task-contract.ts";
 import { IdleRooms, roomOperation } from "./task-rooms.ts";
 import type { ProjectCall, RoomRequest, RoomResult } from "./task-wire.ts";
-import { verifyProjectBot } from "./wake.ts";
+import { prepareChatModel, verifyProjectBot } from "./wake.ts";
 
 type TreeReply = TreeView & { move?: string };
 type Query = {
@@ -90,8 +100,78 @@ class Bridge {
 		const job = this.jobs.get(session);
 		const child = this.child;
 		if (!job || job.round !== round || !child?.connected) throw forbidden("本轮任务未授权");
-		await roomOperation(this.runtime, job, this.abort.signal, true);
+		// A usage receipt cannot run tools. A paused or failed request may still have incurred a charge.
+		// The coordinator checks the live session, worker and round again before recording any facts.
+		if (tool.op !== "usage") await roomOperation(this.runtime, job, this.abort.signal, true);
 		if (this.jobs.get(session) !== job || this.child !== child) throw forbidden("本轮已结束");
+		return this.request(child, { session, round, tool });
+	}
+	async recordChat(session: SessionId, { entry, ...message }: ChatSample) {
+		const binding = chatBinding(join(this.data, "roamblocks"), session);
+		if (!binding) throw forbidden("工程会话绑定已变化");
+		const { owner, role, projectId, botId } = binding;
+		const chat = {
+			callId: `pi:${projectId}:${role}:${session}#${entry}`,
+			projectId,
+			role,
+			botId,
+			sessionId: session,
+			message,
+		};
+		// Durable handoff before IPC. A lost acknowledgement replays the exact same callId.
+		const folder = this.receipts;
+		mkdirSync(folder, { recursive: true, mode: 0o700 });
+		if (realpathSync(folder) !== folder) throw forbidden("无法保存用量");
+		const file = join(folder, createHash("sha256").update(chat.callId).digest("hex") + ".json");
+		const body = JSON.stringify({ owner, chat });
+		if (!existsSync(file)) {
+			const tmp = join(folder, randomUUID() + ".tmp");
+			writeFileSync(tmp, body, { flag: "wx", mode: 0o600, flush: true });
+			renameSync(tmp, file);
+		} else if (realpathSync(file) !== file || readFileSync(file, "utf8") !== body) throw forbidden("用量回执冲突");
+		this.flushReceipts();
+		return true;
+	}
+	private get receipts() {
+		return join(this.data, "roamblocks", "pending-usage");
+	}
+	private retry?: ReturnType<typeof setTimeout>;
+	private draining = false;
+	private stopped = false;
+	private flushReceipts() {
+		if (this.stopped || this.draining || this.retry || !existsSync(this.receipts)) return;
+		this.draining = true;
+		const flush = async () => {
+			if (realpathSync(this.receipts) !== this.receipts) return;
+			for (const name of readdirSync(this.receipts)) {
+				if (this.stopped || !/^[a-f0-9]{64}\.json$/.test(name)) continue;
+				const file = join(this.receipts, name);
+				try {
+					if (realpathSync(file) !== file) continue;
+					const { owner, chat } = JSON.parse(readFileSync(file, "utf8"));
+					if (createHash("sha256").update(chat.callId).digest("hex") + ".json" !== name) continue;
+					if (!this.child?.connected) this.start();
+					if (!this.child?.connected) break;
+					if ((await this.request(this.child, { owner, chat })) === "ok") unlinkSync(file);
+				} catch {
+					/* Keep the receipt until UsageStore confirms the same call. */
+				}
+			}
+		};
+		void flush()
+			.catch(() => {})
+			.finally(() => {
+				this.draining = false;
+				if (!this.stopped) {
+					this.retry = setTimeout(() => {
+						this.retry = undefined;
+						this.flushReceipts();
+					}, 1500);
+					this.retry.unref();
+				}
+			});
+	}
+	private request(child: ChildProcess, packet: object) {
 		return new Promise<string>((resolve, reject) => {
 			const seq = ++this.seq;
 			const timer = setTimeout(() => finish(), 30000);
@@ -102,7 +182,7 @@ class Bridge {
 				else reject(forbidden("请核对任务授权和路径"));
 			};
 			this.tools.set(seq, finish);
-			child.send({ seq, session, round, tool }, (e) => {
+			child.send({ seq, ...packet }, (e) => {
 				if (e) finish();
 			});
 		});
@@ -121,6 +201,7 @@ class Bridge {
 		this.data = data;
 		this.base = resolve(data, "..", "rb-releases");
 		this.start();
+		this.flushReceipts();
 	}
 	start() {
 		const entry = join(this.base, release.version, "coordinator", "host.ts");
@@ -241,6 +322,8 @@ class Bridge {
 		p.unref();
 	}
 	async close() {
+		this.stopped = true;
+		clearTimeout(this.retry);
 		this.stop();
 		this.idle.clear();
 		this.abort.abort();
@@ -408,6 +491,29 @@ export default defineFacet((host) => {
 				invoke: async ({ nonce }, ctx) => {
 					if (!bridge || bridge.info().installing) throw forbidden("协调服务不可用");
 					return projectTool(runtime.value, session, nonce, ctx);
+				},
+			};
+		},
+		{
+			admit: ({ session }, principal) =>
+				constant(principal.kind === "worker" && principal.session === session ? allow({}) : deny("仅限本会话")),
+		},
+	);
+	host.serve(
+		ChatMeter,
+		({ session }, _principal, _admitted, self) => {
+			const runtime = self.registry(ServerRuntime);
+			return {
+				prepare: async (_, ctx) => {
+					const binding = chatBinding(join(runtime.value.dataDir, "roamblocks"), session);
+					if (!binding) throw forbidden("仅限工程会话");
+					const desired = await prepareChatModel(runtime.value, binding, ctx.abortSignal);
+					if (!desired) throw forbidden("请核对工程会话模型配置");
+					return { provider: desired.provider, model: desired.model, thinking: desired.thinking ?? "off" };
+				},
+				record: async (sample) => {
+					if (!bridge) throw forbidden("协调服务不可用");
+					return bridge.recordChat(session, sample);
 				},
 			};
 		},

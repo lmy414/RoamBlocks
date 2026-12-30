@@ -4,12 +4,14 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { type Context, type PersonId, until, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { makeWorkspace, OneThing, type ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { botNameKey } from "./contacts.ts";
 import { readBook } from "./directory.ts";
+import { resolveFromOffers } from "./roles.ts";
 
 export function approved(data: string) {
 	const dir = join(data, "roamblocks");
@@ -66,6 +68,11 @@ export function registrationFor(records: ReturnType<typeof readBook>["records"],
 	)
 		throw Error("联系人重名或创建资料已变化");
 	return { name, note, existing };
+}
+
+// 主聊模型按主聊角色解析：全局默认、项目覆盖均可单独指定，不跟随执行或审查配置。
+export function registrationModel(configDir: string, offers: unknown, projectId: string) {
+	return resolveFromOffers({ configDir, offers, role: "main", projectId });
 }
 
 let creating = false;
@@ -130,15 +137,14 @@ export async function register(runtime: ServerRuntime, person: PersonId, ctx: Co
 					)
 				).workspace;
 			// Pi 1.11.0 listOffers / modelOfferedCheck: resolve the provider thing, never copy credentials.
-			const config = JSON.parse(readFileSync(join(runtime.dataDir, "roamblocks", "config.json"), "utf8"));
 			const offered = await root.get(SessionModels, { workspace: project, agents: "new" });
 			await until(offered.complete, Boolean, root);
 			if (!offered.list) throw Error("无法查询本机模型");
-			const providers = (await offered.list({}, root)).filter(
-				(p) => p.name === config.provider && p.models.some((m) => m.model === config.model),
+			const model = await registrationModel(
+				join(runtime.dataDir, "roamblocks"),
+				await offered.list({}, root),
+				project,
 			);
-			const model = providers[0]?.models.find((m) => m.model === config.model);
-			if (providers.length !== 1 || !model) throw Error("项目没有可用的本机模型");
 			// Pi Roam 1.11.0 serveSessionWorkspace: private at creation, explicit scratch location.
 			const { workspace: id } = await makeWorkspace(
 				things,
@@ -150,9 +156,9 @@ export async function register(runtime: ServerRuntime, person: PersonId, ctx: Co
 						shared: false,
 						location: null,
 						model: {
-							provider: providers[0].provider,
-							model: model.model,
-							thinking: model.reasoning ? "max" : "off",
+							provider: model.provider as ModelChoice["provider"],
+							model: model.model as ModelChoice["model"],
+							thinking: model.thinking,
 						},
 					},
 					by,

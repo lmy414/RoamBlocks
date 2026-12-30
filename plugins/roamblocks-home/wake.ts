@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	BACKGROUND_CONTEXT,
@@ -9,20 +10,34 @@ import {
 	type PersonId,
 	ShareList,
 	sessionOf,
+	type ThingId,
 	ThingsList,
+	until,
 	Workspace,
 	type WorkspaceId,
 	withAbortSignal,
 	withCancel,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { MessagesKind } from "@earendil-works/pi-roam/v1/agent-to-agent";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { OneThing, OwnerAccess, type ServerRuntime, SessionAccess, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind, ROOT_MAIN, SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { readDirectory } from "./directory.ts";
-import { checkProjectGrant, grantFor, installedLoop, listenerFor, localModel, type Target } from "./listener.ts";
+import {
+	checkProjectGrant,
+	chooseLocalModel,
+	grantFor,
+	installedLoop,
+	listenerFor,
+	localModel,
+	type Root,
+	type Target,
+} from "./listener.ts";
 import { homePlugin } from "./plugin.ts";
+import { configuredModel } from "./roles.ts";
 
 export type { Target } from "./listener.ts";
 
@@ -30,13 +45,17 @@ const batchId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 
 async function authorized(runtime: ServerRuntime, target: Target, ctx: Context, listener?: WorkspaceId) {
 	checkProjectGrant(runtime.dataDir, target);
+	await checkContact(runtime, target, ctx, listener);
+	checkProjectGrant(runtime.dataDir, target);
+}
+
+async function checkContact(runtime: ServerRuntime, target: Target, ctx: Context, listener?: WorkspaceId) {
 	const directory = await readDirectory(runtime, target.owner, ctx);
 	const bot = directory.bots.find((b) => b.id === target.botId);
 	if (!bot?.engineering || !bot.name || !bot.folders.some((f) => f.project === target.projectId))
 		throw Error("工程联系人已变化");
 	if (listener && directory.bots.some((b) => b.id === listener || b.sessions.includes(listener)))
 		throw Error("监听会话已绑定联系人");
-	checkProjectGrant(runtime.dataDir, target);
 }
 
 function notice(data: string, eventId: string) {
@@ -59,6 +78,99 @@ export function verifyListener(runtime: ServerRuntime, target: Target, signal?: 
 	return accessProject(runtime, target, "listener", signal);
 }
 
+type AppliedMain = { provider: string; model: string; thinking: string };
+const appliedMain = (model: ModelChoice | null | undefined): AppliedMain | undefined =>
+	model
+		? { provider: String(model.provider), model: String(model.model), thinking: String(model.thinking ?? "off") }
+		: undefined;
+const sameMain = (applied: AppliedMain | undefined, desired: ModelChoice) =>
+	applied?.provider === String(desired.provider) &&
+	applied.model === String(desired.model) &&
+	applied.thinking === String(desired.thinking ?? "off");
+
+// Existing contacts keep their fixed legacy session model. An explicit main-role configuration is
+// validated against real local offers and applied to that same conversation before its next request.
+async function reconcileMainModel(
+	root: Root,
+	data: string,
+	target: { owner: string; projectId: string },
+	sessionId: WorkspaceId,
+	agentThing: ThingId,
+	preflight: boolean,
+) {
+	const dir = join(data, "roamblocks");
+	const marker = join(dir, `main-model-${sessionId}.json`);
+	let selected: ReturnType<typeof configuredModel>;
+	let restricted = false;
+	try {
+		const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+		restricted = config.models?.allowed !== undefined;
+		selected = configuredModel(config, {
+			role: "main",
+			projectId: target.projectId,
+			sessionId,
+		});
+	} catch (error) {
+		throw Error("主聊模型配置不可用：" + (error instanceof Error ? error.message : "本机配置异常"));
+	}
+	const override = !!selected.setting && selected.source !== "legacy";
+	if (!override && !restricted && !existsSync(marker)) return;
+	const offers = await root.get(SessionModels, { workspace: sessionId, agents: "own" });
+	await until(offers.complete, Boolean, root);
+	const lookup = offers.definition;
+	if (!offers.list || !lookup) throw Error("无法核对本机模型");
+	const providers = await offers.list({}, root);
+	let desired: ModelChoice;
+	try {
+		desired = await chooseLocalModel(
+			dir,
+			providers,
+			async (choice) => (await lookup(choice, root)) as { id: string; baseUrl: string; api: string },
+			{ role: "main", projectId: target.projectId, sessionId },
+		);
+	} catch (error) {
+		throw Error("主聊模型不可用：" + (error instanceof Error ? error.message : "本机模型异常"));
+	}
+	const agent = await root.get(AgentKind.contract, { workspace: sessionOf(sessionId), thing: agentThing });
+	const settings = await agent.settings.watch(root);
+	const runs = await agent.conversations.watch(root);
+	const current = settings.value.rows.find((row) => row.conversation === ROOT_MAIN)?.model ?? agent.model.value;
+	// Remember that this session follows role settings, even if the first choice already matched.
+	// A cleared override must re-resolve the default against the current allowlist on the next send.
+	if (override && !existsSync(marker))
+		writeFileSync(marker, JSON.stringify({ version: 1 }), { flag: "wx", mode: 0o600, flush: true });
+	if (sameMain(appliedMain(current), desired)) return desired;
+	// Monitor/tool checks never change an active turn. Only the worker at its own pre-send
+	// boundary can discard a stale request checkpoint and continue on the selected model.
+	if (!preflight && runs.value.rows.some((row) => row.run.kind === "busy")) return;
+	const access = await root.get(SessionAccess, {
+		session: sessionOf(sessionId),
+		callerKey: callerKeyOf({ kind: "person", person: target.owner as PersonId }),
+	});
+	const answer = await until(access.answer, (value) => value !== undefined, root);
+	if (!answer || answer.agentThing !== agentThing || !answer.ticks.includes("configure"))
+		throw Error("主聊模型配置权限不可用");
+	const editor = withTicks(agent, "configure");
+	if (!editor) throw Error("不能调整主聊模型");
+	await editor.setModel({ conversation: ROOT_MAIN, model: desired }, root);
+	const fresh = await root.get(AgentKind.contract, { workspace: sessionOf(sessionId), thing: agentThing });
+	const verified = await fresh.settings.watch(root);
+	const after = verified.value.rows.find((row) => row.conversation === ROOT_MAIN)?.model ?? fresh.model.value;
+	if (!sameMain(appliedMain(after), desired)) throw Error("无法核实所选主聊模型");
+	return desired;
+}
+
+// A private direct chat does not require the GitHub monitor to be enabled.
+export async function prepareChatModel(
+	runtime: ServerRuntime,
+	target: Target & { role: "main" | "listener" },
+	signal?: AbortSignal,
+) {
+	const request: { model?: ModelChoice } = {};
+	await accessProject(runtime, target, target.role === "main" ? "bot" : "listener", signal, request);
+	return request.model;
+}
+
 // Only the monitor's runnable-work branch can request creation without submitting an event.
 export function prepareListenerForWork(runtime: ServerRuntime, target: Target, signal?: AbortSignal): Promise<void> {
 	return accessProject(runtime, target, "work", signal);
@@ -74,6 +186,7 @@ async function accessProject(
 	{ owner, botId, projectId }: Target,
 	action: "bot" | "listener" | "work" | { eventId: string },
 	signal?: AbortSignal,
+	request?: { model?: ModelChoice },
 ) {
 	const deadline = AbortSignal.timeout(30_000);
 	const { context, cancel } = withCancel(
@@ -82,7 +195,8 @@ async function accessProject(
 	try {
 		context.abortSignal?.throwIfAborted();
 		const target = { owner, botId, projectId };
-		await authorized(runtime, target, context);
+		const verify = request && action === "bot" ? checkContact : authorized;
+		await verify(runtime, target, context);
 		const callerKey = callerKeyOf({ kind: "person", person: owner as PersonId });
 		await runtime.host.root(async (root) => {
 			// Keep both sessions' grants live through cold worker startup and admission.
@@ -139,24 +253,50 @@ async function accessProject(
 				const agent = await root.get(AgentKind.contract, { workspace: session, thing: answer.agentThing });
 				// The contact may be working in a different local checkout. Only the listener must stay at the grant.
 				await hold(agent.location, (v) => v?.machine === device && (!expected || v.folder === expected.folder));
-				return agent;
+				return { agent, agentThing: answer.agentThing };
 			}
-			await privateSession(botId as WorkspaceId);
+			const bot = await privateSession(botId as WorkspaceId);
 			if (action === "bot") {
-				await authorized(runtime, target, root);
+				await verify(runtime, target, root);
+				if (request) await hold(bot.agent.main, (key) => key === ROOT_MAIN);
+				const model = await reconcileMainModel(
+					root,
+					runtime.dataDir,
+					target,
+					botId as WorkspaceId,
+					bot.agentThing,
+					!!request,
+				);
+				if (request && model) request.model = model;
 				root.abortSignal?.throwIfAborted();
 				return;
 			}
 			const eventId = typeof action === "object" ? action.eventId : undefined;
 			if (installedLoop(runtime.dataDir).problem) throw Error("本机发布未完成");
 			const grant = grantFor(runtime.dataDir, target);
+			// An archived worker no longer has model offers. Report the lost session first.
+			const file = join(runtime.dataDir, "roamblocks", "github-loop", "listener.json");
+			if (existsSync(file)) {
+				const saved = JSON.parse(readFileSync(file, "utf8"));
+				if (
+					saved.botId === botId &&
+					saved.projectId === projectId &&
+					typeof saved.session === "string" &&
+					/^[a-f0-9-]{36}$/.test(saved.session)
+				) {
+					const [state] = await things.archivedOf({ workspaces: [sessionOf(saved.session as WorkspaceId)] }, root);
+					if (state?.archived) throw Error("会话已归档或不可用");
+				}
+			}
 			const listener = await listenerFor(root, runtime.dataDir, grant, device, action !== "listener");
 			const session = sessionOf(listener.session);
-			const agent = await privateSession(session, listener);
+			const { agent } = await privateSession(session, listener);
 			const networks = await root.get(ThingsList, { workspace: session, kind: MessagesKind.name, from: "" });
 			await hold(networks.list, ({ rows }) => rows.every((row) => row.hidden));
 			const matches = (choice?: ModelChoice | null) =>
-				choice?.provider === listener.providerId && choice.model === listener.model;
+				choice?.provider === listener.providerId &&
+				choice.model === listener.model &&
+				choice.thinking === listener.thinking;
 			await hold(agent.main, (key) => key === ROOT_MAIN);
 			await hold(agent.model, matches);
 			await hold(agent.settings, ({ rows }) =>
@@ -169,7 +309,9 @@ async function accessProject(
 			);
 			async function recheck() {
 				await authorized(runtime, grant, root, session);
-				if (!matches(await localModel(root, grant, session))) throw Error("监听模型已变化");
+				const model = await localModel(root, grant, session);
+				if (!matches(model)) throw Error("监听模型已变化");
+				if (request) request.model = model;
 				listener.recheck();
 				root.abortSignal?.throwIfAborted();
 			}

@@ -174,7 +174,9 @@ async function installation(t) {
 		name: "repo",
 		bot: { id: randomUUID(), name: "test" },
 	};
-	const config = join(home, "config.json");
+	const dir = join(home, "github-loop");
+	mkdirSync(dir);
+	const config = join(dir, "config.json");
 	const owner = "test";
 	writeFileSync(
 		config,
@@ -207,7 +209,7 @@ async function installation(t) {
 		}),
 	);
 	// Bind the channel only after config exists so reopening the same Journal verifies it.
-	const journal = new Journal(join(home, "events.sqlite"));
+	const journal = new Journal(join(dir, "events.sqlite"));
 	t.after(() => {
 		ledger.db.close();
 		journal.close();
@@ -401,7 +403,7 @@ test("无关历史阻塞不挡新单：主聊忙时建树入会话回报，重�
 		// 模拟重启：旧服务关闭，换新账本连接、Journal 和 Service；任务仍只登记一次。
 		await service.close();
 		service = null;
-		const restartedJournal = new Journal(join(home, "events.sqlite"));
+		const restartedJournal = new Journal(join(home, "github-loop", "events.sqlite"));
 		const monitor = new Ledger(join(home, "tasks.sqlite"), owner, project, true);
 		extras.push(restartedJournal, monitor);
 		portRequests = [];

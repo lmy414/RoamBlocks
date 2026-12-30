@@ -133,7 +133,10 @@ test("原生直聊通过双向 RPC 调用安装版工具，拒绝插件代发与
 	for (const file of [
 		"coordinator/ledger.ts",
 		"coordinator/routing.ts",
+		"plugins/roamblocks-home/task-wire.ts",
 		"github-loop/cli.mjs",
+		"github-loop/schedule.mjs",
+		"github-loop/review.mjs",
 		"github-loop/channels.mjs",
 		"github-loop/events.mjs",
 		"github-loop/dispatch.mjs",

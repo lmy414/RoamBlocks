@@ -174,7 +174,7 @@ function pausedInstallation(t) {
 	const current = "0.3.12";
 	const dir = join(releases, current, "github-loop");
 	mkdirSync(dir, { recursive: true });
-	for (const name of ["cli.mjs", "local.mjs", "journal.mjs"])
+	for (const name of ["cli.mjs", "local.mjs", "journal.mjs", "schedule.mjs"])
 		copyFileSync(join(import.meta.dirname, name), join(dir, name));
 	const state = join(releases, "state.json");
 	write(state, { current });
@@ -472,7 +472,12 @@ test("同步期间从有效 A 换绑有效 B，原监听不得派单或再调用
 	const wake = t.mock.fn();
 	const actions = ops.operations(
 		paths,
-		{ db, read: () => ({ tasks: [] }), automationWait: () => undefined, accept },
+		{
+			db,
+			read: () => ({ tasks: [] }),
+			automationWait: () => undefined,
+			accept,
+		},
 		wake,
 	);
 	const starting = actions.start({

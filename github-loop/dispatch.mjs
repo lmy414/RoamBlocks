@@ -9,6 +9,7 @@ import { clean, queueReasons } from "../coordinator/ledger.ts";
 import * as flow from "./flow.mjs";
 import { Journal, ordinary, repoName } from "./journal.mjs";
 import { active, layout } from "./local.mjs";
+import { scheduleOnce } from "./schedule.mjs";
 
 const hash = (...fields) =>
 	createHash("sha256").update(JSON.stringify(fields)).digest("hex");
@@ -32,7 +33,7 @@ const phases = new Map(
 		shipping: "PR 门禁",
 		merged: "核验合并",
 		stage: "准备发布",
-		activate: "启用版本",
+		activate: "等待站长升级并核验回执",
 		finish: "核对回执",
 		done: "已完成",
 		cancelled: "已取消",
@@ -167,7 +168,16 @@ function scopedTask(tasks, job) {
 
 // The monitor marks a job working when the Ledger accepts it. A worker may still be queued.
 function phase(job, task) {
-	if (job.phase === "queued" && Object.values(queueReasons).includes(job.reason))
+	if (job.plan && job.phase === "queued" && job.errors)
+		return "派发未确认，已保留请求等待核对";
+	if (job.plan && job.phase === "candidate")
+		return job.tests?.screenshot || job.uiImage ? "等待私人监听看图核对脱敏" : "独立审查和检查通过，等待核准";
+	if (job.plan && job.phase === "finish" && !job.deliveryCheck)
+		return "已核验合并，等待监听核实交付";
+	if (
+		job.phase === "queued" &&
+		Object.values(queueReasons).includes(job.reason)
+	)
 		return phases.get(job.phase) + "，" + job.reason;
 	if (job.phase === "working" && task) {
 		if (task.state === "review") return "等待独立审查";
@@ -185,6 +195,8 @@ export function receipt(db, readTasks, proof, saved) {
 			.prepare("SELECT decision,sent FROM inbox WHERE rowid=? AND id=?")
 			.get(key, saved.review);
 		if (!row) return "交办记录缺失，请核对监听记录。";
+		if (!row.decision && saved.order)
+			return `#${issue} 交办已登记，等待项目统筹核对，尚未派单。`;
 		if (!row.decision)
 			return `#${issue} 交办已登记，${row.sent ? "已投递" : "等待投递"}，待监听会话核对验收和文件范围，尚未派单。`;
 		const decision = JSON.parse(row.decision);
@@ -203,6 +215,8 @@ export function receipt(db, readTasks, proof, saved) {
 	if (!job) return "登记已结束，未确认正式任务，请核对监听记录。";
 	if (job.phase === "cancelled")
 		return `#${issue} 已取消，未派发新任务。请核对 Issue 和已有工作树。`;
+	if (!job.task && job.plan)
+		return `#${issue} ${phase(job)}，尚未确认正式任务。`;
 	if (!job.task)
 		return job.phase === "queued" && db.job(issue)?.key === key
 			? pending
@@ -316,7 +330,13 @@ export function summary(db, tasks, proof) {
 			job.phase !== "queued"
 		)
 			issuesOnHold.delete(job.issue);
+		if (number(job.plan?.deferred))
+			held.push(`#${job.issue} 另有 ${job.plan.deferred} 项建议待站长决定。`);
 		const round = number(job.round) ? `，第 ${job.round} 轮` : "";
+		if (flow.pendingRecheck(db, job)) {
+			rows.push(`#${job.issue} 统筹正在重新核对阻塞依据${round}。原决定仍有效。`);
+			continue;
+		}
 		if (heldNotice(db, job)) {
 			held.push(
 				`#${job.issue} 阻塞已暂缓，待决策${round}。站长可发送“重新核对 #${job.issue}”提醒重审。`,
@@ -364,6 +384,74 @@ export function summary(db, tasks, proof) {
 	);
 }
 
+// Bind the active grant on both sides of the live challenge. Only scheduleOnce
+// creates executable exceptions. A legacy consent note never acquires a time.
+function moveOnce(db, proof, id, grant) {
+	const { order, projectId, entry, submission } = proof;
+	const { planId, occurrence, at } = order;
+	if (!grant?.enabled || !grant.planner?.enabled || !/^[\w-]{1,64}$/.test(planId) ||
+		typeof planId !== "string" || !Number.isSafeInteger(occurrence) || !Number.isSafeInteger(at) ||
+		Object.keys(order).some((k) => !["kind", "planId", "occurrence", "at"].includes(k)))
+		return "未登记。请明确指定原计划和本次提前时间。";
+	const pinned = db.read("mioPlannerV1");
+	assert.deepEqual(pinned, db.read("channelBinding"));
+	assert.deepEqual(pinned, db.read("privateListenerV1"));
+	assert(Object.entries(pinned).every(([k, v]) => grant[k] === v));
+	const plan = grant.planner.weekly?.find((p) => p.id === planId);
+	if (!plan) return "未登记。没有该巡检计划。";
+	const signature = hash(projectId, entry, submission, "once", plan, occurrence, at);
+	const prior = db.read(id);
+	if (prior && prior.signature !== signature) return "未登记。同一次输入的授权或原计划已变化。";
+	let created;
+	try {
+		created = scheduleOnce(db, grant.planner, { planId, occurrence, at });
+	} catch (error) {
+		if (error.code !== "ERR_ASSERTION") throw error;
+		return "未登记。请核对原定时间、提前时间和已有安排。";
+	}
+	if (prior) {
+		assert(!created);
+		return prior.notice;
+	}
+	const notice = created ? "已提前本次巡检，后续计划不变。" : "本次提前已登记，未重复安排。";
+	db.set(id, { signature, notice });
+	return notice;
+}
+
+// Only the server-attested owner turn reaches this entry. This records consent,
+// never edits a schedule. The scheduler can consume one exception per original
+// occurrence without changing the standing plan or turning repeats into consent.
+function planChoice(db, order, id, entry, submission) {
+	const { kind, planId, goal, occurrence } = order;
+	if (
+		!validText(planId) ||
+		!validText(goal) ||
+		goal.length > 2000 ||
+		(kind === "once"
+			? !validText(occurrence)
+			: kind !== "plan" || occurrence !== undefined) ||
+		Object.keys(order).some(
+			(k) => !["kind", "planId", "goal", "occurrence"].includes(k),
+		)
+	)
+		return "计划或本次安排的范围不清，未登记。";
+	const signature = hash(kind, planId, occurrence, goal, entry, submission);
+	const saved = db.read(id);
+	if (saved)
+		return saved.signature === signature
+			? saved.notice
+			: "同一次输入的授权不一致，未登记。";
+	const key = "choice:" + hash(kind, planId, occurrence);
+	if (kind === "once" && db.read(key)) return "该次安排已有决定，未重复登记。";
+	const notice =
+		kind === "once"
+			? "已登记仅本次的授权，原计划不变。"
+			: "已登记站长对该计划的决定，尚未执行变更。";
+	db.set(key, { kind, planId, occurrence, goal, id });
+	db.set(id, { signature, notice });
+	return notice;
+}
+
 // The server attests a live owner turn again after observing a *new* monitor heartbeat.
 // Only explicit file grants decide their own private event. Short orders stay unsent and
 // undecided in the outbox for the existing review session. The monitor alone runs
@@ -374,18 +462,46 @@ export function register(
 	proof,
 	before,
 	recheckBlocked = flow.recheckBlocked,
+	grant,
 ) {
 	assert(db.db.isTransaction && proof.op === "dispatch");
-	const decision = orderOf(proof.order);
-	if (!decision) return "未受理。请核对目标、验收和普通任务文件白名单。";
 	const { owner, botId, projectId, conversation, request, entry, submission } =
 		proof;
-	const { issue } = proof.order;
+	const { issue, kind } = proof.order;
 	const id = `owner-order:${hash(owner, botId, conversation, request)}`;
+	const planner = db.read("mioPlannerV1");
+	if (planner) {
+		assert(
+			planner.owner === owner &&
+				planner.botId === botId &&
+				planner.projectId === projectId,
+		);
+		assert(
+			request.startsWith(`sessions:${owner}:`) &&
+				number(entry) &&
+				number(submission) &&
+				validText(conversation),
+		);
+		if (kind === "once" && (grant || Object.hasOwn(proof.order, "at")))
+			return available(db) ? moveOnce(db, proof, id, grant) : unavailable;
+		if (kind === "once" || kind === "plan")
+			return available(db)
+				? planChoice(db, proof.order, id, entry, submission)
+				: unavailable;
+		if (
+			Object.keys(proof.order).some(
+				(k) => !["issue", "goal", "paths", "acceptance", "recheck"].includes(k),
+			)
+		)
+			return "未受理。交办不能附带额外权限。";
+	}
+	if (kind !== undefined) return "未受理。请核对授权范围。";
+	const decision = orderOf(proof.order);
+	if (!decision) return "未受理。请核对目标、验收和普通任务文件白名单。";
 	const signature = hash(projectId, entry, submission, issue, decision);
 	const previous = db.read(id);
 	if (previous) {
-		if (previous.signature !== signature)
+		if (previous.notice || previous.signature !== signature)
 			return "未受理。同一次输入的任务签名不一致。";
 		if (previous.rechecked)
 			return `#${issue} 本次重新核对提醒已登记，未重复发送。`;
@@ -425,7 +541,7 @@ export function register(
 				.get(blockedId(next)),
 		);
 		db.set(id, { signature, rechecked: true });
-		return `#${issue} 已登记重新核对提醒，等待监听重审。未授权或恢复任务。`;
+		return planner ? `#${issue} 已登记重新核对提醒。统筹将核实原授权和补充证据，只有通过复核才能继续。` : `#${issue} 已登记重新核对提醒，等待监听重审。未授权或恢复任务。`;
 	}
 	const current = snapshot(db, issue);
 	if (!current || !before || hash(current) !== hash(before)) return changed;
@@ -438,7 +554,9 @@ export function register(
 		return conflict;
 	if (
 		tasks.some(
-			(t) => (t.state !== "closed" || !t.delivery?.released) && t.delivery?.issues?.includes(issue),
+			(t) =>
+				(t.state !== "closed" || !t.delivery?.released) &&
+				t.delivery?.issues?.includes(issue),
 		) ||
 		db
 			.commands()
@@ -452,14 +570,18 @@ export function register(
 			.get(issue)
 	)
 		return conflict;
-	const review = !decision.action;
+	const review = !!planner || !decision.action;
 	const event = {
 		id,
 		kind: "issue",
 		number: issue,
 		data: { state: "open", updated_at: current.revision },
 	};
-	if (review) {
+	if (planner) {
+		// Only the private registration below attests an order. No goal, file
+		// decision or tool permission is taken from the GitHub payload.
+		event.action = "owner-review";
+	} else if (review) {
 		// Keep external fields under data. Only the verified owner's literal goal goes at the top level.
 		event.action = "owner-review";
 		event.ownerGoal = decision.goal;
@@ -477,6 +599,7 @@ export function register(
 		key,
 		main: current.main,
 		revision: current.revision,
+		...(planner ? { order: proof.order, sourceId: current.id } : {}),
 		...(review
 			? { review: id }
 			: { brief: hash(decision.note, decision.paths) }),
@@ -512,8 +635,9 @@ export async function projectTool(paths) {
 				number(proof.entry) &&
 				number(proof.submission),
 		);
+		return binding;
 	};
-	verify();
+	const initial = verify();
 	assert(existsSync(paths.file));
 	const db = new Journal(paths.file);
 	const ledger = new DatabaseSync(join(paths.home, "tasks.sqlite"), {
@@ -543,15 +667,20 @@ export async function projectTool(paths) {
 		process.send("verify");
 		assert((await confirmation)[0] === "confirm");
 		const result = db.tx(() => {
-			verify();
+			const grant = verify();
+			assert.deepEqual(grant, initial);
 			if (!available(db) || !(db.read("heartbeat") > first))
 				return proof.op === "tasks"
 					? "工程监听不可用，暂时无法确认任务状态。"
 					: unavailable;
 			if (proof.op === "tasks") return summary(db, tasks(), proof);
-			return register(db, tasks(), proof, before);
+			const reply = register(db, tasks(), proof, before, undefined, grant);
+			assert.deepEqual(verify(), initial);
+			return reply;
 		});
 		if (typeof result === "string") return result;
+		// Keep the owner turn independent of the background planner and execution queue.
+		if (result.order) return receipt(db, tasks, proof, result);
 		const wait = Date.now() + 12_000;
 		for (;;) {
 			verify();

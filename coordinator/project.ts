@@ -97,11 +97,19 @@ export function projectAction(
 	}
 	const patch = createPatch(path, src, next, "修改前", "修改后", { context: 2, timeout: 500 });
 	if (!patch) throw Error("差异过大");
+	// 50114265 projectAction checks before reading. Repeat after validation and immediately before publishing a write.
+	const recheck = () => {
+		const current = ledger.executing(ticket, project);
+		if (!current.write || (current.delivery?.automation && !current.delivery.automation.paths.includes(path)))
+			throw Error("没有该文件的修改授权");
+	};
+	recheck();
 	if (create) writeFileSync(target, after, { flag: "wx" });
 	else {
 		const scratch = join(dirname(target), "." + randomUUID() + ".tmp");
 		writeFileSync(scratch, next, { flag: "wx" });
 		if (readFileSync(locate(project, path), "utf8") !== src) throw Error("文件已变化，保留临时副本");
+		recheck();
 		renameSync(scratch, target);
 	}
 	ledger.record(ticket, (create ? "新建 " : "修改 ") + path);

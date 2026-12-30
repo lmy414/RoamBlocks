@@ -296,9 +296,10 @@ test("Issue 经当前执行者、独立审查和检查后获批，CI 返工沿�
 	ops.stage.mock.mockImplementationOnce(() => false);
 	ops.activate.mock.mockImplementationOnce(() => "waiting");
 	await advance("merged", "stage", "stage", "activate", "activate");
+	// Even a stale legacy acknowledgement cannot count as installation.
 	ops.activate.mock.mockImplementationOnce(() => "started");
 	await advance("activate");
-	assert.equal(db.job(7).launches, 1);
+	assert.equal(db.job(7).launches, undefined);
 	assert.equal(ops.finish.mock.callCount(), 0);
 	await advance("finish", "done", "done");
 	assert.deepEqual(

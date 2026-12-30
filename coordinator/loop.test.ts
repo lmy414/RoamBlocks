@@ -92,6 +92,17 @@ for (const legacy of [true, false])
 				rmSync(dir, { recursive: true, force: true });
 			});
 			const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+			mkdirSync(join(dir, "github-loop"));
+			writeFileSync(
+				join(dir, "github-loop/config.json"),
+				JSON.stringify({
+					owner: "owner",
+					projectId: target.id,
+					botId: target.bot.id,
+					repository: "lmy414/RoamBlocks",
+					enabled: true,
+				}),
+			);
 			const request = randomUUID();
 			const job = { base, paths: [file], request };
 			const command = { kind: "assign" as const, write: true, target, issues: "7", text: "修改测试文件", request };
@@ -242,6 +253,17 @@ test("pending deliveries from an older coordinator drain during owner chat witho
 		rmSync(dir, { recursive: true, force: true });
 	});
 	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	mkdirSync(join(dir, "github-loop"));
+	writeFileSync(
+		join(dir, "github-loop/config.json"),
+		JSON.stringify({
+			owner: "owner",
+			projectId: target.id,
+			botId: target.bot.id,
+			repository: "lmy414/RoamBlocks",
+			enabled: true,
+		}),
+	);
 	ledger.accept("owner", ledger.root, { kind: "chat", text: "busy", request: randomUUID() });
 	const before = ledger.read();
 	const request = randomUUID();

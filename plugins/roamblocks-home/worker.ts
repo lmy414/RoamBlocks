@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+	AssistantEntry,
 	allow,
 	type Context,
 	constant,
@@ -16,12 +17,15 @@ import {
 	ShareList,
 	type ThingId,
 	ThingsList,
+	until,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
-import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { inputAuthor, inputMentions, type ModelChoice, saidParts } from "@earendil-works/pi-roam/v1/harness";
+import { AgentKind, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	chord,
 	defineExtension,
+	type EntryId,
 	GenerationTask,
 	type HookApi,
 	hook,
@@ -41,7 +45,9 @@ import {
 } from "./dispatch.ts";
 import { remember } from "./memory.ts";
 import { homePlugin } from "./plugin.ts";
-import { taskExecutor } from "./task-executor.ts";
+import { configuredModel, isLocalModelEndpoint } from "./roles.ts";
+import { ChatMeter, type ChatSample, chatBinding } from "./task-contract.ts";
+import { sendExecutorUsage, taskExecutor } from "./task-executor.ts";
 
 type Request = Pick<HookApi, "conversationId"> &
 	Partial<Pick<HookApi, "entry">> &
@@ -140,8 +146,240 @@ export async function privateInput(
 	};
 	return { person: author.person, query, source };
 }
+// Pi 1.11.0 (968e9384) GenerationHooks.onRunEnd includes failed runs. Only committed
+// AssistantEntry IDs from this root conversation are billable. A replay has the same ID.
+export async function recordChatUsage(
+	api: Pick<HookApi, "conversationId" | "entries">,
+	first: EntryId,
+	last: EntryId,
+	ctx: Context,
+	record: (sample: ChatSample) => Promise<void>,
+) {
+	let cursor: Awaited<ReturnType<HookApi["entries"]>>["next"];
+	do {
+		const page = await api.entries({ minEntryId: first, maxEntryId: last, order: "ascending" }, 64, cursor, ctx);
+		for (const row of page.items) {
+			if (row.conversationId !== api.conversationId || row.id < first || row.id > last || !AssistantEntry.is(row))
+				continue;
+			const m = row.model?.[0];
+			if (m?.role !== "assistant") continue;
+			const u = m.usage,
+				c = u?.cost;
+			const usage = u && {
+				input: u.input,
+				output: u.output,
+				cacheRead: u.cacheRead,
+				cacheWrite: u.cacheWrite,
+				cacheWrite1h: u.cacheWrite1h,
+				reasoning: u.reasoning,
+				imageOutput: u.imageOutput,
+				totalTokens: u.totalTokens,
+				cost: c && {
+					input: c.input,
+					output: c.output,
+					cacheRead: c.cacheRead,
+					cacheWrite: c.cacheWrite,
+					total: c.total,
+					totalFromProvider: c.totalFromProvider,
+				},
+			};
+			await record({
+				entry: row.id,
+				api: m.api,
+				provider: m.provider,
+				model: m.model,
+				responseModel: m.responseModel,
+				thinkingLevel: m.thinkingLevel,
+				providerThinkingLevel: m.providerThinkingLevel,
+				timestamp: m.timestamp,
+				durationMs: m.durationMs,
+				stopReason: m.stopReason,
+				usage,
+			});
+		}
+		cursor = page.next;
+	} while (cursor !== undefined);
+}
+
+// pi-durable generation.js: prepare freezes model and effort. scheduler.js reports a
+// throwing hook and keeps going unless the generation was actually cancelled. Mark only
+// this task, using its own cancellable context so abortTask cannot join itself forever.
+async function stopRequest(open: OpenHarness, api: HookApi, ctx: Context): Promise<never> {
+	await open.durable.abortTask(api.taskId, ctx);
+	throw Error("工程会话请求已停止，请核对模型配置");
+}
+
 export default defineFacet((host) => {
-	taskExecutor(host);
+	taskExecutor(host, sendExecutorUsage);
+	contribute(host, homePlugin.id("chat-meter"), (self) => {
+		const runtime = self.registry(WorkerRuntime).value;
+		const { session, dir } = runtime;
+		if (basename(dir) !== session || basename(dirname(dir)) !== "workers") return;
+		const home = join(dirname(dirname(dir)), "roamblocks");
+		const settings = self.registry(SessionSettings);
+		const harness = self.registry(SessionHarness);
+		const bound = (conversation: number) => {
+			const s = settings.value;
+			if (
+				runtime.ending ||
+				!s?.known ||
+				s.ended ||
+				s.main !== ROOT_MAIN ||
+				String(conversation) !== ROOT_MAIN ||
+				harness.value?.closing
+			)
+				return;
+			const binding = chatBinding(home, session);
+			const info = harness.value?.objects?.here.info.value;
+			if (
+				!binding ||
+				!info?.present ||
+				!info.private ||
+				info.kind !== SessionWorkspace.name ||
+				info.workspace !== session ||
+				info.parent !== binding.projectId
+			)
+				return;
+			return binding;
+		};
+		const record = async (
+			api: Pick<HookApi, "conversationId" | "entries">,
+			first: EntryId,
+			last: EntryId,
+			ctx: Context,
+		) => {
+			if (!bound(api.conversationId)) return;
+			await runtime.host.root(async (root) => {
+				const meter = await root.get(ChatMeter, { session });
+				await recordChatUsage(api, first, last, root, async (sample) => {
+					if (!(await meter.record(sample, root))) throw Error("无法确认工程会话用量");
+				});
+			}, ctx);
+		};
+		let retry: { task: HookApi["taskId"]; desired: ModelChoice } | undefined;
+		let knownListener = chatBinding(home, session)?.role === "listener";
+		self.contribute(HarnessPlugins, [
+			defineExtension({
+				name: homePlugin.id("chat-usage"),
+				hooks: [
+					hook(GenerationTask, {
+						beforeRequest: async (_request, api, ctx) => {
+							const binding = bound(api.conversationId);
+							const open = harness.value;
+							if (!open || String(api.conversationId) !== ROOT_MAIN) return;
+							if (!binding) {
+								if (knownListener) return stopRequest(open, api, ctx);
+								return;
+							}
+							if (binding.role === "listener") knownListener = true;
+							try {
+								if (binding.role === "main") {
+									const config = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+									const selection = configuredModel(config, {
+										role: "main",
+										projectId: binding.projectId,
+										sessionId: session,
+									});
+									if (
+										(!selection.setting || selection.source === "legacy") &&
+										config.models?.allowed === undefined &&
+										!existsSync(join(home, `main-model-${session}.json`))
+									)
+										return;
+								}
+								const desired = await runtime.host.root(
+									async (root) => (await root.get(ChatMeter, { session })).prepare({}, root),
+									ctx,
+								);
+								// Pi only loads definitions for models in use. Wait for SessionSettings and
+								// the provider part to follow the newly verified agent row before checking it.
+								const deadline = AbortSignal.timeout(10000);
+								const wait = withAbortSignal(
+									ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline,
+									ctx,
+								);
+								await until(
+									settings,
+									(v) => {
+										if (!v?.known || v.ended) return false;
+										const applied = v.conversations.get(ROOT_MAIN)?.model ?? v.model;
+										return (
+											applied?.provider === desired.provider &&
+											applied.model === desired.model &&
+											applied.thinking === desired.thinking
+										);
+									},
+									wait,
+								);
+								await open.ready(wait);
+								const task = await open.durable.getTask(api.taskId, ctx);
+								if (
+									task?.state.status !== "running" ||
+									task.abortRequested ||
+									bound(api.conversationId)?.projectId !== binding.projectId
+								)
+									throw Error();
+								const checkpoint = task.state.checkpoint as {
+									phase?: string;
+									model?: { provider: string; modelId: string };
+									thinkingLevel?: string;
+								};
+								if (checkpoint.phase !== "request") throw Error();
+								const def = api.models.getModel(desired.provider, desired.model);
+								if (
+									!def ||
+									!isLocalModelEndpoint(def.baseUrl) ||
+									!["openai-completions", "openai-responses"].includes(def.api)
+								)
+									throw Error();
+								if (
+									checkpoint.model?.provider === desired.provider &&
+									checkpoint.model.modelId === desired.model &&
+									checkpoint.thinkingLevel === desired.thinking
+								)
+									return;
+								if (binding.role !== "main") throw Error();
+								ctx.abortSignal?.throwIfAborted();
+								retry = { task: api.taskId, desired };
+							} catch {
+								// Do not send the former model a request when configuration or local offers cannot be verified.
+								retry = undefined;
+							}
+							return stopRequest(open, api, ctx);
+						},
+						afterTools: async (assistant, _results, api, ctx) => {
+							await record(api, assistant, assistant, ctx);
+						},
+						onRunEnd: async (end, api, ctx) => {
+							const restart = retry?.task === end.taskId ? retry.desired : undefined;
+							if (restart) retry = undefined;
+							if (end.first !== undefined && end.last !== undefined) await record(api, end.first, end.last, ctx);
+							if (
+								!restart ||
+								end.kind !== "unanswered" ||
+								end.reason !== "aborted" ||
+								bound(api.conversationId)?.role !== "main"
+							)
+								return;
+							const open = harness.value;
+							if (!open || open.closing) return;
+							const main = await open.durable.conversation(api.conversationId, ctx);
+							if (!main) return;
+							// Pi's continue consumes the already-placed input. No copy of its content is made.
+							const agent = await main.agent(ctx);
+							if (
+								agent.model?.provider !== restart.provider ||
+								agent.model.modelId !== restart.model ||
+								agent.thinkingLevel !== restart.thinking
+							)
+								throw Error("主聊模型未就绪");
+							await main.submit({ type: "continue", requestId: "rb-main-model:" + end.taskId }, ctx);
+						},
+					}),
+				],
+			}),
+		]);
+	});
 	const calls = new Map<string, () => Promise<DispatchProof>>();
 	host.serve(
 		DispatchInput,
@@ -192,7 +430,7 @@ export default defineFacet((host) => {
 				replay: "safe",
 				description:
 					op === "dispatch"
-						? `仅在站长本轮明确交办已有开放 Issue 或单独发送“重新核对 #编号”时直接调用。普通聊天、引文和插件提醒不触发。不能审批。没有编号时由协调者按已有授权先建 Issue，再走事件流程。${instructions}`
+						? `仅在站长本轮明确交办已有开放 Issue、单独发送“重新核对 #编号”或“仅本次提前巡检”完整指令时直接调用。普通聊天、引文和插件提醒不触发。不能审批。交办缺少 Issue 编号时由协调者按已有授权先建 Issue，再走事件流程。${instructions}`
 						: "直接查询本项目任务状态与待决策事项。只读。",
 				parameters: obj({}),
 				execute: async (_args, api, ctx) => {

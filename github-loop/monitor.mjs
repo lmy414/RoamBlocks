@@ -2,18 +2,21 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Ledger } from "../coordinator/ledger.ts";
 import { pollGitHub as poll } from "./channels.mjs";
-import { block, progress } from "./flow.mjs";
+import { block, pendingRecheck, progress } from "./flow.mjs";
 import { Journal } from "./journal.mjs";
-import { active, layout, network } from "./local.mjs";
+import { active, layout, monitorLifetime, network } from "./local.mjs";
 import { operations } from "./operations.mjs";
+import { reviewPorts } from "./review.mjs";
+import { scheduleStatus, validatePlanner } from "./schedule.mjs";
 
 const paths = layout(resolve(process.argv[2]));
 if (!process.send || !existsSync(paths.config)) process.exit(1);
 const { binding } = active(paths, true);
 // Every operation, including callbacks after await, shares this monitor's original authority.
 paths.binding = Object.freeze(binding);
-paths.onBindingChange = () => process.exit(0);
 const db = new Journal(paths.file);
+const planned =
+	binding.planner !== undefined && validatePlanner(binding.planner).enabled;
 const releasePaused = "本机发布未完成，自动操作暂停";
 const ledger = new Ledger(
 	join(paths.home, "tasks.sqlite"),
@@ -21,14 +24,21 @@ const ledger = new Ledger(
 	paths.project,
 	true,
 );
-const send = (msg) => process.connected && process.send(msg);
-const ops = operations(paths, ledger, () => send({ type: "tasks" }));
+const send = (msg) => !paths.stopped && process.connected && process.send(msg);
+const lifetime = monitorLifetime(paths, () => {
+	db.close();
+	ledger.db.close();
+	process.exit(0);
+});
+const ports = reviewPorts(paths, ledger, db, (batch) => verified(batch ? "batch" : "work", batch));
+const ops = operations(paths, ledger, () => send({ type: "tasks" }), ports);
 const api = network(paths).api;
-process.on("disconnect", () => process.exit(0));
+process.on("disconnect", lifetime.stop);
 // Correlate replies without echoing batch credentials. A late acknowledgement cannot authorize a later check.
 const waiting = new Map();
 let sequence = 0;
 function ask(type, batch) {
+	if (paths.stopped) return Promise.resolve(false);
 	const request = ++sequence;
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => finish(false), 35000);
@@ -43,8 +53,9 @@ function ask(type, batch) {
 }
 process.on("message", ({ request, ok }) => waiting.get(request)?.(ok));
 let ready = false;
-async function verified(type) {
-	if (!(await ask(type))) throw Error("会话权限已变化");
+async function verified(type, batch) {
+	active(paths);
+	if (!(await ask(type, batch))) throw Error("会话权限已变化");
 	active(paths);
 	if (!ready) {
 		db.bindInbox(binding);
@@ -66,11 +77,12 @@ let polling = false,
 	nextWork = 0,
 	nextSend = 0;
 function tick() {
+	if (paths.stopped) return;
 	let problem;
 	try {
 		problem = active(paths, true).problem;
 	} catch {
-		process.exit(0);
+		return lifetime.stop();
 	}
 	if (problem) {
 		db.set("error", releasePaused);
@@ -106,6 +118,7 @@ function tick() {
 				});
 			})
 			.catch(() => {
+				if (paths.stopped) return;
 				const n = 1 + (db.read("failures") ?? 0);
 				db.set("failures", n);
 				db.set("error", "GitHub 同步失败");
@@ -130,27 +143,36 @@ function tick() {
 		ready &&
 		!working &&
 		now >= nextWork &&
-		(db.commands().length ||
+		((planned ? db.unplanned().length : db.commands().length) ||
+			(planned &&
+				scheduleStatus(db, binding.planner, now).some(
+					(s) => s.next <= db.read("lastPoll"),
+				)) ||
 			db
 				.jobs()
 				.some(
 					(j) =>
+						(planned && (j.phase === "candidate" || pendingRecheck(db, j))) ||
 						!["blocked", "candidate", "done", "cancelled"].includes(j.phase),
 				))
 	) {
 		nextWork = now + 10000;
 		working = true;
-		verified("work")
-			.then(() => progress(db, ops))
+		lifetime.run(async () => {
+			await verified("work");
+			await progress(db, ops);
+		})
 			.then(() => {
-				if (db.read("error") === "任务推进失败") db.set("error", null);
+				if (!paths.stopped && db.read("error") === "任务推进失败") db.set("error", null);
 			})
-			.catch(() => db.set("error", "任务推进失败"))
+			.catch(() => { if (!paths.stopped) db.set("error", "任务推进失败"); })
 			.finally(() => {
 				working = false;
 			});
 	}
-	if (ready && !problem && !sending && now >= nextSend) {
+	// In planner mode "work" attests the private listener without sending a model
+	// turn or a CLI batch credential. Ordinary events are consumed by progress().
+	if (!planned && ready && !problem && !sending && now >= nextSend) {
 		nextSend = now + 15000;
 		sending = true;
 		deliver()
@@ -158,7 +180,7 @@ function tick() {
 				if (db.read("error") === "会话投递未确认，自动重试")
 					db.set("error", null);
 			})
-			.catch(() => db.set("error", "会话投递未确认，自动重试"))
+			.catch(() => { if (!paths.stopped) db.set("error", "会话投递未确认，自动重试"); })
 			.finally(() => {
 				sending = false;
 			});

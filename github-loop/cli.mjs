@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { Journal, repoName } from "./journal.mjs";
 import { atomic, installed, json, layout, target } from "./local.mjs";
+import { scheduleOnce, scheduleStatus, validatePlanner } from "./schedule.mjs";
 
 function verifyTarget(paths, config) {
 	const { current } = installed(paths);
@@ -21,6 +22,7 @@ function activate(paths, config) {
 		assert.deepEqual(json(paths.config), config);
 	};
 	assert.equal(typeof config.enabled, "boolean");
+	if (config.planner !== undefined) validatePlanner(config.planner);
 	verify();
 	const db = new Journal(paths.file);
 	try {
@@ -56,8 +58,39 @@ function main([op, id, key]) {
 		return "已绑定，等待首次同步";
 	}
 	const config = json(paths.config);
+	if (op === "planner" || op === "once") {
+		// Configure only an already bound project. Never create or resume a grant here.
+		assert(id && id === config.projectId && !key);
+		verifyTarget(paths, config);
+		const input = JSON.parse(readFileSync(0, "utf8"));
+		const db = new Journal(paths.file);
+		try {
+			verifyTarget(paths, config);
+			assert.deepEqual(json(paths.config), config);
+			if (op === "planner") {
+				assert(config.enabled === false);
+				const planner = validatePlanner(input);
+				const updated = { ...config, planner };
+				db.bindInbox(updated);
+				assert.deepEqual(json(paths.config), config);
+				atomic(paths.config, updated);
+				return "已保存项目统筹规则，监听仍暂停";
+			}
+			assert(config.enabled === true);
+			const planner = validatePlanner(config.planner);
+			return db.tx(() => {
+				assert.deepEqual(db.read("mioPlannerV1"), db.read("channelBinding"));
+				assert.deepEqual(json(paths.config), config);
+				return scheduleOnce(db, planner, input)
+					? "已提前本次巡检，后续不变"
+					: "本次安排已登记";
+			});
+		} finally {
+			db.close();
+		}
+	}
 	if (op === "pause") {
-		atomic(paths.config, { ...config, enabled: false });
+		atomic(paths.config, { ...config, enabled: false, pauseId: randomUUID() });
 		return op;
 	}
 	if (op === "resume") {
@@ -70,8 +103,26 @@ function main([op, id, key]) {
 			return {
 				repository: config.repository,
 				enabled: config.enabled,
+				...(config.planner
+					? { planner: true, weekly: scheduleStatus(db, config.planner) }
+					: {}),
 				...db.status(),
 			};
+		if ((op === "inbox" || op === "decide") && db.read("view:" + id)) {
+			verifyTarget(paths, config);
+			if (op === "inbox") return db.tx(() => {
+				assert.deepEqual(json(paths.config), config);
+				return db.imageInbox(id, config);
+			});
+			const decision = JSON.parse(readFileSync(0, "utf8"));
+			return db.tx(() => {
+				assert.deepEqual(json(paths.config), config);
+				db.recordImage(id, Number(key), decision, config);
+				verifyTarget(paths, config);
+				assert.deepEqual(json(paths.config), config);
+				return "已记录截图复核，任务仍须独立审查和验证";
+			});
+		}
 		if (op === "inbox") return db.inbox(id);
 		if (op === "job") return db.job(Number(id));
 		if (op === "history")

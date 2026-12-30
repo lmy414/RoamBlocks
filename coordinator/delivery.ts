@@ -6,7 +6,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { promisify } from "node:util";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
-import { type Ledger, type Task, taskTreeId } from "./ledger.ts";
+import { bindingReason, ExecutionBlocked, type Ledger, type Task, taskTreeId } from "./ledger.ts";
 import { stamp } from "./stamp.ts";
 
 const run = promisify(execFile);
@@ -53,29 +53,55 @@ export class Deliveries {
 		if (!task.delivery) return this.repo;
 		const current = this.ledger.verifyProject(task);
 		if (current.state !== "running") throw Error("assignment expired");
-		const { automation, branch, base } = current.delivery!;
+		const { automation, branch, base, head, room, pendingTree } = current.delivery!;
+		const id = taskTreeId(task.id);
+		// 50114265 TaskTrees.prepare allocates when the row is missing. A bound task may ONLY inspect its tree.
+		if (branch || base || head || room?.session || (room && (task.round > 1 || room.phase !== "new"))) {
+			const registered = this.trees.get(id);
+			if (
+				!branch ||
+				!base ||
+				registered?.status !== "ready" ||
+				registered.repo !== this.repo ||
+				registered.branch !== branch ||
+				registered.base !== base ||
+				(automation && base !== automation.base)
+			)
+				throw new ExecutionBlocked(bindingReason);
+			const tree = await this.trees.inspect(id);
+			if (tree.head !== (head ?? base)) {
+				// The only permitted crash window is our own atomic update-ref, before recording head.
+				if (
+					!pendingTree ||
+					tree.dirty ||
+					(await git(tree.folder, "show", "-s", "--format=%P %T", "HEAD")).trim() !==
+						(head ?? base) + " " + pendingTree
+				)
+					throw new ExecutionBlocked(bindingReason);
+			}
+			this.ledger.executing(task, tree.folder);
+			return tree.folder;
+		}
 		// TaskTrees' main policy prefers origin/main but allows a local fallback for offline manual work.
 		// Pin a new automated checkout on both sides of creation. Revisions keep the registered base.
 		const verifyBase = async () => {
 			if (
 				automation &&
-				!branch &&
 				(await git(this.repo, "rev-parse", "--verify", `${tracking}^{commit}`)).trim() !== automation.base
 			)
 				throw Error("base changed");
 		};
 		await verifyBase();
-		const tree = await this.trees.prepare(taskTreeId(task.id), this.repo, "refs/heads/main");
+		this.ledger.verifyProject(task);
+		const tree = await this.trees.prepare(id, this.repo, "refs/heads/main");
 		await verifyBase();
 		this.ledger.verifyProject(task);
-		if ((automation && tree.base !== automation.base) || (base && base !== tree.base)) throw Error("base changed");
-		if (branch && branch !== tree.branch) throw Error("branch");
-		if (!branch)
-			this.ledger.updateDelivery(
-				task,
-				{ branch: tree.branch, base: tree.base },
-				"独立工作树 · " + tree.branch + " · main " + tree.base.slice(0, 10),
-			);
+		if (automation && tree.base !== automation.base) throw Error("base changed");
+		this.ledger.updateDelivery(
+			task,
+			{ branch: tree.branch, base: tree.base },
+			"独立工作树 · " + tree.branch + " · main " + tree.base.slice(0, 10),
+		);
 		this.ledger.executing(task, tree.folder);
 		return tree.folder;
 	}
@@ -116,6 +142,7 @@ export class Deliveries {
 				)
 					throw Error("foreign change");
 			}
+			this.ledger.executing(task, folder);
 			await git(folder, "add", "--", ...paths);
 			await git(folder, "diff", "--cached", "--check");
 			const tree = (await git(folder, "write-tree")).trim();
@@ -139,6 +166,7 @@ export class Deliveries {
 				)
 					throw Error("staged content changed");
 			}
+			this.ledger.executing(task, folder);
 			await guard(folder);
 			const ready = await this.trees.inspect(taskTreeId(task.id));
 			if (ready.head !== prior || ready.branch !== d.branch || (await git(folder, "write-tree")).trim() !== tree)
@@ -150,6 +178,7 @@ export class Deliveries {
 			).trim();
 			if (!oid.test(commit)) throw Error("commit");
 			expected = commit;
+			this.ledger.executing(task, folder);
 			await git(folder, "update-ref", "--no-deref", "refs/heads/" + state.branch, commit, prior);
 		}
 		const result = await this.trees.inspect(taskTreeId(task.id));
@@ -178,6 +207,7 @@ export class Deliveries {
 			!!d?.head &&
 			!d.pendingTree &&
 			!d.released &&
+			!this.ledger.paused(task) &&
 			existsSync(this.receipt(task))
 		);
 	}
@@ -288,7 +318,13 @@ export class Deliveries {
 			this.ledger.updateDelivery(task, { released: true, hold: undefined }, "工作树已回收 · 保留分支和执行记录");
 		} catch {
 			const latest = this.ledger.read().tasks.find((t) => t.id === task.id);
-			if (latest?.state !== "closed" || latest.round !== task.round || latest.delivery?.released) return;
+			if (
+				latest?.state !== "closed" ||
+				latest.round !== task.round ||
+				latest.delivery?.released ||
+				this.ledger.paused(latest)
+			)
+				return;
 			const status = latest.delivery;
 			const hold = status?.merged ? "清理受阻，已保留现场" : "合并凭据未通过，保留工作树";
 			if (hold !== status?.hold) this.ledger.updateDelivery(task, { hold }, hold);

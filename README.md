@@ -1,8 +1,8 @@
-# RoamBlocks
+# Mio
 
-RoamBlocks 是站长基于 Pi Roam 搭建的个人工作台。站长在这里处理个人事务，和长期助理 Bunny 对话，协调项目工程 Bot 的工作。
+Mio 是站长基于 Pi Roam 搭建的个人工作台。站长在这里处理个人事务，和长期助理 Mio 对话，协调项目工程 Bot 的工作。仓库地址、目录和程序标识沿用 `RoamBlocks`；已安装界面仍显示旧名称，改名尚未实现。详见 [Mio 工作台与项目全景](docs/Mio.md)。
 
-2026 年 12 月 30 日核对的正式 Home 版本为 `0.3.12`，对应合并提交 `36218a1`。Lead、Shell、Starter 仍从原工作区加载。替换源码前先看[安装来源](docs/工程资产清单.md#插件与正式安装)。产品目标、现有能力和权限见[产品需求](docs/产品需求.md)。
+主线 Home 版本为 `0.3.16`（`plugins/roamblocks-home/release.ts` 与 `package.json`）。此前的 `0.3.15` 对应合并提交 `aef4fa6`（PR #39），`0.3.13` 对应 `80442298`（在 `0.3.12` 合并提交 `36218a1` 之上只合并 PR #28 和 PR #30）。此前本机安装核验回报确认 Home 0.3.13 曾激活并收到页面回执；当前正式窗口的版本和状态本轮未核对。Lead、Shell、Starter 仍从原工作区加载。替换源码前先看[安装来源](docs/工程资产清单.md#插件与正式安装)。产品目标、现有能力和权限见[产品需求](docs/产品需求.md)。
 
 ## 现在能做什么
 
@@ -54,6 +54,7 @@ node scripts/guard.mjs install-hooks
 | `AGENTS.md` | Agent 每轮遵守的共识和流程 |
 | `TASKS.md` | 当前任务、待验收项和历史任务 |
 | `docs/产品需求.md` | 产品目标、已实现能力、待验收项和现行权限 |
+| `docs/Mio.md` | Mio 的职责、权限、四个长期角色和验收场景 |
 | `docs/工程规范.md` | 门禁、提交、测试、复盘和本机工程循环 |
 | [工程资产清单](docs/工程资产清单.md)、[分叉核对](docs/分叉核对.md) | 安装来源、版本差异、数据归属和迁移建议 |
 | `docs/决策记录.md`、`docs/体验记录.md` | 决定和试用记录 |
@@ -69,7 +70,7 @@ node scripts/guard.mjs install-hooks
 
 ## 接手
 
-1. 读 `AGENTS.md`、[产品需求](docs/产品需求.md)和[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。
+1. 读 `AGENTS.md`、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)和[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。
 2. 读 `TASKS.md` 的当前任务，只做其中一条。
 3. 改动走 Issue、独立分支、PR、审查和门禁，见[参与说明](CONTRIBUTING.md)。
 

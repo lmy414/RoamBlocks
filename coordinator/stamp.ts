@@ -26,6 +26,6 @@ export async function stamp(ledger: Ledger, task: Task, folder: string, base: st
 		ledger.executing(task, folder);
 		if (current === before) await writeFile(file, after);
 		else if (current !== after) throw Error("version conflict");
-		ledger.written(task, path, createHash("sha256").update(after).digest("hex"));
+		ledger.written(task, path, createHash("sha256").update(after).digest("hex"), "stamp");
 	}
 }
