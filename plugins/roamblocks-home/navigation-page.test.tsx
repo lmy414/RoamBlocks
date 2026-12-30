@@ -7,14 +7,22 @@ import { waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import type { Contact } from "./contacts.ts";
 import type { IsolatedRun } from "./contract.ts";
-import { Bots, type ListenerView, ProjectNavigation, Projects, type Snapshot, type Task } from "./contract.ts";
+import {
+	Bots,
+	type ListenerView,
+	ProjectNavigation,
+	Projects,
+	RunConversation,
+	type Snapshot,
+	type Task,
+} from "./contract.ts";
+import { IsolatedConversation } from "./isolated-conversation.tsx";
 import {
 	ListenerPage,
 	lastActivity,
 	linkedFor,
 	RUN_STATES,
 	runReason,
-	safeIsolatedUrl,
 	scheduleNote,
 	suspendedIssues,
 	TaskAccess,
@@ -23,6 +31,7 @@ import {
 	treeName,
 	treeStatus,
 	useIsolatedRuns,
+	validBinding,
 } from "./navigation.tsx";
 import { Rail } from "./people.tsx";
 
@@ -348,6 +357,7 @@ test("每棵任务工作树一行，按项目隔离并隐藏已回收记录", ()
 
 function rail(
 	over: {
+		selected?: string[];
 		listened?: Contact[];
 		focused?: Task[];
 		linked?: () => { key: string; project: string; session?: string; name: string; status: string; at?: number }[];
@@ -368,6 +378,7 @@ function rail(
 			direct={bot.direct}
 			select={() => {}}
 			focusTask={(value) => over.focused?.push(value)}
+			pickRun={(_bot, run) => (binding) => over.selected?.push(run.id + ":" + binding)}
 			listen={(value) => over.listened?.push(value)}
 			listening={over.listening ?? false}
 			linked={over.linked}
@@ -394,7 +405,7 @@ test("侧栏固定监听行显示真实状态和最近活动，任务行覆盖�
 								},
 								task: async () => true,
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -466,7 +477,7 @@ test("多实例关联行预留接入点：只显示本项目行，打开器接�
 								listener: async () => ({ status: "未启用" }),
 								task: async () => true,
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -509,7 +520,7 @@ test("侧栏未接入打开器时，外部关联行只读展示为不可点击�
 								listener: async () => ({ status: "未启用" }),
 								task: async () => true,
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -543,7 +554,7 @@ test("只在 task 服务授权通过后进入原执行会话，失权后收回�
 							() => ({
 								listener: async () => listenerView(),
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 								task: async (input: unknown) => {
 									calls.push(input);
 									if (denied) throw forbidden("已失权");
@@ -593,7 +604,7 @@ test("task 服务拒绝时挂载告警而不渲染会话；归档任务不发 RP
 							() => ({
 								listener: async () => listenerView(),
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 								task: async (input: unknown) => {
 									calls.push(input);
 									throw forbidden("拒绝");
@@ -689,7 +700,98 @@ test("监听详情区分核对中、不可用、状态未知、未启动和同�
 	assert.deepEqual(page.errors, []);
 });
 
-test("从主聊进入监听和任务会话后返回主聊与 Bunny，草稿保留且校验失败有边界", async (t) => {
+test("隔离会话换版仅显式重连可重新核验，失权拒绝，迟到回执不串写草稿和请求", async (t) => {
+	const selected = { root: "desk", botId, projectId: project, id: "dev", binding: runBinding, label: "开发" };
+	const reads: (string | undefined)[] = [];
+	const sends: { revision: string; requestId: string; text: string }[] = [];
+	let current = "first";
+	let allowed = true;
+	const late = Promise.withResolvers<void>();
+	const page = await pageStandIns(
+		{
+			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Test" },
+			serve: [
+				{
+					serve: (host) =>
+						host.serve(
+							RunConversation,
+							({ root, botId: bot, projectId, id, binding }) => ({
+								read: async ({ revision }) => {
+									reads.push(revision);
+									assert.deepEqual({ root, botId: bot, projectId, id, binding, label: "开发" }, selected);
+									if (!allowed || (revision && revision !== current)) throw forbidden("拒绝");
+									return {
+										revision: current,
+										messages: [{ role: "assistant" as const, text: current }],
+										canSend: true,
+										canStop: false,
+										busy: true,
+									};
+								},
+								send: async (input) => {
+									sends.push(input);
+									if (sends.length === 1) await late.promise;
+									return null;
+								},
+								stop: async () => null,
+							}),
+							{ admit: () => constant(allow({})), untraced: true },
+						),
+				},
+			],
+		},
+		BACKGROUND_CONTEXT,
+	);
+	t.after(() => page.close(BACKGROUND_CONTEXT));
+	t.after(() => late.resolve());
+	const { screen, user } = page;
+	page.render(<IsolatedConversation selected={selected} drafts={new Map()} />);
+	await screen.findByText("first");
+	const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+	const send = () => user.click(screen.getByRole("button", { name: "发送消息" }));
+	const reconnect = () => user.click(screen.getByRole("button", { name: "重新连接" }));
+	await user.type(input, "跟进");
+	await send();
+	await waitFor(() => assert.equal(sends.length, 1));
+	current = "second";
+	await screen.findByRole("button", { name: "重新连接" }, { timeout: 4000 });
+	assert.equal(reads.at(-1), "first");
+	assert.equal(input.value, "");
+	assert.ok(input.readOnly);
+	late.resolve();
+	allowed = false;
+	const count = reads.length;
+	await reconnect();
+	await waitFor(() => assert.deepEqual(reads.slice(count), [undefined]));
+	await screen.findByRole("button", { name: "重新连接" });
+	assert.ok(input.readOnly && !input.value && !screen.queryByText("second"));
+	allowed = true;
+	await reconnect();
+	await screen.findByText("second");
+	assert.equal(reads[count + 1], undefined);
+	assert.ok(!input.readOnly && !input.value && !screen.queryByText(/未确认送达/));
+	assert.equal(sends.length, 1);
+	await user.type(input, "跟进");
+	await send();
+	await waitFor(() => assert.equal(sends.length, 2));
+	assert.equal(sends[1].revision, "second");
+	assert.ok(sends[1].requestId && sends[1].requestId !== sends[0].requestId);
+	current = "first";
+	await screen.findByRole("button", { name: "重新连接" }, { timeout: 4000 });
+	assert.equal(reads.at(-1), "second");
+	await reconnect();
+	await screen.findByText(/未确认送达/);
+	assert.equal(input.value, "跟进");
+	assert.equal(sends.length, 2);
+	await send();
+	await waitFor(() => assert.equal(input.value, ""));
+	assert.deepEqual(sends[2], sends[0]);
+	assert.deepEqual(page.errors, []);
+});
+
+test("从主聊进入隔离会话、监听和任务会话后返回主聊与 Bunny，草稿保留且校验失败有边界", async (t) => {
+	const calls: { requestId: string; revision: string }[] = [];
+	let stopped = "";
 	const page = await pageStandIns(
 		{
 			tree: {
@@ -714,11 +816,59 @@ test("从主聊进入监听和任务会话后返回主聊与 Bunny，草稿保�
 				{
 					serve: (host) =>
 						host.serve(
+							RunConversation,
+							({ id, binding }) => ({
+								read: async () => {
+									if (binding !== (id === "dev" ? runBinding : "c".repeat(64))) throw forbidden("已变更");
+									return {
+										revision: `revision-${id}`,
+										messages: [
+											{ role: "assistant" as const, text: id === "dev" ? "开发消息" : "集成消息" },
+											{ role: "tool" as const, text: "check · 执行中" },
+										],
+										canSend: true,
+										canStop: true,
+										busy: true,
+									};
+								},
+								send: async (input) => {
+									calls.push(input);
+									if (calls.length === 1) throw forbidden("回执不明");
+									return null;
+								},
+								stop: async ({ revision }) => {
+									stopped = revision;
+									return null;
+								},
+							}),
+							{ admit: () => constant(allow({})), untraced: true },
+						),
+				},
+				{
+					serve: (host) =>
+						host.serve(
 							ProjectNavigation,
 							() => ({
 								listener: async () => listenerView(),
-								runs: async () => [],
-								openRun: async () => null,
+								runs: async () => [
+									{
+										id: "dev",
+										label: "开发",
+										state: "working" as const,
+										issue: 33,
+										canOpen: true,
+										binding: runBinding,
+									},
+									{
+										id: "integration",
+										label: "集成",
+										state: "working" as const,
+										issue: 33,
+										canOpen: true,
+										binding: "c".repeat(64),
+									},
+								],
+								openRun: async () => true,
 								task: async (input: { session?: string }) => {
 									if (input.session === "sess-review") return true;
 									throw forbidden("拒绝");
@@ -742,6 +892,38 @@ test("从主聊进入监听和任务会话后返回主聊与 Bunny，草稿保�
 	await user.type(draft, "未发送的草稿");
 	const stored = () => JSON.parse(sessionStorage.getItem("roamblocks:desk") ?? "null");
 	assert.equal(stored().text, "未发送的草稿");
+	// Re-select an exact registered target, keeping a failed delivery retryable once.
+	const choose = async (name: string) => {
+		await user.click(await screen.findByRole("button", { name: new RegExp(`^隔离会话 ${name} ·`) }));
+		await screen.findByRole("heading", { name: `${name} · 隔离 Pi` });
+		return (await screen.findByRole("textbox", { name: `给${name}发送消息` })) as HTMLTextAreaElement;
+	};
+	const first = await choose("开发");
+	await screen.findByText("开发消息");
+	await screen.findByText("check · 执行中");
+	await user.type(first, "跟进文本");
+	await user.click(screen.getByRole("button", { name: "发送消息" }));
+	await screen.findByText(/未确认送达/);
+	const second = await choose("集成");
+	await screen.findByText("集成消息");
+	assert.equal(second.value, "");
+	assert.equal(screen.queryByText("开发消息"), null);
+	await user.type(second, "集成草稿");
+	const again = await choose("开发");
+	await screen.findByText(/未确认送达/);
+	assert.equal(again.value, "跟进文本");
+	await user.click(screen.getByRole("button", { name: "发送消息" }));
+	await waitFor(() => assert.equal(again.value, ""));
+	assert.equal(calls.length, 2);
+	assert.deepEqual(calls[1], calls[0]);
+	assert.ok(calls[0].requestId);
+	assert.equal(calls[0].revision, "revision-dev");
+	await user.click(screen.getByRole("button", { name: "停止" }));
+	await waitFor(() => assert.equal(stopped, "revision-dev"));
+	const back = await choose("集成");
+	await screen.findByText("集成消息");
+	assert.equal(back.value, "集成草稿");
+	assert.equal(stored().text, "未发送的草稿");
 	// Enter the fixed listener row; Bunny's draft is kept in storage and the composer is restored on return.
 	await user.click(await screen.findByRole("button", { name: /^项目监听 · 监听中/ }));
 	await screen.findByRole("heading", { name: "项目监听" });
@@ -764,29 +946,20 @@ test("从主聊进入监听和任务会话后返回主聊与 Bunny，草稿保�
 	assert.deepEqual(page.errors, []);
 });
 
-const runUrl = "http://127.0.0.1:4321/at/w/11111111-1111-7111-8111-111111111111";
+const runBinding = "b".repeat(64);
 
-test("隔离运行只接受 127.0.0.1 官方会话地址，状态和原因按真实值展示", () => {
-	assert.equal(safeIsolatedUrl(runUrl), runUrl);
-	// 用 URL API 合成仅含占位 userinfo 的反例，不在源码里写明文登录地址。
-	const userinfo = new URL(runUrl);
-	userinfo.username = "u";
-	userinfo.password = "p";
+test("隔离运行只接受关联标识，拒绝跳转地址，状态和原因按真实值展示", () => {
+	assert.equal(validBinding(runBinding), true);
 	for (const bad of [
 		null,
 		undefined,
 		"",
-		"https://127.0.0.1:4321/at/w/11111111-1111-7111-8111-111111111111",
-		"http://localhost:4321/at/w/11111111-1111-7111-8111-111111111111",
-		"http://127.0.0.1/at/w/11111111-1111-7111-8111-111111111111",
-		"http://127.0.0.1:4321/at/w/11111111-1111-7111-8111-111111111111?token=secret",
-		"http://127.0.0.1:4321/at/w/11111111-1111-7111-8111-111111111111#x",
-		userinfo.href,
-		"http://127.0.0.1:4321/login",
-		"http://127.0.0.1:4321/at/w/not-a-workspace",
-		"file:///etc/passwd",
+		"http://127.0.0.1:4321/at/w/x",
+		"file:///x",
+		"https://example.org",
+		"x".repeat(64),
 	]) {
-		assert.equal(safeIsolatedUrl(bad), undefined, String(bad));
+		assert.equal(validBinding(bad), false);
 	}
 	assert.deepEqual(RUN_STATES, {
 		working: "执行中",
@@ -811,14 +984,39 @@ test("隔离运行只接受 127.0.0.1 官方会话地址，状态和原因按真
 
 test("隔离执行按会话分行显示真实短名、状态、最近活动、来源，离线行停用并显示原因", async (t) => {
 	const scopeCalls: unknown[] = [];
+	const selected: string[] = [];
 	const openCalls: unknown[] = [];
 	const runs: IsolatedRun[] = [
-		{ id: "run-a", issue: 20, label: "隔离甲", state: "working", lastActivity: T0 + 2 * MIN, canOpen: true },
-		{ id: "run-b", issue: 20, label: "隔离乙", state: "reviewing", lastActivity: T0 + MIN, canOpen: true },
-		{ id: "run-c", issue: 21, label: "隔离丙", state: "decision", canOpen: true },
+		{
+			id: "run-a",
+			issue: 20,
+			label: "隔离甲",
+			state: "working",
+			lastActivity: T0 + 2 * MIN,
+			canOpen: true,
+			binding: runBinding,
+		},
+		{
+			id: "run-b",
+			issue: 20,
+			label: "隔离乙",
+			state: "reviewing",
+			lastActivity: T0 + MIN,
+			canOpen: true,
+			binding: "a".repeat(64),
+		},
+		{ id: "run-c", issue: 21, label: "隔离丙", state: "decision", canOpen: true, binding: "d".repeat(64) },
 		{ id: "run-off", issue: 22, label: "隔离丁", state: "offline", lastActivity: T0 + MIN, canOpen: false },
 		{ id: "run-unk", issue: 23, label: "隔离戊", state: "unknown", canOpen: false },
-		{ id: "run-fail", issue: 24, label: "隔离己", state: "failed", lastActivity: T0 + 3 * MIN, canOpen: true },
+		{
+			id: "run-fail",
+			issue: 24,
+			label: "隔离己",
+			state: "failed",
+			lastActivity: T0 + 3 * MIN,
+			canOpen: true,
+			binding: "e".repeat(64),
+		},
 	];
 	const page = await pageStandIns(
 		{
@@ -837,7 +1035,7 @@ test("隔离执行按会话分行显示真实短名、状态、最近活动、�
 								},
 								openRun: async (input: unknown) => {
 									openCalls.push(input);
-									return runUrl;
+									return true;
 								},
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
@@ -849,7 +1047,7 @@ test("隔离执行按会话分行显示真实短名、状态、最近活动、�
 	);
 	t.after(() => page.close(BACKGROUND_CONTEXT));
 	const opened = t.mock.method(window, "open", () => null);
-	page.render(rail());
+	page.render(rail({ selected }));
 	const { screen, user } = page;
 	const list = await screen.findByRole("list", { name: "工程 Bot 的会话" });
 	const first = await within(list).findByRole("button", {
@@ -880,15 +1078,21 @@ test("隔离执行按会话分行显示真实短名、状态、最近活动、�
 	assert.match(unknown?.textContent ?? "", /状态未知/);
 	// The listener row stays above every other row.
 	assert.match(within(list).getAllByRole("button")[0].getAttribute("aria-label") ?? "", /^项目监听/);
-	// Clicking asks for a fresh decision, then opens the isolated address with noopener noreferrer.
+	// A fresh resolution selects the original run in the desk. Never navigate to a signed-out origin.
 	await user.click(first);
-	await waitFor(() => assert.equal(opened.mock.callCount(), 1));
-	assert.deepEqual(JSON.parse(JSON.stringify(openCalls[0])), { root: "desk", botId, projectId: project, id: "run-a" });
-	assert.deepEqual(opened.mock.calls[0].arguments, [runUrl, "_blank", "noopener,noreferrer"]);
+	await waitFor(() => assert.deepEqual(selected, ["run-a:" + runBinding]));
+	assert.deepEqual(JSON.parse(JSON.stringify(openCalls[0])), {
+		root: "desk",
+		botId,
+		projectId: project,
+		id: "run-a",
+		binding: runBinding,
+	});
+	assert.equal(opened.mock.callCount(), 0);
 	assert.deepEqual(page.errors, []);
 });
 
-test("点击 openRun 返回空时不打开，清掉旧行并显示真实原因", async (t) => {
+test("点击 openRun 拒绝旧标识时不打开，清掉旧行并显示真实原因", async (t) => {
 	let cleared = false;
 	let runsCalls = 0;
 	let openCalls = 0;
@@ -907,12 +1111,21 @@ test("点击 openRun 返回空时不打开，清掉旧行并显示真实原因",
 									runsCalls++;
 									return cleared
 										? []
-										: [{ id: "run-a", issue: 20, label: "隔离甲", state: "working", canOpen: true }];
+										: [
+												{
+													id: "run-a",
+													issue: 20,
+													label: "隔离甲",
+													state: "working",
+													canOpen: true,
+													binding: runBinding,
+												},
+											];
 								},
 								openRun: async () => {
 									openCalls++;
 									cleared = true;
-									return null;
+									return false;
 								},
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
@@ -940,7 +1153,7 @@ test("点击 openRun 返回空时不打开，清掉旧行并显示真实原因",
 	assert.deepEqual(page.errors, []);
 });
 
-test("openRun 返回非官方地址时不打开并显示原因，行可再次尝试", async (t) => {
+test("登记行标识不合法时不打开并显示原因，行可再次尝试", async (t) => {
 	const page = await pageStandIns(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Test" },
@@ -953,9 +1166,9 @@ test("openRun 返回非官方地址时不打开并显示原因，行可再次尝
 								listener: async () => ({ status: "未启用" }),
 								task: async () => true,
 								runs: async () => [
-									{ id: "run-a", issue: 20, label: "隔离甲", state: "working", canOpen: true },
+									{ id: "run-a", issue: 20, label: "隔离甲", state: "working", canOpen: true, binding: "bad" },
 								],
-								openRun: async () => "https://evil.example/at/w/11111111-1111-7111-8111-111111111111",
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -970,7 +1183,7 @@ test("openRun 返回非官方地址时不打开并显示原因，行可再次尝
 	const { screen, user } = page;
 	const list = await screen.findByRole("list", { name: "工程 Bot 的会话" });
 	await user.click(await within(list).findByRole("button", { name: /隔离会话 隔离甲/ }));
-	await within(list).findByText(/隔离地址无效，未打开/);
+	await within(list).findByText(/隔离会话标识无效，未打开/);
 	assert.equal(opened.mock.callCount(), 0);
 	// Nothing opened, but a later fresh read may still retry instead of locking the row forever.
 	await within(list).findByRole("button", { name: /隔离会话 隔离甲/ });
@@ -1021,7 +1234,7 @@ test("隔离运行刷新失败或切换项目时清除旧状态，不保留上�
 									if (mode === "fail") throw forbidden("失权");
 									return [{ id: "run-a", issue: 20, label: "隔离甲", state: "working", canOpen: true }];
 								},
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -1114,7 +1327,7 @@ test("监听不可用时侧栏自动单保留本地执行状态并明确调度�
 								},
 								task: async () => true,
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),
@@ -1157,11 +1370,18 @@ test("openRun 失败后新一轮读取恢复可点时，行不再被旧结果永
 								listener: async () => ({ status: "未启用" }),
 								task: async () => true,
 								runs: async () => [
-									{ id: "run-a", issue: 20, label: "隔离甲", state: "working", canOpen: true },
+									{
+										id: "run-a",
+										issue: 20,
+										label: "隔离甲",
+										state: "working",
+										canOpen: true,
+										binding: runBinding,
+									},
 								],
 								openRun: async () => {
 									openCalls++;
-									return openCalls === 1 ? null : runUrl;
+									return openCalls > 1;
 								},
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
@@ -1173,7 +1393,8 @@ test("openRun 失败后新一轮读取恢复可点时，行不再被旧结果永
 	);
 	t.after(() => page.close(BACKGROUND_CONTEXT));
 	const opened = t.mock.method(window, "open", () => null);
-	page.render(rail());
+	const selected: string[] = [];
+	page.render(rail({ selected }));
 	const { screen, user } = page;
 	const list = await screen.findByRole("list", { name: "工程 Bot 的会话" });
 	const row = await within(list).findByRole("button", { name: /隔离会话 隔离甲/ });
@@ -1183,8 +1404,8 @@ test("openRun 失败后新一轮读取恢复可点时，行不再被旧结果永
 	// The next fresh read still reports canOpen, so the row stays clickable without switching project.
 	const again = await within(list).findByRole("button", { name: /隔离会话 隔离甲/ });
 	await user.click(again);
-	await waitFor(() => assert.equal(opened.mock.callCount(), 1));
-	assert.deepEqual(opened.mock.calls[0].arguments, [runUrl, "_blank", "noopener,noreferrer"]);
+	await waitFor(() => assert.deepEqual(selected, ["run-a:" + runBinding]));
+	assert.equal(opened.mock.callCount(), 0);
 	await waitFor(() => assert.equal(within(list).queryByText(/无法打开：隔离端离线或已失权/), null));
 	assert.deepEqual(page.errors, []);
 });
@@ -1202,7 +1423,7 @@ test("仅外部关联行时联系人也提供 aria-controls 指向对应列表",
 								listener: async () => ({ status: "未启用" }),
 								task: async () => true,
 								runs: async () => [],
-								openRun: async () => null,
+								openRun: async () => false,
 							}),
 							{ admit: () => constant(allow({})), untraced: true },
 						),

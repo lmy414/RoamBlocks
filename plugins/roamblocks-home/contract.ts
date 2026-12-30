@@ -144,6 +144,7 @@ export type IsolatedRun = {
 		| "unknown";
 	lastActivity?: number;
 	canOpen: boolean;
+	binding?: string;
 };
 export type ListenerView = {
 	status: string;
@@ -160,7 +161,27 @@ export const ProjectNavigation = home.remote("project-navigation", {
 		listener: method(obj({ ...projectScope, detail: bool() }), unknown() as Schema<ListenerView>),
 		task: method(obj({ ...projectScope, task: id, round: int({ min: 1 }), session: id }), bool()),
 		runs: method(obj(projectScope), unknown() as Schema<IsolatedRun[]>),
-		openRun: method(obj({ ...projectScope, id: id }), unknown() as Schema<string | null>),
+		openRun: method(obj({ ...projectScope, id, binding: id }), bool()),
+	},
+});
+// A revision identifies a row, never its authority. The server resolves the instance on every operation.
+export type RunMessage = { role: "user" | "assistant" | "tool"; text: string; at?: number };
+export type RunChat = {
+	revision: string;
+	messages: RunMessage[];
+	busy: boolean;
+	canSend: boolean;
+	canStop: boolean;
+};
+export const RunConversation = home.remote("isolated-conversation", {
+	version: 1,
+	params: { ...projectScope, id, binding: id },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	methods: {
+		read: method(obj({ revision: opt(id) }), unknown() as Schema<RunChat>),
+		send: method(obj({ revision: id, requestId: id, text: str({ min: 1, max: 16000 }) })),
+		stop: method(obj({ revision: id })),
 	},
 });
 const snapshot = unknown() as Schema<Snapshot>;

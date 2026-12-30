@@ -8,6 +8,7 @@
 //      各写一份 isolated-instances/<端口>.json，形状相同、端口各自独立。阅读端逐份严格校验后合并，
 //      跨清单重复的 id/session/workspace 整组丢弃，合并后超上限整份作废。依据见 docs/任务会话.md#多实例登记。
 // 验证：node --test plugins/roamblocks-home/isolated-runs.test.ts。
+import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { IsolatedRun, ProjectScope } from "./contract.ts";
@@ -280,6 +281,13 @@ function statusOf(home: string, entry: Entry, now: number): Status | null {
 	return status;
 }
 
+// Pin the row before rendering it. Heartbeats change continuously, the registered target does not.
+function bindingOf({ id, issue, label, port, session, workspace }: Entry) {
+	return createHash("sha256")
+		.update(JSON.stringify([id, issue, label, port, session, workspace]))
+		.digest("hex");
+}
+
 /** 无有效状态即 unknown 且不可跳，绝不显示 working。 */
 function view(entry: Entry, status: Status | null, now: number): IsolatedRun {
 	const run: IsolatedRun = { id: entry.id, issue: entry.issue, label: entry.label, state: "unknown", canOpen: false };
@@ -288,6 +296,7 @@ function view(entry: Entry, status: Status | null, now: number): IsolatedRun {
 	run.state = fresh ? status.state : "offline";
 	if (status.lastActivity !== undefined) run.lastActivity = status.lastActivity;
 	run.canOpen = fresh && status.state !== "offline" && status.state !== "unknown";
+	if (run.canOpen) run.binding = bindingOf(entry);
 	return run;
 }
 
@@ -299,12 +308,12 @@ export function readIsolatedRuns(data: string, scope: IsolatedScope): IsolatedRu
 }
 
 /** 点击时重新读盘并重新校验，不使用任何缓存；不可跳即 null。 */
-export function openIsolatedRun(data: string, scope: IsolatedScope, id: string): string | null {
+export function openIsolatedRun(data: string, scope: IsolatedScope, id: string, binding: string): string | null {
 	if (typeof id !== "string" || !ID.test(id)) return null;
 	const loaded = load(data, scope);
 	if (loaded === null) return null;
 	const entry = loaded.rows.find((row) => row.id === id);
-	if (entry === undefined) return null;
+	if (entry === undefined || bindingOf(entry) !== binding) return null;
 	const now = Date.now();
 	const status = statusOf(loaded.home, entry, now);
 	if (status === null) return null;

@@ -546,16 +546,18 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 			async (r) => (await r.get(ProjectNavigation, {})).runs({ root: "desk", botId, projectId, ...patch }, r),
 			ctx,
 		);
+	let binding = "0".repeat(64);
 	const openRun = (patch: Record<string, unknown> & { id: string }, caller = client) =>
 		caller.root(
-			async (r) => (await r.get(ProjectNavigation, {})).openRun({ root: "desk", botId, projectId, ...patch }, r),
+			async (r) =>
+				(await r.get(ProjectNavigation, {})).openRun({ root: "desk", botId, projectId, binding, ...patch }, r),
 			ctx,
 		);
 	assert.deepEqual(await runs(), []);
 	for (const patch of [{ root: "other" }, { botId: projectId }, { projectId: botId }])
 		await assert.rejects(runs(patch));
 	await assert.rejects(runs({}, await s.client(intruder, ctx)));
-	assert.equal(await openRun({ id: "run-1" }), null);
+	assert.equal(await openRun({ id: "run-1" }), false);
 	// A real session and its leaf workspace share one official id; a mismatched pair stays visible but cannot open.
 	const runId = randomUUID();
 	const runSession = runId;
@@ -596,6 +598,9 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 		observedAt,
 		lastActivity: observedAt - 1000,
 	});
+	binding = (await runs())[0].binding ?? "";
+	assert.match(binding, /^[a-f0-9]{64}$/);
+	assert.equal(await openRun({ id: "run-1", binding: "0".repeat(64) }), false);
 	const expected = [
 		{
 			id: "run-1",
@@ -604,20 +609,21 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 			state: "working",
 			lastActivity: observedAt - 1000,
 			canOpen: true,
+			binding,
 		},
 		{ id: "run-2", issue: 31, label: "失配 #31", state: "unknown", canOpen: false },
 	];
 	assert.deepEqual(await runs(), expected);
-	assert.equal(await openRun({ id: "run-1" }), `http://127.0.0.1:41234/at/w/${runWorkspace}`);
-	assert.equal(await openRun({ id: "run-2" }), null);
-	assert.equal(await openRun({ id: "unknown" }), null);
+	assert.equal(await openRun({ id: "run-1" }), true);
+	assert.equal(await openRun({ id: "run-2" }), false);
+	assert.equal(await openRun({ id: "unknown" }), false);
 	await assert.rejects(openRun({ id: "run-1", root: "other" }));
 	await assert.rejects(openRun({ id: "run-1" }, await s.client(intruder, ctx)));
 	// Locking the event journal never blocks or hides registered runs.
 	ev.exec("BEGIN EXCLUSIVE");
 	try {
 		assert.deepEqual(await runs(), expected);
-		assert.equal(await openRun({ id: "run-1" }), `http://127.0.0.1:41234/at/w/${runWorkspace}`);
+		assert.equal(await openRun({ id: "run-1" }), true);
 	} finally {
 		ev.exec("ROLLBACK");
 	}
@@ -646,7 +652,7 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 		state: "offline",
 		observedAt,
 	});
-	assert.equal(await openRun({ id: "run-1" }), null);
+	assert.equal(await openRun({ id: "run-1" }), false);
 	assert.equal((await runs())[0].state, "offline");
 	assert.deepEqual(s.errors, []);
 });

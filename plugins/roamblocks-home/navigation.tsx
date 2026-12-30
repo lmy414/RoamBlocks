@@ -99,26 +99,10 @@ export function runReason(run: IsolatedRun) {
 	return "";
 }
 
-// Only the official isolated session address on 127.0.0.1 is opened; never a login link or query token.
-export function safeIsolatedUrl(value: string | null | undefined) {
-	if (typeof value !== "string") return undefined;
-	try {
-		const url = new URL(value);
-		if (
-			url.protocol !== "http:" ||
-			url.hostname !== "127.0.0.1" ||
-			!url.port ||
-			url.username ||
-			url.password ||
-			url.search ||
-			url.hash
-		)
-			return undefined;
-		if (!/^\/at\/w\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(url.pathname)) return undefined;
-		return url.href;
-	} catch {
-		return undefined;
-	}
+// This opaque identifier pins a click to the exact registered leaf, including its instance.
+// No address from a different Pi is navigated to or used as a sign-in.
+export function validBinding(value: unknown): value is string {
+	return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 
 // Issue numbers whose scheduler stream is held for a human decision in the same project.
@@ -220,26 +204,34 @@ export function useIsolatedRuns(root: string, bot?: Contact, interval = SIDEBAR_
 }
 
 // Opening asks the server to re-read and re-check every click; disabled rows never call it.
-export function useIsolatedOpen(root: string, bot?: Contact) {
+export type PickRun = (bot: Contact, run: IsolatedRun) => (binding: string) => void;
+
+export function useIsolatedOpen(root: string, bot?: Contact, prepare?: PickRun) {
 	const host = useHost();
 	const [outcome, setOutcome] = useState<{ id: string; reason: string }>();
 	const [tick, bump] = useState(0);
 	async function open(run: IsolatedRun) {
 		if (!bot?.folders.length || !run.canOpen) return;
+		const finish = prepare?.(bot, run);
 		const scope = { root, botId: bot.id, projectId: bot.folders[0].project };
 		let reason: string | undefined;
 		try {
+			const binding = run.binding;
+			if (!validBinding(binding)) {
+				setOutcome({ id: run.id, reason: "隔离会话标识无效，未打开" });
+				bump((value) => value + 1);
+				return;
+			}
 			const value = await host.root(
-				async (ctx) => (await ctx.get(ProjectNavigation, {})).openRun({ ...scope, id: run.id }, ctx),
-				BACKGROUND_CONTEXT,
+				async (ctx) => (await ctx.get(ProjectNavigation, {})).openRun({ ...scope, id: run.id, binding }, ctx),
+				withAbortSignal(AbortSignal.timeout(10000), BACKGROUND_CONTEXT),
 			);
-			const url = safeIsolatedUrl(value);
-			if (url) {
-				window.open(url, "_blank", "noopener,noreferrer");
+			if (value === true && finish) {
+				finish(binding);
 				setOutcome(undefined);
 				return;
 			}
-			reason = typeof value === "string" ? "隔离地址无效，未打开" : "无法打开：隔离端离线或已失权";
+			reason = value === false ? "无法打开：隔离端离线或已失权，登记可能已变更" : "隔离会话标识无效，未打开";
 		} catch {
 			reason = "无法打开：隔离端离线或已失权";
 		}

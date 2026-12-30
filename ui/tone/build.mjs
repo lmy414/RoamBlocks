@@ -225,6 +225,43 @@ styles.walkRules((rule) => {
 styles.walkAtRules("layer", (rule) => {
 	if (rule.params === "properties") rule.params = "rb-tone-properties";
 });
+// Verify Home's local theme against the same pin as the bundle (MIT, THIRD_PARTY_LICENSES).
+// styles/01-tokens.generated.css:6–73,512–556 and theme-engine.ts:55–61,126–144.
+// Pi supplies state colours. Only canvas, ink and native fonts belong to this slice.
+const tokens = postcss.parse(git(`${brand}/styles/01-tokens.generated.css`));
+const home = postcss.parse(read(join(dist, "../home.module.css")));
+function value(sheet, selector, prop) {
+	const rule = sheet.nodes.find(
+		(node) => node.type === "rule" && node.selectors.includes(selector),
+	);
+	const decl = rule?.nodes.find((node) => node.prop === prop);
+	assert(decl, `Missing ${selector} ${prop}`);
+	return decl.value.replace(/\s+/g, " ");
+}
+const scope = ":where(.home, .back)";
+const dark = '[data-tone-mode="dark"]';
+const systemDark = home.nodes.find(
+	(node) =>
+		node.name === "media" && node.params === "(prefers-color-scheme: dark)",
+);
+assert(systemDark);
+for (const [sheet, selector, source] of [
+	[home, scope, ":root"],
+	[home, `:root[data-color-scheme="dark"] ${scope}`, dark],
+	[systemDark, `:root:not([data-color-scheme]) ${scope}`, dark],
+]) {
+	for (const prop of ["color-scheme", "--tone-bg", "--tone-ink"]) {
+		assert.equal(value(sheet, selector, prop), value(tokens, source, prop));
+	}
+}
+const engine = git("packages/core/src/theme-engine.ts");
+const system = ["TONE_LATIN_SANS_CORE", "TONE_OS_CJK_FALLBACK"].map(
+	(name) => engine.match(new RegExp(`const ${name} =\\s*'([^']+)'`))[1],
+);
+assert.equal(
+	value(home, `${scope}[data-tone-font="system"]`, "--tone-font-sans"),
+	system.join(", "),
+);
 const css = styles.toString();
 const checkCss = esbuild.transformSync(css, {
 	loader: "local-css",

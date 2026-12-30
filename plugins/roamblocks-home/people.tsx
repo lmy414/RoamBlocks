@@ -32,6 +32,7 @@ import {
 	type LinkedSource,
 	lastActivity,
 	linkedFor,
+	type PickRun,
 	RUN_STATES,
 	roomOf,
 	runReason,
@@ -82,6 +83,8 @@ function Details({
 	root,
 	linked,
 	openLinked,
+	pickRun,
+	selectedRun,
 	runs,
 }: {
 	bot: Contact;
@@ -95,12 +98,14 @@ function Details({
 	root: string;
 	linked?: LinkedRow[];
 	openLinked?: (row: LinkedRow) => void;
+	pickRun?: PickRun;
+	selectedRun?: string;
 	runs?: boolean;
 }) {
 	const summary = useMonitor(root, listen && !monitor ? bot : undefined, true, SIDEBAR_INTERVAL);
 	const state = monitor ?? summary;
 	const at = lastActivity(state.log);
-	const opener = useIsolatedOpen(root, runs ? bot : undefined);
+	const opener = useIsolatedOpen(root, runs ? bot : undefined, pickRun);
 	const isolated = useIsolatedRuns(root, runs ? bot : undefined, SIDEBAR_INTERVAL, opener.tick);
 	return (
 		<ul id={id} className={s.details} aria-label={`${bot.name} 的会话`}>
@@ -239,13 +244,14 @@ function Details({
 						</span>
 					);
 					return (
-						<li key={`run-${run.id}`}>
+						<li key={`run-${run.binding ?? run.id}`}>
 							{run.canOpen && !blocked ? (
 								<ToneButton
 									size="sm"
 									variant="ghost"
 									title={fullTitle}
 									aria-label={label}
+									aria-current={selectedRun && selectedRun === run.binding ? "page" : undefined}
 									onClick={() => void opener.open(run)}
 								>
 									{body}
@@ -370,6 +376,8 @@ export function Rail({
 	monitor,
 	linked,
 	openLinked,
+	pickRun,
+	selectedRun,
 	loading,
 	id,
 }: {
@@ -388,6 +396,8 @@ export function Rail({
 	monitor?: ListenerView;
 	linked?: LinkedSource;
 	openLinked?: (row: LinkedRow) => void;
+	pickRun?: PickRun;
+	selectedRun?: string;
 	loading: boolean;
 	id: string;
 }) {
@@ -503,7 +513,7 @@ export function Rail({
 							<ToneListCell
 								className={s.contact}
 								density="compact"
-								aria-current={!listening && direct === c.direct ? "page" : undefined}
+								aria-current={!listening && !selectedRun && direct === c.direct ? "page" : undefined}
 								aria-controls={canListen || canRuns || rows.length || linkedHere.length ? groupId : undefined}
 								title={c.name}
 								leadingIcon={<Portrait id={c.face ?? c.id} src={c.avatar} />}
@@ -525,6 +535,8 @@ export function Rail({
 									monitor={active?.id === c.id ? monitor : undefined}
 									linked={linkedHere}
 									openLinked={openLinked}
+									pickRun={pickRun}
+									selectedRun={active?.id === c.id ? selectedRun : undefined}
 									runs={canRuns}
 								/>
 							)}
