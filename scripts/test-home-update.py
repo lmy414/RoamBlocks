@@ -1083,6 +1083,11 @@ def exercise(browser, port):
         return
     release("stage")
     version = status()["next"]
+    manifest = json.loads((STORE / version / "manifest.json").read_text())
+    if not any(name.endswith(".tsx") for name in manifest["files"]):
+        # 0.3.17 起发布不再带页面（Issue #43）。界面回归改由 scripts/test-native.py 覆盖原生版，
+        # 本脚本只核对仍带页面的旧版，页面控件、草稿和热更新都在那些版本里。
+        raise SystemExit("staged release ships no page facet: run scripts/test-native.py for a native release")
     module = Path("plugins") / NAME / "dist"
     for asset in ("tone.js", "tone.d.ts", "tone.module.css", "THIRD_PARTY_LICENSES"):
         assert (STORE / version / module / asset).read_bytes() == (ROOT / module / asset).read_bytes()
