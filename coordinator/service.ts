@@ -1,12 +1,25 @@
 import { join } from "node:path";
 import { maintain, remember, type Scope } from "../plugins/roamblocks-home/memory.ts";
-import type { RoomPort } from "../plugins/roamblocks-home/task-wire.ts";
-import { openActor, type Source } from "./agent.ts";
+import { ModelUnavailableError } from "../plugins/roamblocks-home/roles.ts";
+import type { ExecutorPolicy, RoomPort } from "../plugins/roamblocks-home/task-wire.ts";
+import { openActor, type Source, type SourceResolver } from "./agent.ts";
 import { BotTrees } from "./bot-trees.ts";
 import { Deliveries } from "./delivery.ts";
-import { type Command, Ledger, ProjectUnavailable, type Task } from "./ledger.ts";
+import {
+	BudgetWait,
+	bindingReason,
+	type Command,
+	ExecutionBlocked,
+	Ledger,
+	ProjectUnavailable,
+	pausedReason,
+	type Task,
+} from "./ledger.ts";
 import { Serial } from "./routing.ts";
-import { Sessions } from "./sessions.ts";
+import { executorPolicy, isBudgetBusy, Sessions } from "./sessions.ts";
+import { UsageStore } from "./usage.ts";
+
+export type { SourceResolver };
 
 export class Service {
 	ledger: Ledger;
@@ -16,20 +29,36 @@ export class Service {
 	private timer: ReturnType<typeof setInterval>;
 	dir: string;
 	project: string;
-	source: Source;
+	source?: Source;
+	private sourceFor?: SourceResolver;
+	readonly usage: UsageStore;
 	serial = new Serial();
 	active = new Set<string>();
 	stopping = false;
 	running = new Set<Promise<void>>();
 	readonly sessions?: Sessions;
-	constructor(dir: string, project: string, owner: string, source: Source, port?: RoomPort) {
+	constructor(
+		dir: string,
+		project: string,
+		owner: string,
+		source: Source | undefined,
+		port?: RoomPort,
+		policy?: ExecutorPolicy,
+		sourceFor?: SourceResolver,
+	) {
 		this.dir = dir;
 		this.project = project;
 		this.source = source;
+		this.sourceFor = sourceFor;
 		this.ledger = new Ledger(join(dir, "tasks.sqlite"), owner, project, true);
+		this.usage = new UsageStore(this.ledger.db);
 		this.trees = new BotTrees(this.ledger, project);
 		this.deliveries = new Deliveries(this.ledger, project, dir);
-		if (port) this.sessions = new Sessions(this.ledger, this.deliveries, port, dir);
+		if (port) {
+			// The host resolves both paths at dispatch. Fixed-source callers can still supply an isolated RoomPort.
+			const nativePolicy = policy ?? (sourceFor ? executorPolicy(dir, this.usage) : undefined);
+			this.sessions = new Sessions(this.ledger, this.deliveries, port, dir, nativePolicy, this.usage);
+		}
 		this.timer = setInterval(() => this.collect(), 30000);
 		this.sweep = setInterval(() => {
 			try {
@@ -86,7 +115,10 @@ export class Service {
 	}
 	collect() {
 		if (this.stopping) return;
-		const pending = this.ledger.read().tasks.filter((t) => !this.active.has(t.worker) && this.deliveries.canCheck(t));
+		const { tasks } = this.ledger.read();
+		// A quote can expire or settle in another process without a local worker completing.
+		if (tasks.some((t) => t.state === "queued" && t.budgetWait)) this.wake();
+		const pending = tasks.filter((t) => !this.active.has(t.worker) && this.deliveries.canCheck(t));
 		if (pending.length)
 			this.launch("cleanup", async () => {
 				for (const task of pending) {
@@ -115,11 +147,22 @@ export class Service {
 		const start = (task: Task) =>
 			this.launch(task.worker, async () => {
 				const result = await this.run(task.worker + "-" + task.round, task.input, task);
-				this.ledger.settle(task, result);
+				if (result.wait) this.ledger.park(task, result.wait);
+				else this.ledger.settle(task, result);
 			});
-		for (const task of book.tasks) if (task.state === "running") start(task);
+		// 50114265 host.ts:ensure and github-loop/operations.mjs:resume wake the same service.
+		// Park only orphaned work. A live worker must still settle its late report under the original identity.
+		for (const task of book.tasks) {
+			if (task.state !== "running" || this.active.has(task.worker)) continue;
+			if (this.ledger.paused(task)) this.ledger.park(task);
+			else start(task);
+		}
 		for (let i = 0; i < 2 && book.tasks.some((t) => t.state === "queued"); i++) {
-			const task = this.ledger.claim();
+			// 55e24491 Service.launch wakes immediately on completion. Check under the claim lock
+			// before opening the room again. Hard denials go through normal admission once.
+			const task = this.ledger.claim(
+				(t, estimate) => !isBudgetBusy(this.usage.check({ projectId: t.projectId, taskId: t.id, estimate })),
+			);
 			if (!task) break;
 			start(task);
 		}
@@ -137,18 +180,36 @@ export class Service {
 	}
 	private async run(id: string, input: string, ticket?: Task) {
 		try {
+			if (ticket) {
+				this.ledger.verifyExecutor(ticket);
+				if (this.ledger.paused(ticket)) throw new ExecutionBlocked(pausedReason);
+			}
 			const folder = ticket?.checkout
 				? await this.trees.directory(ticket)
 				: ticket
 					? await this.deliveries.prepare(ticket)
 					: this.project;
-			if (ticket?.delivery?.room && !this.sessions) throw Error("没有原生会话服务");
+			if (ticket?.delivery?.room && !this.sessions) throw new ExecutionBlocked(bindingReason);
 			const native = ticket?.delivery?.room && this.sessions;
-			const a = native ? undefined : await openActor(this.dir, folder, this.ledger, this.source, ticket);
+			let a: Awaited<ReturnType<typeof openActor>> | undefined;
+			if (!native) {
+				const source = this.sourceFor
+					? await this.sourceFor(ticket ? "executor" : "main", ticket, this.usage, this.ledger.root)
+					: this.source;
+				if (!source) throw new ModelUnavailableError("尚未配置可用的本机模型");
+				a = await openActor(this.dir, folder, this.ledger, source, ticket, this.usage);
+			}
 			try {
+				if (ticket && this.ledger.paused(ticket)) throw new ExecutionBlocked(pausedReason);
 				const result = native && ticket ? await native.run(ticket, folder, input) : await a!.run(id, input);
 				if (ticket?.delivery && !result.failed) {
 					try {
+						if (this.ledger.paused(ticket))
+							return {
+								submission: id + ":" + result.submission,
+								failed: true,
+								text: pausedReason + "\n" + result.text,
+							};
 						await this.deliveries.submit(ticket, folder);
 					} catch {
 						return {
@@ -158,13 +219,21 @@ export class Service {
 						};
 					}
 				}
-				return { ...result, submission: id + ":" + String(result.submission) };
+				return { text: result.text, failed: result.failed, submission: id + ":" + String(result.submission) };
 			} finally {
 				await a?.close();
 			}
 		} catch (error) {
+			if (ticket && error instanceof BudgetWait) return { wait: error, text: error.message };
 			return {
-				text: error instanceof ProjectUnavailable ? error.message : "运行中断。请核实本机模型与执行记录后再继续。",
+				text:
+					error instanceof ProjectUnavailable ||
+					error instanceof ExecutionBlocked ||
+					error instanceof ModelUnavailableError
+						? error.message
+						: ticket?.delivery?.room
+							? "【阻塞】原生执行中断，请核对原会话、工作树、授权和模型。已保留现场。"
+							: "运行中断。请核实本机模型与执行记录后再继续。",
 				failed: true,
 				submission: id,
 			};

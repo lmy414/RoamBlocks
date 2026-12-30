@@ -14,7 +14,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { openActor } from "./agent.ts";
-import { audit } from "./audit.ts";
+import { assessSupplement, audit, type ReviewMeter } from "./audit.ts";
 import { Ledger } from "./ledger.ts";
 
 const diff = `diff --git a/docs/event.md b/docs/event.md
@@ -293,6 +293,159 @@ test("PR material has a separate tool-free review, grounded summary and replay i
 	assert.equal(faux.state.callCount, 2);
 	const updated = await audit(dir, source, work, { ...feedback, id: "2".repeat(64), material: "已解决" });
 	assert.equal(updated.decision, "pass");
+	assert.equal(faux.state.callCount, 3);
+});
+
+test("未启用项目统筹的原审查也按原任务计量，错误答案记为 hold，重开保留原身份", async (t) => {
+	const { dir, faux, source, work } = fixture(t);
+	const samples: Parameters<ReviewMeter["record"]>[0][] = [];
+	const meter: ReviewMeter = {
+		scope: { projectId: "project", round: 2 },
+		allow: () => true,
+		record(sample) {
+			samples.push(sample);
+		},
+	};
+	faux.setResponses([fauxAssistantMessage("缺少提交和证据")]);
+	const run = () => audit(dir, source, work, undefined, meter);
+	assert.equal((await run()).decision, "hold");
+	assert.equal((await run()).decision, "hold");
+	assert.equal(faux.state.callCount, 1);
+	assert.equal(samples.length, 1);
+	assert.equal(samples[0].id, `audit-${work.task}-${work.head}`);
+	assert.equal(samples[0].round, 2);
+	assert.equal(samples[0].decision, "hold");
+});
+
+test("Mio 审查绑定原需求、验收、轮次和证据，回放不重复计量，超预算不调用", async (t) => {
+	const { dir, faux, source, work } = fixture(t);
+	const criteria = {
+		projectId: "project",
+		round: 1,
+		goal: "活动改期",
+		acceptance: "改到十点且不修改日期",
+		evidence: "已核对日期与时间，Bearer private-fixture",
+		binding: "1".repeat(64),
+	};
+	const samples: Parameters<ReviewMeter["record"]>[0][] = [];
+	const calls: Parameters<ReviewMeter["allow"]>[0][] = [];
+	const meter: ReviewMeter = {
+		allow(call) {
+			calls.push(call);
+			return call.round < 3;
+		},
+		record(sample) {
+			samples.push(sample);
+		},
+	};
+	const run = (scope = criteria) => audit(dir, source, { ...work, criteria: scope }, undefined, meter);
+	let material = "";
+	faux.setResponses([
+		(context) => {
+			material = JSON.stringify(context.messages);
+			return reply(pass(work.head));
+		},
+		reply({ ...pass(work.head), decision: "revise" }),
+	]);
+	const invalid = [{ goal: "" }, { acceptance: " " }, { evidence: "" }, { binding: "" }, { round: 4 }];
+	for (const patch of invalid) {
+		assert.equal((await run({ ...criteria, ...patch })).decision, "hold");
+	}
+	assert.equal(calls.length, 0);
+	const [one, duplicate] = await Promise.all([run(), run()]);
+	assert.equal(one.decision, "pass");
+	assert.equal(one.role, "reviewer");
+	assert.equal(one.binding, criteria.binding);
+	assert.equal(one.reviewer, `audit-${work.task}-${work.head}-r1`);
+	assert.deepEqual(duplicate, one);
+	assert.deepEqual(await run(), one);
+	assert.match(material, /活动改期/);
+	assert.match(material, /不修改日期/);
+	assert.match(material, /已核对日期/);
+	assert.doesNotMatch(material, /private-fixture/);
+	const changed = [{ projectId: "other" }, { goal: "不同" }, { acceptance: "不同" }, { evidence: "不同" }];
+	for (const patch of changed) {
+		assert.equal((await run({ ...criteria, ...patch })).decision, "hold");
+	}
+	assert.equal(faux.state.callCount, 1);
+	assert.equal(samples.length, 1);
+	assert.equal(samples[0].session, one.reviewer);
+	assert.equal(samples[0].task, work.task);
+	assert.equal(samples[0].role, "reviewer");
+	assert.equal(samples[0].modelId, source.ref.modelId);
+	assert.equal(samples[0].stopReason, "stop");
+	assert.match(samples[0].api, /^faux:/);
+	assert.ok(Number.isFinite(samples[0].usage.totalTokens));
+	assert.doesNotMatch(JSON.stringify(samples), /private-fixture|日期|活动改期/);
+	const second = await run({ ...criteria, round: 2, binding: "2".repeat(64) });
+	assert.equal(second.decision, "revise");
+	assert.notEqual(second.reviewer, one.reviewer);
+	const denied = await run({ ...criteria, round: 3, binding: "3".repeat(64) });
+	assert.equal(denied.decision, "hold");
+	assert.match(denied.note, /预算/);
+	assert.deepEqual(
+		calls.map((c) => c.round),
+		[1, 2, 3],
+	);
+	assert.deepEqual(
+		samples.map((s) => s.decision),
+		["pass", "revise"],
+	);
+	assert.equal(faux.state.callCount, 2);
+});
+
+test("统筹只返回补证是否可审，非法或重复字段仍计量，放弃提交释放预留", async (t) => {
+	const { dir, faux, source, work } = fixture(t);
+	const base = {
+		projectId: "project",
+		task: work.task,
+		head: work.head,
+		round: 1,
+		goal: "修复日期",
+		acceptance: "原日期不变",
+		reason: "原文待查",
+		evidence: "核对上午九点和十点",
+	};
+	const billed: string[] = [];
+	const cancelled: string[] = [];
+	const meter: ReviewMeter = {
+		allow(call) {
+			assert.equal(call.role, "planner");
+			assert.equal(call.task, work.task);
+			return true;
+		},
+		record(sample) {
+			assert.equal(sample.decision, "hold");
+			billed.push(sample.id);
+		},
+		cancel(call) {
+			cancelled.push(call.id);
+		},
+	};
+	const check = (digit: string, form = meter) =>
+		assessSupplement(dir, source, { ...base, binding: digit.repeat(64) }, form);
+	await assert.rejects(
+		check("1", {
+			...meter,
+			beforeSubmit() {
+				throw Error("已暂停");
+			},
+		}),
+		/已暂停/,
+	);
+	assert.deepEqual(cancelled, ["planner-" + "1".repeat(64)]);
+	assert.equal(faux.state.callCount, 0);
+	faux.setResponses([
+		reply({ binding: "2".repeat(64), ready: true, decision: "pass" }),
+		fauxAssistantMessage(`{"binding":"${"3".repeat(64)}","ready":false,"ready":true}`),
+		reply({ binding: "4".repeat(64), ready: false }),
+	]);
+	await assert.rejects(check("2"));
+	await assert.rejects(check("3"));
+	assert.equal(await check("4"), false);
+	assert.equal(await check("4"), false);
+	assert.equal(billed.length, 3);
+	assert.equal(new Set(billed).size, 3);
 	assert.equal(faux.state.callCount, 3);
 });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +11,9 @@ function fixture(t: TestContext) {
 	const home = realpathSync(mkdtempSync(join(tmpdir(), "channel-log-")));
 	mkdirSync(join(home, "github-loop"));
 	const ledger = new Ledger(join(home, "tasks.sqlite"), "owner", home, true);
-	const target = { root: ledger.view().root, owner: ledger.owner, botId: "bot", projectId: "project" };
+	const binding = { owner: ledger.owner, botId: "bot", projectId: "project", repository };
+	const target = { root: ledger.view().root, ...binding };
+	writeFileSync(join(home, "github-loop", "config.json"), JSON.stringify({ ...binding, enabled: true }));
 	const db = new DatabaseSync(join(home, "github-loop", "events.sqlite"));
 	t.after(() => {
 		db.close();
@@ -20,7 +22,7 @@ function fixture(t: TestContext) {
 	});
 	db.exec(`CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT); CREATE TABLE inbox(item TEXT, decision TEXT, sent INTEGER, handled INTEGER);
 	CREATE TABLE jobs(issue INTEGER PRIMARY KEY,value TEXT); CREATE TABLE history(at INTEGER, issue INTEGER, phase TEXT, value TEXT);`);
-	db.prepare("INSERT INTO meta VALUES('channelBinding',?)").run(JSON.stringify({ ...target, repository }));
+	db.prepare("INSERT INTO meta VALUES('channelBinding',?)").run(JSON.stringify(binding));
 	function event(number: number, choice?: string, kind = "issue", action = "updated", handled = !!choice) {
 		return db
 			.prepare("INSERT INTO inbox VALUES(?,?,1,?)")

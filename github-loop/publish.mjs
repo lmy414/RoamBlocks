@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -49,7 +48,29 @@ export function publication(paths) {
 		assert.equal(ci.conclusion, "success", "主线 CI 未通过");
 		return true;
 	};
+	function ready(job, s) {
+		const receipt = json(join(releases, "ready.json"));
+		assert.equal(s.current, job.version);
+		assert(!s.problem && !s.installing && s.activation);
+		assert.equal(receipt.version, job.version);
+		assert.equal(receipt.activation, s.activation);
+		assert.equal(manifest(job.version).source, job.merge);
+		assert.equal(
+			realpathSync(join(data, "plugins", "roamblocks-home")),
+			join(releases, job.version, "plugins", "roamblocks-home"),
+		);
+	}
 	return {
+		// Read-only delivery verification. It must never stage or activate a release.
+		async confirmDelivery(job) {
+			if (!(await confirm(job))) return false;
+			if (job.version) ready(job, state());
+			else
+				assert(
+					job.paths.every((p) => p.endsWith(".md") || p.endsWith(".test.ts")),
+				);
+			return true;
+		},
 		async verifyMerge(job) {
 			if (!(await confirm(job))) return null;
 			if (job.paths.every((p) => p.endsWith(".md") || p.endsWith(".test.ts")))
@@ -58,7 +79,12 @@ export function publication(paths) {
 				await git(["show", job.merge + ":plugins/roamblocks-home/plugin.json"]),
 			).version;
 			assert(/^\d+\.\d+\.\d+$/.test(version));
-			const current = state().current;
+			const installed = state();
+			const current = installed.current;
+			if (current === version) {
+				ready({ ...job, version }, installed);
+				return { version, installed: true };
+			}
 			const [x, y, z] = current.split(".").map(Number);
 			if (version !== [x, y, z + 1].join("."))
 				return { reason: "正式版与主线版本不连续" };
@@ -101,43 +127,13 @@ export function publication(paths) {
 			if (s.installing || existsSync(join(releases, "switch.lock")))
 				return "waiting";
 			if (s.problem) return "failed";
-			if (s.current === job.version) {
-				const ready = json(join(releases, "ready.json"));
-				assert.equal(ready.version, job.version);
-				assert.equal(ready.activation, s.activation);
-				assert.equal(manifest(job.version).source, job.merge);
-				assert.equal(
-					realpathSync(join(data, "plugins", "roamblocks-home")),
-					join(releases, job.version, "plugins", "roamblocks-home"),
-				);
-				return "ready";
-			}
-			if (!idle(home)) return "waiting";
+			// 55e24491 scripts/release.mjs owns activation and rollback after the owner's
+			// upgrade action. A merge, a staged package or an old launch count grants no install.
+			if (s.current !== job.version) return "waiting";
 			if (!(await confirm(job))) return "waiting";
-			assert(
-				s.current === job.previousVersion &&
-					s.next === job.version &&
-					manifest(job.version).source === job.merge,
-			);
 			active(paths);
-			if (job.launches >= 3) return "failed";
-			const program = join(releases, s.current, "scripts", "release.mjs");
-			const p = spawn(
-				process.execPath,
-				[program, "activate", job.version, "--data", data, "--live"],
-				{
-					detached: true,
-					stdio: "ignore",
-					windowsHide: true,
-					cwd: project,
-				},
-			);
-			await new Promise((resolve, reject) => {
-				p.once("error", reject);
-				p.once("spawn", resolve);
-			});
-			p.unref();
-			return "started";
+			ready(job, state());
+			return "ready";
 		},
 	};
 }

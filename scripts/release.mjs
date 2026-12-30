@@ -29,15 +29,21 @@ const where = args.indexOf("--data");
 let source;
 if (at >= 0) {
 	assert(args[0] === "stage" && where < 0 && args.length === 3 && at === 1);
-	const git = (...params) => execFileSync("git", ["-C", src, ...params], { encoding: "utf8" }).trim();
-	assert.equal(realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))), join(installation, ".git"));
+	const git = (...params) =>
+		execFileSync("git", ["-C", src, ...params], { encoding: "utf8" }).trim();
+	assert.equal(
+		realpathSync(resolve(src, git("rev-parse", "--git-common-dir"))),
+		join(installation, ".git"),
+	);
 	source = git("rev-parse", "HEAD");
 	assert.equal(source, git("rev-parse", "refs/remotes/origin/main"));
 	assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
 	assert(existsSync(join(installation, ".local", "rb-releases", "state.json")));
 }
 const data =
-	where < 0 ? join(installation, ".local", "pi-roam") : resolve(args[where + 1]);
+	where < 0
+		? join(installation, ".local", "pi-roam")
+		: resolve(args[where + 1]);
 const [action, wanted] = args;
 const base = join(dirname(data), "rb-releases");
 const file = join(base, "state.json"),
@@ -204,13 +210,19 @@ function requirePausedLegacyLoop(manifest) {
 	);
 }
 function prepare() {
-	assert(data !== official || source, "正式安装只能从已同步主线的独立工作树使用 --stage-for");
+	assert(
+		data !== official || source,
+		"正式安装只能从已同步主线的独立工作树使用 --stage-for",
+	);
 	const { version, notes } = release;
 	const out = pathOf(version);
 	mkdirSync(base, { recursive: true });
 	mkdirSync(dirname(config), { recursive: true });
-	const modules = realpathSync(join(installation, ".local", "roam", "node_modules"));
-	const project = data === official ? installation : join(dirname(data), "fixture");
+	const modules = realpathSync(
+		join(installation, ".local", "roam", "node_modules"),
+	);
+	const project =
+		data === official ? installation : join(dirname(data), "fixture");
 	if (!existsSync(config)) {
 		const provider = read(join(data, "models.json")).providers.Magpie;
 		const model =
@@ -239,13 +251,17 @@ function prepare() {
 	checkLink(state.current);
 	// The installed version controls activation and may predate the rollback guard.
 	requirePausedLegacyLoop(
-		state.current === legacy ? undefined : read(join(pathOf(state.current), "manifest.json")),
+		state.current === legacy
+			? undefined
+			: read(join(pathOf(state.current), "manifest.json")),
 	);
 	if (at >= 0) assert(!state.next, "已有待安装版本，保留原包");
 	assert(!state.installing && !state.builds[version], "版本已固定或正在更新");
 	if (state.current !== legacy) {
 		// The published engineering pilot kept its original number. Its source is 0.3.1.
-		const pilot = state.current === "0.4.0" && version === "0.3.2" &&
+		const pilot =
+			state.current === "0.4.0" &&
+			version === "0.3.2" &&
 			read(join(pathOf(state.current), "manifest.json")).sha256 ===
 				"84a190903e6d613f1f0810e18bb19adb7faac61ccbd5f14a9eb8dd90bad6e8fb";
 		const prior = pilot ? "0.3.1" : state.current;
@@ -286,6 +302,7 @@ function prepare() {
 			"contacts.ts",
 			"directory.ts",
 			"wake.ts",
+			"roles.ts",
 			"listener.ts",
 			"dispatch.ts",
 			"channel-feed.ts",
@@ -325,11 +342,36 @@ function prepare() {
 			"ledger.ts",
 			"project.ts",
 			"routing.ts",
+			"roles.ts",
+			"usage.ts",
+			"usage-cli.ts",
 			"service.ts",
 			"sessions.ts",
 		],
-		scripts: ["release.mjs", "home-junction.cjs", "guard.mjs", "sync-task-pr.mjs", "isolated-runs.mjs"],
-		"github-loop": ["events.mjs","channels.mjs","dispatch.mjs","journal.mjs","local.mjs","cli.mjs","monitor.mjs","flow.mjs","operations.mjs","checks.mjs","ship.mjs","publish.mjs","RUNBOOK.md"],
+		scripts: [
+			"release.mjs",
+			"home-junction.cjs",
+			"guard.mjs",
+			"sync-task-pr.mjs",
+			"isolated-runs.mjs",
+		],
+		"github-loop": [
+			"events.mjs",
+			"channels.mjs",
+			"dispatch.mjs",
+			"journal.mjs",
+			"local.mjs",
+			"cli.mjs",
+			"monitor.mjs",
+			"flow.mjs",
+			"operations.mjs",
+			"review.mjs",
+			"schedule.mjs",
+			"checks.mjs",
+			"ship.mjs",
+			"publish.mjs",
+			"RUNBOOK.md",
+		],
 	};
 	for (const [folder, files] of Object.entries(groups)) {
 		mkdirSync(join(temporary, folder), { recursive: true });
@@ -434,12 +476,41 @@ async function switchTo() {
 		const db = new DatabaseSync(ledger, { readOnly: true });
 		try {
 			const record = db.prepare("SELECT data FROM book WHERE id=1").get();
-			const book=JSON.parse(record.data);
-			assert(!book.turns.length && !book.tasks.some(t=>["queued","running","pending"].includes(t.state)), "有任务或会话正在执行");
-			assert(!book.tasks.some(t=>t.delivery?.room && !t.delivery.released && !next?.files["coordinator/sessions.ts"]), "开发会话尚未回收，旧版不能安全接管");
-			assert(!book.tasks.some(t=>t.delivery && !t.delivery.released && !next?.files["coordinator/delivery.ts"]), "任务工作树尚未回收，无法切回旧版");
-			assert(!book.tasks.some((task) => task.checkout && task.state !== "closed" && !next?.files["coordinator/bot-trees.ts"]),
-				"工作树任务尚未结束，旧版无法安全补证");
+			const book = JSON.parse(record.data);
+			assert(
+				!book.turns.length &&
+					!book.tasks.some((t) =>
+						["queued", "running", "pending"].includes(t.state),
+					),
+				"有任务或会话正在执行",
+			);
+			assert(
+				!book.tasks.some(
+					(t) =>
+						t.delivery?.room &&
+						!t.delivery.released &&
+						!next?.files["coordinator/sessions.ts"],
+				),
+				"开发会话尚未回收，旧版不能安全接管",
+			);
+			assert(
+				!book.tasks.some(
+					(t) =>
+						t.delivery &&
+						!t.delivery.released &&
+						!next?.files["coordinator/delivery.ts"],
+				),
+				"任务工作树尚未回收，无法切回旧版",
+			);
+			assert(
+				!book.tasks.some(
+					(task) =>
+						task.checkout &&
+						task.state !== "closed" &&
+						!next?.files["coordinator/bot-trees.ts"],
+				),
+				"工作树任务尚未结束，旧版无法安全补证",
+			);
 		} finally {
 			db.close();
 		}
