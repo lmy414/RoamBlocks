@@ -48,6 +48,7 @@ import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.t
 import { installedLoop } from "./listener.ts";
 import { supervise, workerOptions } from "./loop.ts";
 import { manage } from "./memory.ts";
+import { facetReceipt, pageReceipt, type SwitchState } from "./receipt.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
@@ -67,6 +68,13 @@ type Query = {
 	occupied: string[];
 };
 const changing = new Set<string>();
+function readSwitch(base: string): SwitchState {
+	return JSON.parse(readFileSync(join(base, "state.json"), "utf8"));
+}
+// What `scripts/release.mjs` waits for after a switch. See receipt.ts for who may write it.
+function writeReady(base: string, activation: string) {
+	writeFileSync(join(base, "ready.json"), JSON.stringify({ activation, version: release.version }));
+}
 class Bridge {
 	private child?: ChildProcess;
 	private seq = 0;
@@ -201,6 +209,7 @@ class Bridge {
 		this.data = data;
 		this.base = resolve(data, "..", "rb-releases");
 		this.start();
+		this.confirm();
 		this.flushReceipts();
 	}
 	start() {
@@ -283,8 +292,7 @@ class Bridge {
 		});
 	}
 	info() {
-		const f = join(this.base, "state.json");
-		const state = JSON.parse(readFileSync(f, "utf8"));
+		const state = readSwitch(this.base);
 		if (state.current !== release.version && !state.installing) throw Error("版本不匹配");
 		return {
 			...release,
@@ -297,9 +305,15 @@ class Bridge {
 		};
 	}
 	acknowledge(activation: string) {
-		const state = JSON.parse(readFileSync(join(this.base, "state.json"), "utf8"));
-		if (state.activation === activation && state.target === release.version)
-			writeFileSync(join(this.base, "ready.json"), JSON.stringify({ activation, version: release.version }));
+		const confirmed = pageReceipt(readSwitch(this.base), release.version, activation);
+		if (confirmed) writeReady(this.base, confirmed);
+	}
+	// A build that ships no page has nobody else to report its load. Reaching here means the host built and
+	// started this release's server facet, and start() forks only this version's coordinator program.
+	confirm() {
+		if (!this.child) return;
+		const confirmed = facetReceipt(readSwitch(this.base), release.version);
+		if (confirmed) writeReady(this.base, confirmed);
 	}
 	install(version: string, rollback: boolean) {
 		const info = this.info();

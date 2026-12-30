@@ -134,9 +134,11 @@ function stable() {
 		),
 		"存在其他待处理插件",
 	);
-	assert.equal(
-		rows.find((p) => p.name === "dev.roamblocks.bunny")?.state,
-		"loaded",
+	// The install copy stays in place for rollback; `scripts/native.mjs off` turns it off on purpose (Issue #43).
+	const bunny = rows.find((p) => p.name === "dev.roamblocks.bunny");
+	assert(
+		["loaded", "off"].includes(bunny?.state),
+		"独立 Bunny 未就绪",
 	);
 }
 function pathOf(v) {
@@ -273,56 +275,39 @@ function prepare() {
 	}
 	const temporary = join(base, "candidate-" + randomUUID());
 	mkdirSync(temporary);
+	// The installed package carries no page facet (no `web.tsx`, no `*.tsx`, no styles, no `dist/`):
+	// the formal Pi runs its own interface (Issue #43). Sources and page tests stay in the repository.
 	const groups = {
 		["plugins/" + home]: [
 			"plugin.ts",
 			"plugin.json",
 			"contract.ts",
 			"release.ts",
+			"receipt.ts",
 			"server.ts",
-			"web.tsx",
-			"people.tsx",
 			"worker.ts",
 			"task-executor.ts",
 			"task-wire.ts",
 			"task-contract.ts",
 			"task-rooms.ts",
 			"memory.ts",
-			"memory-panel.tsx",
-			"trees.tsx",
-			"writing.ts",
-			"create-bot.tsx",
 			"register.ts",
-			"progress.tsx",
-			"home.module.css",
 			"contacts.ts",
 			"directory.ts",
 			"wake.ts",
 			"roles.ts",
 			"listener.ts",
 			"dispatch.ts",
-			"channel-feed.ts",
 			"channel-log.ts",
-			"channel-panel.tsx",
 			"channel-server.ts",
-			"channel.module.css",
-			"navigation.tsx",
 			"navigation-server.ts",
 			"isolated-runs.ts",
 			"isolated-chat.ts",
 			"isolated-client.ts",
-			"isolated-conversation.tsx",
 			"loop.ts",
-			"portrait.tsx",
 			"package.json",
 			"tsconfig.json",
 			"README.md",
-		],
-		["plugins/" + home + "/dist"]: [
-			"tone.js",
-			"tone.d.ts",
-			"tone.module.css",
-			"THIRD_PARTY_LICENSES",
 		],
 		"plugins/roamblocks-bunny": ["worktree.ts"],
 		coordinator: [
@@ -346,6 +331,7 @@ function prepare() {
 		],
 		scripts: [
 			"release.mjs",
+			"native.mjs",
 			"home-junction.cjs",
 			"guard.mjs",
 			"sync-task-pr.mjs",
@@ -525,6 +511,9 @@ async function switchTo() {
 		point(from, target);
 		moved = true;
 		const seq = apply(target);
+		// A build with a page confirms itself from the page (web.tsx mounts it and calls Home.ready); a native
+		// build has no page and its own server facet confirms that the host built and started it (receipt.ts).
+		// Both write the same file and only for the activation this switch recorded, so neither can invent one.
 		if (
 			(args.includes("--live") || data === official || installedCopy) &&
 			target !== legacy
@@ -539,7 +528,7 @@ async function switchTo() {
 					ok = page.activation === activation && page.version === target;
 				} catch {}
 			}
-			assert(ok, "页面未确认新版，自动回退");
+			assert(ok, "新版未确认加载，自动回退");
 		}
 		state.startedAt = startedAt;
 		state.activation = activation;
