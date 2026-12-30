@@ -140,6 +140,7 @@ const nodeTests = [
 	"plugins/roamblocks-home/*.test.ts",
 	"scripts/test-home-contacts.mjs",
 	"scripts/isolated-runs.test.mjs",
+	"scripts/native.test.mjs",
 	"github-loop/*.test.mjs",
 ];
 

@@ -86,12 +86,30 @@ function tree(root, skipModules = false) {
 const hash = (x) =>
 	createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const nativeLedger = join(data, "roamblocks", "native.json");
+const samePath = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+// `scripts/native.mjs off` points a plugin folder at a copy with no page facet (Issue #43). The installed tree is
+// the original behind that copy: this is what a release records, checks and rolls back to. A record whose folder
+// `on` already put back on its original tree is only waiting to be cleared, and reads as that tree.
+function installedRoots() {
+	if (!existsSync(nativeLedger)) return {};
+	const roots = {};
+	for (const [name, entry] of Object.entries(read(nativeLedger).folders ?? {})) {
+		const now = realpathSync(join(data, "plugins", name));
+		const from = realpathSync(entry.from);
+		if (existsSync(entry.copy) && samePath(now, realpathSync(entry.copy))) roots[name] = from;
+		else assert(samePath(now, from), "界面副本与记录不一致，请先运行 node scripts/native.mjs on");
+	}
+	return roots;
+}
 function snapshot() {
 	const installed = {};
+	const copies = installedRoots();
 	for (const name of readdirSync(join(data, "plugins")).sort()) {
 		if (name === home) continue;
 		const p = join(data, "plugins", name);
-		const root = realpathSync(p);
+		const root = copies[name] ?? realpathSync(p);
+		assert(existsSync(root), "安装目录已不在：" + name);
 		installed[name] = { root, digest: hash(tree(root, true)) };
 	}
 	const ui = installed["roamblocks-ui"],
@@ -134,9 +152,11 @@ function stable() {
 		),
 		"存在其他待处理插件",
 	);
-	assert.equal(
-		rows.find((p) => p.name === "dev.roamblocks.bunny")?.state,
-		"loaded",
+	// The install copy stays in place for rollback; `scripts/native.mjs off` turns it off on purpose (Issue #43).
+	const bunny = rows.find((p) => p.name === "dev.roamblocks.bunny");
+	assert(
+		["loaded", "off"].includes(bunny?.state),
+		"独立 Bunny 未就绪",
 	);
 }
 function pathOf(v) {
@@ -273,56 +293,39 @@ function prepare() {
 	}
 	const temporary = join(base, "candidate-" + randomUUID());
 	mkdirSync(temporary);
+	// The installed package carries no page facet (no `web.tsx`, no `*.tsx`, no styles, no `dist/`):
+	// the formal Pi runs its own interface (Issue #43). Sources and page tests stay in the repository.
 	const groups = {
 		["plugins/" + home]: [
 			"plugin.ts",
 			"plugin.json",
 			"contract.ts",
 			"release.ts",
+			"receipt.ts",
 			"server.ts",
-			"web.tsx",
-			"people.tsx",
 			"worker.ts",
 			"task-executor.ts",
 			"task-wire.ts",
 			"task-contract.ts",
 			"task-rooms.ts",
 			"memory.ts",
-			"memory-panel.tsx",
-			"trees.tsx",
-			"writing.ts",
-			"create-bot.tsx",
 			"register.ts",
-			"progress.tsx",
-			"home.module.css",
 			"contacts.ts",
 			"directory.ts",
 			"wake.ts",
 			"roles.ts",
 			"listener.ts",
 			"dispatch.ts",
-			"channel-feed.ts",
 			"channel-log.ts",
-			"channel-panel.tsx",
 			"channel-server.ts",
-			"channel.module.css",
-			"navigation.tsx",
 			"navigation-server.ts",
 			"isolated-runs.ts",
 			"isolated-chat.ts",
 			"isolated-client.ts",
-			"isolated-conversation.tsx",
 			"loop.ts",
-			"portrait.tsx",
 			"package.json",
 			"tsconfig.json",
 			"README.md",
-		],
-		["plugins/" + home + "/dist"]: [
-			"tone.js",
-			"tone.d.ts",
-			"tone.module.css",
-			"THIRD_PARTY_LICENSES",
 		],
 		"plugins/roamblocks-bunny": ["worktree.ts"],
 		coordinator: [
@@ -346,6 +349,7 @@ function prepare() {
 		],
 		scripts: [
 			"release.mjs",
+			"native.mjs",
 			"home-junction.cjs",
 			"guard.mjs",
 			"sync-task-pr.mjs",
@@ -525,6 +529,9 @@ async function switchTo() {
 		point(from, target);
 		moved = true;
 		const seq = apply(target);
+		// A build with a page confirms itself from the page (web.tsx mounts it and calls Home.ready); a native
+		// build has no page and its own server facet confirms that the host built and started it (receipt.ts).
+		// Both write the same file and only for the activation this switch recorded, so neither can invent one.
 		if (
 			(args.includes("--live") || data === official || installedCopy) &&
 			target !== legacy
@@ -539,7 +546,7 @@ async function switchTo() {
 					ok = page.activation === activation && page.version === target;
 				} catch {}
 			}
-			assert(ok, "页面未确认新版，自动回退");
+			assert(ok, "新版未确认加载，自动回退");
 		}
 		state.startedAt = startedAt;
 		state.activation = activation;

@@ -48,6 +48,7 @@ import { DispatchInput, type DispatchProof, ProjectDispatch } from "./dispatch.t
 import { installedLoop } from "./listener.ts";
 import { supervise, workerOptions } from "./loop.ts";
 import { manage } from "./memory.ts";
+import { facetReceipt, pageReceipt, type SwitchState, switching } from "./receipt.ts";
 import { approved, register } from "./register.ts";
 import { release } from "./release.ts";
 
@@ -67,6 +68,13 @@ type Query = {
 	occupied: string[];
 };
 const changing = new Set<string>();
+function readSwitch(base: string): SwitchState {
+	return JSON.parse(readFileSync(join(base, "state.json"), "utf8"));
+}
+// What `scripts/release.mjs` waits for after a switch. See receipt.ts for who may write it.
+function writeReady(base: string, activation: string) {
+	writeFileSync(join(base, "ready.json"), JSON.stringify({ activation, version: release.version }));
+}
 class Bridge {
 	private child?: ChildProcess;
 	private seq = 0;
@@ -219,6 +227,7 @@ class Bridge {
 				room,
 				id,
 				output,
+				handshake,
 			}: {
 				seq: number;
 				error?: boolean;
@@ -226,6 +235,7 @@ class Bridge {
 				room?: RoomRequest;
 				id: number;
 				output?: string;
+				handshake?: string;
 			}) => {
 				if (this.child !== child) return;
 				if (room) {
@@ -233,7 +243,7 @@ class Bridge {
 					return;
 				}
 				if (this.tools.has(seq)) {
-					this.tools.get(seq)?.(output);
+					this.tools.get(seq)?.(handshake ?? output);
 					return;
 				}
 				const p = this.pending.get(seq);
@@ -252,6 +262,7 @@ class Bridge {
 		};
 		child.once("exit", end);
 		child.once("error", end);
+		this.handshake();
 	}
 	call(owner: string, root?: string, command?: Change): Promise<View>;
 	call(owner: string, root: string, command: undefined, tree: Query): Promise<TreeReply>;
@@ -283,8 +294,7 @@ class Bridge {
 		});
 	}
 	info() {
-		const f = join(this.base, "state.json");
-		const state = JSON.parse(readFileSync(f, "utf8"));
+		const state = readSwitch(this.base);
 		if (state.current !== release.version && !state.installing) throw Error("版本不匹配");
 		return {
 			...release,
@@ -297,9 +307,32 @@ class Bridge {
 		};
 	}
 	acknowledge(activation: string) {
-		const state = JSON.parse(readFileSync(join(this.base, "state.json"), "utf8"));
-		if (state.activation === activation && state.target === release.version)
-			writeFileSync(join(this.base, "ready.json"), JSON.stringify({ activation, version: release.version }));
+		const confirmed = pageReceipt(readSwitch(this.base), release.version, activation);
+		if (confirmed) writeReady(this.base, confirmed);
+	}
+	// A build that ships no page has nobody else to report its load. Reaching here means the host built and
+	// started this release's server facet; `start()` forked this release's own coordinator program, and the receipt
+	// waits for that child to answer with the version it was built as. A fork alone proves nothing: a child that
+	// dies, hangs or belongs to another version leaves the switch without a receipt and it reverts on its own.
+	private handshake() {
+		const child = this.child;
+		if (!child?.connected) return;
+		if (!switching(readSwitch(this.base), release.version)) return;
+		const seq = ++this.seq;
+		const drop = () => {
+			clearTimeout(timer);
+			this.tools.delete(seq);
+		};
+		const timer = setTimeout(drop, 20000);
+		timer.unref();
+		this.tools.set(seq, (answer) => {
+			clearTimeout(timer);
+			const confirmed = facetReceipt(readSwitch(this.base), release.version, answer);
+			if (confirmed) writeReady(this.base, confirmed);
+		});
+		child.send({ seq, handshake: true }, (e) => {
+			if (e) drop();
+		});
 	}
 	install(version: string, rollback: boolean) {
 		const info = this.info();
