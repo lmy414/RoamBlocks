@@ -296,6 +296,17 @@ test("automatic work requires the authorized tracking tip before reserving a tre
 	});
 	const runtime = new Deliveries(ledger, repo, dir);
 	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	mkdirSync(join(dir, "github-loop"));
+	writeFileSync(
+		join(dir, "github-loop/config.json"),
+		JSON.stringify({
+			owner: "owner",
+			projectId: target.id,
+			botId: target.bot.id,
+			repository: "lmy414/RoamBlocks",
+			enabled: true,
+		}),
+	);
 	const command = { kind: "assign" as const, text: "edit", request: randomUUID(), target, write: true, issues: "18" };
 	ledger.accept("owner", ledger.root, command, { request: command.request, base, paths: ["docs/example.md"] });
 	const automatic = ledger.claim()!;

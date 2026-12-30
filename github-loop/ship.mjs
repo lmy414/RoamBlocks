@@ -439,7 +439,7 @@ ${job.title}
 ## 实现依据与风险
 
 任务基于 [main 的这一提交](${web}/commit/${job.base})。如需回退，另开 PR 撤销合并提交。
-${job.uiImage ? `\n## 改动后的界面截图\n\n${image(job)}\n` : ""}
+${job.uiImage ? `\n## 改动后的界面截图\n\n打开项目直聊，查看隔离测试中的模拟对话。\n\n${image(job)}\n` : ""}
 ## 测了什么
 
 - [x] 当前提交已通过独立审查和本机隔离测试

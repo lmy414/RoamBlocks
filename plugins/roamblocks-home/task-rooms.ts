@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
 	BACKGROUND_CONTEXT,
@@ -15,6 +15,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import {
 	makeWorkspace,
@@ -26,21 +27,55 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { AgentKind, ROOT_MAIN, SessionPresence, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { readDirectory } from "./directory.ts";
+import { isLocalModelEndpoint, supportedThinkingLevels } from "./roles.ts";
 import { TaskControl } from "./task-contract.ts";
-import type { Assignment, RoomRequest, RoomResult } from "./task-wire.ts";
+import {
+	type Assignment,
+	checkedExecutorModel,
+	type ExecutorModel,
+	type ExecutorOffer,
+	executionEstimate,
+	executionGrant,
+	originalRoom,
+	pausedReason,
+	type RoomRequest,
+	type RoomResult,
+	sameRoom,
+} from "./task-wire.ts";
 import { verifyProjectBot } from "./wake.ts";
 
-function same(a: Assignment, b: Assignment) {
-	return (
-		a.task === b.task &&
-		a.worker === b.worker &&
-		a.project === b.project &&
-		a.bot === b.bot &&
-		a.owner === b.owner &&
-		a.folder === b.folder &&
-		a.issue === b.issue &&
-		a.automated === b.automated
-	);
+// Pi Roam 1.11.0 SessionModels.definition may override a provider endpoint per model. This is the
+// executor's pinned choice, never the listener's role or a config directory derived from its checkout.
+export async function checkedRoomModel(
+	choice: ExecutorModel,
+	rows: ExecutorOffer[],
+	lookup: (ref: Pick<ModelChoice, "provider" | "model">) => Promise<unknown>,
+): Promise<ModelChoice> {
+	const selected = checkedExecutorModel(choice, rows);
+	if (!choice.providerId || !selected.thinking) throw Error("执行模型未核准");
+	const ref = {
+		provider: choice.providerId as ModelChoice["provider"],
+		model: selected.model as ModelChoice["model"],
+	};
+	const def = (await lookup(ref)) as {
+		id: string;
+		contextWindow?: number;
+		cost?: ExecutorOffer["models"][number]["cost"];
+		api: string;
+		baseUrl: string;
+		reasoning: boolean;
+		thinkingLevelMap?: unknown;
+	};
+	if (
+		def?.id !== ref.model ||
+		choice.estimate !== selected.estimate ||
+		choice.estimate !== executionEstimate(def) ||
+		!isLocalModelEndpoint(def.baseUrl) ||
+		!["openai-completions", "openai-responses"].includes(def.api) ||
+		!supportedThinkingLevels(def.reasoning === true, def.thinkingLevelMap).includes(selected.thinking)
+	)
+		throw Error("执行模型或推理档位不可用");
+	return { ...ref, thinking: selected.thinking };
 }
 
 // Keep only a timestamp and a scoped subscription while the task is cooling down.
@@ -96,7 +131,7 @@ export class IdleRooms {
 // A restart in the uncertain creation window must not create a second session or claim one by its display name.
 export async function roomOperation(
 	runtime: ServerRuntime,
-	job: Omit<RoomRequest, "op"> & { op: RoomRequest["op"] | "view" },
+	job: Omit<RoomRequest, "op"> & { op: RoomRequest["op"] | "view" | "evidence" },
 	stop: AbortSignal,
 	tool = false,
 	idle?: IdleRooms,
@@ -110,38 +145,59 @@ export async function roomOperation(
 	const parent = project as WorkspaceId;
 	const callerKey = callerKeyOf({ kind: "person", person });
 	const read = (name: string) => JSON.parse(readFileSync(join(dir, name + ".json"), "utf8"));
-	if (read("owner").owner !== owner) throw Error("授权已变化");
+	const requireActive = () => {
+		signal.throwIfAborted();
+		if (read("owner").owner !== owner) throw Error("授权已变化");
+		if (op === "view") return;
+		const grant = executionGrant(dir, owner, project, bot, {
+			...job,
+			executingRound: ["create", "recover", "offers", "run"].includes(op) ? round : undefined,
+		});
+		// A late answer can only be read back from the original live session. Never restore, run or move it.
+		if (op === "evidence") {
+			if (!tool || grant !== "paused") throw Error("无法核对暂停状态");
+			return;
+		}
+		if (grant === "paused" || grant === "invalid" || (job.automated && grant !== "enabled"))
+			throw Error("项目已暂停或授权已变化");
+	};
+	requireActive();
 	const directory = await readDirectory(runtime, owner, ctx);
 	if (!directory.bots.some((b) => b.id === bot && b.engineering && b.folders.some((f) => f.project === parent)))
 		throw Error("项目已变化");
-	if (job.automated && op !== "archive" && op !== "check")
+	const requested = job.session;
+	if (requested && directory.bots.some((b) => b.id === requested || b.sessions.includes(requested as WorkspaceId)))
+		throw Error("任务会话已绑定联系人");
+	if (job.automated && op !== "archive" && op !== "check" && op !== "evidence")
 		await verifyProjectBot(runtime, { owner, botId: bot, projectId: project }, signal);
 	return runtime.host.root(async (root) => {
 		if (!(await root.get(OwnerAccess, { callerKey })).owner.value) throw Error("站长授权已变化");
 		const things = await root.get(Things, {});
 		const machine = (await root.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
 		if (!machine) throw Error("本机不可用");
-		const config = read("config");
+		requireActive();
 		if (op === "create" || op === "recover") {
-			mkdirSync(bindings, { recursive: true });
-			const matches = readdirSync(bindings)
-				.filter((f) => f.endsWith(".json"))
-				.map((f) => JSON.parse(readFileSync(join(bindings, f), "utf8")) as Assignment)
-				.filter((b) => b.task === job.task || b.worker === worker);
-			if (matches.length === 1 && same(matches[0], job)) return { session: matches[0].session };
-			if (matches.length || job.session || !/^[a-f0-9-]{36}$/.test(worker)) throw Error("创建结果不明，保留现场");
-			// Reserve immediately before calling Pi. An unavailable model before that point can be retried safely.
+			if (op === "create") mkdirSync(bindings, { recursive: true });
+			const original = originalRoom(bindings, { ...job, op });
+			if (original) return { session: original };
 			const intent = join(bindings, worker + ".creating");
-			if (existsSync(intent)) throw Error("创建结果不明，保留现场");
-			const offered = await root.get(SessionModels, { workspace: parent, agents: "new" });
-			await until(offered.complete, Boolean, root);
-			if (!offered.list) throw Error("本机模型不可用");
-			const choices = (await offered.list({}, root)).filter(
-				(p) => p.name === config.provider && p.models.some((m) => m.model === config.model),
-			);
-			const model = choices[0]?.models.find((m) => m.model === config.model);
-			if (choices.length !== 1 || !model) throw Error("模型已变化");
-			writeFileSync(intent, job.task, { flag: "wx", mode: 0o600 });
+			// SessionWorkspace.input.model accepts null. Wait for Pi to assign a real session id before
+			// resolving a session override. Creating this private room never submits a model request.
+			let initial: ModelChoice | null = null;
+			if (!job.deferModel) {
+				const config = read("config");
+				const offered = await root.get(SessionModels, { workspace: parent, agents: "new" });
+				await until(offered.complete, Boolean, root);
+				if (!offered.list) throw Error("本机模型不可用");
+				const choices = (await offered.list({}, root)).filter(
+					(p) => p.name === config.provider && p.models.some((m) => m.model === config.model),
+				);
+				const model = choices[0]?.models.find((m) => m.model === config.model);
+				if (choices.length !== 1 || !model) throw Error("模型已变化");
+				initial = { provider: choices[0].provider, model: model.model, thinking: model.reasoning ? "max" : "off" };
+			}
+			requireActive();
+			writeFileSync(intent, job.task, { flag: "wx", mode: 0o600, flush: true });
 			const { workspace: session } = await makeWorkspace(
 				things,
 				SessionWorkspace,
@@ -152,11 +208,7 @@ export async function roomOperation(
 					input: {
 						shared: false,
 						location: { kind: "folder", location: { machine, folder } },
-						model: {
-							provider: choices[0].provider,
-							model: model.model,
-							thinking: model.reasoning ? "max" : "off",
-						},
+						model: initial,
 					},
 				},
 				root,
@@ -171,17 +223,26 @@ export async function roomOperation(
 				round,
 				folder,
 				automated: job.automated,
+				assignment: job.assignment,
 				issue,
 			};
-			writeFileSync(join(bindings, session + ".json"), JSON.stringify(row), { flag: "wx", mode: 0o600 });
+			writeFileSync(join(bindings, session + ".json"), JSON.stringify(row), {
+				flag: "wx",
+				mode: 0o600,
+				flush: true,
+			});
+			// Keep the creation receipt even if authority changed while Pi was creating the room.
+			requireActive();
 			return { session };
 		}
 		if (!job.session || !/^[a-f0-9-]{36}$/.test(job.session) || bot === job.session) throw Error("任务身份缺失");
 		const session = sessionOf(job.session as WorkspaceId);
 		const file = join(bindings, session + ".json");
-		if (!existsSync(file)) throw Error("会话绑定丢失");
+		if (!existsSync(file) || realpathSync(file) !== file) throw Error("会话绑定丢失");
 		const record = JSON.parse(readFileSync(file, "utf8")) as Assignment;
-		if (!same(record, job) || record.session !== session) throw Error("会话绑定不匹配");
+		// navigation-server.ts at 55e24491 supplies identities only for a read-only view.
+		const expected = op === "view" ? { ...job, assignment: record.assignment } : job;
+		if (!sameRoom(record, expected) || record.session !== session) throw Error("会话绑定不匹配");
 		const above = await root.get(Workspace, { workspace: parent });
 		const move = withTicks(above, "move");
 		const archived = async () => {
@@ -199,18 +260,38 @@ export async function roomOperation(
 			const previous = Number(readFileSync(compensation, "utf8"));
 			if (!Number.isSafeInteger(previous) || previous < 1 || previous > round) throw Error("恢复轮次不匹配");
 			if (previous < round) {
+				requireActive();
 				const next = compensation + ".next";
 				writeFileSync(next, String(round), { mode: 0o600 });
 				renameSync(next, compensation);
 			}
 		}
 		const restoring = await archived();
+		// Pi Roam 1.11.0 providers/contract.ts SessionModels.list. Archived rooms lack a live agent.
+		// List project offers without restoring. Run always revalidates the selected model on the actual session.
+		const listOffers = async (currentModel?: ExecutorModel) => {
+			const offers = await root.get(SessionModels, {
+				workspace: restoring ? parent : session,
+				agents: restoring ? "new" : "own",
+			});
+			await until(offers.complete, Boolean, root);
+			if (!offers.list) throw Error("执行模型不可用");
+			const rows = await offers.list({}, root);
+			requireActive();
+			return { session, offers: rows, currentModel };
+		};
 		if (restoring) {
+			if (op === "offers") {
+				if (!job.restore) throw Error("原会话不可用");
+				return listOffers();
+			}
 			if (op === "check" || op === "archive") {
+				requireActive();
 				clear();
 				return { archived: true };
 			}
 			if (op === "view" || !move || tool || !job.restore) throw Error("原会话不可用");
+			requireActive();
 			writeFileSync(compensation, String(round), { mode: 0o600 });
 			await move.archiveWorkspace({ workspace: session, archived: false }, root);
 		}
@@ -234,6 +315,7 @@ export async function roomOperation(
 				info.kind !== SessionWorkspace.name
 			)
 				return false;
+			requireActive();
 			await move.archiveWorkspace({ workspace: session, archived: true }, root);
 			if (!(await archived())) return false;
 			clear();
@@ -264,7 +346,7 @@ export async function roomOperation(
 			const location = agent.location.value;
 			if (location?.machine !== machine || resolve(location.folder) !== folder) throw Error("会话位置已变化");
 			// Navigation checks the live session through read-only watches. Never submit, move, restore or wake anything.
-			if (op === "view") {
+			if (op === "view" || op === "evidence" || op === "run" || op === "offers") {
 				const agents = await root.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
 				const { rows } = (await agents.list.watch(root)).value;
 				const settings = (await agent.settings.watch(root)).value;
@@ -282,8 +364,33 @@ export async function roomOperation(
 					here.info.value.kind !== SessionWorkspace.name
 				)
 					throw Error("任务会话已变化");
-				return { session };
+				if (op === "view" || op === "evidence") {
+					requireActive();
+					return { session };
+				}
+				const applied = settings.rows.find((row) => row.conversation === ROOT_MAIN)?.model ?? agent.model.value;
+				if (op === "offers") return listOffers(applied ?? undefined);
+				if (job.model) {
+					// Pi Roam 1.11.0 sessions/contract.ts AgentKind.setModel targets only this conversation.
+					const models = await root.get(SessionModels, { workspace: session, agents: "own" });
+					await until(models.complete, Boolean, root);
+					const lookup = models.definition;
+					if (!models.list || !lookup) throw Error("无法核对执行模型");
+					const model = await checkedRoomModel(job.model, await models.list({}, root), (ref) => lookup(ref, root));
+					if (
+						applied?.provider !== model.provider ||
+						applied.model !== model.model ||
+						applied.thinking !== model.thinking
+					) {
+						const editor = withTicks(agent, "configure");
+						if (tool || !editor || !access.answer.value?.ticks.includes("configure"))
+							throw Error("执行模型或配置权限已变化");
+						requireActive();
+						await editor.setModel({ conversation: ROOT_MAIN, model }, root);
+					}
+				}
 			}
+			requireActive();
 			if (tool) return { session };
 			const control = await root.get(TaskControl, { session });
 			if (op === "archive") {
@@ -304,16 +411,25 @@ export async function roomOperation(
 						retryAt: Number.isFinite(observation.since) ? observation.since + 120000 : undefined,
 					};
 				if (!here.info.value.present || !here.info.value.private || !access.answer.value) throw Error("授权已变化");
+				requireActive();
 				await move.archiveWorkspace({ workspace: session, archived: true }, root);
 				return { archived: await archived() };
 			}
 			if (!job.input) throw Error("缺少任务");
+			requireActive();
 			const report = await control.run({ text: job.input, worker, round }, root);
 			// A final answer can arrive long after the most recent tool call. Recheck grants before committing the result.
-			await roomOperation(runtime, job, stop, true);
+			try {
+				await roomOperation(runtime, job, stop, true);
+			} catch (error) {
+				if (executionGrant(dir, owner, project, bot, job) !== "paused") throw error;
+				await roomOperation(runtime, { ...job, op: "evidence" }, stop, true);
+				confirmed = true;
+				return { session, report: { ...report, failed: true, text: pausedReason + "\n" + report.text } };
+			}
 			confirmed = true;
 			clear();
-			return { report };
+			return { session, report };
 		} finally {
 			if (!confirmed && !tool && op === "run" && pending()) await undoRestore();
 		}

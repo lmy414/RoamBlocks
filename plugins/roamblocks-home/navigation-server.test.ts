@@ -36,6 +36,7 @@ import { ProjectNavigation } from "./contract.ts";
 import { listenerFor } from "./listener.ts";
 import { verifyTaskView } from "./navigation-server.ts";
 import { release } from "./release.ts";
+import { prepareListenerForWork, verifyListener, wakeListener } from "./wake.ts";
 
 // A separate test Pi with only this plugin loaded. It verifies service assembly, live authorization and read-only navigation.
 test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权和历史记录均被拒绝", { timeout: 120000 }, async (t) => {
@@ -62,6 +63,15 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 						{
 							id: "test",
 							name: "test",
+							reasoning: false,
+							input: ["text"],
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+							contextWindow: 32000,
+							maxTokens: 4000,
+						},
+						{
+							id: "next",
+							name: "next",
 							reasoning: false,
 							input: ["text"],
 							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -258,6 +268,8 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 		"local.mjs",
 		"flow.mjs",
 		"operations.mjs",
+		"review.mjs",
+		"schedule.mjs",
 		"checks.mjs",
 		"ship.mjs",
 		"publish.mjs",
@@ -362,6 +374,42 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 	assert.equal((await listener()).status, "监听中");
 	assert.equal(await children(), count);
 	assert.equal((await workers())[sessionOf(listenerRow.session)], undefined);
+	// Pi Roam 1.11.0 只读核验不能改模型。准备工作时复用原会话，旧句柄不能再投递。
+	const target = { owner: user.person, botId, projectId };
+	const binding = () =>
+		runtime.host.root(
+			(r) => listenerFor(r, dataDir, { ...target, folder: repo, provider: "Magpie", model: "test" }, machine, false),
+			ctx,
+		);
+	const original = { project: repo, provider: "Magpie", model: "test" };
+	const configure = (model: string) =>
+		write("config.json", {
+			...original,
+			models: { projects: { [projectId]: { listener: { provider: "Magpie", model, thinking: "off" } } } },
+		});
+	const reopened = await binding();
+	listenerRow.recheck();
+	reopened.recheck();
+	configure("next");
+	await assert.rejects(verifyListener(runtime, target, t.signal), /绑定/);
+	assert.equal(existsSync(join(home, "github-loop", "listener.model.json")), false);
+	await prepareListenerForWork(runtime, target, t.signal);
+	await verifyListener(runtime, target, t.signal);
+	const current = await binding();
+	current.recheck();
+	assert.equal(current.session, listenerRow.session);
+	assert.equal(current.model, "next");
+	assert.throws(listenerRow.recheck, /授权已变化/);
+	assert.throws(reopened.recheck, /授权已变化/);
+	configure("unavailable");
+	await assert.rejects(wakeListener(runtime, target, randomUUID(), t.signal), /绑定/);
+	assert.equal((await workers())[sessionOf(listenerRow.session)], undefined);
+	write("config.json", original);
+	await prepareListenerForWork(runtime, target, t.signal);
+	assert.throws(current.recheck, /授权已变化/);
+	assert.equal((await binding()).model, "test");
+	assert.equal(readFileSync(listenerFile, "utf8"), listenerRaw);
+	assert.equal(await children(), count);
 	// Tampering with the binding, granting another person, or revoking the loop all fail closed.
 	writeFileSync(listenerFile, JSON.stringify({ ...listenerRow, session: botId }));
 	await assert.rejects(listener());

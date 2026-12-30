@@ -65,18 +65,52 @@ export function installed(paths, diagnostic = false) {
 	);
 	return state;
 }
+// A monitor may have an outstanding charged model call. Stop admitting new work
+// immediately, including after a rapid pause/resume, and close only after settlement.
+export function monitorLifetime(paths, close) {
+	let pending = 0;
+	let closed = false;
+	function drain() {
+		if (!closed && paths.stopped && !pending) {
+			closed = true;
+			close();
+		}
+	}
+	function stop() {
+		paths.stopped = true;
+		drain();
+	}
+	paths.onBindingChange = stop;
+	return {
+		stop,
+		async run(operation) {
+			if (paths.stopped) return;
+			pending++;
+			try {
+				return await operation();
+			} finally {
+				pending--;
+				drain();
+			}
+		},
+	};
+}
+
 export function active(paths, diagnostic = false) {
+	assert(!paths.stopped, "监听授权已变化");
 	const binding = json(paths.config);
 	if (
 		paths.binding &&
-		["owner", "botId", "projectId", "repository"].some(
+		(["owner", "botId", "projectId", "repository", "pauseId"].some(
 			(key) => paths.binding[key] !== binding[key],
-		)
+		) ||
+			JSON.stringify(paths.binding.planner) !== JSON.stringify(binding.planner))
 	) {
 		// Stop a monitor immediately, before the job runner can count this as a retryable failure.
 		paths.onBindingChange?.();
 		throw Error("监听授权已变化");
 	}
+	if (binding.enabled !== true) paths.onBindingChange?.();
 	assert(binding.enabled === true);
 	const state = installed(paths, diagnostic);
 	return { binding, contact: target(paths, binding), problem: state.problem };

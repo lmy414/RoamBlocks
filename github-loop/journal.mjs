@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
 	fstatSync,
@@ -46,6 +46,13 @@ function verifyHistory(db) {
 		db.prepare("SELECT 1 FROM inbox WHERE NOT trusted_item(item) LIMIT 1").get()
 	)
 		throw Error("渠道来源不符");
+}
+
+// A view request is scoped to the exact authority and immutable assignment that issued it.
+function imageGrant(db, job, grant) {
+	const row = db.prepare("SELECT item,decision FROM inbox WHERE rowid=? AND sent=1 AND handled=1 AND trusted_item(item)").get(job.key);
+	assert(row && JSON.parse(row.decision).action === "assign");
+	return createHash("sha256").update(JSON.stringify([grant, row.item, row.decision, job.proof])).digest("hex");
 }
 
 // Reject linked files and directory junctions before opening the ledger or trusting a proof.
@@ -177,7 +184,7 @@ export class Journal {
 			.run(key, JSON.stringify(value));
 	}
 	// Commit new credentials before resume can expose this inbox to an older CLI.
-	bindInbox({ owner, botId, projectId, repository }) {
+	bindInbox({ owner, botId, projectId, repository, planner }) {
 		const binding = { owner, botId, projectId, repository };
 		this.tx(() => {
 			assert.deepEqual(
@@ -186,6 +193,20 @@ export class Journal {
 				"事件账本绑定不匹配",
 			);
 			verifyHistory(this.db);
+			// A missing planner config must never reopen the legacy listener's decision port.
+			const pinned = this.read("mioPlannerV1");
+			if (pinned) {
+				assert.deepEqual(pinned, binding);
+				assert(planner?.enabled === true, "项目统筹已暂停");
+			} else if (planner?.enabled === true) {
+				// Never reinterpret a legacy approval, a pending command or an in-flight assignment.
+				assert(
+					!this.commands().length &&
+						this.jobs().every((j) => ["done", "cancelled"].includes(j.phase)),
+					"请先核对并结清原工程循环的在途任务",
+				);
+				this.set("mioPlannerV1", binding);
+			}
 			const key = "privateListenerV1";
 			const prior = this.db.prepare("SELECT v FROM meta WHERE k=?").get(key);
 			if (prior) {
@@ -246,8 +267,75 @@ export class Journal {
 				decision: parse(r.decision),
 			}));
 	}
+	// #38 · 55e24491 journal.inbox/decide and checks.chatImage. A private batch
+	// attests only the displayed PNG. It cannot approve a task, even with a forged action.
+	imageRequest(job, file, hash, grant) {
+		return this.tx(() => {
+			assert.deepEqual(job, this.job(job.issue));
+			const stamp = imageGrant(this.db, job, grant);
+			const key = ["image", job.gate, job.attempt, stamp].join(":");
+			const batch = this.read(key) ?? randomUUID();
+			const proof = { issue: job.issue, task: job.task, round: job.round, head: job.head,
+				gate: job.gate, hash, file, attempt: job.attempt, stamp };
+			if (this.read(key)) assert.deepEqual(this.read("view:" + batch), proof);
+			else {
+				this.set(key, batch);
+				this.set("view:" + batch, proof);
+			}
+			this.imageInbox(batch, grant);
+			return batch;
+		});
+	}
+	imageInbox(batch, grant) {
+		const proof = this.read("view:" + batch);
+		if (!proof) return;
+		const { issue, task, round, head, attempt, gate, hash, file, stamp } = proof;
+		const pinned = this.read("mioPlannerV1");
+		assert(grant.enabled === true && grant.planner?.enabled === true && pinned);
+		assert.deepEqual(this.read("privateListenerV1"), pinned);
+		assert.deepEqual(this.read("channelBinding"), pinned);
+		assert(Object.entries(pinned).every(([key, v]) => grant[key] === v));
+		const job = this.job(issue);
+		assert(job?.plan && (job.phase === "candidate" || (job.phase === "blocked" && job.previous === "candidate")));
+		assert(job.task === task && job.round === round && job.head === head && job.attempt === attempt && job.gate === gate);
+		assert.equal(imageGrant(this.db, job, grant), stamp);
+		assert(job.review?.decision === "pass" && job.tests?.passed && job.tests.head === head &&
+			this.read("checked:" + gate) === job.proof && /^[a-f0-9]{64}$/.test(gate));
+		if (job.uiImage) {
+			assert.equal(job.uiImage, "docs/images/issue-" + issue + "-" + round + ".png");
+			assert.equal(job.images[job.uiImage], hash);
+		} else {
+			assert.equal(job.tests.screenshot, file);
+			assert.equal(job.tests.imageHash, hash);
+		}
+		const stat = localFile(file);
+		assert(stat.size <= 1024n * 1024n);
+		const image = readFileSync(file);
+		assert.equal(image.subarray(0, 16).toString("hex"), "89504e470d0a1a0a0000000d49484452");
+		assert.equal(image.subarray(-12).toString("hex"), "0000000049454e44ae426082");
+		assert.equal(createHash("sha256").update(image).digest("hex"), hash);
+		const instruction = "仅复核截图。须实际打开图片，核对当前提交的模拟直聊、操作状态和脱敏。看不到或不符用 hold。通过时按手册填写 approve，并附 imageHash、viewed:true、redacted:true 和实际所见说明。此决定只确认图片。";
+		return [{ key: job.key, event: { kind: "candidate", number: issue, sha: head,
+			data: { task, round, checks: job.tests.checks, screenshot: file, imageHash: hash, instruction } }, decision: this.read("viewed:" + batch) }];
+	}
+	recordImage(batch, key, decision, grant) {
+		this.tx(() => {
+			const [entry] = this.imageInbox(batch, grant);
+			assert.equal(entry.key, key);
+			assert.equal(entry.decision, null);
+			const { action, note, viewed, redacted, head, round, imageHash } = decision;
+			assert(Object.keys(decision).every((k) => ["action", "note", "viewed", "redacted", "head", "round", "imageHash"].includes(k)));
+			assert(typeof note === "string" && note.trim() && note.length <= 600 && !/[\p{C}\p{Zl}\p{Zp}]|https?:|[\\/]/iu.test(note));
+			assert(action === "hold" || (action === "approve" && viewed === true && redacted === true &&
+				head === entry.event.sha && round === entry.event.data.round && imageHash === entry.event.data.imageHash));
+			this.set("viewed:" + batch, decision);
+		});
+	}
+	// Only the old batch capability reaches decide(). The planner consumes bound inbox
+	// rows inside its own transaction. Event JSON never selects a caller or a role.
 	decide(batch, key, decision) {
 		return this.tx(() => {
+			assert(!this.read("mioPlannerV1"), "监听不能代替项目统筹或独立审查");
 			const row = this.db
 				.prepare(
 					"SELECT item,decision FROM inbox WHERE sent=1 AND batch=? AND rowid=? AND trusted_item(item)",
@@ -320,6 +408,23 @@ export class Journal {
 					key,
 				);
 		});
+	}
+	unplanned() {
+		return this.db
+			.prepare(
+				"SELECT rowid AS key,item FROM inbox WHERE decision IS NULL AND trusted_item(item) ORDER BY rowid LIMIT 128",
+			)
+			.all()
+			.map(({ key, item }) => ({ key, event: parse(item) }));
+	}
+	resolveEvent(key, event, decision) {
+		assert(this.db.isTransaction && this.read("mioPlannerV1"));
+		assert(["assign", "dismiss", "hold"].includes(decision.action));
+		const result = this.db
+			.prepare(`UPDATE inbox SET sent=1,handled=1,decision=?
+				WHERE rowid=? AND id=? AND decision IS NULL AND trusted_item(item)`)
+			.run(JSON.stringify(decision), key, event.id);
+		assert.equal(result.changes, 1);
 	}
 	commands() {
 		return this.db

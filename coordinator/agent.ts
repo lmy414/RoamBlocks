@@ -6,39 +6,110 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import {
 	AssistantEntry,
+	type Conversation,
 	type ConversationId,
+	type Cursor,
 	createRegistry,
 	defineExtension,
 	defineTool,
+	type EntryId,
 	GenerationTask,
 	Harness,
 	hook,
+	UserEntry,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import { remember } from "../plugins/roamblocks-home/memory.ts";
-import { engineerName, type Ledger, type Ticket } from "./ledger.ts";
+import {
+	catalogFromModelsJson,
+	isLocalModelEndpoint,
+	ModelUnavailableError,
+	resolveModel,
+	supportedThinkingLevels,
+	type ThinkingLevel,
+} from "../plugins/roamblocks-home/roles.ts";
+import { executionEstimate } from "../plugins/roamblocks-home/task-wire.ts";
+import { ExecutionBlocked, engineerName, type Ledger, type Task, type Ticket } from "./ledger.ts";
 import { projectAction } from "./project.ts";
+import { candidateBudget, checkExecutionBudget, ExecutionBudget } from "./sessions.ts";
+import { UsageStore } from "./usage.ts";
 
 export type Source = {
 	models: Models;
 	ref: { provider: string; modelId: string };
-	thinking?: "max";
+	thinking?: Exclude<ThinkingLevel, "off">;
 };
-export function fromPi(dir: string, provider: string, modelId: string): Source {
+export type SourceResolver = (
+	role: "main" | "planner" | "executor",
+	task: Task | undefined,
+	usage: UsageStore,
+	root: string,
+) => Promise<Source> | Source;
+
+function price(source: Source) {
+	return executionEstimate(source.models.getModel(source.ref.provider, source.ref.modelId));
+}
+
+// The host supplies the Pi data directory, never a checkout. A legacy conversation is keyed by its
+// worker, whereas the main chat is keyed by the ledger root and has no project/task overrides.
+export function actorSources(data: string): SourceResolver {
+	const configDir = join(data, "roamblocks");
+	return async (role, task, usage, root) => {
+		const projectId = task?.projectId;
+		const taskId = task?.id;
+		try {
+			if ((role === "main" && task) || (role === "executor" && !task))
+				throw new ModelUnavailableError("角色与任务不匹配");
+			if (task) checkExecutionBudget(usage, { projectId, taskId: task.id });
+			let selected: Source | undefined;
+			const model = await resolveModel({
+				configDir,
+				catalog: catalogFromModelsJson(configDir),
+				role,
+				projectId,
+				taskId,
+				sessionId: role === "main" ? root : task?.worker,
+				auto: role === "executor",
+				budget: ({ model: candidate }) => {
+					if (!task) return { allowed: false };
+					const source = fromPi(data, candidate.provider, candidate.model, candidate.thinking);
+					const decision = candidateBudget(usage, { projectId, taskId: task.id }, price(source));
+					if (decision.allowed) selected = source;
+					return decision;
+				},
+			});
+			// Keep the exact models.json snapshot priced during selection, even if settings change.
+			return selected ?? fromPi(data, model.provider, model.model, model.thinking);
+		} catch (error) {
+			if (error instanceof ModelUnavailableError || error instanceof ExecutionBlocked) throw error;
+			throw new ModelUnavailableError("本机模型或预算不可用");
+		}
+	};
+}
+
+// 不传推理档位时保留旧行为；传入时必须是该模型实际支持的档位。
+export function fromPi(dir: string, provider: string, modelId: string, thinking?: ThinkingLevel): Source {
 	const config = JSON.parse(readFileSync(join(dir, "models.json"), "utf8")).providers[provider];
 	const entry = config.models.find((m: { id: string }) => m.id === modelId);
-	const baseUrl = config.baseUrl;
+	const baseUrl = entry?.baseUrl ?? config.baseUrl;
 	const api = entry?.api ?? config.api;
 	if (
 		!entry ||
-		!/^http:\/\/127\.0\.0\.1:\d+\/v1\/?$/.test(baseUrl) ||
+		!isLocalModelEndpoint(config.baseUrl) ||
+		!isLocalModelEndpoint(baseUrl) ||
 		!["openai-responses", "openai-completions"].includes(api) ||
 		typeof config.apiKey !== "string" ||
 		!config.apiKey ||
 		config.apiKey.startsWith("!")
 	)
 		throw Error("本机模型不可用");
+	let level: Exclude<ThinkingLevel, "off"> | undefined;
+	if (thinking !== undefined) {
+		const levels = supportedThinkingLevels(entry.reasoning === true, entry.thinkingLevelMap);
+		if (!levels.includes(thinking)) throw Error("本机模型不支持所选推理档位");
+		level = thinking === "off" ? undefined : thinking;
+	} else level = entry.thinkingLevelMap?.max ? "max" : undefined;
 	const model: Model<typeof api> = {
 		...entry,
 		provider,
@@ -65,7 +136,7 @@ export function fromPi(dir: string, provider: string, modelId: string): Source {
 	return {
 		models,
 		ref: { provider, modelId },
-		thinking: entry.thinkingLevelMap?.max ? "max" : undefined,
+		thinking: level,
 	};
 }
 const guide =
@@ -103,10 +174,51 @@ function assignmentStatus(ledger: Ledger, filter: TaskFilter) {
 	});
 }
 
-export async function openActor(dir: string, project: string, ledger: Ledger, source: Source, ticket?: Ticket) {
+// Pi Durable 1.11.0 Conversation.entries scans immutable entry ids, including answers that invoked
+// tools. A replay uses the same worker and entry, even when a later round has already started.
+async function recordActorUsage(
+	root: Conversation,
+	store: UsageStore,
+	sessionId: string,
+	budget: ExecutionBudget | undefined,
+	first: EntryId,
+	last: EntryId,
+) {
+	let cursor: Cursor | undefined;
+	do {
+		const page = await root.entries({ minEntryId: first, maxEntryId: last, order: "ascending" }, 64, cursor, ctx);
+		for (const row of page.items) {
+			if (row.conversationId !== root.id) continue;
+			if (row.id !== first && row.kind === UserEntry.kind) return;
+			if (!AssistantEntry.is(row)) continue;
+			const message = row.model?.[0];
+			if (message?.role !== "assistant") continue;
+			if (budget) budget.receipt(row.id, message);
+			else store.record({ callId: `actor:${sessionId}#${row.id}`, role: "main", sessionId, message });
+		}
+		cursor = page.next;
+	} while (cursor !== undefined);
+}
+
+export async function openActor(
+	dir: string,
+	project: string,
+	ledger: Ledger,
+	source: Source,
+	ticket?: Ticket,
+	usage = new UsageStore(ledger.db),
+) {
 	const assignment = ticket && ledger.executing(ticket, project);
 	// The Bot profile is shared across this project. Only the current task's worker can reopen its context.
 	const who = assignment?.worker ?? ledger.root;
+	const authorize = () => {
+		if (!ticket) return;
+		ledger.executing(ticket, project);
+		checkExecutionBudget(usage, { projectId: ticket.projectId, taskId: ticket.id });
+	};
+	authorize();
+	const budget = ticket && new ExecutionBudget(usage, ledger, ticket, "actor", who);
+	let accountPending: (() => Promise<void>) | undefined;
 	let identity: ConversationId | undefined;
 	const invoke = (
 		conversation: ConversationId,
@@ -116,6 +228,7 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 		if (identity === undefined || identity !== conversation) throw Error("会话失权");
 		if (!ticket && op === "assignment_status") return JSON.stringify(assignmentStatus(ledger, args));
 		if (!ticket || !["read", "list", "change"].includes(op)) throw Error("禁止调用项目工具");
+		authorize();
 		return projectAction(ledger, ticket, project, op, args);
 	};
 	const registry = createRegistry();
@@ -126,6 +239,7 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 			callers: ["model"],
 			parameters: obj({ path: str() }),
 			execute: async (args, a) => {
+				await accountPending?.();
 				a.output(invoke(a.conversationId, "list", args));
 				return {};
 			},
@@ -136,6 +250,7 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 			callers: ["model"],
 			parameters: obj({ path: str(), offset: opt(int({ minimum: 1 })) }),
 			execute: async (args, a) => {
+				await accountPending?.();
 				a.output(invoke(a.conversationId, "read", args));
 				return {};
 			},
@@ -151,6 +266,7 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 				executionMode: "sequential",
 				parameters: obj({ path: str(), before: str(), after: str() }),
 				execute: async (args, a) => {
+					await accountPending?.();
 					a.output(invoke(a.conversationId, "change", args));
 					return {};
 				},
@@ -184,8 +300,34 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 		tools,
 		hooks: [
 			hook(GenerationTask, {
-				beforeRequest: ({ messages }, api) => {
-					if (api.conversationId !== identity) return;
+				// Pi Durable 1.11.0 scheduler.js:407,2593 捕获钩子异常。用本次钩子的上下文取消生成，避免等待自身。
+				beforeProviderRequest: async ({ model }, api, context) => {
+					try {
+						if (ticket) {
+							ledger.executing(ticket, project);
+							if (model.provider !== source.ref.provider || model.id !== source.ref.modelId)
+								throw Error("执行模型已变化");
+							budget?.verify();
+						}
+						return undefined;
+					} catch (error) {
+						await harness.abortTask(api.taskId, context);
+						throw error;
+					}
+				},
+				beforeRequest: async ({ messages }, api, context) => {
+					try {
+						if (api.conversationId !== identity) {
+							if (ticket) throw Error("会话失权");
+							return;
+						}
+						await accountPending?.();
+						if (ticket) ledger.executing(ticket, project);
+						budget?.reserve(price(source));
+					} catch (error) {
+						if (ticket) await harness.abortTask(api.taskId, context);
+						throw error;
+					}
 					try {
 						const data = recall();
 						if (data)
@@ -216,15 +358,23 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 				thinkingLevel: source.thinking,
 			},
 		});
-		const agent = await root.agent(ctx);
-		if (
-			agent.tools.map((t) => t.name).join() !== names.join() ||
-			agent.callable.length ||
-			agent.deferred.length ||
-			agent.model?.modelId !== source.ref.modelId ||
-			agent.model?.provider !== source.ref.provider
-		)
+		let agent = await root.agent(ctx);
+		if (agent.tools.map((t) => t.name).join() !== names.join() || agent.callable.length || agent.deferred.length)
 			throw Error("身份与已授权能力不符");
+		// Change only model settings on the same idle agent. An interrupted turn must keep its prior choice.
+		const matches = () =>
+			agent.model?.modelId === source.ref.modelId &&
+			agent.model.provider === source.ref.provider &&
+			agent.thinkingLevel === (source.thinking ?? "off");
+		if (!matches()) {
+			const pending = await harness.inspect(ctx);
+			if (pending.submissions.length || pending.tasks.length)
+				throw new ModelUnavailableError("原执行轮尚未结束，保留原模型");
+			authorize();
+			await root.configure({ model: source.ref, thinkingLevel: source.thinking ?? "off" }, ctx);
+			agent = await root.agent(ctx);
+			if (!matches()) throw new ModelUnavailableError("无法核实所选模型");
+		}
 		identity = root.id;
 		return {
 			id: root.id,
@@ -248,6 +398,16 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 						);
 					return "";
 				};
+				authorize();
+				let accounted: EntryId | undefined;
+				accountPending = async () => {
+					const record = await root.commit((tx) => tx.submissionByRequest(root.id, requestId), ctx);
+					if (record?.type !== "input" || record.entry === undefined) return;
+					const last = record.answer ?? (await root.commit((tx) => tx.latestEntryId(root.id), ctx));
+					if (last === undefined || (accounted !== undefined && last <= accounted)) return;
+					await recordActorUsage(root, usage, who, budget, accounted ?? record.entry, last);
+					accounted = last;
+				};
 				const submission = await root.submit({ type: "input", content: input, requestId }, ctx);
 				if (
 					ticket &&
@@ -256,7 +416,12 @@ export async function openActor(dir: string, project: string, ledger: Ledger, so
 						.steps.some((s) => s.round === ticket.round && s.text === "Pi 已接收本轮")
 				)
 					ledger.record(ticket, "Pi 已接收本轮");
-				const settled = await submission.wait(ctx);
+				const settled = await submission.wait(ctx).finally(async () => {
+					// A failed or interrupted submission can still contain billable assistant entries.
+					await accountPending?.();
+					budget?.cancel();
+				});
+				if (settled.conversationId !== root.id || settled.requestId !== requestId) throw Error("执行身份已变化");
 				if (settled.status !== "done" || settled.type !== "input")
 					return {
 						failed: true,

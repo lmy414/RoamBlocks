@@ -63,11 +63,25 @@ export function engineeringContact(home: string, session: string) {
 }
 
 export const instructions =
-	"站长可单独发送“重新核对 #123”提醒监听重审暂缓的阻塞任务，不授权或恢复。也可发送“交办 #123 修复页面，保留草稿”，由监听会话核对验收和文件范围。也可指定普通文件，按四行发送。\n交办 #123\n目标：修正任务说明\n验收：说明与实际操作一致\n文件：docs/任务工作树.md";
+	"站长可单独发送“重新核对 #123”提醒重审暂缓的任务，不增加授权。也可发送“仅本次提前巡检 weekly 2027-01-08T09:00:00+08:00 到 2027-01-07T09:00:00+08:00”，写明计划编号、原定和提前的北京时间，后续不变。也可发送“交办 #123 修复页面，保留草稿”，由监听会话核对验收和文件范围。也可指定普通文件，按四行发送。\n交办 #123\n目标：修正任务说明\n验收：说明与实际操作一致\n文件：docs/任务工作树.md";
+
+// #38 · 55e24491 worker.ts privateInput → DispatchInput.verify. Only a full, literal owner turn may move a slot.
+function beijingTime(value: string) {
+	const at = Date.parse(value);
+	if (!Number.isSafeInteger(at)) return;
+	if (new Date(at + 8 * 3600000).toISOString().slice(0, 19) + "+08:00" === value) return at;
+}
 
 // Parse only the current person's entire message. No field, including the brief, comes from tool arguments.
 export function orderFrom(text: string) {
 	if (!text.isWellFormed() || text.length > 6000) return;
+	const move = /^仅本次提前巡检 ([\w-]{1,64}) (\S{25}) 到 (\S{25})$/.exec(text);
+	if (move) {
+		const occurrence = beijingTime(move[2]!);
+		const at = beijingTime(move[3]!);
+		if (occurrence && at && at < occurrence) return { kind: "once" as const, planId: move[1]!, occurrence, at };
+		return;
+	}
 	const recheck = /^重新核对 #([1-9]\d{0,8})$/.exec(text);
 	if (recheck) return { issue: Number(recheck[1]), recheck: true as const };
 	const lines = text.trim().split(/\r?\n/);
@@ -89,7 +103,7 @@ export function orderFrom(text: string) {
 	return { issue: Number(number), goal, acceptance, paths };
 }
 
-const proof = obj({
+export const dispatchProof = obj({
 	op: oneOf("dispatch", "tasks"),
 	owner: str(),
 	botId: SessionId,
@@ -101,11 +115,12 @@ const proof = obj({
 	order: opt(
 		union([
 			obj({ issue: int(), recheck: lit(true) }),
+			obj({ kind: lit("once"), planId: str(), occurrence: int(), at: int() }),
 			obj({ issue: int(), goal: str(), acceptance: opt(str()), paths: opt(arr(str())) }),
 		]),
 	),
 });
-export type DispatchProof = Static<typeof proof>;
+export type DispatchProof = Static<typeof dispatchProof>;
 const challenge = obj({ nonce: str({ min: 36, max: 36 }) });
 
 // Only the worker holding an executing tool can answer a server challenge. Neither RPC is a web method.
@@ -121,5 +136,5 @@ export const DispatchInput = homePlugin.remote("dispatch-input", {
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
-	methods: { verify: method(challenge, proof) },
+	methods: { verify: method(challenge, dispatchProof) },
 });

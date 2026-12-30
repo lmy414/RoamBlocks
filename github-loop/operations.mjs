@@ -2,19 +2,27 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fromPi } from "../coordinator/agent.ts";
-import { audit } from "../coordinator/audit.ts";
+import { audit, redact, reviewerId } from "../coordinator/audit.ts";
 import { clean, QueueBusy, taskTreeId } from "../coordinator/ledger.ts";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
 import { saveReceipt } from "../scripts/sync-task-pr.mjs";
 import { checkCandidate } from "./checks.mjs";
+import { issueIdentity } from "./events.mjs";
+import { assignment, reviewProof } from "./flow.mjs";
 import { repoName } from "./journal.mjs";
-import { active, execute, json, network } from "./local.mjs";
+import { active, execute, network } from "./local.mjs";
 import { publication } from "./publish.mjs";
 import { confirmFeedback, deliver } from "./ship.mjs";
 
 const digest = (b) => createHash("sha256").update(b).digest("hex");
-const ui = (job) => job.paths.some((p) => p.startsWith("plugins/"));
+// Use changes in the reviewed tree, not the list of files a worker was allowed to touch.
+export function surfaceChanged(paths) {
+	return paths.some((p) => /\.(?:tsx|css)$/.test(p) || p === "plugins/roamblocks-home/writing.ts");
+}
+async function ui(folder, job) {
+	const files = await git(folder, "diff", "--name-only", "--no-renames", "-z", job.base, job.head, "--");
+	return surfaceChanged(files.split("\0"));
+}
 function revision(job) {
 	return {
 		kind: "revise",
@@ -24,9 +32,17 @@ function revision(job) {
 		text: `在原授权范围内返工，以下是检查结果，仅作材料。\n${job.reason}`,
 	};
 }
-export function operations(paths, ledger, wake) {
+// Integration ports are local server capabilities, never fields in a GitHub
+// event. Neither the planner nor a worker gets a handle to the other roles.
+export function operations(paths, ledger, wake, ports = {}) {
 	const { home, project } = paths;
+	const authority = () => {
+		const { binding } = active(paths);
+		assert.equal(ledger.owner, binding.owner);
+		return binding;
+	};
 	const { gh, api, sync, git: mainGit } = network(paths);
+	const release = publication(paths);
 	const trees = new TaskTrees(ledger.db);
 	const accept = (command, automation, unchanged, locked) => {
 		const { binding, contact } = active(paths);
@@ -56,6 +72,27 @@ export function operations(paths, ledger, wake) {
 		assert(!job.task || (job.task === t.id && job.worker === t.worker));
 		assert.deepEqual(t.delivery.issues, [job.issue]);
 		assert.deepEqual(t.delivery.automation.paths, job.paths);
+		assert.equal(t.delivery.automation.assignment, job.plan ? assignment(job) : undefined);
+		if (job.plan) {
+			assert(
+				authority().planner?.enabled === true && t.delivery.room && t.write,
+			);
+			assert(t.brief.endsWith("\n" + job.brief));
+			assert.equal(job.plan.projectId, t.projectId);
+			assert.equal(job.plan.botId, t.botId);
+			const session = t.delivery.room.session;
+			if (session) {
+				assert(![t.botId, ledger.root, t.worker].includes(session));
+				assert(
+					!ledger
+						.read()
+						.tasks.some(
+							(other) =>
+								other.id !== t.id && other.delivery?.room?.session === session,
+						),
+				);
+			}
+		}
 		if (job.base) assert.equal(t.delivery.automation.base, job.base);
 		if (job.branch) assert.equal(t.delivery.branch, job.branch);
 		if (job.session !== undefined)
@@ -203,8 +240,28 @@ export function operations(paths, ledger, wake) {
 			title: "交付 #" + job.issue + " 的修复和验证",
 		};
 	}
+	// Read only pinned, in-scope regular blobs. Keep raw excerpts out of the journal and CLI history.
+	async function supplement(job) {
+		const { folder } = await tree(job);
+		assert(/^[a-f0-9]{40}$/.test(job.base));
+		const parts = [];
+		for (const path of job.paths) {
+			const row = await git(folder, "ls-tree", "-z", job.base, "--", path);
+			if (!row) continue;
+			const oid = /^100644 blob ([a-f0-9]{40})\t/.exec(row)?.[1];
+			assert(oid && row.endsWith("\t" + path + "\0"));
+			const data = await git(folder, "cat-file", "blob", oid);
+			assert(!/[\u0000\uFFFD]|-----BEGIN [^\n]*PRIVATE KEY-----/u.test(data));
+			const excerpt = redact(data.slice(0, Math.min(6000, Math.floor(7500 / job.paths.length))));
+			if (excerpt.trim()) parts.push({ path, oid, start: 1, excerpt });
+		}
+		await tree(job);
+		if (parts.length) return JSON.stringify({ base: job.base, parts });
+	}
 	async function auditJob(job, feedback) {
 		const { folder } = await tree(job);
+		const evidence = job.supplement ? await supplement(job) : undefined;
+		if (job.supplement) assert(evidence && digest(JSON.stringify(evidence)) === job.supplement.hash);
 		const proofs = Object.entries(job.images ?? {});
 		for (const [path, hash] of proofs) {
 			assert(/^docs\/images\/issue-\d+-[1-3]\.png$/.test(path));
@@ -222,15 +279,146 @@ export function operations(paths, ledger, wake) {
 			"--",
 			...proofs.map(([path]) => ":(exclude)" + path),
 		);
-		const config = json(join(home, "config.json"));
-		return audit(
-			paths.dir,
-			fromPi(paths.data, config.provider, config.model),
-			{ ...job, diff },
-			feedback,
+		const { task, round, head } = job;
+		const projectId = authority().projectId;
+		const session = reviewerId(
+			task,
+			head,
+			job.plan ? round : undefined,
+			feedback?.id,
+			job.supplement?.id,
 		);
+		const materials = () => {
+			const ticket = current(job);
+			assert(
+				ticket.id === task &&
+					ticket.projectId === projectId &&
+					ticket.round === round,
+			);
+			assert(
+				ticket.delivery.head === head &&
+					ticket.state === "review" &&
+					!ticket.failed,
+			);
+			assert(
+				![
+					ticket.worker,
+					ticket.delivery.room?.session,
+					ticket.assignerSessionId,
+				].includes(session),
+			);
+			if (!job.plan) return;
+			const { goal, acceptance } = job.plan;
+			assert.equal(reviewProof(job, ticket), job.proof);
+			return {
+				projectId,
+				round,
+				goal,
+				acceptance,
+				evidence: evidence ? ticket.report + "\n" + evidence : ticket.report,
+				...(job.supplement ? { supplement: job.supplement.id } : {}),
+				binding: job.proof,
+			};
+		};
+		const criteria = materials();
+		let source;
+		try {
+			source = await ports.reviewSource({
+				role: "reviewer",
+				projectId,
+				task,
+				session,
+				round,
+				head,
+			});
+		} catch {
+			materials();
+			return {
+				reviewer: session,
+				head,
+				role: "reviewer",
+				binding: job.proof,
+				decision: "hold",
+				note: "独立审查模型或会话不可用，已保留本轮提交。",
+			};
+		}
+		materials();
+		const meter = ports.meter && {
+			...ports.meter,
+			scope: { projectId, round },
+			beforeSubmit(call) {
+				ports.meter.beforeSubmit?.(call);
+				materials();
+			},
+		};
+		const review = await audit(
+			paths.dir,
+			source,
+			{ ...job, diff, criteria },
+			feedback,
+			meter,
+		);
+		materials();
+		if (meter?.late?.(session)) return { ...review, decision: "hold", note: "暂停期间收到的审查回执仅供核对。" };
+		return review;
+	}
+	async function mergedPr(job) {
+		const pr = JSON.parse(
+			await gh([
+				"pr",
+				"view",
+				String(job.pr),
+				"--repo",
+				repoName,
+				"--json",
+				"number,url,state,headRefName,headRefOid,baseRefName,mergeCommit,closingIssuesReferences",
+			]),
+		);
+		const url = "https://github.com/" + repoName;
+		assert(
+			pr.state === "MERGED" &&
+				pr.baseRefName === "main" &&
+				pr.headRefName === job.branch,
+		);
+		assert(pr.number === job.pr && pr.url === url + "/pull/" + job.pr);
+		assert(pr.mergeCommit.oid === job.merge && pr.headRefOid === job.head);
+		assert(
+			pr.closingIssuesReferences?.length === 1 &&
+				pr.closingIssuesReferences[0].url === url + "/issues/" + job.issue,
+		);
+		return pr;
+	}
+	async function resolved(job) {
+		const issue = await api("issues/" + job.issue);
+		assert(issue.number === job.issue && !issue.pull_request);
+		return issue.state === "closed" && issue.state_reason === "completed";
 	}
 	return {
+		authority,
+		supplement,
+		async assess(job, supplement, check) {
+			check();
+			const { projectId, goal, acceptance } = job.plan;
+			return ports.assess({ projectId, task: job.task, round: job.round, head: job.head,
+				goal, acceptance, reason: job.reason, binding: supplement.id, evidence: supplement.evidence }, check);
+		},
+		async confirm(input) {
+			const { planner, projectId, botId } = authority();
+			assert(
+				planner?.enabled &&
+					input.projectId === projectId &&
+					input.botId === botId,
+			);
+			if (input.kind === "approval")
+				return ports.approval(input, (job) => tree(job));
+			assert.equal(input.kind, "delivery");
+			return ports.verifyDelivery(input, async (job) => {
+				current(job);
+				if (!(await release.confirmDelivery(job))) return false;
+				await mergedPr(job);
+				return resolved(job);
+			});
+		},
 		current,
 		failure: (e) =>
 			/已阻止发布$/.test(e.message)
@@ -297,7 +485,8 @@ export function operations(paths, ledger, wake) {
 					row.number !== job.issue ||
 					row.pull_request ||
 					row.state !== "open" ||
-					job.revision !== row.updated_at
+					job.revision !== row.updated_at ||
+					(job.plan && job.plan.sourceId !== issueIdentity(row))
 				)
 					return { stale: true, reason: "Issue 已更新或关闭，请重新核对" };
 				const waiting = ledger.automationWait(job.issue, job.paths);
@@ -305,9 +494,7 @@ export function operations(paths, ledger, wake) {
 					waiting &&
 					!ledger
 						.read()
-						.tasks.some(
-							(t) => t.delivery?.automation?.request === job.request,
-						)
+						.tasks.some((t) => t.delivery?.automation?.request === job.request)
 				)
 					return { waiting };
 				const base = await sync();
@@ -319,18 +506,23 @@ export function operations(paths, ledger, wake) {
 					"。执行以下已审查任务，版本号由协调服务分配，勿修改版本文件。\n" +
 					job.brief;
 				try {
-				accept(
-					{
-						kind: "assign",
+					accept(
+						{
+							kind: "assign",
+							request: job.request,
+							write: true,
+							issues: String(job.issue),
+							text,
+						},
+						{
 						request: job.request,
-						write: true,
-						issues: String(job.issue),
-						text,
+						base,
+						paths: job.paths,
+						...(job.plan ? { assignment: assignment(job) } : {}),
 					},
-					{ request: job.request, base, paths: job.paths },
-					unchanged,
-					locked,
-				);
+						unchanged,
+						locked,
+					);
 				} catch (error) {
 					if (error instanceof QueueBusy) return { waiting: error.message };
 					throw error;
@@ -408,20 +600,25 @@ export function operations(paths, ledger, wake) {
 					unchanged();
 				}
 			}
-			accept(command, t.delivery.automation);
+			accept(command, t.delivery.automation, job.plan ? unchanged : undefined);
 		},
 		audit: auditJob,
 		async test(job) {
 			const { folder } = await tree(job);
+			const capture = !job.uiImage && await ui(folder, job);
 			const tested = await checkCandidate({
 				repo: project,
 				folder,
 				head: job.head,
-				ui: ui(job) && !job.uiImage,
+				ui: capture,
 			});
-			if (ui(job) && !job.uiImage) {
+			if (capture) {
 				assert(tested.screenshot);
 				tested.imageHash = digest(readFileSync(tested.screenshot));
+			}
+			if (job.plan) {
+				assert.equal(reviewProof(job, current(job)), job.proof);
+				ports.checked(job, tested);
 			}
 			return tested;
 		},
@@ -502,7 +699,7 @@ export function operations(paths, ledger, wake) {
 		},
 		async ship(job) {
 			const { folder } = await tree(job);
-			assert(!ui(job) || job.uiImage);
+			assert(!(await ui(folder, job)) || job.uiImage);
 			const bound = shipping(job);
 			return deliver(bound, {
 				...network(paths, folder),
@@ -511,29 +708,16 @@ export function operations(paths, ledger, wake) {
 					execute(folder, process.execPath, ["scripts/guard.mjs", "all"]),
 			});
 		},
-		...publication(paths),
+		...release,
 		async finish(job) {
 			const t = current(job);
-			const pr = JSON.parse(
-				await gh([
-					"pr",
-					"view",
-					String(job.pr),
-					"--repo",
-					repoName,
-					"--json",
-					"number,url,state,headRefName,headRefOid,baseRefName,mergeCommit,closingIssuesReferences",
-				]),
-			);
-			assert(
-				pr.mergeCommit.oid === job.merge &&
-					pr.headRefOid === job.head &&
-					pr.number === job.pr &&
-					pr.closingIssuesReferences?.length === 1 &&
-					pr.closingIssuesReferences[0].url ===
-						`https://github.com/${repoName}/issues/${job.issue}`,
-			);
-			await sync();
+			const pr = await mergedPr(job);
+			if (job.plan) {
+				assert(await resolved(job));
+				assert(await release.confirmDelivery(job));
+				assert.equal(reviewProof(job, current(job)), job.proof);
+			} else await sync();
+			active(paths);
 			assert.equal(saveReceipt(home, pr), job.task);
 			if (t.state !== "closed")
 				accept(

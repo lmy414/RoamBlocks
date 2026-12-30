@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import { executionGrant, pausedReason } from "../plugins/roamblocks-home/task-wire.ts";
 import { nextPending, reportKey, sameAssignment } from "./routing.ts";
 
 export type Command = {
@@ -34,7 +36,7 @@ export type Ticket = {
 export function taskTreeId(id: string) {
 	return JSON.stringify([null, null, id]);
 }
-export type Automation = { request: string; paths: string[]; base: string };
+export type Automation = { request: string; paths: string[]; base: string; assignment?: string };
 export type Room = { phase: "new" | "creating" | "active" | "resting" | "archived"; session?: string; after?: number };
 export type Delivery = {
 	room?: Room;
@@ -50,10 +52,22 @@ export type Delivery = {
 	hold?: string;
 };
 export type Task = Ticket & {
+	// Private pins, never projected to the browser. Older tasks acquire them at the next verified binding.
+	requiresGrant?: true;
+	grantAssignment?: string;
+	executor?: {
+		projectId: string;
+		botId: string;
+		branch: string;
+		base: string;
+		request?: string;
+		session?: string;
+	};
 	delivery?: Delivery;
 	writes?: Record<string, string>;
 	target?: Project;
 	queuedAt: number;
+	budgetWait?: { estimate: number | null };
 	state: "queued" | "running" | "pending" | "review" | "blocked" | "closed";
 	brief: string;
 	input: string;
@@ -103,6 +117,17 @@ function recordDelivery(book: Book, task: Task) {
 	step(task, `执行回报\n${task.report}`);
 	step(task, task.failed ? "执行受阻" : "已回报 · 待验收");
 }
+export class ExecutionBlocked extends Error {}
+export class BudgetWait extends ExecutionBlocked {
+	readonly estimate: number | null;
+	constructor(estimate: number | null) {
+		super("额度暂被其他调用预留，保留本轮，待结算后复核。");
+		this.estimate = estimate;
+	}
+}
+export { pausedReason };
+export const bindingReason = "【阻塞】无法核实原执行者、会话或工作树，已保留现场，请核对原绑定。";
+
 export class ProjectUnavailable extends Error {
 	constructor() {
 		super("【阻塞】无法核实 RoamBlocks 原工作目录，请核对本机项目配置和目录是否变动。");
@@ -298,7 +323,7 @@ function inactiveLegacy(b: Book, t: Task, db: DatabaseSync): string[] | undefine
 // Equal files or a directory border overlap; case-insensitive and normalized on every platform.
 const sameScope = (a: string, b: string) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 const workingStates = new Set(["queued", "running", "pending"]);
-function automationWait(b: Book, db: DatabaseSync, issue: number, paths: string[]) {
+function automationWait(b: Book, db: DatabaseSync, issue: number, paths: string[], paused: (t: Task) => boolean) {
 	if (!Array.isArray(paths) || !paths.length) return queueReasons.manual;
 	const files: string[] = [];
 	for (const path of paths) {
@@ -321,7 +346,7 @@ function automationWait(b: Book, db: DatabaseSync, issue: number, paths: string[
 			)
 				return queueReasons.path;
 			// Settled or paused tasks keep their issue/file exclusivity above but release a slot.
-			if (workingStates.has(t.state)) count++;
+			if (workingStates.has(t.state) && !paused(t)) count++;
 			continue;
 		}
 		const written = inactiveLegacy(b, t, db);
@@ -335,9 +360,11 @@ export class Ledger {
 	readonly root: string;
 	readonly owner: string;
 	private readonly folder?: string;
+	private readonly home: string;
 	readonly managed: boolean;
 	constructor(file: string, owner: string, folder?: string, managed = false) {
 		this.managed = managed;
+		this.home = dirname(file);
 		this.owner = owner;
 		this.folder = folder;
 		this.db = new DatabaseSync(file);
@@ -387,8 +414,82 @@ export class Ledger {
 			tasks: b.tasks.map(activity),
 		};
 	}
+	// 50114265 github-loop/operations.mjs:32-69 verifies the monitor grant under the write lock.
+	// That process can stop while the service still owns queued/running rounds. Use the same disk state here.
+	private grant(task: Task) {
+		if (!this.managed || !task.write || !task.projectId || !task.botId) return "unbound";
+		const delivery = task.delivery;
+		const auto = delivery?.automation;
+		if (task.grantAssignment && task.grantAssignment !== auto?.assignment) return "invalid";
+		if (!delivery || !auto) return executionGrant(this.home, this.owner, task.projectId, task.botId);
+		if (
+			delivery.issues.length !== 1 ||
+			!auto.request ||
+			!auto.base ||
+			!auto.paths?.length ||
+			(delivery.base !== undefined && delivery.base !== auto.base)
+		)
+			return "invalid";
+		return executionGrant(this.home, this.owner, task.projectId, task.botId, {
+			automated: true,
+			task: task.id,
+			worker: task.worker,
+			issue: delivery.issues[0],
+			session: delivery.room?.session,
+			assignment: auto.assignment,
+			request: auto.request,
+			base: auto.base,
+			paths: auto.paths,
+			brief: task.brief,
+			repositoryFolder: this.folder,
+			executingRound: task.state === "queued" || task.state === "running" ? task.round : undefined,
+		});
+	}
+	paused(task: Task) {
+		const grant = this.grant(task);
+		return (
+			grant === "paused" ||
+			grant === "invalid" ||
+			((!!task.requiresGrant || !!task.delivery?.automation) && grant !== "enabled")
+		);
+	}
+	private requireActive(task: Task) {
+		if (this.paused(task)) throw new ExecutionBlocked(pausedReason);
+	}
+	// Keep the exact worker, assignedAt and request id. After explicit resume Pi can recover the same submission.
+	park(ticket: Ticket, wait?: BudgetWait) {
+		this.change((b) => {
+			const task = b.tasks.find((t) => match(t, ticket));
+			if (task?.state !== "running" || (!wait && !this.paused(task))) return;
+			task.state = "queued";
+			if (wait) {
+				task.budgetWait = { estimate: wait.estimate };
+				const room = task.delivery?.room;
+				if (room?.phase === "active") room.phase = "resting";
+			}
+			step(task, wait?.message ?? pausedReason);
+		});
+	}
+	// A native assignment whose room was lost must not fall through to the pre-0.3.8 actor.
+	verifyExecutor(task: Task) {
+		const d = task.delivery;
+		const pin = task.executor;
+		if (
+			(pin &&
+				(!d?.room ||
+					pin.projectId !== task.projectId ||
+					pin.botId !== task.botId ||
+					pin.request !== d.automation?.request ||
+					pin.branch !== d.branch ||
+					pin.base !== d.base ||
+					pin.session !== d.room.session)) ||
+			(d && !d.room && existsSync(join(this.home, "task-sessions", task.worker + ".creating"))) ||
+			(d?.room && task.round > 1 && (!d.branch || !d.base || (!d.room.session && d.room.phase !== "creating")))
+		)
+			throw new ExecutionBlocked(bindingReason);
+	}
 	automationWait(issue: number, paths: string[]) {
-		return automationWait(this.read(), this.db, issue, paths);
+		return automationWait(this.read(), this.db, issue, paths, (t) => this.paused(t));
 	}
 	accept(owner: string, root: string, c: Command, automation?: Automation, verifyAuthority?: () => void) {
 		requireValue(
@@ -417,6 +518,11 @@ export class Ledger {
 			]);
 			if (Object.hasOwn(b.requests, c.request)) {
 				requireValue(b.requests[c.request] === signature);
+				if (automation?.assignment !== undefined) {
+					const original = b.tasks.find((t) => t.delivery?.automation?.request === automation.request);
+					requireValue(original && isDeepStrictEqual(original.delivery?.automation, automation));
+					this.requireActive(original);
+				}
 				return;
 			}
 			b.requests[c.request] = signature;
@@ -465,7 +571,7 @@ export class Ledger {
 					// Recheck after BEGIN IMMEDIATE, including reservations created during remote checks.
 					if (automation) {
 						requireValue(automation.request === c.request && issues.length === 1 && automation.paths.length > 0);
-						const reason = automationWait(b, this.db, issues[0], automation.paths);
+						const reason = automationWait(b, this.db, issues[0], automation.paths, (t) => this.paused(t));
 						if (reason) throw new QueueBusy(reason);
 					} else {
 						requireValue(
@@ -478,6 +584,9 @@ export class Ledger {
 						);
 					}
 					task.delivery = { issues, automation, room: { phase: "new" } };
+					if (automation?.assignment) task.grantAssignment = automation.assignment;
+					if (this.grant(task) === "enabled") task.requiresGrant = true;
+					this.requireActive(task);
 					this.db.prepare("INSERT INTO task_sessions(task,worker) VALUES(?,?)").run(task.id, task.worker);
 				}
 				b.tasks.push(task);
@@ -491,9 +600,12 @@ export class Ledger {
 				const found = b.tasks.find((t) => t.id === c.task);
 				requireValue(found && found.assignerSessionId === root && found.round === c.round);
 				task = found;
-				requireValue(task.delivery?.automation?.request === automation?.request);
+				this.requireActive(task);
+				requireValue(isDeepStrictEqual(task.delivery?.automation, automation));
+				if (automation && c.target) requireValue(task.projectId === c.target.id && task.botId === c.target.bot.id);
 				requireValue(task.state === "review" || task.state === "blocked");
 				if (c.kind === "accept") {
+					this.verifyExecutor(task);
 					requireValue(task.state === "review" && task.report && !task.failed);
 					requireValue(!task.delivery || task.delivery.head);
 					task.state = "closed";
@@ -516,6 +628,7 @@ export class Ledger {
 			// Only explicit owner commands belong in the chat. Automated commands are already in steps.
 			if (automation) {
 				verifyAuthority?.();
+				this.requireActive(task);
 				return;
 			}
 			b.messages.push({
@@ -527,12 +640,24 @@ export class Ledger {
 			});
 		});
 	}
-	claim() {
+	claim(canResume?: (task: Task, estimate: number | null) => boolean) {
 		return this.change((b) => {
-			const active = b.tasks.filter((t) => t.state === "running");
+			const active = b.tasks.filter((t) => t.state === "running" && !this.paused(t));
 			if (active.length >= 2 || active.some((t) => !t.delivery)) return;
-			const task = nextPending(active.length ? b.tasks.filter((t) => t.delivery) : b.tasks);
+			const task = nextPending(
+				b.tasks.filter(
+					(t) =>
+						t.state === "queued" &&
+						(!active.length || t.delivery) &&
+						!this.paused(t) &&
+						(!t.budgetWait || canResume?.(t, t.budgetWait.estimate)),
+				),
+			);
 			if (!task) return;
+			const grant = this.grant(task);
+			if (grant === "enabled") task.requiresGrant = true;
+			else if (grant !== "unbound" || task.requiresGrant || task.delivery?.automation) return;
+			delete task.budgetWait;
 			task.state = "running";
 			step(task, "准备执行会话");
 			return task;
@@ -542,16 +667,23 @@ export class Ledger {
 		const book = this.read();
 		const task = book.tasks.find((t) => match(t, ticket));
 		requireValue(task?.state === "running" && task.assignerSessionId === this.root);
+		this.requireActive(task);
+		this.verifyExecutor(task);
 		checkProject(book, task, task.delivery || task.checkout ? this.folder : folder);
 		if (task.delivery) {
 			const row = this.db
 				.prepare(
-					"SELECT w.folder,w.identity,w.branch FROM bunny_worktrees w JOIN task_sessions s ON w.id=json_array(NULL,NULL,s.task) WHERE w.status='ready' AND s.task=? AND s.worker=?",
+					"SELECT w.folder,w.identity,w.branch,w.base,w.repo FROM bunny_worktrees w JOIN task_sessions s ON w.id=json_array(NULL,NULL,s.task) WHERE w.status='ready' AND s.task=? AND s.worker=?",
 				)
 				.get(task.id, task.worker);
 			const [path, dev, ino] = JSON.parse(directoryIdentity(folder));
 			requireValue(
-				row && row.folder === path && row.identity === dev + ":" + ino && row.branch === task.delivery.branch,
+				row &&
+					row.repo === this.folder &&
+					row.base === task.delivery.base &&
+					row.folder === path &&
+					row.identity === dev + ":" + ino &&
+					row.branch === task.delivery.branch,
 			);
 		}
 		const branch = task.delivery?.branch ?? task.checkout?.branch;
@@ -583,13 +715,44 @@ export class Ledger {
 				current.assignerSessionId === this.root &&
 				this.db.prepare("SELECT 1 FROM task_sessions WHERE task=? AND worker=?").get(task.id, task.worker),
 		);
+		this.requireActive(current);
+		this.verifyExecutor(current);
 		return current;
 	}
 	updateDelivery(ticket: Ticket, patch: Partial<Delivery>, note: string) {
 		this.change((b) => {
 			const task = b.tasks.find((t) => match(t, ticket));
 			requireValue(task?.delivery && (task.state === "running" || task.state === "closed"));
-			Object.assign(task.delivery, patch);
+			this.requireActive(task);
+			this.verifyExecutor(task);
+			if (
+				("automation" in patch && !isDeepStrictEqual(patch.automation, task.delivery.automation)) ||
+				("issues" in patch && !isDeepStrictEqual(patch.issues, task.delivery.issues))
+			)
+				throw new ExecutionBlocked(bindingReason);
+			const d = Object.assign(task.delivery, patch);
+			if (d.room && d.branch && d.base) {
+				const session = d.room.session;
+				if (session) {
+					if ([b.root, task.botId, task.projectId, task.worker].includes(session))
+						throw new ExecutionBlocked(bindingReason);
+					for (const other of b.tasks) {
+						if (other === task) continue;
+						if (other.delivery?.room?.session === session || other.executor?.session === session)
+							throw new ExecutionBlocked(bindingReason);
+					}
+				}
+				requireValue(task.projectId && task.botId);
+				task.executor ??= {
+					projectId: task.projectId,
+					botId: task.botId,
+					request: d.automation?.request,
+					branch: d.branch,
+					base: d.base,
+				};
+				task.executor.session ??= session;
+			}
+			this.verifyExecutor(task);
 			step(task, note);
 		});
 	}
@@ -600,6 +763,7 @@ export class Ledger {
 			const room = t?.delivery?.room;
 			if (
 				t?.state !== "closed" ||
+				this.paused(t) ||
 				!t.delivery?.merged ||
 				!t.delivery.pr ||
 				t.delivery.merged !== ticket.delivery?.merged ||
@@ -625,14 +789,25 @@ export class Ledger {
 			requireValue(
 				t?.delivery?.automation && t.state === "review" && t.delivery.head === prior && /^[a-f0-9]{40}$/.test(next),
 			);
+			this.requireActive(t);
+			this.verifyExecutor(t);
 			t.delivery.head = next;
 			step(t, "已核对隔离截图 · 重新审查 " + next.slice(0, 10));
 		});
 	}
-	written(ticket: Ticket, path: string, hash: string) {
+	written(ticket: Ticket, path: string, hash: string, source: "worker" | "stamp" = "worker") {
 		this.change((b) => {
 			const t = b.tasks.find((t) => match(t, ticket));
 			requireValue(t?.state === "running" && t.write && t.delivery);
+			this.requireActive(t);
+			this.verifyExecutor(t);
+			const scope = t.delivery.automation?.paths;
+			// 55e24491 delivery.ts:submit invokes stamp.ts for automated Home edits only.
+			// No IPC or project tool can set the receipt source.
+			if (source === "stamp") {
+				requireValue(scope?.some((file) => file.startsWith("plugins/roamblocks-home/")));
+				requireValue(/^plugins\/roamblocks-home\/(?:plugin\.json|package\.json|release\.ts)$/.test(path));
+			} else requireValue(!scope || scope.includes(path));
 			t.writes ??= {};
 			t.writes[path] = hash;
 		});
@@ -641,6 +816,7 @@ export class Ledger {
 		this.change((b) => {
 			const t = b.tasks.find((t) => match(t, ticket));
 			requireValue(t?.state === "running");
+			this.requireActive(t);
 			step(t, text);
 		});
 	}
@@ -648,6 +824,13 @@ export class Ledger {
 		return this.change((b) => {
 			const t = b.tasks.find((t) => match(t, ticket));
 			if (!t || t.state !== "running" || t.assignerSessionId !== b.root) return false;
+			// A late answer is evidence only. It must never become review/acceptance after a pause.
+			if (this.paused(t))
+				result = {
+					...result,
+					failed: true,
+					text: result.text.startsWith(pausedReason) ? result.text : pausedReason + "\n" + result.text,
+				};
 			const key = reportKey(t, {
 				sessionId: t.worker,
 				key: t.worker + ":" + result.submission,
@@ -675,6 +858,10 @@ export class Ledger {
 			for (const t of pending) {
 				if (!t.key || b.seen.includes(t.key)) continue;
 				if (t.delivery) {
+					if (this.paused(t)) {
+						t.failed = true;
+						t.report = pausedReason + "\n" + (t.report ?? "");
+					}
 					recordDelivery(b, t);
 					continue;
 				}
