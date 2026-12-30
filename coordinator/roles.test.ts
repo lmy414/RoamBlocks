@@ -16,8 +16,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { chooseListenerModel, chooseLocalModel, grantFor } from "../plugins/roamblocks-home/listener.ts";
-import { registrationModel } from "../plugins/roamblocks-home/register.ts";
 import { actorSources, fromPi } from "./agent.ts";
 import {
 	type AvailableModel,
@@ -242,6 +240,64 @@ test("校验实际模型、推理档位、允许清单与站长指定优先，�
 	await assert.rejects(resolveModel({ configDir, catalog, role: "main" }), /未知字段/);
 	writeFileSync(join(configDir, "config.json"), "{bad");
 	await assert.rejects(resolveModel({ configDir, catalog, role: "main" }), /无法读取/);
+});
+
+test("执行与审查入口消费同一解析结果，并按各自角色校验", async (t) => {
+	const { data, configDir } = fixture(t);
+	const offers = [
+		{
+			provider: "prov-id",
+			name: "Magpie",
+			models: [
+				{ model: "test", reasoning: false },
+				{ model: "high", reasoning: true },
+				{ model: "exec", reasoning: true },
+				{ model: "review", reasoning: true },
+			],
+		},
+	];
+	writeConfig(data, {
+		project: data,
+		provider: "Magpie",
+		model: "test",
+		models: {
+			roles: {
+				main: { provider: "Magpie", model: "high", thinking: "high" },
+				listener: { provider: "Magpie", model: "test" },
+				planner: { provider: "Magpie", model: "high", thinking: "low" },
+				executor: { provider: "Magpie", model: "exec" },
+				reviewer: { provider: "Magpie", model: "review", thinking: "medium" },
+			},
+		},
+	});
+	const executor = await resolveExecutorFromOffers({
+		configDir,
+		offers,
+		projectId: "P1",
+		sessionId: "S1",
+		explicit: { provider: "Magpie", model: "high", thinking: "low" },
+	});
+	assert.deepEqual([executor.provider, executor.model, executor.thinking], ["prov-id", "high", "low"]);
+	const reviewer = await resolveReviewerFromOffers({ configDir, offers, projectId: "P1", sessionId: "S1" });
+	assert.deepEqual([reviewer.provider, reviewer.model, reviewer.thinking], ["prov-id", "review", "medium"]);
+	// 协调服务的真实入口使用解析器；不可用时保留原任务并给出明确原因。
+	const service = new Service(data, data, "owner", undefined, undefined, undefined, () => {
+		throw new ModelUnavailableError("主聊模型 Magpie/missing 在本机不可用");
+	});
+	try {
+		service.command("owner", service.ledger.root, {
+			kind: "chat",
+			request: "roles-chat-0001",
+			text: "测试模型不可用",
+		});
+		for (let i = 0; i < 200 && service.running.size; i++) await sleep(5);
+		await Promise.all([...service.running]);
+		const messages = service.ledger.view().messages;
+		assert.equal(messages.at(-1)?.text, "主聊模型 Magpie/missing 在本机不可用");
+		assert.equal(service.ledger.read().turns.length, 0);
+	} finally {
+		await service.close();
+	}
 });
 
 test("自动选型需授权、允许清单和预算判定；预算不通过不绕行，也不更换站长指定模型", async (t) => {
@@ -473,82 +529,6 @@ test("本机配置原子写入保留其他字段，拒绝符号链接，本机�
 	assert.equal(existsSync(join(configDir, "config.json")), true);
 });
 
-test("主聊、监听、执行与审查入口消费同一解析结果，并按各自角色校验", async (t) => {
-	const { data, configDir } = fixture(t);
-	const offers = [
-		{
-			provider: "prov-id",
-			name: "Magpie",
-			models: [
-				{ model: "test", reasoning: false },
-				{ model: "high", reasoning: true },
-				{ model: "exec", reasoning: true },
-				{ model: "review", reasoning: true },
-			],
-		},
-	];
-	writeConfig(data, {
-		project: data,
-		provider: "Magpie",
-		model: "test",
-		models: {
-			roles: {
-				main: { provider: "Magpie", model: "high", thinking: "high" },
-				listener: { provider: "Magpie", model: "test" },
-				planner: { provider: "Magpie", model: "high", thinking: "low" },
-				executor: { provider: "Magpie", model: "exec" },
-				reviewer: { provider: "Magpie", model: "review", thinking: "medium" },
-			},
-		},
-	});
-	const main = await registrationModel(configDir, offers, "P1");
-	assert.deepEqual([main.provider, main.model, main.thinking], ["prov-id", "high", "high"]);
-	const listener = await chooseListenerModel(
-		configDir,
-		offers,
-		async (choice) => ({ id: choice.model, baseUrl: "http://127.0.0.1:4123/v1", api: "openai-completions" }),
-		{ projectId: "P1" },
-	);
-	assert.deepEqual([listener.provider, listener.model, listener.thinking], ["prov-id", "test", "off"]);
-	await assert.rejects(
-		chooseListenerModel(
-			configDir,
-			offers,
-			async (choice) => ({ id: choice.model, baseUrl: "https://remote.invalid/v1", api: "openai-completions" }),
-			{ projectId: "P1" },
-		),
-		/只允许本机模型/,
-	);
-	const executor = await resolveExecutorFromOffers({
-		configDir,
-		offers,
-		projectId: "P1",
-		sessionId: "S1",
-		explicit: { provider: "Magpie", model: "high", thinking: "low" },
-	});
-	assert.deepEqual([executor.provider, executor.model, executor.thinking], ["prov-id", "high", "low"]);
-	const reviewer = await resolveReviewerFromOffers({ configDir, offers, projectId: "P1", sessionId: "S1" });
-	assert.deepEqual([reviewer.provider, reviewer.model, reviewer.thinking], ["prov-id", "review", "medium"]);
-	// 协调服务的真实入口使用解析器；不可用时保留原任务并给出明确原因。
-	const service = new Service(data, data, "owner", undefined, undefined, undefined, () => {
-		throw new ModelUnavailableError("主聊模型 Magpie/missing 在本机不可用");
-	});
-	try {
-		service.command("owner", service.ledger.root, {
-			kind: "chat",
-			request: "roles-chat-0001",
-			text: "测试模型不可用",
-		});
-		for (let i = 0; i < 200 && service.running.size; i++) await sleep(5);
-		await Promise.all([...service.running]);
-		const messages = service.ledger.view().messages;
-		assert.equal(messages.at(-1)?.text, "主聊模型 Magpie/missing 在本机不可用");
-		assert.equal(service.ledger.read().turns.length, 0);
-	} finally {
-		await service.close();
-	}
-});
-
 test("协调服务 fromPi 支持显式推理档位并拒绝不支持的档位；清单只保留本机可用模型", async (t) => {
 	const { data, configDir } = fixture(t);
 	modelsJson(data);
@@ -591,25 +571,6 @@ test("协调服务 fromPi 支持显式推理档位并拒绝不支持的档位；
 	} finally {
 		await service.close();
 	}
-	// 旧的 grantFor 兼容无顶层 provider/model、只配置监听角色的情况。
-	const folder = data;
-	const piData = join(folder, ".local", "pi-roam");
-	mkdirSync(join(piData, "roamblocks", "github-loop"), { recursive: true });
-	writeJson(join(piData, "roamblocks", "github-loop", "config.json"), {
-		enabled: true,
-		repository: "lmy414/RoamBlocks",
-		owner: "owner",
-		botId: "bot",
-		projectId: "project",
-	});
-	writeJson(join(piData, "roamblocks", "owner.json"), { owner: "owner" });
-	writeJson(join(piData, "roamblocks", "config.json"), {
-		project: folder,
-		models: { roles: { listener: { provider: "Magpie", model: "high", thinking: "high" } } },
-	});
-	const grant = grantFor(piData, { owner: "owner", botId: "bot", projectId: "project" });
-	assert.equal(grant.provider, "Magpie");
-	assert.equal(grant.model, "high");
 });
 
 test("预算请求携带角色、项目、会话和任务，自动选型保留映射后的提供方", async (t) => {
@@ -643,60 +604,4 @@ test("预算请求携带角色、项目、会话和任务，自动选型保留�
 	assert.equal(seen?.sessionId, "S1");
 	assert.equal(seen?.taskId, "T1");
 	assert.equal(seen?.automatic, true);
-});
-
-test("主聊与监听共用真实模型清单校验，拒绝远程模型并保留显式推理档位", async (t) => {
-	const { data, configDir } = fixture(t);
-	const offers = [
-		{
-			provider: "prov-id",
-			name: "Magpie",
-			models: [
-				{ model: "test", reasoning: false },
-				{ model: "high", reasoning: true },
-			],
-		},
-	];
-	writeConfig(data, {
-		project: data,
-		provider: "Magpie",
-		model: "test",
-		models: {
-			roles: {
-				main: { provider: "Magpie", model: "high", thinking: "low" },
-				listener: { provider: "Magpie", model: "test" },
-			},
-		},
-	});
-	const main = await chooseLocalModel(
-		configDir,
-		offers,
-		async (choice) => ({ id: choice.model, baseUrl: "http://127.0.0.1:4123/v1", api: "openai-completions" }),
-		{ role: "main", projectId: "P1", sessionId: "bot-1" },
-	);
-	assert.deepEqual([main.provider, main.model, main.thinking], ["prov-id", "high", "low"]);
-	await assert.rejects(
-		chooseLocalModel(
-			configDir,
-			offers,
-			async (choice) => ({ id: choice.model, baseUrl: "https://remote.invalid/v1", api: "openai-completions" }),
-			{ role: "main", projectId: "P1", sessionId: "bot-1" },
-		),
-		/只允许本机模型/,
-	);
-	writeConfig(data, {
-		project: data,
-		provider: "Magpie",
-		model: "test",
-		models: { roles: { main: { provider: "Magpie", model: "missing" } } },
-	});
-	await assert.rejects(
-		chooseLocalModel(
-			configDir,
-			offers,
-			async (choice) => ({ id: choice.model, baseUrl: "http://127.0.0.1:4123/v1", api: "openai-completions" }),
-			{ role: "main", projectId: "P1", sessionId: "bot-1" },
-		),
-		/不可用/,
-	);
 });

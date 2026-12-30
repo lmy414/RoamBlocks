@@ -376,7 +376,7 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 	assert.equal((await workers())[sessionOf(listenerRow.session)], undefined);
 	// Pi Roam 1.11.0 只读核验不能改模型。准备工作时复用原会话，旧句柄不能再投递。
 	const target = { owner: user.person, botId, projectId };
-	const binding = () =>
+	const listenerBinding = () =>
 		runtime.host.root(
 			(r) => listenerFor(r, dataDir, { ...target, folder: repo, provider: "Magpie", model: "test" }, machine, false),
 			ctx,
@@ -387,7 +387,7 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 			...original,
 			models: { projects: { [projectId]: { listener: { provider: "Magpie", model, thinking: "off" } } } },
 		});
-	const reopened = await binding();
+	const reopened = await listenerBinding();
 	listenerRow.recheck();
 	reopened.recheck();
 	configure("next");
@@ -395,7 +395,7 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 	assert.equal(existsSync(join(home, "github-loop", "listener.model.json")), false);
 	await prepareListenerForWork(runtime, target, t.signal);
 	await verifyListener(runtime, target, t.signal);
-	const current = await binding();
+	const current = await listenerBinding();
 	current.recheck();
 	assert.equal(current.session, listenerRow.session);
 	assert.equal(current.model, "next");
@@ -407,7 +407,7 @@ test("项目导航 RPC 只读展示真实监听与任务会话，伪造、失权
 	write("config.json", original);
 	await prepareListenerForWork(runtime, target, t.signal);
 	assert.throws(current.recheck, /授权已变化/);
-	assert.equal((await binding()).model, "test");
+	assert.equal((await listenerBinding()).model, "test");
 	assert.equal(readFileSync(listenerFile, "utf8"), listenerRaw);
 	assert.equal(await children(), count);
 	// Tampering with the binding, granting another person, or revoking the loop all fail closed.
