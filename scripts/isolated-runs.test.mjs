@@ -197,6 +197,8 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	// 触发真实会话工作进程的一轮工具调用（阻塞在测试屏障上）；确认采集到 working 后才释放，再验证回落与最近活动。
 	await send(session, "开始工作");
 	const seen = [];
+	// 55e2449 的生产者回归场景。沿用 Home 侧栏读取时的绑定，心跳变化不应改变目标。
+	let binding;
 	const deadline = Date.now() + 30_000;
 	let sawWorking = false;
 	let released = false;
@@ -222,7 +224,9 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 					{ id: "dev-28", issue: 28, label: "开发 #28", state: "working", canOpen: true },
 				);
 				assert.ok(Number.isSafeInteger(runs[0].lastActivity) && runs[0].lastActivity <= Date.now());
-				const url = openIsolatedRun(home, scope(), "dev-28");
+				binding = runs[0].binding;
+				assert.ok(binding);
+				const url = openIsolatedRun(home, scope(), "dev-28", binding);
 				assert.equal(url, `http://127.0.0.1:${server.port}/at/w/${session}`);
 				const page = await fetch(url);
 				assert.equal(page.status, 200);
@@ -251,9 +255,9 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	assert.ok(Date.now() - final.observedAt < 30_000);
 	// 消费端读到回落后的 idle 与同一最近活动，点击地址仍指向该会话。
 	assert.deepEqual(readIsolatedRuns(home, scope()), [
-		{ id: "dev-28", issue: 28, label: "开发 #28", state: "idle", lastActivity: agent.lastMessageAt, canOpen: true },
+		{ id: "dev-28", issue: 28, label: "开发 #28", state: "idle", lastActivity: agent.lastMessageAt, canOpen: true, binding },
 	]);
-	assert.equal(openIsolatedRun(home, scope(), "dev-28"), `http://127.0.0.1:${server.port}/at/w/${session}`);
+	assert.equal(openIsolatedRun(home, scope(), "dev-28", binding), `http://127.0.0.1:${server.port}/at/w/${session}`);
 	// 官方到达地址（读者 openIsolatedRun 返回的同一路径）可被隔离实例解析为真实页面。
 	const page = await fetch(`http://127.0.0.1:${server.port}/at/w/${final.workspace}`);
 	assert.equal(page.status, 200);
@@ -266,7 +270,7 @@ test("真实会话：登记后读到 working，再回落 idle 与真实最近活
 	assert.deepEqual(readJson(join(home, "roamblocks", "isolated-runs.json")).runs, []);
 	assert.equal(existsSync(statusFile), false);
 	assert.deepEqual(readIsolatedRuns(home, scope()), []);
-	assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
+	assert.equal(openIsolatedRun(home, scope(), "dev-28", binding), null);
 	assert.deepEqual(await once({ data: home, source: server.dataDir }), []);
 });
 
@@ -766,15 +770,17 @@ test("多实例：按端口分清单登记，重复登记不重复，跨实例�
 	assert.equal(readFileSync(instanceFile, "utf8"), instanceText);
 	assert.equal(existsSync(join(home, "roamblocks", "isolated-instances", `${thirdPort}.json`)), false);
 	// 阅读端按各自端口显示两行，打开地址用各自端口。
+	const rows = readIsolatedRuns(home, scope());
 	assert.deepEqual(
-		readIsolatedRuns(home, scope()).map((run) => [run.id, run.state, run.canOpen]),
+		rows.map((run) => [run.id, run.state, run.canOpen]),
 		[
 			["dev-33", "idle", true],
 			["dev-34", "idle", true],
 		],
 	);
-	assert.equal(openIsolatedRun(home, scope(), "dev-33"), `http://127.0.0.1:${server.port}/at/w/${a}`);
-	assert.equal(openIsolatedRun(home, scope(), "dev-34"), `http://127.0.0.1:${otherPort}/at/w/${b}`);
+	assert.equal(openIsolatedRun(home, scope(), "dev-34", rows[0].binding), null);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33", rows[0].binding), `http://127.0.0.1:${server.port}/at/w/${a}`);
+	assert.equal(openIsolatedRun(home, scope(), "dev-34", rows[1].binding), `http://127.0.0.1:${otherPort}/at/w/${b}`);
 	// once 缺省只刷新原清单；给出 --port 才刷新对应实例清单。
 	const statusFile = join(home, "roamblocks", "isolated-runs", "dev-34.json");
 	const before = readJson(statusFile).observedAt;
@@ -855,7 +861,8 @@ test("实例重启后不假绿：停止期间 offline，恢复后自动重试回
 	mode = "running";
 	assert.equal((await once({ data: home, source: server.dataDir }, { probe }))[0].state, "idle");
 	assert.ok(Date.now() - readJson(statusFile).observedAt < 30_000);
-	assert.equal(openIsolatedRun(home, scope(), "dev-28"), `http://127.0.0.1:${server.port}/at/w/${session}`);
+	const [{ binding }] = readIsolatedRuns(home, scope());
+	assert.equal(openIsolatedRun(home, scope(), "dev-28", binding), `http://127.0.0.1:${server.port}/at/w/${session}`);
 });
 
 test("单行状态文件不可写只影响本行，其它任务照常刷新；目录整体错误仍严格拒绝", { timeout: 60_000 }, async (t) => {
@@ -1059,6 +1066,8 @@ test("真实临时 loopback CLI：官方 status 正例、停放离线、端口�
 		const online = readJson(statusFile);
 		assert.equal(online.state, "idle");
 		assert.equal(online.lastActivity, activity);
+		const [{ binding }] = readIsolatedRuns(home, scope());
+		assert.ok(binding);
 		// 端口冲突：同一个真实实例报告 running，但登记端口指向别的端口，不能核实为同一实例。
 		assert.deepEqual(await verifyInstance(dirA, otherPort, { piCli }), { status: "unverified" });
 		// 旧实例关停：官方明确 not running → 离线；源仍可核实时保留同一会话真实过往活动，不把探活时间当活动。
@@ -1075,7 +1084,7 @@ test("真实临时 loopback CLI：官方 status 正例、停放离线、端口�
 		assert.deepEqual(readIsolatedRuns(home, scope()), [
 			{ id: "dev-28", issue: 28, label: "开发 #28", state: "offline", lastActivity: activity, canOpen: false },
 		]);
-		assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
+		assert.equal(openIsolatedRun(home, scope(), "dev-28", binding), null);
 		// 另一台实例复用同一端口：旧源仍按官方 not running 记离线，绝不被端口新主人带成在线或工作中。
 		const startedB = await run([piCli, "--dir", dirB, "--port", String(port)]);
 		assert.equal(startedB.error, null);
@@ -1088,7 +1097,7 @@ test("真实临时 loopback CLI：官方 status 正例、停放离线、端口�
 		const stillOffline = readJson(statusFile);
 		assert.equal(stillOffline.state, "offline");
 		assert.equal(stillOffline.lastActivity, activity);
-		assert.equal(openIsolatedRun(home, scope(), "dev-28"), null);
+		assert.equal(openIsolatedRun(home, scope(), "dev-28", binding), null);
 	} finally {
 		await run([piCli, "--dir", dirA, "stop"]).catch(() => {});
 		await run([piCli, "--dir", dirB, "stop"]).catch(() => {});
@@ -1158,15 +1167,17 @@ test("撤销先落凭据：并发写回旧清单也不恢复，心跳不复活�
 	const registryFile = join(home, "roamblocks", "isolated-runs.json");
 	await reg({ ...base, id: "dev-33", label: "开发 #33", session, workspace: session });
 	const stale = readFileSync(registryFile, "utf8");
+	const [{ binding }] = readIsolatedRuns(home, scope());
+	assert.ok(binding);
 	unregisterRun({ data: home, id: "dev-33" });
 	// 另一个进程把旧清单写回：行又出现在清单里，但凭据压制它。
 	writeFileSync(registryFile, stale);
 	assert.deepEqual(readIsolatedRuns(home, scope()), []);
-	assert.equal(openIsolatedRun(home, scope(), "dev-33"), null);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33", binding), null);
 	// 心跳不得为已撤销的行写状态文件，也不得把它报成可打开。
 	assert.deepEqual(await once({ data: home, source: server.dataDir }), []);
 	assert.equal(existsSync(join(home, "roamblocks", "isolated-runs", "dev-33.json")), false);
-	assert.equal(openIsolatedRun(home, scope(), "dev-33"), null);
+	assert.equal(openIsolatedRun(home, scope(), "dev-33", binding), null);
 	// 凭据可核对：外部能看到这一行被撤销过。
 	const receipts = revokedRuns(home, scope());
 	assert.equal(receipts.length, 1);

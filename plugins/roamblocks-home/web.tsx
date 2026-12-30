@@ -51,6 +51,7 @@ import {
 } from "./dist/tone.js";
 import tone from "./dist/tone.module.css";
 import s from "./home.module.css";
+import { IsolatedConversation, type RunDraft, type Selection } from "./isolated-conversation.tsx";
 import {
 	DETAIL_INTERVAL,
 	type LinkedRow,
@@ -228,6 +229,7 @@ function Opening({ leave }: { leave: () => void }) {
 		<dialog
 			ref={dialog}
 			className={`${tone.scope} ${s.home}`}
+			data-tone-font="system"
 			data-rb-opening=""
 			aria-label="正在打开工作台"
 			onCancel={leave}
@@ -418,7 +420,14 @@ export function Conversation({
 	// Pin both identities. A newly preferred alias must not retarget a conversation.
 	const [direct, talk] = useState<WorkspaceId | undefined>(recent?.direct);
 	const [child, setChild] = useState<ChildView | undefined>(recent?.child);
-	const listening = !!child && !child.task;
+	const [isolated, showRun] = useState<Selection>();
+	const [runDrafts] = useState(() => new Map<string, RunDraft>());
+	const opening = useRef(0);
+	function cancelRun() {
+		opening.current++;
+		showRun(undefined);
+	}
+	const listening = !!child && !child.task && !isolated;
 	const [views, showViews] = useState(false);
 	const chatting = !!direct;
 	useLayoutEffect(() => {
@@ -492,11 +501,12 @@ export function Conversation({
 	const projects = useSelection(Projects, { workspace: pi });
 	useEffect(() => {
 		try {
-			if (person && direct) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct, child }));
+			if (person && direct && !isolated) sessionStorage.setItem(chatKey, JSON.stringify({ person, direct, child }));
 			else sessionStorage.removeItem(chatKey);
 		} catch {}
-	}, [chatKey, person, direct, child]);
+	}, [chatKey, person, direct, child, isolated]);
 	function chat(bot: Contact) {
+		cancelRun();
 		setChild(undefined);
 		pick(bot.id);
 		talk(bot.direct);
@@ -524,7 +534,7 @@ export function Conversation({
 			? targets.find((c) => c.id === draft.botId && c.folders[0].project === draft.projectId)
 			: undefined;
 	const boundBot = targets.find((t) => t.id === person && (!child || t.folders[0].project === child.project));
-	const projectBot = !child && direct === boundBot?.direct ? boundBot : undefined;
+	const projectBot = !isolated && !child && direct === boundBot?.direct ? boundBot : undefined;
 	const liveMonitor = useMonitor(
 		view.root,
 		error || view.directory.invalid ? undefined : boundBot,
@@ -557,6 +567,7 @@ export function Conversation({
 	}
 	const active = list.find((c) => c.id === person);
 	function select(id?: WorkspaceId) {
+		cancelRun();
 		setChild(undefined);
 		pick(id);
 		talk(undefined);
@@ -574,6 +585,7 @@ export function Conversation({
 			? rows.find((t) => roomOf(t) === direct && t.id === child?.task && t.projectId === child?.project)
 			: undefined;
 	function focusTask(task: Task) {
+		cancelRun();
 		const session = roomOf(task);
 		pick(task.botId as WorkspaceId);
 		setChild(session ? { project: task.projectId!, task: task.id } : undefined);
@@ -669,6 +681,7 @@ export function Conversation({
 	return (
 		<dialog
 			className={`${tone.scope} ${s.home}`}
+			data-tone-font="system"
 			ref={dialog}
 			onCancel={(e) => {
 				e.preventDefault();
@@ -714,6 +727,22 @@ export function Conversation({
 					setChild({ project: bot.folders[0].project });
 				}}
 				listening={listening}
+				pickRun={(bot, run) => {
+					const ticket = ++opening.current;
+					return (binding) => {
+						if (ticket !== opening.current) return;
+						chat(bot);
+						showRun({
+							root: view.root,
+							botId: bot.id,
+							projectId: bot.folders[0].project,
+							id: run.id,
+							binding,
+							label: run.label,
+						});
+					};
+				}}
+				selectedRun={isolated?.binding}
 				monitor={boundBot ? monitor : undefined}
 				linked={linked}
 				openLinked={openLinked}
@@ -748,7 +777,9 @@ export function Conversation({
 					)}
 					<div className={s.identity}>
 						{direct ? (
-							listening ? (
+							isolated ? (
+								<h2>{isolated.label} · 隔离 Pi</h2>
+							) : listening ? (
 								<h2>项目监听</h2>
 							) : openedTask ? (
 								<h2>
@@ -769,7 +800,7 @@ export function Conversation({
 							</>
 						)}
 					</div>
-					{listening ? (
+					{listening || isolated ? (
 						<ToneButton variant="ghost" size="sm" disabled={!active} onClick={() => active && chat(active)}>
 							返回主聊
 						</ToneButton>
@@ -900,7 +931,22 @@ export function Conversation({
 						</>
 					)}
 				</header>
-				{listening ? (
+				{isolated ? (
+					<Guard
+						key={JSON.stringify(isolated)}
+						fallback={<ToneAlert tone="destructive">隔离会话加载失败，请返回主聊后重试。</ToneAlert>}
+					>
+						{!error &&
+						!view.directory.invalid &&
+						view.root === isolated.root &&
+						boundBot?.id === isolated.botId &&
+						boundBot.folders[0]?.project === isolated.projectId ? (
+							<IsolatedConversation selected={isolated} drafts={runDrafts} />
+						) : (
+							<ToneAlert tone="warning">无法核对隔离会话的项目授权。</ToneAlert>
+						)}
+					</Guard>
+				) : listening ? (
 					<Guard
 						key={JSON.stringify([person, child?.project])}
 						fallback={<ToneAlert tone="warning">监听记录加载失败，请返回主聊后重试。</ToneAlert>}
@@ -1220,7 +1266,7 @@ function Desk({ pi, open, show }: { pi: WorkspaceId; open: boolean; show: (value
 	if (open && !view && !error) return <Opening leave={() => show(false)} />;
 	if (!open || !view)
 		return view || error ? (
-			<div className={`${tone.scope} ${s.back}`}>
+			<div className={`${tone.scope} ${s.back}`} data-tone-font="system">
 				<ToneButton
 					onClick={() => {
 						show(true);
