@@ -68,6 +68,7 @@ export type Task = Ticket & {
 	target?: Project;
 	queuedAt: number;
 	budgetWait?: { estimate: number | null };
+	budgetAttempt?: number;
 	state: "queued" | "running" | "pending" | "review" | "blocked" | "closed";
 	brief: string;
 	input: string;
@@ -119,6 +120,7 @@ function recordDelivery(book: Book, task: Task) {
 }
 export class ExecutionBlocked extends Error {}
 export class BudgetWait extends ExecutionBlocked {
+	aborted = false;
 	readonly estimate: number | null;
 	constructor(estimate: number | null) {
 		super("额度暂被其他调用预留，保留本轮，待结算后复核。");
@@ -464,6 +466,9 @@ export class Ledger {
 			task.state = "queued";
 			if (wait) {
 				task.budgetWait = { estimate: wait.estimate };
+				// Pi Durable 1.11.0 submissions.js:171-181 replays even aborted inputs by request id.
+				// Rotate only that id, once per confirmed budget abort. Admission waits keep the current id.
+				if (wait.aborted) task.budgetAttempt = (task.budgetAttempt ?? 0) + 1;
 				const room = task.delivery?.room;
 				if (room?.phase === "active") room.phase = "resting";
 			}
@@ -615,6 +620,7 @@ export class Ledger {
 					checkProject(b, task, this.folder);
 					requireValue(task.target?.id === c.target?.id && task.target?.bot.id === c.target?.bot.id);
 					task.round++;
+					delete task.budgetAttempt;
 					task.queuedAt = at;
 					task.assignedAt = Math.max(at, task.assignedAt + 1);
 					task.state = "queued";

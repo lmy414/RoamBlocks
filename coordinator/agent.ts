@@ -384,7 +384,8 @@ export async function openActor(
 				identity = undefined;
 				return harness.close(ctx);
 			},
-			async run(requestId: string, input: string) {
+			async run(id: string, input: string) {
+				const requestId = assignment?.budgetAttempt ? `${id}:budget:${assignment.budgetAttempt}` : id;
 				recall = () => {
 					const turn = { who: ticket ? "任务 " + ticket.id : "Bunny", source: "对话 " + requestId, query: input };
 					if (!ticket && !requestId.startsWith("review-"))
@@ -422,6 +423,8 @@ export async function openActor(
 					budget?.cancel();
 				});
 				if (settled.conversationId !== root.id || settled.requestId !== requestId) throw Error("执行身份已变化");
+				if (settled.type === "input" && settled.status === "unanswered" && settled.reason === "aborted")
+					budget?.rethrowWait();
 				if (settled.status !== "done" || settled.type !== "input")
 					return {
 						failed: true,

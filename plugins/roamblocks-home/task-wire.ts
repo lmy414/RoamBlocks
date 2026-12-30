@@ -358,6 +358,7 @@ export type ExecutorPolicy = {
 };
 
 export type RoomRequest = Assignment & {
+	budgetAttempt?: number;
 	model?: ExecutorModel;
 	deferModel?: boolean;
 	op: "create" | "recover" | "offers" | "run" | "archive" | "check";
@@ -370,7 +371,7 @@ export type RoomResult = {
 	currentModel?: ExecutorModel;
 	archived?: boolean;
 	retryAt?: number;
-	report?: { text: string; failed: boolean; submission: string };
+	report?: { text: string; failed: boolean; submission: string; aborted?: boolean };
 };
 export type ProjectCall = {
 	op: "list" | "read" | "change" | "check" | "usage";

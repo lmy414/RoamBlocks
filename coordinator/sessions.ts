@@ -125,6 +125,7 @@ export class ExecutionBudget {
 	private last: number;
 	private finished: boolean;
 	private held?: Quote;
+	private waiting?: BudgetWait;
 	private ledger: Ledger;
 	private ticket: Ticket;
 	constructor(store: UsageStore, ledger: Ledger, ticket: Ticket, kind: "native" | "actor", session: string) {
@@ -151,7 +152,15 @@ export class ExecutionBudget {
 	private id() {
 		return this.prefix + ":" + this.round + ":after:" + this.last;
 	}
+	// c306e9a4 host.ts:70-76 intentionally hides tool errors. Keep the cause on this generation
+	// and pair it only with a verified abort, never with a report string or an IPC failure.
+	rethrowWait() {
+		if (!this.waiting) return;
+		this.waiting.aborted = true;
+		throw this.waiting;
+	}
 	reserve(estimate?: number) {
+		this.waiting = undefined;
 		if (this.finished || this.held) throw new ExecutionBlocked(repeatedReason);
 		const quote = this.store.quote({
 			...this.scope,
@@ -162,7 +171,9 @@ export class ExecutionBudget {
 		if (quote.duplicate) throw new ExecutionBlocked(repeatedReason);
 		if (!quote.allowed || quote.state !== "held") {
 			if (quote.estimate === null) throw new ExecutionBlocked(budgetReason);
-			throw denied(quote);
+			const error = denied(quote);
+			if (error instanceof BudgetWait) this.waiting = error;
+			throw error;
 		}
 		this.held = quote;
 		if (quote.needsOwner) this.notice();
@@ -335,6 +346,7 @@ export class Sessions {
 			const result = await this.port({
 				...link,
 				op: "run",
+				budgetAttempt: task.budgetAttempt,
 				input,
 				model,
 				restore,
@@ -343,6 +355,7 @@ export class Sessions {
 				throw new ExecutionBlocked(bindingReason);
 			// A paused reply is kept as evidence by Ledger.settle, without submitting or advancing the task.
 			if (!this.ledger.paused(task)) verify();
+			if (result.report.failed && result.report.aborted) budget.rethrowWait();
 			return result.report;
 		} finally {
 			this.live.delete(session);

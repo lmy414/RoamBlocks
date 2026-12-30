@@ -417,7 +417,7 @@ export async function roomOperation(
 			}
 			if (!job.input) throw Error("缺少任务");
 			requireActive();
-			const report = await control.run({ text: job.input, worker, round }, root);
+			const report = await control.run({ text: job.input, worker, round, budgetAttempt: job.budgetAttempt }, root);
 			// A final answer can arrive long after the most recent tool call. Recheck grants before committing the result.
 			try {
 				await roomOperation(runtime, job, stop, true);

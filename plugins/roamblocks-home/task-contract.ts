@@ -140,8 +140,8 @@ export const TaskControl = home.remote("task-control", {
 	admission: obj({}),
 	methods: {
 		run: method(
-			obj({ text: str(), worker: str(), round: int({ min: 1 }) }),
-			obj({ text: str(), failed: bool(), submission: str() }),
+			obj({ text: str(), worker: str(), round: int({ min: 1 }), budgetAttempt: opt(int({ min: 1 })) }),
+			obj({ text: str(), failed: bool(), submission: str(), aborted: opt(bool()) }),
 		),
 		idle: method(obj({ worker: str() }), bool()),
 	},

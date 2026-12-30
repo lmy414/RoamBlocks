@@ -26,12 +26,13 @@ import { checkedRoomModel } from "./task-rooms.ts";
 import { usageCall } from "./task-wire.ts";
 
 type Run = (
-	input: { worker: string; round: number; text: string },
+	input: { worker: string; round: number; text: string; budgetAttempt?: number },
 	ctx: Context,
 ) => Promise<{
 	text: string;
 	failed: boolean;
 	submission: string;
+	aborted?: boolean;
 }>;
 
 test("TaskControl.run returns the final answer only after the worker confirms usage", async (t) => {
@@ -81,20 +82,26 @@ test("TaskControl.run returns the final answer only after the worker confirms us
 	};
 	const watch = (value: unknown) => ({ watch: () => ({ value, stop() {} }) });
 	let submitted = 0;
+	let requestId = "";
+	let reason: string | undefined;
 	const harness = {
 		ready() {},
 		location: () => ({ folder }),
 		active: watch(false),
-		submit: () => ++submitted,
+		submit: (_key: string, input: { requestId: string }) => {
+			requestId = input.requestId;
+			return ++submitted;
+		},
 		durable: {
 			root: () => main,
 			submission: () => ({
 				wait: () => ({
 					conversationId: 1,
-					requestId: `roamblocks:${worker}:1`,
+					requestId,
 					type: "input",
-					status: "done",
-					entry: 1,
+					status: reason ? "unanswered" : "done",
+					reason,
+					entry: reason ? undefined : 1,
 					answer: 2,
 				}),
 			}),
@@ -144,12 +151,19 @@ test("TaskControl.run returns the final answer only after the worker confirms us
 		received.map((s) => [s.session, s.round, s.entry, s.stopReason]),
 		[[session, 1, 2, "stop"]],
 	);
+	assert.equal(requestId, `roamblocks:${worker}:1`);
+	reason = "aborted";
+	assert.equal((await run(input, ctx)).aborted, true);
+	reason = "model_error";
+	assert.equal((await run({ ...input, budgetAttempt: 1 }, ctx)).aborted, false);
+	assert.equal(requestId, `roamblocks:${worker}:budget:1:1`);
+	reason = undefined;
 	ack = "unconfirmed";
 	await assert.rejects(run(input, ctx), /无法确认用量/);
 	assert.equal(received.length, 2);
 	writeFileSync(marker, JSON.stringify({ ...binding, assignment: "a".repeat(64) }));
 	await assert.rejects(run(input, ctx), /授权已变化/);
-	assert.equal(submitted, 2);
+	assert.equal(submitted, 4);
 });
 
 test("executor usage spans tool answers, stops at the next dispatch and excludes private output", async () => {

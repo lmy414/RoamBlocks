@@ -736,6 +736,113 @@ test("native quote compares candidates, rejects duplicate calls and posts tool a
 	);
 });
 
+// #38 · c306e9a4 host.ts:70-76 drops the exception. Use the real ledger on two connections,
+// a failed room reply after check, and a real Pi Durable abort with a local faux provider.
+test("reserve race native parks only a cancelled reservation and resumes the same room after restart", async (t) => {
+	const f = await fixture(t, undefined, true);
+	const { lab, ledger, target } = f;
+	configurePrices(f.dir);
+	f.assign();
+	const other = new UsageStore(ledger.db);
+	const projectId = target.id;
+	other.setProjectBudget(projectId, 0.2);
+	let sent = 0;
+	lab.port = async (req) => {
+		const { session, round } = req;
+		if (req.op === "offers") return { session, offers: [{ provider: "p", name: "local", models: pricedModels }] };
+		assert.equal(req.op, "run");
+		const act = () => lab.service.sessions!.action(session!, round, { op: "check", path: "" });
+		if (!req.budgetAttempt) {
+			other.quote({ projectId, taskId: "other", estimate: 0.2, quoteId: "racing" });
+			assert.throws(act, /暂被/);
+			return { session, report: { ...report("cancelled", true).report, aborted: true } };
+		}
+		act();
+		sent++;
+		return report("ordinary failure", true);
+	};
+	const waiting = await f.run();
+	assert.equal(waiting.state, "queued", waiting.report);
+	assert.equal(waiting.budgetWait?.estimate, 0.2);
+	assert.equal(waiting.report, undefined);
+	assert.equal(waiting.delivery?.room?.phase, "resting");
+	assert.equal(sent, 0);
+	assert.deepEqual(ledger.read().seen, []);
+	await f.restart();
+	assert.deepEqual(await f.run(), waiting);
+	other.cancel("racing");
+	const resumed = await f.run();
+	assert.equal(sent, 1);
+	assert.equal(resumed.state, "blocked");
+	assert.equal(resumed.report, "ordinary failure");
+	assert.equal(resumed.delivery?.room?.session, waiting.delivery?.room?.session);
+	assert.equal(resumed.delivery?.branch, waiting.delivery?.branch);
+	assert.equal(resumed.worker, waiting.worker);
+	assert.equal(resumed.id, waiting.id);
+	assert.equal(resumed.round, waiting.round);
+	assert.equal(resumed.assignedAt, waiting.assignedAt);
+});
+
+test("reserve race native hard denial still cancels and fails", async (t) => {
+	const f = await fixture(t, undefined, true);
+	configurePrices(f.dir);
+	f.assign();
+	f.lab.port = async ({ op, session, round, task }) => {
+		if (op === "offers") return { session, offers: [{ provider: "p", name: "local", models: pricedModels }] };
+		new UsageStore(f.ledger.db).setTaskBudget(task, 0);
+		assert.throws(() => f.lab.service.sessions!.action(session!, round, { op: "check", path: "" }), /预算未获准/);
+		return { session, report: { ...report("denied", true).report, aborted: true } };
+	};
+	const denied = await f.run();
+	assert.equal(denied.state, "blocked");
+	assert.equal(denied.report, "denied");
+	assert.equal(denied.budgetWait, undefined);
+});
+
+for (const hard of [false, true]) {
+	test(`reserve race actor cancels before provider and ${hard ? "fails hard" : "resumes the same round"}`, async (t) => {
+		const { lab, target, ledger, run } = await fixture(t);
+		ledger.accept(owner, ledger.root, { kind: "assign", request: randomUUID(), text: "inspect", target });
+		const task = ledger.read().tasks[0];
+		const other = new UsageStore(ledger.db);
+		const projectId = target.id;
+		other.setProjectBudget(projectId, 0.2);
+		const faux = fauxProvider({ tokensPerSecond: 0, models: [{ ...pricedModels[2], id: "fits" }] });
+		const models = createModels();
+		models.setProvider(faux.provider);
+		lab.service.source = { models, ref: { provider: faux.getModel().provider, modelId: "fits" } };
+		faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage("review")]);
+		const usage = lab.service.usage;
+		const quote = usage.quote.bind(usage);
+		usage.quote = (input) => {
+			usage.quote = quote;
+			if (hard) other.setTaskBudget(task.id, 0);
+			else other.quote({ projectId, taskId: "other", quoteId: "racing", estimate: 0.2 });
+			return quote(input);
+		};
+		const first = await run();
+		assert.equal(faux.state.callCount, 0);
+		assert.equal(first.state, hard ? "blocked" : "queued", first.report);
+		if (hard) {
+			assert.equal(first.failed, true);
+			assert.equal(first.budgetWait, undefined);
+			return;
+		}
+		assert.equal(first.report, undefined);
+		assert.equal(first.budgetWait?.estimate, 0.2);
+		other.cancel("racing");
+		const resumed = await run();
+		assert.equal(resumed.report, "done");
+		assert.equal(resumed.worker, task.worker);
+		assert.equal(resumed.round, task.round);
+		assert.equal(resumed.id, task.id);
+		assert.deepEqual(
+			usage.calls({ taskId: task.id }).map((r) => r.sessionId),
+			[task.worker],
+		);
+	});
+}
+
 test("quote contention, abandoned requests and delayed replay use one reservation across connections", async (t) => {
 	const f = await fixture(t);
 	const { ledger, lab, target } = f;

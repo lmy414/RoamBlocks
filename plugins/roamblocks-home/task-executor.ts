@@ -326,9 +326,11 @@ export function taskExecutor(host: FacetHost<PiRoamPrincipal>, recordUsage?: Usa
 			);
 			return {
 				busy: self.derive([graph], ([view]) => !view || Object.keys(view.tasks).length > 0),
-				run: async ({ worker, round, text }, ctx) => {
+				run: async ({ worker, round, text, budgetAttempt }, ctx) => {
 					const { h, main, key, bound, file } = await open(worker, ctx);
-					const requestId = "roamblocks:" + worker + ":" + round;
+					// Keep the round last for act(). Durable replays an aborted request if its id is reused.
+					const retry = budgetAttempt ? `budget:${budgetAttempt}:` : "";
+					const requestId = `roamblocks:${worker}:${retry}${round}`;
 					requireActive(file, bound);
 					const id = await h.submit(
 						key,
@@ -337,13 +339,12 @@ export function taskExecutor(host: FacetHost<PiRoamPrincipal>, recordUsage?: Usa
 					);
 					const submission = await h.durable.submission(id, ctx);
 					const settled = await submission?.wait(ctx);
-					if (
-						recordUsage &&
-						settled?.conversationId === main.id &&
+					const boundInput =
+						!!settled &&
+						settled.conversationId === main.id &&
 						settled.requestId === requestId &&
-						settled.type === "input" &&
-						settled.entry !== undefined
-					) {
+						settled.type === "input";
+					if (recordUsage && boundInput && settled.entry !== undefined) {
 						const last = settled.answer ?? (await main.commit((tx) => tx.latestEntryId(main.id), ctx));
 						if (last !== undefined)
 							await recordExecutorUsage(
@@ -357,14 +358,14 @@ export function taskExecutor(host: FacetHost<PiRoamPrincipal>, recordUsage?: Usa
 								withChordHost(runtime.host, ctx),
 							);
 					}
-					if (
-						!settled ||
-						settled.conversationId !== main.id ||
-						settled.requestId !== requestId ||
-						settled.status !== "done" ||
-						settled.type !== "input"
-					)
-						return { text: "执行中断，保留本单会话和工作树。", failed: true, submission: String(id) };
+					if (!boundInput || settled.status !== "done")
+						return {
+							text: "执行中断，保留本单会话和工作树。",
+							failed: true,
+							submission: String(id),
+							// Pi Durable 1.11.0 generation.js:337-341 distinguishes abort from a model error.
+							aborted: boundInput && settled.status === "unanswered" && settled.reason === "aborted",
+						};
 					const message = await main.commit(
 						async (tx) => (await tx.entry(AssistantEntry, settled.answer))?.model?.[0],
 						ctx,
