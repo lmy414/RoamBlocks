@@ -1,8 +1,10 @@
 """Exercise the native Pi switch in a disposable folder (Issue #43). No live Pi commands or shared sessions.
 
-The fixture starts as the legacy v12 workbench with the same plugin links the formal installation has, stages
-and activates the native release, makes the plugin folders web-less, and then reads the page back. Every check
-is about the interface being gone while the plugins — and the facets behind it — stay loaded.
+The fixture starts as the legacy v12 workbench with its five plugin links on their installed originals: the
+trees that still carry the page entries, named by the switch record when the formal installation serves web-less
+copies (Issue #46). It stages and activates the native release, makes the plugin folders web-less in the shadow's
+own data folder, and reads the page back: the interface is gone while the plugins — and the facets behind it —
+stay loaded. The formal installation is only read; nothing of the owner's is opened or written there.
 """
 import hashlib
 import json
@@ -79,12 +81,13 @@ def status():
 
 
 def install_root():
-    """The checkout holding the formal Pi data; a linked worktree has none of its own."""
-    if (ROOT / ".local/pi-roam/plugins").is_dir():
+    """The checkout holding the formal Pi installation; a linked worktree (.git is a file) keeps none of its own."""
+    if not (ROOT / ".git").is_file() and (ROOT / ".local/pi-roam/plugins").is_dir():
         return ROOT
     common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True, check=True, creationflags=NO_WINDOW).stdout.decode().strip()
-    return Path(common).parent
+    main = Path(common).parent
+    return main.resolve() if (main / ".local/pi-roam/plugins").is_dir() else ROOT
 
 
 def init():
@@ -111,11 +114,13 @@ def init():
         "coordinator/node_modules", "plugins/roamblocks-home/node_modules"]:
         run("-e", 'require("node:fs").symlinkSync(process.argv[1],process.argv[2],"junction")',
             ROOT / part, shadow / part)
+    sources = originals()
+    for name in FOLDERS:
+        assert [k for k in folder_tree(sources[name]) if Path(k).name == "web.tsx"], "原件缺少页面入口：" + name
     (DATA / "plugins").mkdir(parents=True)
     for name in FOLDERS:
-        source = (install_root() / ".local/pi-roam/plugins" / name).resolve(strict=True)
         run("-e", 'require("node:fs").symlinkSync(process.argv[1],process.argv[2],"junction")',
-            source, DATA / "plugins" / name)
+            sources[name], DATA / "plugins" / name)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -136,13 +141,16 @@ def plugin_states():
 
 
 def folder_tree(root):
-    """Every file of a plugin folder, as name → digest; the folder itself is resolved through its link."""
+    """Every file of a plugin folder, as name → digest; node_modules, links and junctions are never entered."""
     files = {}
-    for path in sorted(Path(root).rglob("*")):
-        if path.is_symlink() or "node_modules" in path.parts:
-            continue
-        if path.is_file():
-            files[str(path.relative_to(root)).replace("\\", "/")] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for parent, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d != "node_modules" and not (Path(parent) / d).is_symlink()
+            and not os.path.isjunction(Path(parent) / d)]
+        for name in names:
+            path = Path(parent) / name
+            if path.is_file() and not path.is_symlink():
+                tree_path = str(path.relative_to(root)).replace(os.sep, "/")
+                files[tree_path] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
 
 
@@ -151,20 +159,69 @@ def registered():
     return {name: (DATA / "plugins" / name).resolve(strict=True) for name in FOLDERS}
 
 
+def unlinked(path):
+    """Whether a path is itself neither a link nor a junction."""
+    return not path.is_symlink() and not os.path.isjunction(path)
+
+
 def originals():
-    return {"roamblocks-ui": (install_root() / ".local/pi-roam/plugins/roamblocks-ui").resolve(strict=True),
-        "roamblocks-lead": (install_root() / "plugins/roamblocks-lead").resolve(strict=True),
-        "roamblocks-shell": (install_root() / "plugins/roamblocks-shell").resolve(strict=True),
-        "roamblocks-starter": (install_root() / "plugins/roamblocks-starter").resolve(strict=True),
-        "roamblocks-bunny": (install_root() / ".local/pi-roam/plugins/roamblocks-bunny").resolve(strict=True)}
+    """Each plugin folder's installed original: the tree that still carries its page entries.
+
+    scripts/native.mjs points a link at a copy without page entries and records the tree it copied from;
+    scripts/release.mjs installedRoots (2b6b750) reads that record the same way. Without a record the link stands
+    on the original itself, which in an isolated candidate lives outside that folder. With a record the original
+    has to stay inside this repository, and the copy at its recorded place under the data folder.
+    """
+    root = install_root()
+    data = root / ".local/pi-roam"
+    ledger = data / "roamblocks/native.json"
+    record = {}
+    if ledger.exists() or ledger.is_symlink():
+        assert ledger.is_file() and unlinked(ledger), "切换记录不是普通文件"
+        try:
+            saved = json.loads(ledger.read_text(encoding="utf-8"))
+        except ValueError:
+            raise AssertionError("切换记录不是有效 JSON") from None
+        assert isinstance(saved, dict), "切换记录格式不符"
+        record = saved.get("folders", {})
+        assert isinstance(record, dict), "切换记录格式不符"
+    sources = {}
+    for name in FOLDERS:
+        live = (data / "plugins" / name).resolve(strict=True)
+        if name not in record:
+            # Nothing was switched: the link stands on the installed tree itself, page entries and all.
+            sources[name] = live
+            continue
+        entry = record[name]
+        assert isinstance(entry, dict), "切换记录格式不符：" + name
+        copy, original = entry.get("copy"), entry.get("from")
+        assert isinstance(copy, str) and isinstance(original, str), "切换记录格式不符：" + name
+        copy, original = Path(copy), Path(original)
+        assert copy.is_absolute() and original.is_absolute(), "切换记录路径不是绝对路径：" + name
+        assert ".." not in (*copy.parts, *original.parts), "切换记录路径异常：" + name
+        assert copy == data / "roamblocks/native" / name and original.name == name, "切换记录与插件目录不符：" + name
+        assert unlinked(original) and original.is_dir(), "切换记录的原件不是真实目录：" + name
+        assert original.resolve().is_relative_to(root), "切换记录的原件不在本仓库：" + name
+        original = original.resolve()
+        on_original = live == original
+        if copy.exists() or copy.is_symlink():
+            assert unlinked(copy) and copy.is_dir(), "切换记录的副本不是真实目录：" + name
+            copy = copy.resolve()
+            assert copy == (data / "roamblocks/native" / name).resolve() and copy.is_relative_to(root), (
+                "切换记录的副本越出本仓库：" + name)
+            on_original = on_original or live == copy
+        assert on_original, "插件联接与切换记录不一致：" + name
+        sources[name] = original
+    return sources
 
 
 def with_backend():
-    """RoamBlocks plugins that keep a后台 facet. A plugin with only a page facet registers nothing once that facet
+    """RoamBlocks plugins that keep a后台 facet. A plugin with only a page entry registers nothing once that facet
     is gone, and Pi stops listing it; every one of these has to stay listed and loaded."""
     kept = set()
     for root in originals().values():
-        for folder in [root, *(d for d in root.iterdir() if d.is_dir())]:
+        subdirs = [d for d in root.iterdir() if d.is_dir() and d.name != "node_modules" and unlinked(d)]
+        for folder in [root, *subdirs]:
             manifest = folder / "plugin.json"
             if manifest.is_file() and ((folder / "server.ts").exists() or (folder / "worker.ts").exists()):
                 kept.add(json.loads(manifest.read_text())["name"])
@@ -201,7 +258,7 @@ def check_home_backend(saved):
 
 
 def check_web_less(report, kept_off):
-    """The interface is gone plugin by plugin: no page facet anywhere, and every后台 facet still loaded."""
+    """The interface is gone plugin by plugin: no page entry anywhere, and every后台 facet still loaded."""
     assert report["native"] is True and report["page"] is False, report["native"]
     before, now, sources = registered(), {}, originals()
     copied = sorted(report["changed"]["off"])
@@ -212,16 +269,16 @@ def check_web_less(report, kept_off):
         assert path != sources[name], "the link still points at the installed tree"
         assert path.parent.name == "native", path
         copy, original = folder_tree(path), folder_tree(sources[name])
-        # Nothing of the page facet is left, everything else is the installed file, byte for byte.
+        # Nothing of the page entry is left, everything else is the installed file, byte for byte.
         pages = sorted(k for k in original if Path(k).name == "web.tsx")
         assert pages, name
         assert [k for k in copy if Path(k).name == "web.tsx"] == [], name
         assert sorted(copy) == sorted(k for k in original if k not in pages), name
         for file, digest in copy.items():
             assert digest == original[file], file
-        # The original never changed: it still carries its page facets.
+        # The original never changed: it still carries its page entries.
         assert sorted(k for k in folder_tree(sources[name]) if Path(k).name == "web.tsx") == pages, name
-    # 有后台面的插件一个都不能少，全都照旧 loaded；只剩页面面的插件撤下页面面后 Pi 不再列出它们，
+    # 有后台面的插件一个都不能少，全都照旧 loaded；只剩页面入口的插件撤下页面入口后 Pi 不再列出它们，
     # 也就是说没有任何 RoamBlocks 插件还在注册页面。开关一个都没被写过。
     listed = plugin_states()
     keep = with_backend()
@@ -318,9 +375,9 @@ def exercise(browser, port):
 
     on = native("on")
     assert on["native"] is False and on["page"] is False
-    back = registered()
+    back, sources = registered(), originals()
     for name in FOLDERS:
-        assert back[name] == originals()[name], name
+        assert back[name] == sources[name], name
     assert not (DATA / "roamblocks/native.json").exists() and not (DATA / "roamblocks/native").exists()
     # 恢复后 14 个插件全回到清单：先前停用的 start 仍是 off，回退没有顺手打开它。
     restored = plugin_states()
