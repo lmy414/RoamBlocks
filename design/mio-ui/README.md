@@ -18,6 +18,13 @@
 | `source/build-stitch-v10*.mjs` | 生成页面的脚本，依次运行 `node source/build-stitch-v10.mjs` 和 `node source/build-stitch-v10-extra.mjs`，输出到 `source/out/` |
 | `source/kubai-line-icons.json` | Kubai Line 图标路径 |
 
+## 图标许可
+
+`source/kubai-line-icons.json` 和静态页面使用 Kubai Line 图标。以下两份声明原样取自 `kubai087/kubai-icons` 仓库 `master` 分支的提交 `71ff7170364d150e7024962a090f235513341748`。
+
+- [Kubai Icons 的 MIT 许可](licenses/LICENSE-ICONS)
+- [Lucide 和 Feather 的版权声明与许可](licenses/THIRD-PARTY-NOTICES.txt)
+
 ## 页面清单
 
 | 编号 | 页面 |
