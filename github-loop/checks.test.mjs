@@ -169,7 +169,8 @@ test("Windows launcher verifies the inactive desktop and preserves the test resu
 	const root = mkdtempSync(join(tmpdir(), "rb-window-test-"));
 	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 2 }));
 	for (const name of ["scripts", "github-loop", ".local"]) mkdirSync(join(root, name));
-	for (const name of ["scripts/test-windows.pyw", "scripts/test-node.mjs", "github-loop/checks.mjs"])
+	mkdirSync(join(root, "plugins/roamblocks-bunny"), { recursive: true });
+	for (const name of ["scripts/test-windows.pyw", "scripts/test-node.mjs", "github-loop/checks.mjs", "plugins/roamblocks-bunny/worktree.ts"])
 		copyFileSync(new URL(`../${name}`, import.meta.url), join(root, name));
 	symlinkSync(dirname(process.execPath), join(root, ".local/node26"), "junction");
 	const verify = `import runpy
