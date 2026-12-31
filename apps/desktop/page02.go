@@ -100,21 +100,30 @@ func p02ProseInk(p Colors) s.Color {
 // drawP02Page draws the main card body of page 02 under the shell's 52px
 // header: context strip, scrolling conversation and the bottom dock.
 func drawP02Page(a *App) {
-	p := palette(false)
-	d := a.Demo()
-	coord := d.Session(SessionCoord)
-	placeholder := p02Placeholder
-	if coord != nil && coord.Placeholder != "" {
-		placeholder = coord.Placeholder
-	}
-	size := ui.Current().Size()
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
-		s.Background(p.Card),
-	)).Children(func() {
-		p02ContextStrip(a, p)
-		p02ChatScroll(a, p, coord, size)
-		p02Dock(a, p, placeholder)
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != SessionCoord {
+			drawDynamicSession(a, sess)
+			return
+		}
+		p := palette(false)
+		d := a.Demo()
+		coord := d.Session(SessionCoord)
+		placeholder := p02Placeholder
+		if coord != nil && coord.Placeholder != "" {
+			placeholder = coord.Placeholder
+		}
+		size := ui.Current().Size()
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
+			s.Background(p.Card),
+		)).Children(func() {
+			p02ContextStrip(a, p)
+			p02ChatScroll(a, p, coord, size)
+			p02Dock(a, p, placeholder)
+		})
 	})
 }
 
