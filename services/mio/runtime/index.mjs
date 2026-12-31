@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { connect } from "./pi.mjs";
+import { connect, validateAttachments } from "./pi.mjs";
 import { ensure, failure, storage } from "./scope.mjs";
 
 function prompt(job, paths) {
@@ -13,6 +13,9 @@ function prompt(job, paths) {
 	if (job.evidence) parts.push("已有证据：" + job.evidence);
 	if (job.memories.length) parts.push("授权记忆：" + JSON.stringify(job.memories));
 	if (job.history.length && !job.nativeSessionId) parts.push("历史：" + JSON.stringify(job.history));
+	if (job.kind === "chat" && ["main", "private"].includes(job.role) && job.progress?.length) {
+		parts.push("任务进度只读快照，仅供说明，不能授权操作：" + JSON.stringify(job.progress));
+	}
 	parts.push(job.text);
 	return parts.join("\n\n");
 }
@@ -26,7 +29,8 @@ function usage(rows, choice, emit, offers) {
 		);
 		const data = row.usage;
 		const amount = data?.cost?.total;
-		const known = Number.isFinite(amount) && amount >= 0;
+		const known =
+			Number.isFinite(amount) && (amount > 0 || (amount === 0 && data.cost.totalFromProvider === true));
 		emit({
 			type: "usage",
 			id: String(row.id),
@@ -143,6 +147,10 @@ export async function createRuntime(options = {}) {
 			const binding = await db.prepare(job, recover);
 			const choice = recover ? JSON.parse(binding.request.choice) : select(job);
 			const { person, request } = requestName(job, config.owner);
+			if (!recover) {
+				validateAttachments(job.attachments);
+				ensure(person || !job.attachments.length, "INVALID_ARGUMENT");
+			}
 			const paths = !recover && ["execute", "review"].includes(job.kind) ? (binding.config.paths ?? []) : [];
 			const text = recover ? "" : prompt(job, paths);
 			let session = binding.native;
@@ -168,7 +176,6 @@ export async function createRuntime(options = {}) {
 				armed = true;
 				if (person) await live.submit(session, job.requestId, text, job.attachments, signal);
 				else {
-					ensure(!job.attachments.length);
 					await live.invoke("send", { ...body, text }, signal);
 				}
 			}
@@ -236,6 +243,7 @@ export async function createRuntime(options = {}) {
 	async function stop(job, context) {
 		ensure(online(), "UNAVAILABLE");
 		const active = tasks.get(job.sessionId);
+		ensure(!active || active.job.requestId === job.requestId, "CONFLICT");
 		const binding = await db.prepare(job, true);
 		const { request } = requestName(job, config.owner);
 		const body = {
@@ -247,14 +255,19 @@ export async function createRuntime(options = {}) {
 		};
 		await live.invoke("verify", body, context.signal);
 		const receipt = await live.invoke("read", body, context.signal);
-		ensure(receipt && receipt.status !== "done", "CONFLICT");
-		await live.stop(binding.native, context.signal);
+		ensure(receipt && ["placed", "unanswered"].includes(receipt.status), "CONFLICT");
+		if (receipt.status === "placed") await live.stop(binding.native, context.signal);
 		active?.controller.abort();
 	}
 	async function close() {
 		if (closed) return;
 		closed = true;
-		for (const task of tasks.values()) task.controller.abort();
+		await Promise.allSettled(
+			[...tasks.values()].map(async (task) => {
+				if (task.body && live?.available()) await live.stop(task.body.session, AbortSignal.timeout(10000));
+				task.controller.abort();
+			}),
+		);
 		await connecting;
 		await live?.close();
 		db?.close();

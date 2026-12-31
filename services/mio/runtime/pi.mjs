@@ -24,6 +24,34 @@ export async function loadPi(root) {
 	return { api, server, sessions, files };
 }
 
+export function validateAttachments(items) {
+	if (!Array.isArray(items) || items.length > 20)
+		throw Object.assign(Error("附件数量超限"), { code: "LIMIT" });
+	for (const file of items) {
+		if (
+			!file ||
+			!/^[\p{L}\p{N}_-][\p{L}\p{N}_ .-]{0,127}$/u.test(file.name) ||
+			/[ .]$/.test(file.name) ||
+			!/^(text\/(?:plain|markdown|csv)|application\/json)$/.test(file.mime) ||
+			typeof file.data !== "string"
+		)
+			throw Object.assign(Error("仅支持 UTF-8 文本附件"), { code: "INVALID_ARGUMENT" });
+		const bytes = Buffer.from(file.data, "base64");
+		if (
+			bytes.length > Math.min(50 * 1024, Math.floor((200 * 1024) / items.length)) ||
+			bytes.toString().split("\n").length > 2000
+		)
+			throw Object.assign(Error("附件超出原生提及预算"), { code: "LIMIT" });
+		if (
+			!bytes.length ||
+			bytes.includes(0) ||
+			bytes.toString("base64") !== file.data ||
+			!Buffer.from(bytes.toString()).equals(bytes)
+		)
+			throw Object.assign(Error("附件编码无效"), { code: "INVALID_ARGUMENT" });
+	}
+}
+
 export async function connect(options) {
 	const { api, server, sessions, files } = await loadPi(options.piRoot);
 	const { origin } = options;
@@ -83,10 +111,7 @@ export async function connect(options) {
 			});
 		}
 		async function upload(ctx, session, file) {
-			if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_ .-]{0,127}$/u.test(file.name) || /[ .]$/.test(file.name))
-				throw Error("附件名无效");
 			const bytes = Buffer.from(file.data, "base64");
-			if (bytes.length > 4 * 1024 * 1024 || bytes.toString("base64") !== file.data) throw Error("附件无效");
 			const target = await ctx.get(files.Files, { workspace: session, machine: probe.machine });
 			const { url, path } = await target.attach({ name: file.name }, ctx);
 			const address = new URL(url, origin);
@@ -105,7 +130,12 @@ export async function connect(options) {
 				signal: ctx.abortSignal,
 			});
 			if (!result.ok) throw Error("附件上传失败");
-			return { type: "pi.files.file", subject: { machine: probe.machine, path }, label: file.name };
+			return {
+				kind: "mention",
+				type: "pi.files.file",
+				subject: { machine: probe.machine, path },
+				label: file.name,
+			};
 		}
 		return {
 			probe,

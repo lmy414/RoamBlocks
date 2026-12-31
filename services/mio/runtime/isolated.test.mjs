@@ -270,6 +270,17 @@ test(
 			evidence: result.evidence,
 		});
 		const verdict = await live.run(review, context(t, review));
+		const recover = {
+			...task,
+			tree,
+			branch,
+			text: "",
+			grant: { roots: [folder], permissions: [], write: false },
+		};
+		assert.equal((await live.recover(recover, context(t, task))).head, result.head);
+		await assert.rejects(live.recover({ ...recover, branch: "foreign" }, context(t, task)), {
+			code: "CONFLICT",
+		});
 		assert.equal(verdict.verdict, "revise");
 		assert.equal(verdict.head, result.head);
 		assert.notEqual(review.nativeSessionId, task.nativeSessionId);
@@ -315,20 +326,29 @@ test("附件、真实取消、授权拒绝与重复停止", { skip: !piRoot, tim
 		data: Buffer.from("附件核验数据").toString("base64"),
 	};
 	const chat = job({ attachments: [file] });
+	await assert.rejects(
+		live.run(job({ attachments: [{ ...file, mime: "application/pdf" }] }), context(t, chat)),
+		{ code: "INVALID_ARGUMENT" },
+	);
 	await live.run(chat, context(t, chat));
 	assert.ok(JSON.stringify(calls[0].messages).includes("附件核验数据"));
 	assert.ok(!calls[0].tools?.length);
+	const follow = job({ ...chat, attachments: [], progress: [{ taskId: "progress-only", state: "queued" }] });
+	follow.id = follow.requestId = randomUUID();
+	await live.run(follow, context(t, follow));
+	assert.ok(JSON.stringify(calls[1].messages).includes("progress-only"));
+	assert.ok(!calls[1].tools?.length);
 	const invalid = job({ nativeSessionId: chat.nativeSessionId });
 	await assert.rejects(live.run(invalid, context(t, invalid)), { code: "FORBIDDEN" });
 	const task = job({ text: "取消样例" });
 	const cancel = new AbortController();
 	const promise = live.run(task, { ...context(t, task), signal: cancel.signal });
 	const check = assert.rejects(promise, { code: "CANCELLED" });
-	await waitUntil(() => calls.length === 2);
+	await waitUntil(() => calls.length === 3);
 	cancel.abort();
 	await check;
 	assert.equal(await live.recover({ ...task, text: "" }, context(t, task)), null);
-	assert.equal(calls.length, 2);
+	assert.equal(calls.length, 3);
 });
 
 test("CLI 离线启动、积压接续与只提交一次", { skip: !piRoot, timeout: 120000 }, async (t) => {

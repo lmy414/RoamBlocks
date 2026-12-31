@@ -142,12 +142,17 @@ export function storage(options) {
 				await trees.prepare(treeId, config.root, "refs/heads/main");
 			checkout = await trees.inspect(treeId);
 			ensure(checkout.repo === config.root && !checkout.dirty, "CONFLICT");
-			if (job.tree || job.branch || job.kind === "review")
+			if (job.tree || job.branch || job.kind === "review" || (readonly && job.kind === "execute"))
 				ensure(job.tree === checkout.folder && job.branch === checkout.branch, "CONFLICT");
 			if (job.head)
 				ensure(checkout.head === job.head || (readonly && request?.head === checkout.head), "CONFLICT");
 			if (job.kind === "review") ensure(job.head === checkout.head, "CONFLICT");
-			if (readonly) ensure(checkout.head === (request.head ?? request.base), "CONFLICT");
+			if (readonly)
+				ensure(
+					checkout.head === (request.head ?? request.base) &&
+						(!job.head || job.head === request.base || job.head === request.head),
+					"CONFLICT",
+				);
 			folder = checkout.folder;
 		}
 		if (!folder) {
