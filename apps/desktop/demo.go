@@ -154,14 +154,15 @@ type Session struct {
 
 // Message 是会话中的一条消息。Origin 区分定稿示例与本地新增内容。
 type Message struct {
-	ID        string
-	Origin    string // OriginSeed | OriginUser | OriginMock | OriginCustom
-	FromUser  bool
-	Author    string
-	Time      string
-	Blocks    []Block
-	Streaming bool // 模拟回复仍在生成
-	Stopped   bool // 模拟回复被停止
+	ID          string
+	Origin      string // OriginSeed | OriginUser | OriginMock | OriginCustom
+	FromUser    bool
+	Author      string
+	Time        string
+	Blocks      []Block
+	Streaming   bool // 模拟回复仍在生成
+	Stopped     bool // 模拟回复被停止
+	Interrupted bool // 模拟回复因连接断开中断，保留已输出内容（#138）
 	// Citations 是这条模拟回复引用的已确认记忆快照（#136）。只保存本地模拟值，
 	// 随 Demo 导出字段自动持久化，供追溯引用与来源跳转复用。
 	Citations []MemoryCitation `json:"citations,omitempty"`

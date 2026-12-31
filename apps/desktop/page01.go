@@ -539,10 +539,34 @@ func p01ToolRow(a *App, b Block, key string, light bool, p Colors, st *p01State)
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		}
+		if path := projectToolsPathFromText(b.Text); path != "" {
+			chatDiffButton01(a, p, path)
+		}
 		ui.Text("本地演示数据，不访问真实文件系统。").Style(
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 6})
+}
+
+// chatDiffButton01 是 01 页工具调用弹层里的「查看 Diff」入口（#141）。
+func chatDiffButton01(a *App, p Colors, path string) {
+	btn := ui.ButtonBase().Label("查看 Diff").Tooltip(path).OnClick(func() {
+		a.LocateChatFile(SessionMioMain, path)
+	})
+	btn.Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.AlignSelf(s.Start),
+		s.Height(24), s.Padding(0, 8), s.Radius(6),
+		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		s.Cursor(s.CursorPointer), p01Wash,
+		s.Hover(s.BorderColor(p.Ink.Alpha(0.28)), s.TextColor(p.Ink)),
+		s.Pressed(s.Scale(0.96)),
+	)).Children(func() {
+		icon("file-code", 12, p.Muted)
+		ui.Text("查看 Diff").Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink), s.NoWrap(true),
+		)
+	})
 }
 
 // p01ToolBlock 是终端工具输出块：34px 标题行、折叠到 126px 并带 72px 渐隐
@@ -942,6 +966,7 @@ func p01PanelBody(a *App, d *Demo, t *Task, descOpen, eventsAll bool, light bool
 		}
 		p01KVTable(t, descOpen, st, light, p)
 		p01PanelTimeline(d, t, eventsAll, st, light, p)
+		p01DelegateSection(a, d, light, p)
 	})
 }
 

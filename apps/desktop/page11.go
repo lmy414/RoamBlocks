@@ -308,8 +308,8 @@ func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 		ui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			p11ReturnButton(d, t, st, c)
-			p11AcceptButton(d, t, st, c)
+			p11ReturnButton(a, d, t, st, c)
+			p11AcceptButton(a, d, t, st, c)
 		})
 	}
 	if compact {
@@ -402,7 +402,7 @@ func p11Status(t *Task, c Colors) ui.Element {
 
 // p11ReturnButton 是「退回修改」次按钮，就地弹出确认弹层。新流程任务只在
 // 进行中、待审查或待验收时允许退回，其他状态禁用；退回沿用原执行会话。
-func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+func p11ReturnButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	flow := taskIsFlow(t)
 	allowed := true
 	if flow {
@@ -435,7 +435,9 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 		st.returnOpen.Set(false)
 		st.note.Set("")
 		if flow {
-			d.ReturnTaskRound(t.ID, t.Round, note)
+			if d.ReturnTaskRound(t.ID, t.Round, note) {
+				delegateSyncAfterTask(a, t.ID)
+			}
 		} else {
 			d.ReturnTask(t.ID, note)
 		}
@@ -464,7 +466,7 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 // p11AcceptButton 是「验收结案」主按钮，就地弹出确认弹层。新流程任务按
 // TaskAcceptance 条件校验：不满足时拒绝弹出误导确认并展示未满足条件；已完成
 // 或已取消时禁用。
-func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+func p11AcceptButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	flow := taskIsFlow(t)
 	done := t.Status == TaskDone
 	cancelled := t.Status == TaskCancelled
@@ -511,7 +513,9 @@ func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 		st.acceptOpen.Set(false)
 		st.note.Set("")
 		if flow {
-			d.AcceptTaskRound(t.ID, t.Round, note)
+			if d.AcceptTaskRound(t.ID, t.Round, note) {
+				delegateSyncAfterTask(a, t.ID)
+			}
 		} else {
 			d.AcceptTask(t.ID, note)
 		}
@@ -931,7 +935,7 @@ func p11DrawPanel(a *App) {
 			s.Background(c.Card), s.MinHeight(0),
 		).Children(func() {
 			p11PanelHead(t, c)
-			p11PanelBody(t, c)
+			p11PanelBody(a, t, c)
 			if t != nil {
 				p11PanelFoot(d, t, st, c)
 			}
@@ -963,7 +967,7 @@ func p11PanelHead(t *Task, c Colors) {
 }
 
 // p11PanelBody 是右栏可滚动主体：自动检查与改动文件两组列表。
-func p11PanelBody(t *Task, c Colors) {
+func p11PanelBody(a *App, t *Task, c Colors) {
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(14, 16),
 	).Children(func() {
@@ -973,7 +977,7 @@ func p11PanelBody(t *Task, c Colors) {
 				return
 			}
 			p11ChecksSection(t, c)
-			p11FilesSection(t, c)
+			p11FilesSectionWithApp(a, t, c)
 		})
 	})
 }
@@ -1013,6 +1017,10 @@ func p11ChecksSection(t *Task, c Colors) {
 
 // p11FilesSection 是「改动文件（N）」列表：等宽路径与 +增 -删 统计。
 func p11FilesSection(t *Task, c Colors) {
+	p11FilesSectionWithApp(nil, t, c)
+}
+
+func p11FilesSectionWithApp(a *App, t *Task, c Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 		kitSectionTitle(false, fmt.Sprintf("改动文件（%d）", len(t.Files))).Style(s.LineHeight(1.5))
 		if len(t.Files) == 0 {
@@ -1021,11 +1029,19 @@ func p11FilesSection(t *Task, c Colors) {
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 			for _, f := range t.Files {
-				ui.Row().Style(
+				f := f
+				row := ui.Row().Style(
 					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
 					s.Justify(s.SpaceBetween), s.Gap(20), s.Padding(10, 0),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-				).Children(func() {
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(c.Hover())),
+				)
+				if a != nil {
+					row = row.Role(ui.RoleButton).Focusable().Label(f.Path).Tooltip("在文件面板查看 Diff").
+						OnClick(func() { a.LocateTaskFile(t.ID, f.Path) })
+				}
+				row.Children(func() {
 					ui.Text(f.Path).Style(
 						s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 						s.TextColor(c.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true),

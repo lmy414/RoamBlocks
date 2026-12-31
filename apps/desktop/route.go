@@ -132,7 +132,10 @@ func NewApp() *App {
 	desktopRegistryMu.RLock()
 	routes := desktopRegistry.clone()
 	desktopRegistryMu.RUnlock()
-	return newApp(routes)
+	a := newApp(routes)
+	// 共享连接模块在 App 创建时初始化一次，工作台扩展随 #130 存储挂载与读取。
+	_ = connectionStoreFor(a)
+	return a
 }
 
 func newApp(routes routeTable) *App {
@@ -149,6 +152,9 @@ func newApp(routes routeTable) *App {
 // current page, the page itself (or its placeholder), and the built-in page
 // picker while it is open. Pass it to ui.View.
 func (a *App) View() {
+	// #140: 先恢复交办场景扩展再绘制任何页面，重启后不打开交办弹层也能在
+	// 聊天右栏与任务操作里读取绑定并同步进度。恢复只读存档，不重放事件。
+	_ = delegateSceneFor(a)
 	ui.Shortcut(ui.Cmd, ui.KeyK, a.openPalette)
 	ui.Current().SetTheme(desktopTheme())
 

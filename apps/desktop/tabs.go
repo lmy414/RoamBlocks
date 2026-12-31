@@ -484,6 +484,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 			})
 		})
 
+		// Global simulated connection toggle (#138): visible on wide and narrow
+		// windows on every page with the top chrome.
+		connectionToggle(a, light)
+
 		// #143 80% / 超限用量提醒：达到阈值时在顶栏轻提示，不中断当前任务。
 		ui.Show(func() bool { return !narrow() }, func() {
 			usageTopReminder(a, p)
