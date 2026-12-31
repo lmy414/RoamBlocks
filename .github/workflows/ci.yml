@@ -95,3 +95,48 @@ jobs:
           go test -short -run 'TestPathAt|TestQuotePaths|TestSameDir' ./plugins/terminal ./internal/update
           go mod verify
           git diff --exit-code -- go.mod go.sum
+
+  desktop:
+    name: Windows 桌面端 · 独立客户端构建与测试
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/desktop/go.mod
+          cache-dependency-path: apps/desktop/go.sum
+      - name: 核对同仓 MyGo 来源
+        shell: pwsh
+        env:
+          GOPROXY: 'off'
+        run: |
+          $json = go list -m -json github.com/egoist/mygo | Out-String
+          if ($LASTEXITCODE -ne 0) { throw '无法读取 github.com/egoist/mygo 模块信息，请在 apps/desktop/go.mod 中用 replace 指向同仓 vendor/mygo' }
+          $module = $json | ConvertFrom-Json
+          if (-not $module.Replace -or -not $module.Replace.Dir) {
+            throw 'apps/desktop/go.mod 未把 github.com/egoist/mygo 指向同仓源码'
+          }
+          $expected = (Resolve-Path (Join-Path $env:GITHUB_WORKSPACE 'vendor/mygo')).Path
+          $actual = (Resolve-Path -LiteralPath $module.Replace.Dir).Path
+          if ($actual -ne $expected) {
+            throw "github.com/egoist/mygo 的 Replace.Dir 指向 $actual，应指向本仓库的 $expected"
+          }
+      - name: 测试独立客户端
+        run: go test ./...
+      - name: 构建 Windows 桌面程序
+        # 产物只输出到临时区，不启动窗口或服务。
+        run: go build -ldflags=-H=windowsgui -o "$RUNNER_TEMP/mio-desktop.exe" .
+      - name: 校验模块文件
+        run: |
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
