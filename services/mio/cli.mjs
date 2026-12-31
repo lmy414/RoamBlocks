@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectRuntime } from "./connect.mjs";
+import { localReceipts } from "./delivery.mjs";
 import { createRelease } from "./release.mjs";
 import { arr, bool, int, obj, str, validate } from "./schema.mjs";
 import { start } from "./server.mjs";
@@ -16,6 +17,7 @@ async function main() {
 				workspace: bool,
 				port: int(0, 65535),
 				release: { type: "object" },
+				delivery: { type: "object" },
 				browser: { type: "object" },
 				terminal: { type: "object" },
 				runtime: { type: "object" },
@@ -26,6 +28,7 @@ async function main() {
 	);
 	const { trustedRoots, browser, terminal, port } = config;
 	const release = config.release ? createRelease(config.release) : undefined;
+	const receipts = config.delivery ? localReceipts(config.delivery) : undefined;
 	const workspace = config.workspace ? await import("./workspace/index.mjs") : undefined;
 	let runtime;
 	if (config.runtime) {
@@ -35,13 +38,19 @@ async function main() {
 	const protectedPaths = [
 		process.argv[3],
 		config.release?.directory,
+		config.delivery?.directory,
 		process.execPath,
+		config.runtime?.dir,
+		config.runtime?.piRoot,
+		config.runtime?.dataDir,
+		config.runtime?.bridgeGrant,
 		config.runtime?.directory,
 		config.runtime?.executable,
 	].filter(Boolean);
 	const server = await start({
 		runtime,
 		release,
+		receipts,
 		protectedPaths,
 		file: join(resolve(dir), "mio.sqlite"),
 		token: process.env.MIO_TOKEN,

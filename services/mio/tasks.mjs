@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
 import { append } from "./chat.mjs";
+import { prepareReviewed, requireDelivery } from "./delivery.mjs";
 import { fields } from "./projects.mjs";
 import {
 	bool,
@@ -477,6 +478,7 @@ register(
 	(ctx) => {
 		const t = current(ctx, ["acceptance"]);
 		check(t.verdict === "pass" && t.evidence && ctx.params.evidence.trim(), "缺少验收依据", "CONFLICT");
+		requireDelivery(ctx.store, ctx.project, t);
 		const result = move(
 			ctx.store,
 			t,
@@ -563,6 +565,7 @@ export function finishTask(store, t, job, reply) {
 		project.loops.improvement &&
 		project.permissions.includes("review");
 	const result = move(store, t, patch, text, session.id);
+	prepareReviewed(store, project, result);
 	if (automatic && result.state === "reviewReady") queueReview(store, result, project);
 	if (automatic && result.state === "rework") {
 		if (t.round <= project.maxReworks) queueRework(store, result, project, text);

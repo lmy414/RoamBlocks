@@ -122,6 +122,29 @@ node receipt.mjs "$config" "$approvalId" success
 
 失败且原版本保留时使用 `failed`。客户端随后调用 `release.reconcile`，带原审批编号和最新记录修订号。没有回执时继续等待，禁止换编号重试。运行 `node --test release.test.mjs` 可在空目录验证交接、回执冲突和保留原版本。
 
+### 交付和回访
+
+[现有工程循环](https://github.com/lmy414/RoamBlocks/blob/bdd40f9/github-loop/flow.mjs#L882-L934) 将核验请求绑定到审查和交付证据。这里的 `delivery.mjs` 用任务、轮次、提交、证据摘要和项目授权版本定位同一次核验，按 `watch.sources` 保留各节点的来源。项目暂停或授权变化时旧请求不能继续使用。
+
+项目须开启三个循环并授予 `watch`、`review` 和 `deliver`。配置 `release: "manual"` 时，站长调用 `delivery.request`，传任务 `id`、`revision` 和 `mode: "deliver"`。选择 `publish` 需额外授权。配置 `reviewed` 时，审查通过后自动准备交付核验请求。两种模式都只准备请求。
+
+在服务端配置 `delivery: {"directory":"<可信目录>","projects":["<项目编号>"]}`。独立核验方读取 `delivery.list` 返回的请求，在配置目录写入 `<请求编号>.delivery.json`，不得由客户端提交回执正文。成功回执示例中的编号和摘要必须取自同一申请。
+
+```json
+{
+  "id":"<请求编号>","projectId":"<项目编号>","taskId":"<任务编号>",
+  "round":2,"proof":"<请求摘要>","mode":"deliver","outcome":"verified",
+  "verifiedBy":"listener","version":"<实际版本>","evidence":"核对原题",
+  "before":"修复前失败","after":"修复后通过","regression":"同一检查通过"
+}
+```
+
+调用 `delivery.verify`，传申请 `id` 和 `revision`。服务核对回执和当前授权。缺少回执时保留待核实，失败时通知统筹。站长核对结果后再调用 `task.accept`。关联反馈或启用交付的任务须先核实交付。
+
+每条来源独立回访。项目要有 `followup` 权限，原节点要启用 `reply`。验收后调用 `delivery.followup`，传来源记录 `id` 和 `revision`。回访回执的 `mode` 为 `followup`，`verifiedBy` 为 `planner`。失败只重试该来源，已验收任务不会重新执行。服务不发送外部消息。
+
+运行 `node --test delivery.test.mjs` 验证来源去重、授权、回执核验和失败重试。受控执行方在隔离目录写回执，未执行发布或对外回访。
+
 ### 任务和记忆
 
 从私人主聊或项目主聊调用 `task.progress`，传 `sessionId` 和 `taskId`。项目主聊另传顶层 `projectId`。响应的 `stepId` 指向 `task.steps` 的记录。站长能从任务详情读取执行和审查证据。
