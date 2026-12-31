@@ -5,9 +5,9 @@ package main
 // 每条路径都从普通启动等价入口开始（NewApp + 挂载隔离工作台文件 + 恢复路由，
 // 见 main.go 的 run），用真实外壳、页码入口、按钮、输入器与弹层完成操作，
 // 不调用页码快捷跳转、不复用固定样例状态。需要重启时关闭前一实例、Flush 同一
-// 工作台文件，再于同一测试进程内重建 App 挂载同一文件并恢复路由，核对重启恢复、失败、去重、
-// 证据与跨会话隔离。全部只使用本地模拟数据与合成文案，不连接真实模型、终端、
-// 文件、后端、网络或会话，也不读写用户目录。
+// 工作台文件，再于同一测试进程内重建 App 挂载同一文件并恢复路由，核对重启
+// 恢复、失败、去重、证据与跨会话隔离。全部只使用本地模拟数据与合成文案，不
+// 连接真实模型、终端、文件、后端、网络或会话，也不读写用户目录。
 
 import (
 	"image/png"
@@ -52,8 +52,10 @@ func s2j150Launch(t *testing.T, path string, w, h float32) *s2j150App {
 	t.Cleanup(func() {
 		if !r.closed {
 			r.tt.Close()
+			_ = r.st.Flush()
 			r.closed = true
 		}
+		r.st.stopTimer()
 	})
 	return r
 }
@@ -129,9 +131,9 @@ func s2j150ButtonCount(tt *ui.Tester, name string) int {
 	return n
 }
 
-// Flow 1 · 新建项目进入对话：新建项目 Bot，填写名称和授权目录，保存后从侧栏
-// 进入；新项目只出现一次，默认进入该项目对话和可用输入区。原项目、会话和
-// 草稿不受影响。重启后保留该项目和会话。
+// Flow 1 · 新建项目进入对话：新建项目 Bot，填写名称和授权目录，通过控件选择
+// 实际权限与模型档位，保存后从侧栏进入。新项目只出现一次，默认进入该项目对话
+// 与可用输入区并发送核对。原项目、会话和草稿不受影响，测试内重启后保留。
 func testS2J150Flow1(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow1-new-project.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -157,6 +159,15 @@ func testS2J150Flow1(t *testing.T) {
 	s2j150Click(t, tt, "owner/mio-docs")
 	s2j150Click(t, tt, "添加目录")
 	s2j150Click(t, tt, "owner/RoamBlocks-web")
+	// Choose the actual permission and model through the form controls.
+	s2j150Click(t, tt, "仅只读")
+	s2j150Click(t, tt, "默认模型")
+	s2j150Click(t, tt, "GPT-5")
+	s2j150Click(t, tt, "默认推理档位")
+	s2j150Click(t, tt, "低")
+	if btn, ok := tt.AccessByRole(ui.RoleButton, "仅只读"); !ok || !btn.Checked {
+		t.Fatalf("permission choice not checked before create: %+v ok=%v", btn, ok)
+	}
 	s2j150Click(t, tt, "创建 Bot")
 
 	newID := s2j150ProjectID(d, "松风工程组")
@@ -176,11 +187,21 @@ func testS2J150Flow1(t *testing.T) {
 	if got := len(d.ProjectBots()); got != 2 {
 		t.Errorf("project bots=%d, want 2", got)
 	}
-	if prof := d.ProjectProfile(newID); prof == nil || !dirListEqual(prof.Dirs, []string{"owner/mio-docs", "owner/RoamBlocks-web"}) {
+	prof := d.ProjectProfile(newID)
+	if prof == nil || !dirListEqual(prof.Dirs, []string{"owner/mio-docs", "owner/RoamBlocks-web"}) {
 		t.Errorf("new project dirs=%+v", prof)
+	}
+	if prof != nil && (prof.Permission != ProjectPermissionReadOnly || prof.DefaultModel != "GPT-5" || prof.DefaultEffort != "low") {
+		t.Errorf("new project permission/model=%+v", prof)
+	}
+	if main.Model != "GPT-5" || main.Effort != "低" {
+		t.Errorf("new main session model/effort=%q/%q, want GPT-5/低", main.Model, main.Effort)
 	}
 	if !tt.HasText("日常主聊") || !tt.HasText("仅本地模拟") {
 		t.Errorf("dynamic main chat identity missing: %q", tt.Texts())
+	}
+	if !tt.HasText("模型：GPT-5") || !tt.HasText("推理档位：低") {
+		t.Errorf("composer missing chosen model/effort: %q", tt.Texts())
 	}
 
 	// Usable composer: send one message, get the project Bot's local reply.
@@ -246,11 +267,18 @@ func testS2J150Flow1(t *testing.T) {
 	if got := s2j150ButtonCount(tt2, "松风工程组"); got != 1 {
 		t.Errorf("restored sidebar new project count=%d, want 1", got)
 	}
-	if prof := d2.ProjectProfile(newID); prof == nil || !dirListEqual(prof.Dirs, []string{"owner/mio-docs", "owner/RoamBlocks-web"}) {
+	prof = d2.ProjectProfile(newID)
+	if prof == nil || !dirListEqual(prof.Dirs, []string{"owner/mio-docs", "owner/RoamBlocks-web"}) {
 		t.Errorf("restored project dirs=%+v", prof)
+	}
+	if prof != nil && (prof.Permission != ProjectPermissionReadOnly || prof.DefaultModel != "GPT-5" || prof.DefaultEffort != "low") {
+		t.Errorf("restored project permission/model=%+v", prof)
 	}
 	if !tt2.HasText("新项目第一条消息") || !tt2.HasText("新项目草稿") {
 		t.Errorf("restored chat missing message/draft: %q", tt2.Texts())
+	}
+	if !tt2.HasText("模型：GPT-5") || !tt2.HasText("推理档位：低") {
+		t.Errorf("restored composer missing model/effort: %q", tt2.Texts())
 	}
 	if d2.Draft(SessionBotMain) != "旧项目保持草稿" || d2.Session(SessionBotMain).PaneTab != PaneTerminal {
 		t.Errorf("restored old bot isolated state: draft=%q tool=%q", d2.Draft(SessionBotMain), d2.Session(SessionBotMain).PaneTab)
@@ -902,9 +930,10 @@ func testS2J150Flow4(t *testing.T) {
 	}
 }
 
-// Flow 5 · 确认记忆、创建计划、执行回传：在记忆中心确认一条待确认候选记忆，
-// 在定时页新建一次性计划并指定回传会话，推进模拟时钟到点执行；结果只回传
-// 对应会话，重启后记忆、计划和执行结果保留且不重复执行。
+// Flow 5 · 确认记忆、创建计划、执行回传：从聊天生成候选记忆，确认前不参与
+// 引用，到记忆中心确认后再次提问只引用已确认记忆并保留来源与版本。到定时页
+// 新建一次性计划并指定回传会话，推进模拟时钟到点执行；结果只回传对应会话，
+// 测试内重启后记忆、候选来源、计划和执行结果保留且不重复执行。
 func testS2J150Flow5(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow5-memory-schedule.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -912,25 +941,72 @@ func testS2J150Flow5(t *testing.T) {
 	store := memoryStoreFor(a)
 	sched := scheduleStoreFor(a)
 
-	// Confirm a pending candidate in the memory center.
+	// Create a pending candidate from the station owner's chat message.
+	s2j150Focus(t, tt, "消息")
+	tt.Type("资料代号为蓝杉三角")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	sess := d.Session(SessionMioMain)
+	if len(sess.Messages) < 4 {
+		t.Fatalf("chat message/reply missing: %d", len(sess.Messages))
+	}
+	userMsg := sess.Messages[len(sess.Messages)-2]
+	if userMsg.Origin != OriginUser || composerMessageText(userMsg) != "资料代号为蓝杉三角" {
+		t.Fatalf("source chat message=%+v", userMsg)
+	}
+	s2j150Click(t, tt, "记入记忆："+userMsg.ID)
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "生成记忆候选"); !ok {
+		t.Fatalf("memory candidate dialog missing: %q", tt.Texts())
+	}
+	s2j150Click(t, tt, "所属项目：未指定项目")
+	s2j150Click(t, tt, "RoamBlocks 工程 Bot")
+	s2j150Click(t, tt, "个人")
+	s2j150Click(t, tt, "生成候选")
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "生成记忆候选"); ok {
+		t.Fatal("memory candidate dialog remained open after save")
+	}
+	store = memoryStoreFor(a)
+	beforeCount := store.Count()
+	var cand *MemoryCandidate
+	for _, c := range store.Candidates() {
+		if c != nil && c.SourceMessageID == userMsg.ID {
+			cand = c
+		}
+	}
+	if cand == nil || cand.Status != p13CandPending || cand.Scope != MemoryScopePersonal || cand.ProjectID != "" {
+		t.Fatalf("new chat candidate=%+v", cand)
+	}
+	if cand.Detail != "资料代号为蓝杉三角" || cand.SourceSessionID != SessionMioMain {
+		t.Fatalf("candidate source linkage=%+v", cand)
+	}
+	if !tt.HasText("已生成记忆候选：资料代号为蓝杉三角") {
+		t.Fatalf("candidate chat toast missing: %q", tt.Texts())
+	}
+
+	// Before station confirmation the pending candidate is not cited or echoed.
+	s2j150Focus(t, tt, "消息")
+	tt.Type("资料代号为蓝杉三角是什么")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	replyBefore := sess.Messages[len(sess.Messages)-1]
+	if len(replyBefore.Citations) != 0 || strings.Contains(composerMessageText(replyBefore), "蓝杉三角") {
+		t.Fatalf("unconfirmed candidate was cited: %+v text=%q", replyBefore.Citations, composerMessageText(replyBefore))
+	}
+
+	// Confirm the candidate in the memory center.
 	s2j150Click(t, tt, "记忆")
 	if a.Page() != 13 {
 		t.Fatalf("memory center page=%d, want 13", a.Page())
 	}
-	if !tt.HasText("长列表按读者意图分流延续方式") {
-		t.Fatalf("pending candidate missing: %q", tt.Texts())
+	if !tt.HasText("资料代号为蓝杉三角") {
+		t.Fatalf("pending candidate missing in memory center: %q", tt.Texts())
 	}
-	beforeCount := store.Count()
-	if c := store.Candidate("cand-02"); c == nil || c.Status != p13CandPending {
-		t.Fatalf("candidate cand-02 before confirm=%+v", c)
-	}
-	// Unconfirmed candidate does not count as an active memory yet.
-	if store.Get("mem-cand-02") != nil {
-		t.Fatal("unexpected memory id before confirm")
-	}
-	s2j150Click(t, tt, "纳入记忆：长列表按读者意图分流延续方式")
-	cand := store.Candidate("cand-02")
-	if cand == nil || cand.Status != p13CandConfirmed || cand.MemoryID == "" {
+	s2j150Click(t, tt, "纳入记忆：资料代号为蓝杉三角")
+	if cand.Status != p13CandConfirmed || cand.MemoryID == "" {
 		t.Fatalf("candidate after confirm=%+v", cand)
 	}
 	if store.Count() != beforeCount+1 {
@@ -941,11 +1017,57 @@ func testS2J150Flow5(t *testing.T) {
 	}
 	confirmedID := cand.MemoryID
 	confirmedMem := store.Get(confirmedID)
-	if confirmedMem == nil || confirmedMem.Title != "长列表按读者意图分流延续方式" || confirmedMem.CurrentVersion() != 1 {
+	if confirmedMem == nil || confirmedMem.Title != "资料代号为蓝杉三角" || confirmedMem.CurrentVersion() != 1 {
 		t.Fatalf("confirmed memory=%+v", confirmedMem)
+	}
+	if confirmedMem.SourceMessageID != userMsg.ID || confirmedMem.SourceSessionID != SessionMioMain {
+		t.Fatalf("confirmed memory source linkage=%+v", confirmedMem)
 	}
 	if !tt.HasText("版本 v1") {
 		t.Fatalf("memory detail missing v1: %q", tt.Texts())
+	}
+
+	// Back to chat: the same question now cites the confirmed memory with source.
+	s2j150ClickRole(t, tt, ui.RoleButton, "对话")
+	if a.Page() != 1 || a.CurrentSessionID() != SessionMioMain {
+		t.Fatalf("back to Mio: page=%d session=%q", a.Page(), a.CurrentSessionID())
+	}
+	s2j150Focus(t, tt, "消息")
+	tt.Type("资料代号为蓝杉三角是什么")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	replyAfter := sess.Messages[len(sess.Messages)-1]
+	if len(replyAfter.Citations) != 1 || replyAfter.Citations[0].MemoryID != confirmedID {
+		t.Fatalf("confirmed memory citation=%+v, want only %q", replyAfter.Citations, confirmedID)
+	}
+	textAfter := composerMessageText(replyAfter)
+	if !strings.Contains(textAfter, "《资料代号为蓝杉三角》v1") || !strings.Contains(textAfter, "未确认的候选记忆不参与引用") {
+		t.Fatalf("cited reply text=%q", textAfter)
+	}
+	chatScrollToBottom(tt)
+	if !s2j150HasTextContaining(tt, "引用记忆") || !s2j150HasTextContaining(tt, "来源：站长 · Mio 主对话") || !s2j150HasTextContaining(tt, "查看引用：资料代号为蓝杉三角 v1") {
+		t.Fatalf("citation source UI missing: %q", tt.Texts())
+	}
+	// Citation opens the selected memory, and the source action returns to the
+	// original station owner message.
+	s2j150Click(t, tt, "查看引用：资料代号为蓝杉三角 v1")
+	if a.Page() != 13 || p13StateFor(a).selected.Peek() != confirmedID {
+		t.Fatalf("citation opened page=%d selected=%q, want 13/%q", a.Page(), p13StateFor(a).selected.Peek(), confirmedID)
+	}
+	if !tt.HasText("记忆详情") || !tt.HasText("资料代号为蓝杉三角") {
+		t.Fatalf("memory detail missing after citation jump: %q", tt.Texts())
+	}
+	s2j150Click(t, tt, "查看记忆来源：资料代号为蓝杉三角")
+	if a.Page() != 1 || d.SessionID != SessionMioMain {
+		t.Fatalf("memory source jump page=%d session=%q", a.Page(), d.SessionID)
+	}
+	if got := memoryFocusSignal(a).Peek(); got != userMsg.ID {
+		t.Fatalf("memory source focus=%q, want %q", got, userMsg.ID)
+	}
+	if !tt.HasExactText("记忆来源") {
+		t.Fatalf("memory source badge missing: %q", tt.Texts())
 	}
 
 	// Create a one-shot schedule from the schedule page and choose the Bot chat.
@@ -1003,7 +1125,8 @@ func testS2J150Flow5(t *testing.T) {
 		t.Fatalf("completed one-shot run button should be disabled: %+v ok=%v", btn, ok)
 	}
 
-	// Restart on the same workspace: memory, plan and its single result remain.
+	// Restart in the same test process on the same workspace: memory, candidate
+	// source linkage, plan and its single result remain.
 	botAfter := len(d.Session(SessionBotMain).Messages)
 	mioAfter := len(d.Session(SessionMioMain).Messages)
 	r2 := r.restart(t, path, 1440, 900)
@@ -1026,11 +1149,15 @@ func testS2J150Flow5(t *testing.T) {
 		t.Fatalf("restored Mio got schedule result: %d", got)
 	}
 	store2 := memoryStoreFor(a2)
-	if c := store2.Candidate("cand-02"); c == nil || c.Status != p13CandConfirmed || c.MemoryID != confirmedID {
-		t.Fatalf("restored candidate=%+v, want confirmed %q", c, confirmedID)
+	if c := store2.Candidate(cand.ID); c == nil || c.Status != p13CandConfirmed || c.MemoryID != confirmedID || c.SourceMessageID != userMsg.ID {
+		t.Fatalf("restored candidate=%+v, want confirmed %q from %s", c, confirmedID, userMsg.ID)
 	}
-	if store2.Get(confirmedID) == nil || store2.Count() != beforeCount+1 {
+	restoredMem := store2.Get(confirmedID)
+	if restoredMem == nil || store2.Count() != beforeCount+1 {
 		t.Fatalf("restored memory count=%d, want %d", store2.Count(), beforeCount+1)
+	}
+	if restoredMem.SourceMessageID != userMsg.ID || restoredMem.SourceSessionID != SessionMioMain {
+		t.Fatalf("restored memory source linkage=%+v", restoredMem)
 	}
 	if runs := scheduleStoreFor(a2).Runs; len(runs) == 0 {
 		t.Fatal("restored schedule runs missing")
@@ -1040,7 +1167,7 @@ func testS2J150Flow5(t *testing.T) {
 	if !tt2.HasExactText("已生效记忆（19）") {
 		t.Fatalf("restored memory center count missing: %q", tt2.Texts())
 	}
-	if c := memoryStoreFor(a2).Candidate("cand-02"); c != nil && c.Status != p13CandConfirmed {
+	if c := memoryStoreFor(a2).Candidate(cand.ID); c != nil && c.Status != p13CandConfirmed {
 		t.Fatalf("candidate state changed after opening center: %+v", c)
 	}
 }
@@ -1344,9 +1471,10 @@ func s2j150ScrollReplace(t *testing.T, tt *ui.Tester, label, value string, w, h 
 	tt.Frame()
 }
 
-// Flow 8 · 审批模拟升级失败与回退不丢现场：批准模拟热更新后先模拟失败核对
-// 版本与快照保持不变，重启后重试成功更新版本，再从新快照回退到上一版本；
-// 全程不丢当前会话草稿、右栏工具、滚动位置和任务记录，各入口状态一致。
+// Flow 8 · 审批模拟升级失败与回退不丢现场：从通知中心定位待审批并批准模拟
+// 热更新，先模拟失败核对版本与快照保持不变，测试内重启后重试成功更新版本，
+// 再从新快照回退到上一版本；全程不丢当前会话草稿、右栏工具、滚动位置和任务
+// 记录，命令面板与通知中心状态一致。
 func testS2J150Flow8(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow8-update-rollback.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -1378,10 +1506,25 @@ func testS2J150Flow8(t *testing.T) {
 	mioMsgs := len(d.Session(SessionMioMain).Messages)
 	botMsgs := len(d.Session(SessionBotMain).Messages)
 
-	// Go to the update & approval queue and approve a simulated failure.
-	s2j150ClickRole(t, tt, ui.RoleButton, "版本更新")
-	if a.Page() != 14 {
-		t.Fatalf("update page=%d, want 14", a.Page())
+	// Locate the pending approval from the notification center (ordinary entry).
+	s2j150Click(t, tt, "通知")
+	if !tt.HasText("通知中心") || !tt.HasText("待审批：正式环境热更新") {
+		t.Fatalf("notification panel missing approval: %q", tt.Texts())
+	}
+	s2j150NotifClick(t, tt, "定位来源：待审批：正式环境热更新", 1440, 900)
+	tt.Frame()
+	if a.Page() != 14 || d.Nav != NavUpdate || notificationCenterFor(a).IsOpen() {
+		t.Fatalf("approval notification locate: page=%d nav=%q open=%v", a.Page(), d.Nav, notificationCenterFor(a).IsOpen())
+	}
+	if got := p14StateFor(a).focusApprovalID.Peek(); got != UpdateApprovalID {
+		t.Fatalf("located approval focus=%q, want %q", got, UpdateApprovalID)
+	}
+	approveBtn := s2j150Role(t, tt, ui.RoleButton, "批准 #14 正式环境热更新")
+	if approveBtn.Bounds.W <= 0 || approveBtn.Bounds.H <= 0 || approveBtn.Bounds.X < 0 || approveBtn.Bounds.Y < 0 || approveBtn.Bounds.X+approveBtn.Bounds.W > 1440.5 || approveBtn.Bounds.Y+approveBtn.Bounds.H > 900.5 {
+		t.Fatalf("located approval button not visible: %+v", approveBtn.Bounds)
+	}
+	if d.Update.CurrentVersion != "v0.3.16" || len(d.Update.Snapshots) != 3 {
+		t.Fatalf("initial update state=%+v", d.Update)
 	}
 	if d.Update.CurrentVersion != "v0.3.16" || len(d.Update.Snapshots) != 3 {
 		t.Fatalf("initial update state=%+v", d.Update)
@@ -1428,8 +1571,14 @@ func testS2J150Flow8(t *testing.T) {
 	if a.Page() != 14 {
 		t.Fatalf("Esc changed page to %d", a.Page())
 	}
+	// Notification center reflects the same simulated failure result.
+	s2j150Click(t, tt, "通知")
+	if !tt.HasText("模拟热更新失败") || !s2j150HasTextContaining(tt, "版本保持 v0.3.16") {
+		t.Fatalf("notification failure result missing: %q", tt.Texts())
+	}
+	s2j150Click(t, tt, "关闭通知")
 
-	// Restart on the same workspace: failed approval state and scene survive.
+	// Restart in the same test process on the same workspace: failed approval state and scene survive.
 	r2 := r.restart(t, path, 1440, 900)
 	a2, d2, tt2 := r2.a, r2.a.Demo(), r2.tt
 	w2 := sessionWorkspaceFor(a2)
@@ -1662,9 +1811,10 @@ func TestSecondStageJourney150Capture(t *testing.T) {
 	}
 }
 
-// Flow 7 · 断线保留草稿、重连去重：模拟断线时输入并重复发送，草稿与附件保留；
-// 重启后读回离线状态、失败开关和待重试请求，重连先失败一次再重试恢复；同一次
-// 请求只产生一条消息和一条模拟回复，其他会话不受牵连。
+// Flow 7 · 断线保留草稿、重连去重：先交办任务保留任务回报消息，模拟断线时
+// 通知中心显示连接异常且任务通知可见。输入并重复发送时草稿与附件保留，测试内
+// 重启后读回离线状态、失败开关和待重试请求，重连先失败一次再重试恢复并清除
+// 连接异常通知，任务消息仍可见，同一次请求只产生一条消息和一条模拟回复。
 func testS2J150Flow7(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow7-offline-dedupe.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -1680,12 +1830,35 @@ func testS2J150Flow7(t *testing.T) {
 	if d.Draft(SessionBotMain) != "其它会话旁路草稿" {
 		t.Fatalf("bot draft=%q", d.Draft(SessionBotMain))
 	}
-	botMsgs := len(d.Session(SessionBotMain).Messages)
 	s2j150ClickRole(t, tt, ui.RoleButton, "Mio")
 	if a.Page() != 1 || a.CurrentSessionID() != SessionMioMain {
 		t.Fatalf("back to Mio: page=%d session=%q", a.Page(), a.CurrentSessionID())
 	}
+
+	// Create one delegated task so task progress messages exist before offline
+	// and remain visible through pending recovery.
+	s2j150Focus(t, tt, "消息")
+	tt.Type("离线期间保留任务消息")
+	s2j150Click(t, tt, "交办任务")
+	s2j150Click(t, tt, "选择项目 RoamBlocks 工程 Bot")
+	s2j150Click(t, tt, "确认交办")
+	task := d.Task("#22")
+	if task == nil || task.Status != TaskQueued {
+		t.Fatalf("offline scenario task missing: %+v", task)
+	}
+	scene := delegateSceneFor(a)
+	s2j150Click(t, tt, "后台推进一轮")
+	s2j150Click(t, tt, "关闭")
+	if d.Task("#22").Status != TaskReviewing {
+		t.Fatalf("offline scenario task status=%s", d.Task("#22").Status)
+	}
+	reports := scene.ReportsForTask("#22")
+	if len(reports) != 3 {
+		t.Fatalf("offline scenario task reports=%d, want 3", len(reports))
+	}
+	taskReportText := reports[len(reports)-1].Text
 	seed := len(d.Session(SessionMioMain).Messages)
+	botMsgs := len(d.Session(SessionBotMain).Messages)
 
 	// Offline: type, attach, try Enter twice and Send once; nothing is sent.
 	s2j150Click(t, tt, connectionStateOnlineLabel)
@@ -1693,6 +1866,15 @@ func testS2J150Flow7(t *testing.T) {
 	conn := connectionStoreFor(a)
 	if conn.Online() {
 		t.Fatal("simulated offline did not take effect")
+	}
+	// Notification center shows the offline anomaly and the task result remains visible.
+	s2j150Click(t, tt, "通知")
+	if !tt.HasText("模拟连接已断开") || !tt.HasText("任务 #22") {
+		t.Fatalf("offline notification panel missing anomaly/task: %q", tt.Texts())
+	}
+	s2j150Click(t, tt, "关闭通知")
+	if notificationCenterFor(a).IsOpen() {
+		t.Fatal("notification panel did not close")
 	}
 	if field, ok := tt.AccessByRole(ui.RoleTextField, "消息"); !ok || field.Placeholder != connectionOfflinePlaceholder {
 		t.Fatalf("offline placeholder mismatch: %+v ok=%v", field, ok)
@@ -1761,12 +1943,23 @@ func testS2J150Flow7(t *testing.T) {
 	if d2.Draft(SessionBotMain) != "其它会话旁路草稿" {
 		t.Fatalf("restored unrelated draft=%q", d2.Draft(SessionBotMain))
 	}
+	// Restored offline state keeps the anomaly and task messages visible.
+	s2j150Click(t, tt2, "通知")
+	if !tt2.HasText("模拟连接已断开") || !tt2.HasText("任务 #22") {
+		t.Fatalf("restored offline notification panel missing anomaly/task: %q", tt2.Texts())
+	}
+	s2j150Click(t, tt2, "关闭通知")
 
 	// First reconnect fails once and keeps everything; retry recovers.
 	s2j150Click(t, tt2, p17ReconnectLabel)
 	if conn2.State != connectionFailed {
 		t.Fatalf("first reconnect state=%q, want failed", conn2.State)
 	}
+	s2j150Click(t, tt2, "通知")
+	if !tt2.HasText("模拟重连失败") || !tt2.HasText("任务 #22") {
+		t.Fatalf("failed reconnect notification panel missing anomaly/task: %q", tt2.Texts())
+	}
+	s2j150Click(t, tt2, "关闭通知")
 	if !tt2.HasText(connectionFailedBannerText) || !tt2.HasText(connectionRetryLabel) {
 		t.Fatalf("failed reconnect banner missing: %q", tt2.Texts())
 	}
@@ -1783,6 +1976,15 @@ func testS2J150Flow7(t *testing.T) {
 	if d2.Draft(SessionMioMain) != "同一次请求的离线草稿" || !tt2.HasText("移除附件 guard.log") {
 		t.Fatal("reconnect recovery dropped draft or attachment")
 	}
+	// Recovery clears the connection anomaly notifications while task results stay.
+	s2j150Click(t, tt2, "通知")
+	if tt2.HasText("模拟连接已断开") || tt2.HasText("模拟重连失败") {
+		t.Fatalf("recovered notification panel still shows connection anomaly: %q", tt2.Texts())
+	}
+	if !tt2.HasText("任务 #22") {
+		t.Fatalf("task notification disappeared after recovery: %q", tt2.Texts())
+	}
+	s2j150Click(t, tt2, "关闭通知")
 
 	// Resend the same pending request once: one user message, one reply, and
 	// duplicate Enter during generation adds nothing.
@@ -1816,4 +2018,46 @@ func testS2J150Flow7(t *testing.T) {
 	if len(d2.Session(SessionBotMain).Messages) != botMsgs || d2.Draft(SessionBotMain) != "其它会话旁路草稿" {
 		t.Fatalf("other session affected: msgs=%d draft=%q", len(d2.Session(SessionBotMain).Messages), d2.Draft(SessionBotMain))
 	}
+	// Task state, task report message and the right-panel task entry stay visible.
+	if got := d2.Task("#22"); got == nil || got.Status != TaskReviewing {
+		t.Fatalf("offline recovery changed task #22: %+v", got)
+	}
+	if !sessionHasMessageText(d2.Session(SessionMioMain), taskReportText) {
+		t.Fatal("task #22 report message missing after recovery")
+	}
+	if !tt2.HasText("打开交办任务 #22") || !s2j150HasTextContaining(tt2, "离线期间保留任务消息") {
+		t.Fatalf("task message UI missing after recovery: %q", tt2.Texts())
+	}
+	chatScrollToBottom(tt2)
+	if !s2j150HasTextContaining(tt2, "同一次请求的离线草稿") {
+		t.Fatalf("sent message not visible after reconnect: %q", tt2.Texts())
+	}
+}
+
+func sessionHasMessageText(sess *Session, want string) bool {
+	if sess == nil {
+		return false
+	}
+	for _, m := range sess.Messages {
+		if m != nil && composerMessageText(m) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func s2j150NotifClick(t *testing.T, tt *ui.Tester, label string, w, h float32) {
+	t.Helper()
+	var last error
+	for i := 0; i < 30; i++ {
+		tt.Frame()
+		if err := tt.Click(label); err == nil {
+			tt.Frame()
+			return
+		} else {
+			last = err
+		}
+		tt.Scroll(ui.Point{X: w - 36, Y: h / 2}, 0, 140)
+	}
+	t.Fatalf("notification click %q: %v; texts %q", label, last, tt.Texts())
 }
