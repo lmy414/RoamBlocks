@@ -236,7 +236,7 @@ export class Runner {
 		this.scheduled = true;
 		queueMicrotask(() => {
 			this.scheduled = false;
-			if (this.closed || !this.service.status().available) return;
+			if (this.closed || this.service.switching || !this.service.status().available) return;
 			for (const kind of ["message", "task"]) {
 				const queued = this.store.all(
 					kind,

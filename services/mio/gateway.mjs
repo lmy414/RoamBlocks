@@ -1,4 +1,7 @@
+import { Watchers } from "./watch.mjs";
+import "./search.mjs";
 import { randomUUID } from "node:crypto";
+import { initOperations } from "./operations.mjs";
 import { rootsFor, trustedRoots } from "./projects.mjs";
 import { Runner } from "./runner.mjs";
 import {
@@ -57,7 +60,7 @@ register(
 );
 export const workspaceEvent = obj({ id, kind: id, action: id });
 export class Gateway {
-	constructor({ file, clock, workspace, runtime, trustedRoots: roots = [], browser, terminal }) {
+	constructor({ file, clock, workspace, runtime, release, trustedRoots: roots = [], browser, terminal }) {
 		this.trustedRoots = trustedRoots(roots);
 		this.store = new Store(file, clock);
 		this.runtime = runtime;
@@ -69,6 +72,8 @@ export class Gateway {
 		this.revoking = new Map();
 		try {
 			this.runner = new Runner(this);
+			initOperations(this, release);
+			this.watchers = new Watchers(this);
 			if (workspace) {
 				for (const [name, spec] of Object.entries(workspace.contract.methods)) {
 					check(
@@ -92,6 +97,8 @@ export class Gateway {
 				});
 			}
 		} catch (e) {
+			this.watchers?.close();
+			this.runner?.close();
 			this.store.close();
 			throw e;
 		}
@@ -116,6 +123,7 @@ export class Gateway {
 	}
 	revoke(pid) {
 		this.runner.revoke(pid);
+		this.watchers.refresh();
 		for (const connection of this.connections) if (connection.projectId === pid) connection.cancel();
 		if (this.workspace) {
 			const release = Promise.resolve(this.revoking.get(pid)).then(() => this.workspace.revoke(pid));
@@ -157,6 +165,7 @@ export class Gateway {
 		validate(request, input, "request");
 		const spec = Object.hasOwn(this.methods, input.method) ? this.methods[input.method] : null;
 		const project = this.authorize(input, spec);
+		check(!this.switching || !spec.write, "版本切换中", "UNAVAILABLE");
 		if (spec.write) validate(id, key, "Idempotency-Key");
 		else check(!key, "读取请求无需幂等编号");
 		check(!signal.aborted, "请求已取消", "CANCELLED");
@@ -212,6 +221,7 @@ export class Gateway {
 	}
 	async close() {
 		for (const connection of this.connections) connection.cancel();
+		this.watchers.close();
 		await this.runner.close();
 		await Promise.allSettled([...this.pending]);
 		try {

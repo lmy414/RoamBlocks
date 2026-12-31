@@ -48,6 +48,11 @@ node cli.mjs "$data"
 | `memory.mjs` | [记忆授权和候选处理](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/plugins/roamblocks-home/memory.ts#L408-L463) 由站长控制共享和确认。复用 `preferenceKey` 去重，改按会话授权，保存版本和原消息索引。 |
 | `plans.mjs`、`plans.test.mjs` | [长期计划定义](../../docs/Mio.md#谁决定长期计划) 区分单次调整与修改周期。[原型存储](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/apps/desktop/schedule.go#L83-L112) 保存下次运行索引。独立服务改用时间戳，触发、回传和后续时间在同一事务内提交。 |
 
+| `operations.mjs`、`watch.mjs`、`search.mjs` | [事件身份](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/github-loop/events.mjs#L43-L56) 以摘要识别重复交付。[事件处理](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/github-loop/flow.mjs#L337-L443) 先核验授权。服务按项目、节点、来源去重，按问题合单。目录事件只记录变化，不读取文件正文。搜索只读当前账本。 |
+| `operations.test.mjs` | [版本切换](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/scripts/release.mjs#L464-L510) 要求目标匹配，执行现场空闲。[回执核对](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/github-loop/publish.mjs#L47-L66) 校验实际版本。独立服务只向受控接入点提交审批编号并核对回执。 |
+
+运行 `node --test operations.test.mjs` 验证目录监听、重复事件、审批、预算通知和版本回退。用临时目录和受控版本状态验证，未执行安装或激活。
+
 每轮独立审查都使用新会话，长期审查角色只保留回报。写任务的审查必须核对原工作树、分支和提交。站长从 `task.board` 查询全局进度，可按私人主聊、项目主聊或执行会话定位同一任务。任务仅在首次执行前可编辑，重开沿用原执行身份。
 
 运行 `node --test plans.test.mjs` 验证记忆授权、当次改期、周期恢复和执行回传。运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。受控运行时只提供原生接口回执，实际 Pi 联测另行安排。
