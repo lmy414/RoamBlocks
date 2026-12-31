@@ -992,3 +992,148 @@ func TestP08CancelBackdropAndModal(t *testing.T) {
 		t.Errorf("Enter after row Down went to page %d, want 5", e.Page())
 	}
 }
+
+// TestP08EntranceMotion checks the design's entrance animations: .cmd-palette
+// uses mio-pop-in (160ms, cubic-bezier(0.16,1,0.3,1), from opacity 0,
+// translateY(-4px) scale(0.98)) and .update-toast uses mio-toast-in (200ms,
+// same curve, from opacity 0, translateY(8px)). Reduced motion drops the
+// animation, the first frame of a direct page-8 capture shows the final
+// state (no blank screenshot), and keyboard input works during the motion.
+func TestP08EntranceMotion(t *testing.T) {
+	if p08PopDur != 160*time.Millisecond || p08ToastDur != 200*time.Millisecond {
+		t.Fatalf("entrance durations = %v/%v, want 160ms/200ms", p08PopDur, p08ToastDur)
+	}
+	newPrev := func(reduce bool) (*App, *ui.Tester) {
+		r := newRouteTable()
+		r.shell = shellView
+		r.pages[1] = pageDef{id: 1, title: "主聊天", draw: func(a *App) {
+			ui.Dynamic(func() {
+				field := ui.TextInput(ui.NewSignal(""))
+				field.Label("页面一输入")
+				field.Focus()
+			})
+		}}
+		r.pages[p08Page] = pageDef{id: p08Page, title: p08Title, draw: p08Draw}
+		r.panels[p08Page] = p08DrawPanel
+		a := newApp(r)
+		tt := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{
+			ReduceMotion: reduce,
+			Now:          time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local),
+		})
+		t.Cleanup(tt.Close)
+		return a, tt
+	}
+
+	// Normal motion: opening over an existing frame animates in.
+	a, tt := newPrev(false)
+	tt.Key(ui.Cmd, ui.KeyK) // the Key step ends with the first frame (+16ms)
+	if a.Page() != p08Page {
+		t.Fatalf("Ctrl+K opened page %d, want 8", a.Page())
+	}
+	pal, ok := tt.Find("命令面板")
+	if !ok {
+		t.Fatal("palette missing")
+	}
+	if !(pal.W < 559.5 && pal.H < 567.5) || pal.W < 550 {
+		t.Errorf("palette should start scaled in (0.98): %+v", pal)
+	}
+	laterEarly, ok := tt.Find("稍后")
+	if !ok {
+		t.Fatal("稍后 missing")
+	}
+	if laterEarly.Y <= 846.5 {
+		t.Errorf("toast should start translated down 8px: 稍后 y=%v", laterEarly.Y)
+	}
+	tt.Advance(16 * time.Millisecond)
+	pal, _ = tt.Find("命令面板")
+	if !(pal.W > 554 && pal.W < 560) {
+		t.Errorf("midway through pop-in palette width = %v, want between 554 and 560", pal.W)
+	}
+	tt.Advance(240 * time.Millisecond)
+	pal, ok = tt.Find("命令面板")
+	if !ok || !p08Near(pal.X, 440) || !p08Near(pal.Y, 112) || !p08Near(pal.W, 560) || !p08Near(pal.H, 568) {
+		t.Errorf("settled palette = %+v ok=%v, want 440,112 560x568", pal, ok)
+	}
+	later, _ := tt.Find("稍后")
+	if !p08Near(later.Y, 846) {
+		t.Errorf("settled toast 稍后 y = %v, want 846", later.Y)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.Page() != 1 {
+		t.Errorf("Esc after motion returned to page %d, want 1", a.Page())
+	}
+
+	// Reduced motion: appears at its final state at once.
+	_, tb := newPrev(true)
+	tb.Key(ui.Cmd, ui.KeyK)
+	pal, ok = tb.Find("命令面板")
+	if !ok || !p08Near(pal.X, 440) || !p08Near(pal.Y, 112) || !p08Near(pal.W, 560) || !p08Near(pal.H, 568) {
+		t.Errorf("reduced motion palette = %+v ok=%v, want final rect at once", pal, ok)
+	}
+	later, ok = tb.Find("稍后")
+	if !ok || !p08Near(later.Y, 846) {
+		t.Errorf("reduced motion toast 稍后 = %+v ok=%v, want final y=846 at once", later, ok)
+	}
+	tb.Advance(240 * time.Millisecond)
+	if pal, _ := tb.Find("命令面板"); !p08Near(pal.W, 560) || !p08Near(pal.H, 568) {
+		t.Errorf("reduced motion palette drifted: %+v", pal)
+	}
+
+	// A system preference change to ReduceMotion (SetPreferences) also skips
+	// the entrance motion.
+	_, tc := newPrev(false)
+	tc.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tc.Frame()
+	tc.Key(ui.Cmd, ui.KeyK)
+	if pal, ok := tc.Find("命令面板"); !ok || !p08Near(pal.W, 560) || !p08Near(pal.H, 568) {
+		t.Errorf("SetPreferences ReduceMotion palette = %+v ok=%v, want final at once", pal, ok)
+	}
+	if later, ok := tc.Find("稍后"); !ok || !p08Near(later.Y, 846) {
+		t.Errorf("SetPreferences ReduceMotion toast = %+v ok=%v, want final at once", later, ok)
+	}
+
+	// Keyboard works while the palette is still animating in.
+	d, td := newPrev(false)
+	td.Key(ui.Cmd, ui.KeyK)
+	if pal, _ := td.Find("命令面板"); pal.W >= 560 {
+		t.Fatalf("expected the palette to be animating when keys arrive: %+v", pal)
+	}
+	td.Key(0, ui.KeyDown)
+	td.Key(0, ui.KeyEnter)
+	td.Frame()
+	if d.Page() != 5 {
+		t.Errorf("Down+Enter during pop-in went to page %d, want 5", d.Page())
+	}
+	if demo := d.Demo(); demo.SessionID != SessionBotMain || p08PaneOf(demo, SessionBotMain) != PaneBrowser {
+		t.Errorf("Down+Enter during pop-in demo state: %q/%q", demo.SessionID, p08PaneOf(demo, SessionBotMain))
+	}
+
+	// Typing and Esc also work while animating; Esc restores prior focus.
+	e, te := newPrev(false)
+	te.Key(ui.Cmd, ui.KeyK)
+	te.Type("14")
+	te.Frame()
+	if !te.HasText("2 项结果") {
+		t.Errorf("typing during animation did not filter: %q", te.Texts())
+	}
+	te.Key(0, ui.KeyEscape)
+	te.Frame()
+	if e.Page() != 1 || !te.Focused("页面一输入") {
+		t.Errorf("Esc during animation: page=%d focused=%v", e.Page(), te.Focused("页面一输入"))
+	}
+
+	// First frame of a direct page-8 capture (the -capture CLI starts on 08)
+	// shows the final palette and toast, so the screenshot is never blank.
+	direct := NewApp()
+	direct.startAt(p08Page)
+	tdr := p08NewTester(t, direct, 1440, 900)
+	pal, ok = tdr.Find("命令面板")
+	if !ok || !p08Near(pal.X, 440) || !p08Near(pal.Y, 112) || !p08Near(pal.W, 560) || !p08Near(pal.H, 568) {
+		t.Errorf("first-frame direct palette = %+v ok=%v, want final rect", pal, ok)
+	}
+	if later, ok := tdr.Find("稍后"); !ok || !p08Near(later.Y, 846) {
+		t.Errorf("first-frame direct toast = %+v ok=%v, want final y=846", later, ok)
+	}
+	p08CheckClean(t, tdr)
+}

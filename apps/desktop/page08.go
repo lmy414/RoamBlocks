@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -52,6 +53,11 @@ const (
 	p08SearchH    = 48
 	p08ItemH      = 36
 	p08FootH      = 34
+
+	// Entrance durations of design screen 08: mio-pop-in 160ms and
+	// mio-toast-in 200ms (both cubic-bezier(0.16,1,0.3,1)).
+	p08PopDur   = 160 * time.Millisecond
+	p08ToastDur = 200 * time.Millisecond
 )
 
 var (
@@ -74,6 +80,37 @@ var p08Wash = ui.Animate(&ui.Transition{
 	Colors:    true,
 	Animation: ui.Animation{Duration: kitDurFast, Ease: ui.EaseOut},
 })
+
+// Entrance motion of design screen 08 (08-System-Overlays.html):
+//
+//	.pop-confirm,.cmd-palette{animation:mio-pop-in 160ms cubic-bezier(0.16,1,0.3,1) both;}
+//	.undo-toast,.update-toast{animation:mio-toast-in 200ms cubic-bezier(0.16,1,0.3,1) both;}
+//
+// mio-pop-in comes from opacity 0, translateY(-4px) scale(0.98); mio-toast-in
+// from opacity 0, translateY(8px). The page honors prefers-reduced-motion
+// (animation:none !important) by dropping the Enter style with s.When.
+var (
+	p08PopMotion = ui.Animate(&ui.Transition{
+		Opacity: true, Pose: true,
+		Animation: ui.Animation{Duration: p08PopDur, Ease: ui.CubicBezier(0.16, 1, 0.3, 1)},
+	})
+	p08ToastMotion = ui.Animate(&ui.Transition{
+		Opacity: true, Pose: true,
+		Animation: ui.Animation{Duration: p08ToastDur, Ease: ui.CubicBezier(0.16, 1, 0.3, 1)},
+	})
+)
+
+// p08PaletteWidth is the design's width: 560px, at most calc(100vw - 32px).
+func p08PaletteWidth(windowW float32) float32 {
+	w := float32(p08PaletteW)
+	if windowW-32 < w {
+		w = windowW - 32
+	}
+	if w < 0 {
+		w = 0
+	}
+	return w
+}
 
 // p08PageSpec describes one of the 18 design pages searchable from the palette.
 // The icon is a Kubai Line name; aliases are the Chinese/English words the
@@ -821,42 +858,54 @@ func p08Overlay(a *App) {
 	})
 }
 
-// p08Layer builds the modal layer content: the scrim root, the centered
-// palette and the bottom-right update toast drawn above the scrim.
+// p08Layer builds the modal layer content. Each animated panel is a direct
+// child of the overlay layer (the toast inside Show, whose group the engine
+// looks through) so MyGo's Enter transition runs when the layer opens over an
+// existing frame, as the design's pop-in and toast-in animations do.
 func p08Layer(a *App, st *p08State) {
 	p := palette(false)
-	root := ui.Column().Style(s.Of(
+	c := ui.Current()
+	motionOn := func() bool { return !c.Preferences().ReduceMotion }
+
+	// The scrim has no animation in the design and closes the palette when
+	// pressed. Modal gives the layer focus confinement and focus restore.
+	ui.Box().Style(s.Of(
 		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Start),
-		s.PaddingTop(p08PaletteTop), s.PaddingLeft(16), s.PaddingRight(16),
-		s.Background(p08Scrim), p08Wash,
+		s.Background(p08Scrim),
 	)).Modal().
 		OverlayShortcut(0, ui.KeyEscape, func() { p08Close(a) }).
 		OverlayShortcut(ui.Cmd, ui.KeyK, func() { p08Close(a) }).
 		OnClick(func() { p08Close(a) })
-	root.Children(func() {
-		p08Palette(a, st, p)
-		ui.Show(func() bool {
-			_ = a.DemoVersion().Get()
-			if st.dismissed.Get() {
-				return false
-			}
-			d := a.Demo()
-			return d != nil && d.Update.AvailableVersion != ""
-		}, func() {
-			p08UpdateToast(a, st, p)
-		})
+
+	p08Palette(a, st, p, c, motionOn)
+	ui.Show(func() bool {
+		_ = a.DemoVersion().Get()
+		if st.dismissed.Get() {
+			return false
+		}
+		d := a.Demo()
+		return d != nil && d.Update.AvailableVersion != ""
+	}, func() {
+		p08UpdateToast(a, st, p, motionOn)
 	})
 }
 
 // p08Palette draws the 560-wide command palette: search row, dynamic result
-// list and count footer.
-func p08Palette(a *App, st *p08State, p Colors) {
+// list and count footer. It is positioned absolutely like the design's
+// centered .cmd-palette and enters with mio-pop-in (160ms).
+func p08Palette(a *App, st *p08State, p Colors, c *ui.Context, motionOn func() bool) {
 	panel := ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.MaxWidth(p08PaletteW), s.NoShrink(true),
+		s.Position(s.Absolute), s.Top(p08PaletteTop),
+		s.Left(func() float32 {
+			w := c.Size().Get().Width
+			return (w - p08PaletteWidth(w)) / 2
+		}),
+		s.Width(func() float32 { return p08PaletteWidth(c.Size().Get().Width) }),
 		s.Direction(s.Vertical), s.Background(p08PaletteBG),
 		s.Radius(12), s.BorderWidth(1), s.BorderColor(p.Strong), s.Overflow(s.Clip),
 		s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Color: s.RGBA(0, 0, 0, 0.58)}),
+		p08PopMotion,
+		s.When(motionOn, s.Enter(s.Opacity(0), s.Y(-4), s.Scale(0.98))),
 	)).Role(ui.RoleDialog).Label("命令面板").OnClick(func() {})
 	panel.Children(func() {
 		p08SearchRow(a, st, p)
@@ -1074,7 +1123,7 @@ func p08Footer(n int, p Colors) {
 
 // p08UpdateToast draws the bottom-right update reminder above the scrim:
 // download icon, v0.3.17 可用 · 修复终端缩放 and the 稍后 / 查看更新 buttons.
-func p08UpdateToast(a *App, st *p08State, p Colors) {
+func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 	title := func() string {
 		_ = a.DemoVersion().Get()
 		d := a.Demo()
@@ -1090,6 +1139,8 @@ func p08UpdateToast(a *App, st *p08State, p Colors) {
 		s.Background(p08ToastBG), s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.45)}),
 		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		p08ToastMotion,
+		s.When(motionOn, s.Enter(s.Opacity(0), s.Y(8))),
 	)).Role(ui.RoleStatus).OnClick(func() {}).Children(func() {
 		icon("download", 14, p.Ink)
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center))).Children(func() {
