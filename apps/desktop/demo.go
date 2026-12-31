@@ -154,14 +154,15 @@ type Session struct {
 
 // Message 是会话中的一条消息。Origin 区分定稿示例与本地新增内容。
 type Message struct {
-	ID        string
-	Origin    string // OriginSeed | OriginUser | OriginMock | OriginCustom
-	FromUser  bool
-	Author    string
-	Time      string
-	Blocks    []Block
-	Streaming bool // 模拟回复仍在生成
-	Stopped   bool // 模拟回复被停止
+	ID          string
+	Origin      string // OriginSeed | OriginUser | OriginMock | OriginCustom
+	FromUser    bool
+	Author      string
+	Time        string
+	Blocks      []Block
+	Streaming   bool // 模拟回复仍在生成
+	Stopped     bool // 模拟回复被停止
+	Interrupted bool // 模拟回复因连接断开中断，保留已输出内容（#138）
 }
 
 // Block 是消息内的一个结构化块。
