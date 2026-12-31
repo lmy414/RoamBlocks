@@ -185,6 +185,10 @@ func chatMemorySave(a *App) bool {
 	st.notice.Set(chatMemoryNotice{
 		Text: "已生成记忆候选：" + title, CandidateID: cand.ID,
 	})
+	if m, _ := chatFindMessage(a.Demo().Session(st.sourceSession), st.sourceMessage); m != nil && m.Kind == "" {
+		m.Kind = MessageKindMemorySource
+		a.Demo().Touch()
+	}
 	return true
 }
 
