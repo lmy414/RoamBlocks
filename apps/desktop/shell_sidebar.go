@@ -310,10 +310,14 @@ func drawOwnerButton(th shellColors) {
 
 // drawSidebar draws the collapsible sidebar next to the rail. Its width
 // animates between 240 and 0 with the 580ms inset curve; its content fades
-// visually and is hidden from input and assistive technology at once while
-// folded (the design sets inert / aria-hidden on the folded sidebar).
+// out at once over 220ms while folding and in over 240ms after 260ms while
+// unfolding, or over 150ms ease both ways when the desktop asks for less
+// motion (width jumps at once then). Like the design's inert / aria-hidden on
+// the folded sidebar, it is hidden from input and assistive technology at once.
 func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 	p := th.p
+	c := ui.Current()
+	folded := func() bool { return geom().folded }
 	outer := ui.Box().Style(s.Of(
 		s.Width(func() float32 { return geom().sidebarWidth }),
 		s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip),
@@ -325,14 +329,18 @@ func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 			s.Direction(s.Vertical),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
 			s.Opacity(func() float32 {
-				if geom().folded {
+				if folded() {
 					return 0
 				}
 				return 1
 			}),
-			shellSidebarFadeMotion,
+			// As CSS uses the transition of the rule it goes to, folding keeps
+			// the base fold fade-out and unfolding or less motion switches to
+			// the transition of the state it enters.
+			shellSidebarFadeOutMotion,
+			s.When(func() bool { return !c.Preferences().ReduceMotion && !folded() }, shellSidebarFadeInMotion),
+			s.When(func() bool { return c.Preferences().ReduceMotion }, shellSidebarReducedFadeMotion),
 		))
-		folded := func() bool { return geom().folded }
 		inner.IgnoreInput(folded).AccessHidden(folded)
 		inner.Children(func() {
 			if isSettingsPage(page) {
