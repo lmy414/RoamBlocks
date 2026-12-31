@@ -171,16 +171,17 @@ func p02HistoryRow(a *App, p Colors, st *p02State, e HistoryEntry) {
 			s.Justify(s.SpaceBetween), s.Gap(10),
 		)).Children(func() {
 			ui.Text(e.Title).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink),
-				s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 			))
 			ui.Text(e.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 			))
 		})
 		ui.Text(e.Desc).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 	})

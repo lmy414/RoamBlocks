@@ -15,9 +15,14 @@ import (
 
 func p02OpenTest(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
+	return p02OpenSize(t, 1440, 900)
+}
+
+func p02OpenSize(t *testing.T, width, height float32) (*App, *ui.Tester) {
+	t.Helper()
 	a := NewApp()
 	a.startAt(p02Page)
-	tt := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{
+	tt := ui.NewTesterWith(a.View, width, height, ui.TesterOptions{
 		Now: time.Date(2026, 12, 31, 19, 6, 0, 0, time.Local),
 	})
 	t.Cleanup(tt.Close)
@@ -95,6 +100,16 @@ func TestP02InitialDesign(t *testing.T) {
 	_, firstLabel := p02RowLabelAt(t, d, 0)
 	if !tt.Checked(firstLabel) {
 		t.Errorf("first history row %q is not selected", firstLabel)
+	}
+	// The design's .hist-row: 12px padding + 13px/1.5 title + 4px gap +
+	// 12px/1.5 desc + 1px rule = 66.5 high, under the 93px tools block at
+	// y=152 (8 inset + 52 card header + 60).
+	firstRow, ok := tt.Find(firstLabel)
+	if !ok {
+		t.Fatalf("first history row not found")
+	}
+	if !p02Near(firstRow.Y, 152) || !p02Near(firstRow.H, 66.5) {
+		t.Errorf("first history row rect = %+v, want y 152 height 66.5", firstRow)
 	}
 
 	// The fixed 42px pager sits at the bottom of the right card (card bottom
@@ -441,5 +456,90 @@ func TestP02WideAndNarrowRender(t *testing.T) {
 			t.Errorf("%v: page 02 content missing: %q", size, tt.Texts())
 		}
 		tt.Close()
+	}
+}
+
+// p02Overlap checks that two boxes do not overlap horizontally.
+func p02NoOverlap(a, b ui.Rect) bool {
+	return a.X+a.W <= b.X+1.5
+}
+
+// p02InBounds checks that a box stays inside the window width.
+func p02InBounds(r ui.Rect, width float32) bool {
+	return r.X >= -1.5 && r.X+r.W <= width+1.5
+}
+
+// TestP02NarrowLayout guards the 390px layout: the tool row title yields to
+// its fixed right-side meta, the tool block title yields to +18 / −44, and
+// long diff lines wrap inside the card instead of being cut off.
+func TestP02NarrowLayout(t *testing.T) {
+	for _, width := range []float32{390, 320} {
+		t.Run(fmt.Sprintf("width-%d", int(width)), func(t *testing.T) {
+			_, tt := p02OpenSize(t, width, 844)
+			// Tool row: the command ellipsizes before 0.2s; the duration
+			// stays intact at the right edge of the row.
+			toolTitle, ok := tt.Find("search_files · border: 1px solid · 14 处")
+			if !ok {
+				t.Fatalf("search_files row not found: %q", tt.Texts())
+			}
+			toolMeta, ok := tt.Find("0.2s")
+			if !ok {
+				t.Fatal("0.2s meta not found")
+			}
+			if !p02InBounds(toolTitle, width) || !p02InBounds(toolMeta, width) {
+				t.Errorf("tool row out of bounds: title=%+v meta=%+v width=%v", toolTitle, toolMeta, width)
+			}
+			if !p02NoOverlap(toolTitle, toolMeta) {
+				t.Errorf("search_files title %+v overlaps 0.2s %+v", toolTitle, toolMeta)
+			}
+
+			// Tool block head: edit_file title ellipsizes before +18 / −44.
+			editTitle, ok := tt.Find("edit_file · ui/tone/styles/surface.css")
+			if !ok {
+				t.Fatal("edit_file title not found")
+			}
+			add, ok := tt.Find("+18")
+			if !ok {
+				t.Fatal("+18 not found")
+			}
+			del, ok := tt.Find("-44")
+			if !ok {
+				t.Fatal("-44 not found")
+			}
+			if !p02InBounds(editTitle, width) || !p02InBounds(del, width) {
+				t.Errorf("tool block head out of bounds: title=%+v del=%+v width=%v", editTitle, del, width)
+			}
+			if !p02NoOverlap(editTitle, add) || !p02NoOverlap(add, del) {
+				t.Errorf("tool block head overlaps: title=%+v add=%+v del=%+v", editTitle, add, del)
+			}
+
+			// Diff lines stay inside the window and wrap when narrow.
+			for _, line := range []string{
+				"-  border: 1px solid rgba(255,255,255,0.12);",
+				"-  box-shadow: 0 4px 16px rgba(0,0,0,0.35);",
+			} {
+				r, ok := tt.Find(line)
+				if !ok {
+					t.Fatalf("diff line %q not found", line)
+				}
+				if !p02InBounds(r, width) {
+					t.Errorf("diff line %q clipped at width %v: %+v", line, width, r)
+				}
+				if width <= 320 && r.H < 28 {
+					t.Errorf("diff line %q did not wrap at 320: height %v", line, r.H)
+				}
+			}
+			// Terminal output also wraps inside the card.
+			out, ok := tt.Find("guard: staged clean (0 secrets, 0 oversized files)")
+			if !ok {
+				t.Fatalf("terminal output not found")
+			}
+			if !p02InBounds(out, width) {
+				t.Errorf("terminal output clipped at width %v: %+v", width, out)
+			}
+			if !tt.HasExactText("撤回") {
+				t.Errorf("undo toast missing at width %v", width)
+			}
+		})
 	}
 }

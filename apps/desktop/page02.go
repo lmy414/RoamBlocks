@@ -38,6 +38,7 @@ const (
 	p02ChatGutter   = 28
 	p02CtxHeight    = 36
 	p02VenueHeight  = 42
+	p02NarrowMax    = 768
 )
 
 type p02State struct {
@@ -106,12 +107,13 @@ func drawP02Page(a *App) {
 	if coord != nil && coord.Placeholder != "" {
 		placeholder = coord.Placeholder
 	}
+	size := ui.Current().Size()
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
 		s.Background(p.Card),
 	)).Children(func() {
 		p02ContextStrip(a, p)
-		p02ChatScroll(a, p, coord)
+		p02ChatScroll(a, p, coord, size)
 		p02Dock(a, p, placeholder)
 	})
 }
@@ -236,10 +238,23 @@ func p02TaskLink(a *App, p Colors, taskID, label string) {
 	})
 }
 
-func p02ChatScroll(a *App, p Colors, coord *Session) {
+func p02ChatScroll(a *App, p Colors, coord *Session, size ui.Reader[ui.Size]) {
+	narrow := func() bool { return size.Get().Width <= p02NarrowMax }
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
-		s.Padding(20, 28, 12, 28),
+		s.PaddingTop(20), s.PaddingBottom(12),
+		s.PaddingLeft(func() float32 {
+			if narrow() {
+				return 14
+			}
+			return 28
+		}),
+		s.PaddingRight(func() float32 {
+			if narrow() {
+				return 14
+			}
+			return 28
+		}),
 	)).Children(func() {
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.MaxWidth(p02ChatMaxWidth), s.AlignSelf(s.Center), s.Gap(18),
@@ -247,7 +262,7 @@ func p02ChatScroll(a *App, p Colors, coord *Session) {
 			if coord != nil {
 				for _, m := range coord.Messages {
 					if m != nil && m.Origin == OriginSeed {
-						p02Message(p, m)
+						p02Message(p, m, size)
 					}
 				}
 			}
@@ -258,7 +273,7 @@ func p02ChatScroll(a *App, p Colors, coord *Session) {
 	})
 }
 
-func p02Message(p Colors, m *Message) {
+func p02Message(p Colors, m *Message, size ui.Reader[ui.Size]) {
 	if m.FromUser {
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
 			ui.Text(p02PlainText(m)).Selectable().Style(s.Of(
@@ -281,7 +296,15 @@ func p02Message(p Colors, m *Message) {
 				s.FontFeatures("tnum"),
 			))
 		})
-		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
+		ui.Column().Style(s.Of(
+			s.Gap(10),
+			s.PaddingLeft(func() float32 {
+				if size.Get().Width <= p02NarrowMax {
+					return 0
+				}
+				return 32
+			}),
+		)).Children(func() {
 			for _, b := range m.Blocks {
 				p02Block(p, b)
 			}
@@ -333,7 +356,7 @@ func p02ToolRow(p Colors, b Block) {
 		}
 		ui.Text(b.Text).Style(s.Of(
 			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
-			s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
@@ -341,7 +364,7 @@ func p02ToolRow(p Colors, b Block) {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(s.Of(
 					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
-					s.FontFeatures("tnum"),
+					s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 				))
 			}
 			icon("chevron-right", 13, p.Subtle)
@@ -383,7 +406,7 @@ func p02ToolBlockHead(p Colors, b Block) {
 		}
 		ui.Text(b.Text).Style(s.Of(
 			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
-			s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
@@ -393,14 +416,14 @@ func p02ToolBlockHead(p Colors, b Block) {
 					ui.Text(fmt.Sprintf("+%d", b.Add)).Style(s.Of(
 						s.Font(kitFontSans), s.FontSize(kitSizeCaption),
 						s.TextColor(p02AddInk(light)), s.FontFeatures("tnum"),
-						s.NoWrap(true), s.MaxLines(1),
+						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 					))
 				}
 				if b.Del > 0 {
 					ui.Text(fmt.Sprintf("-%d", b.Del)).Style(s.Of(
 						s.Font(kitFontSans), s.FontSize(kitSizeCaption),
 						s.TextColor(p02DelInk(light)), s.FontFeatures("tnum"),
-						s.NoWrap(true), s.MaxLines(1),
+						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 					))
 				}
 				return
@@ -408,7 +431,7 @@ func p02ToolBlockHead(p Colors, b Block) {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(s.Of(
 					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
-					s.FontFeatures("tnum"),
+					s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 				))
 			}
 			switch b.State {
@@ -434,11 +457,12 @@ func p02DiffLine(p Colors, dl DiffLine) {
 		fg = p02DelInk(light)
 	}
 	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Background(bg), s.Padding(1, 12),
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start),
+		s.Background(bg), s.Padding(1, 12),
 	)).Children(func() {
 		ui.Text(dl.Text).Selectable().Style(s.Of(
 			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.6),
-			s.TextColor(fg), s.NoWrap(true), s.MaxLines(1),
+			s.TextColor(fg), s.Grow(1), s.MinWidth(0),
 		))
 	})
 }
