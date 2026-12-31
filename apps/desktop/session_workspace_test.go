@@ -12,7 +12,7 @@ import (
 func sessionWorkspaceAttach(t *testing.T, path string) (*App, *WorkspaceStore) {
 	t.Helper()
 	a := NewApp()
-	st := attachWorkspaceStore(a, path)
+	st := wsTestAttachOn(t, a, path)
 	if st == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}

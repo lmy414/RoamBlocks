@@ -1,8 +1,8 @@
 # Mio Windows 原生客户端
 
-`apps/desktop` 是 Mio Windows 原生前端的 Go 模块，主包为 `main`。界面全部由 MyGo Native UI 绘制，只使用本地模拟数据，不接入真实 Pi 会话、协调服务、模型、终端、文件或外部渠道。第一阶段公共模块与 18 页均已合入主线。第二阶段 Windows 本地完整交互原型共 30 项文档与交付：#151 交付验收记录与试用指南，其余 29 项已合入并完成模块技术实测，全部待站长试用验收。
+`apps/desktop` 是 Mio Windows 原生前端的 Go 模块，主包为 `main`。界面全部由 MyGo Native UI 绘制，只使用本地模拟数据，不接入真实 Pi 会话、协调服务、模型、终端、文件或外部渠道。第一阶段公共模块与 18 页均已合入主线。第二阶段 Windows 本地完整交互原型共 30 项交付范围：#151 为本次文档交付（验收记录与试用指南），其余 29 项均已合入并完成模块技术实测，全部待站长试用验收。
 
-第二阶段范围、功能域、30 项交付核对、29 项已合入记录、试用入口、八条验收流程和未验证项见[Mio Windows 第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。面向站长的最短试用步骤见[试用指南](docs/试用指南.md)。第一阶段逐页合并状态、入口、PR、应用模块说明、原生截图和验证边界见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)，其记录和未验收结论保持不变。
+第二阶段范围、功能域、30 项交付核对、29 项已合入记录、试用入口、八条验收流程和未验证项见[Mio Windows 第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。面向站长的最短试用步骤见[试用指南](docs/试用指南.md)。桌面二期验收无需实际连接真实服务、运行时或后端。第一阶段逐页合并状态、入口、PR、应用模块说明、原生截图和验证边界见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)，其记录和未验收结论保持不变。
 
 ## 编译
 
@@ -66,7 +66,7 @@ $env:MIO_DEMO_PATH = "$env:TEMP\mio-demo-isolated.json"
 - `demo.go` 只依赖 Go 标准库，提供合成联系人、会话、21 项任务、历史记录、待批事项和版本快照。默认值来自 v12 定稿，固定标识包括 `ContactMioID`、`ContactBotID`、`SessionMioMain`、`SessionBotMain`、`SessionCoord`、`SessionDev` 和 `SessionReview`。第二阶段由 #128 至 #148 扩展任务流程、多项目 Bot、历史会话、记忆、计划、审批流程、模型配置、用量预算、节点监听、通知和快捷键等本地模拟状态。
 - `demo_app.go` 把唯一的 `Demo` 挂在 `App.Local("demo")`，通过 `DemoVersion` 信号通知重绘。页面自己的信号、弹层和临时状态放在各自的 `App.Local("pageNN")` 等键下，每次 `NewApp` 和每个测试实例互不影响。
 - 18 条模拟记忆及其版本历史由 `page06_memory.go` 的 `MemoryStore` 单独提供，挂在 `App.Local("memory.store")`，06 页与 13 页共用。
-- 本地演示存储由 #130 提供，实现见 `workspace_store.go` 和 [docs/本地演示存储.md](docs/本地演示存储.md)。普通窗口使用独立文件保存 `Demo` 导出字段和各模块显式注册的 JSON 扩展，扩展键包括 `memory`、`schedule`、`connection`、`projectTools`、`nodes`、`delegate`、`sessionWorkspace`、`notifications`、`shortcuts` 和 `appearance`。修改扩展状态后调用 `Touch()` 合并落盘，默认 250ms 去抖，窗口关闭和立即退出时 `Flush()`。文件损坏或版本过新时进入只读诊断状态，只有显式重置才备份并恢复初始数据。测试、`NewApp()` 和 `-capture` 不读写用户演示文件。
+- 本地演示存储由 #130 提供，实现见 `workspace_store.go` 和 [docs/本地演示存储.md](docs/本地演示存储.md)。#204 只为测试收尾停止演示存储去抖定时器并补回归说明，未改生产代码与正式客户端行为。普通窗口使用独立文件保存 `Demo` 导出字段和各模块显式注册的 JSON 扩展，扩展键包括 `memory`、`schedule`、`connection`、`projectTools`、`nodes`、`delegate`、`sessionWorkspace`、`notifications`、`shortcuts` 和 `appearance`。修改扩展状态后调用 `Touch()` 合并落盘，默认 250ms 去抖，窗口关闭和立即退出时 `Flush()`。文件损坏或版本过新时进入只读诊断状态，只有显式重置才备份并恢复初始数据。测试、`NewApp()` 和 `-capture` 不读写用户演示文件。
 - 演示重置界面由 #137 提供：左侧站长头像进入 19 页「站长」，显示关于、偏好、存储状态、异常原因和安全重置确认。也可从设置侧栏「外观与快捷键」进入 20 页「工作台偏好」。#164 保证重置失败时保留原文件和扩展状态，#175 保证连续快速编辑按末次修改合并保存并丢弃过期回调。
 - 发送消息、模拟回复、停止生成、附件、模型菜单、审批、任务、计划、历史、用量、预算、节点、监听、通知、快捷键和版本升级与回退都只修改本地演示状态，不访问真实项目文件、目录、工作树、Pi Roam 数据、协调服务数据库、GitHub、模型接口、SSH、PTY 或正式插件。
 - 聊天消息由 #144 共享渲染与操作：Markdown、代码块复制、表格、引用、合成附件芯片、长输出展开、编辑重发、复制、重试、重新生成、停止生成、回到最新和场景化模拟回复。交办来源与回报、计划结果、通知和记忆来源等业务消息只保留复制并显示来源标签，编辑重发保留后续轮次。编辑重发与主动重新生成各记一笔本地模拟用量，见 [docs/消息操作与场景化模拟回复.md](docs/消息操作与场景化模拟回复.md) 和 [PM-015](../../postmortem/015-chat-edit-truncated-records.md)。
@@ -93,7 +93,7 @@ $env:CGO_ENABLED = "0"
 go run . -page 6 -capture out.png
 ```
 
-- 界面 PR 把实际渲染截图存为 `docs/images/desktop/issue-编号.png`，在 PR 正文用分支 raw 链接引用。第一阶段逐页原生截图列在[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)。第二阶段已合入的 23 张原生脱敏截图对应 22 个带界面改动的 Issue，包括 `issue-127.png`、`issue-128.png`、`issue-131.png` 至 `issue-149.png`、`issue-146-narrow.png` 和 `issue-199.png`，分别在各模块说明和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)中记录操作与状态。#129、#130、#150、#164、#175 和 #204 没有独立界面截图。截图使用合成或脱敏数据，裁掉无关窗口。纯文档 PR 不需要截图。
+- 界面 PR 把实际渲染截图存为 `docs/images/desktop/issue-编号.png`，在 PR 正文用分支 raw 链接引用。第一阶段逐页原生截图列在[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)。第二阶段原生脱敏截图共 24 张，涉及 23 个有截图的 Issue（#146 两张，#150 一张），包括 `issue-127.png`、`issue-128.png`、`issue-131.png` 至 `issue-150.png`、`issue-146-narrow.png` 和 `issue-199.png`，分别记录页面、回归和验收状态，不全是界面改动截图，具体操作和状态见各模块说明和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。#126、#129、#130、#151、#164、#175 和 #204 没有独立界面截图。截图使用合成或脱敏数据，裁掉无关窗口。纯文档 PR 不需要截图。
 
 ## 自测
 
@@ -110,7 +110,7 @@ go build -ldflags=-H=windowsgui -o "$env:TEMP\mio-desktop.exe" .
 go mod verify
 ```
 
-- 公共测试覆盖参数解析、离屏截图、路由与占位页、外壳、会话标签与工具页签、组件、图标和头像、本地演示状态与输入器、窄窗抽屉工具入口和同窗跨页回归。第二阶段各模块测试覆盖任务流程、项目与会话、存储、审批、模型、动态 Bot、看板与轮次、计划、记忆、断线、历史会话、交办、项目工具、节点监听、用量预算、命令面板、快捷键、通知、消息操作与场景回复、主题与显示偏好、右栏滚轮命中以及窄窗统一流程，见各模块说明和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。
+- 公共测试覆盖参数解析、离屏截图、路由与占位页、外壳、会话标签与工具页签、组件、图标和头像、本地演示状态与输入器、窄窗抽屉工具入口和同窗跨页回归。第二阶段各模块测试覆盖任务流程、项目与会话、存储、审批、模型、动态 Bot、看板与轮次、计划、记忆、断线、历史会话、交办、项目工具、节点监听、用量预算、命令面板、快捷键、通知、消息操作与场景回复、主题与显示偏好、右栏滚轮命中、窄窗统一流程以及八条验收路径，见各模块说明和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。
 - 页面测试按页运行，例如 `go test -run 'TestP06' -count=1 ./...`，其余页对应 `TestP01` 至 `TestP18`。页面测试和截图都走 `ui.NewTester`，不读写用户折叠偏好与演示文件。
 - 同窗跨页回归说明见 [docs/跨页回归.md](docs/跨页回归.md)，使用真实 `NewApp()` 在同一窗口走完 18 页、窄窗、缩放、草稿、审批和任务联动，并检查 `Untracked`、`StaticEffects`、`OwnedWrites` 和 `StoreWrites` 为空。
 - 仓库门禁在仓库根目录运行 `node scripts/guard.mjs staged` 和 `node scripts/guard.mjs all`。先运行 `.local/node26` 的 Node 26 入口并把对应目录放到 PATH 前面。纯文档改动按[工程规范](../../docs/工程规范.md#纯文档改动)核实内容和差异。
@@ -129,7 +129,7 @@ go mod verify
 | `art.go`、`art_icons.go`、`assets/`：`icon`、`avatar`、`assets/kubai-line-icons.json`、`assets/LICENSE-ICONS`、`assets/THIRD-PARTY-NOTICES.txt` | Kubai Line 矢量图标、Mio 头像、RoamBlocks 工程 Bot 头像和许可 | #59 |
 | `demo.go`、`demo_app.go`：`Demo`、`(*App).Demo`、`(*App).DemoVersion`、`(*App).DemoChanged`、`task_flow.go`、`project_*.go`、`history_sessions.go`、`model_config.go`、`usage.go`、`chat_memory.go`、`schedule.go` | 合成数据、跨页一致标识、任务生命周期、项目与会话、历史草稿、模型、用量、记忆与计划状态 | #60、#128、#129、#132、#135、#136、#139、#143 |
 | `composer.go`：`composer`、`chatTurns` | 共用聊天输入器、草稿与本地发送、模拟回复与停止、模型菜单、模拟附件、交办入口与离线保护 | #63、#132、#136、#138、#140 |
-| `workspace_store.go`：`WorkspaceStore`、`WorkspaceExtension`、`(*App).WorkspaceStore`、`RegisterWorkspaceExtension`、`Touch`、`Flush`、`Status`、`ResetWorkspace`、`ErrWorkspaceReadOnly` | 本地演示存储、扩展存取、去抖合并、坏数据只读保护和重置 | #130、#164、#175 |
+| `workspace_store.go`：`WorkspaceStore`、`WorkspaceExtension`、`(*App).WorkspaceStore`、`RegisterWorkspaceExtension`、`Touch`、`Flush`、`Status`、`ResetWorkspace`、`ErrWorkspaceReadOnly` | 本地演示存储、扩展存取、去抖合并、坏数据只读保护、重置和测试收尾定时器清理 | #130、#164、#175、#204 |
 | `workspace_pane.go`：`OpenSession`、`OpenSessionAt`、`workspaceActiveSessionID`、`workspaceCurrentSessionID` | 右栏独立工具保持会话，统一会话入口与样例兼容 | #127、#133 |
 | `workspace_admin.go`、`page19_owner.go`、`page20_prefs.go`：`registerWorkbenchPrefsSection` | 19 页站长菜单、20 页工作台偏好、存储状态提示和安全重置界面 | #137 |
 | `update_flow.go`、`update_flow_ui.go`、`update_flow_storage.go`：`Demo.UpdateFlow`、`UpdateFlowState`、`NormalizeUpdateFlow` | 审批通过后的模拟执行、失败重试、成功快照、回退与恢复 | #131 |
@@ -147,6 +147,7 @@ go mod verify
 | `appearance.go`、`page20_prefs.go`：主题、字号、缩放与动效解析、`appearance` 扩展 | 全局主题、v12 对照、字号与缩放、减弱动效持久化和窄窗输入器分档 | #145 |
 | `overlay_hit.go`、`shell.go`：`shellOverlayActive`、`IgnoreInput` | 未展开整窗浮层忽略输入，右栏工具与主聊滚轮各自命中 | #199 |
 | `narrow_flow_test.go`、`page18.go`、`page06.go`、`page12.go`、`page16.go`、`usage_ui.go`、`tabs.go`：窄窗统一流程 | 第 18 页共享发送、待发附件、离线保护、本地用量和场景化回复，390×480 至桌面宽度临界宽度、弹层约束和小窗布局 | #149 |
+| `journey_150_test.go`、`docs/八条验收路径实测.md` | 八条业务流程端到端回归、隔离存档同进程重建 App、跨进程复用同档实测记录和 180 张原生渲染检查 | #150 |
 | `page01.go` 至 `page18.go`、`pageNN_test.go`、`docs/NN.md` | 第一、第二阶段 18 页界面、页面测试和应用模块说明，逐页合并状态见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md) | #65 至 #82 |
 | `journey_test.go`：`TestJourney18PagesSameWindow` | 同一原生窗口连续走完 18 页和跨页状态回归 | #115 |
 | `docs/试用指南.md`、`docs/中文功能名.md` | 第二阶段分功能试用步骤和各模块说明，由[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)统一索引 | #127 至 #150 |

@@ -157,7 +157,7 @@ func TestAppearancePersistenceRestartAndReset(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "desktop-demo.json")
 	a := appearanceTestApp(t)
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	st := appearanceFor(a)
 	if got := st.Settings(); got.Theme != appearanceThemeV12 || got.FontPercent != 100 || got.ZoomPercent != 100 || got.Motion != appearanceMotionSystem {
 		t.Fatalf("default settings = %+v", got)
@@ -195,7 +195,7 @@ func TestAppearancePersistenceRestartAndReset(t *testing.T) {
 
 	// 重启恢复：新 App 挂同一演示文件，外观在首次绘制前恢复。
 	b := appearanceTestApp(t)
-	ws2 := attachWorkspaceStore(b, path)
+	ws2 := wsTestAttachOn(t, b, path)
 	st2 := appearanceFor(b)
 	if ws2 == nil {
 		t.Fatal("attach workspace failed")

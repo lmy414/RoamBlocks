@@ -362,7 +362,7 @@ func TestConnectionReconnectFailedKeepsNewDraftAndAttachment(t *testing.T) {
 func TestConnectionInterruptedStreamRetryCleansRequest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conn-restart.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	a1.GoTo(5)
 	tt1 := ui.NewTesterWith(composerTestView(a1, 5, composerPlaceholder(5)), 1440, 900,
 		ui.TesterOptions{Now: connTestNow()})
@@ -415,7 +415,7 @@ func TestConnectionInterruptedStreamRetryCleansRequest(t *testing.T) {
 
 	// 重启：离线状态与 interrupted 请求记录恢复。
 	a2 := NewApp()
-	st2 := attachWorkspaceStore(a2, path)
+	st2 := wsTestAttachOn(t, a2, path)
 	if st2.Status().LastError != "" {
 		t.Fatalf("restart load: %s", st2.Status().LastError)
 	}
@@ -616,7 +616,7 @@ func TestConnectionToolAndSearchDoNotBypassOffline(t *testing.T) {
 func TestConnectionPersistenceRestartResetAndNoSecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conn.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	a1.startAt(9)
 	termSecret := "secret-terminal-input-138"
 	term := p09StateOf(a1)
@@ -667,7 +667,7 @@ func TestConnectionPersistenceRestartResetAndNoSecrets(t *testing.T) {
 	}
 	// 重启恢复离线、失败开关与 pending 请求，重连失败一次后重试恢复并发一次。
 	a2 := NewApp()
-	st2 := attachWorkspaceStore(a2, path)
+	st2 := wsTestAttachOn(t, a2, path)
 	if st2.Status().LastError != "" {
 		t.Fatalf("restart load: %s", st2.Status().LastError)
 	}
@@ -789,7 +789,7 @@ func connRetryButtons(tt *ui.Tester) []ui.AccessInfo {
 func TestConnectionRetryPreservesCitationsAndReplyBinding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conn-citations.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	store := memoryStoreFor(a1)
 	cand := store.AddCandidate(MemoryCandidate{
 		Title: "资料代号为蓝杉三角", Summary: "蓝杉三角", Detail: "资料代号为蓝杉三角",
@@ -837,7 +837,7 @@ func TestConnectionRetryPreservesCitationsAndReplyBinding(t *testing.T) {
 
 	// 重启恢复离线、引用消息与 req-1；重连后再制造第二条中断回复，使两条并存。
 	a2 := NewApp()
-	st2 := attachWorkspaceStore(a2, path)
+	st2 := wsTestAttachOn(t, a2, path)
 	if st2.Status().LastError != "" {
 		t.Fatalf("restart load: %s", st2.Status().LastError)
 	}
@@ -942,7 +942,7 @@ func TestConnectionRetryPreservesCitationsAndReplyBinding(t *testing.T) {
 func TestConnectionDynamicBotOfflineRetryPendingCoexist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conn-dynamic-bot.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	a1.GoTo(1)
 	d := a1.Demo()
 	contact, err := d.CreateProject(DefaultProjectConfig("蓝杉云工程组", "owner/lanshan138"))
@@ -1029,7 +1029,7 @@ func TestConnectionDynamicBotOfflineRetryPendingCoexist(t *testing.T) {
 
 	// 关窗重启：离线状态、req-1 interrupted、req-2 pending 与新草稿同时恢复。
 	a2 := NewApp()
-	st2 := attachWorkspaceStore(a2, path)
+	st2 := wsTestAttachOn(t, a2, path)
 	if st2.Status().LastError != "" {
 		t.Fatalf("restart load: %s", st2.Status().LastError)
 	}
