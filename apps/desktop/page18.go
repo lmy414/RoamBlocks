@@ -802,6 +802,8 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 			pct = sess.ContextPct
 		}
 	}
+	conv := composerConvFor(a, 18)
+	conv.ctx = ui.Current()
 	send := func() { p18Send(a, sl) }
 
 	ui.Column().Style(
@@ -833,6 +835,25 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoWrap(true),
 				)
+			})
+		})
+		ui.Dynamic(func() {
+			w := sessionWorkspaceFor(a)
+			_ = w.Version().Get()
+			atts := composerAttachmentsFromWorkspace(w.Attachments(conv.session))
+			if len(atts) == 0 {
+				return
+			}
+			ui.Row().Style(
+				s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center),
+			).Children(func() {
+				for _, at := range atts {
+					at := at
+					composerAttachmentChip(false, at, func() {
+						conv.toggleAttachment(at)
+						conv.focusDraft()
+					})
+				}
 			})
 		})
 		ui.Row().Style(
@@ -868,29 +889,31 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 	})
 }
 
-// p18Send 把草稿发送到当前共享会话（本地模拟消息与模拟回复），离线时保留
-// 草稿不发送。窄窗与宽屏样例、第 01 页与其他会话入口看到同一条消息。
+// p18Send 使用日常共享输入器的提交链路发送当前草稿和待发附件：
+// `composerSubmit` 负责离线拦截、模型停用和生成中保护、按请求编号去重、
+// 附件随消息写入并清除、用量计费以及场景化流式模拟回复。离线、停用或
+// 生成中失败时保留草稿与附件，不改写共享会话。
 func p18Send(a *App, sl *p18Slot) {
-	text := strings.TrimSpace(sl.draft.Peek())
-	if text == "" || a == nil {
+	if a == nil || sl == nil || a.Demo() == nil {
 		return
 	}
-	d := a.Demo()
-	if d == nil {
+	orig := sl.draft.Peek()
+	text := strings.TrimSpace(orig)
+	if text == "" {
 		return
 	}
-	sid := p18SessionID(a)
-	if connectionStoreFor(a).Offline() {
-		return
+	conv := composerConvFor(a, 18)
+	conv.ctx = ui.Current()
+	composerSync(a, conv)
+	if a.Demo().Draft(conv.session) != orig {
+		_ = a.Demo().SetDraft(conv.session, orig)
 	}
-	if cfg, _ := d.ResolveSessionModel(sid); cfg.Model != "" && !d.ModelAvailable(cfg.Model) {
-		return
+	conv.draft.Set(orig)
+	if composerSubmit(a, conv, text) {
+		if cur := a.Demo().Draft(conv.session); cur != sl.draft.Peek() {
+			sl.draft.Set(cur)
+		}
 	}
-	if !d.SetDraft(sid, text) || !d.SendDraft(sid) {
-		return
-	}
-	d.AppendMockReply(sid, "（本地模拟回复）已收到，本期只演示本机交互，不会发送到真实服务。")
-	sl.draft.Set("")
 }
 
 // p18NavBar 是手机底部 56px 五栏导航：对话、看板、定时、记忆、设置。

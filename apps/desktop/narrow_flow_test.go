@@ -1750,6 +1750,267 @@ func nfScrollUntilNamedRoleButton(t *testing.T, tt *ui.Tester, name string, cent
 	return ui.AccessInfo{}
 }
 
+// TestNarrowPage18SharedSendAttachmentRestartOfflineDedupe 回归第 18 页通过
+// 日常共享提交链路发送：跨页草稿与待发附件经重启进入三态样例后仍可见，
+// 停用/离线/生成中不丢草稿或附件，重连后按请求去重只发一次，附件随消息
+// 写入并在发送后清除，用量只加一笔，回复为共享场景化流式回复。
+func TestNarrowPage18SharedSendAttachmentRestartOfflineDedupe(t *testing.T) {
+	const w, h = 390, 480
+	path := filepath.Join(t.TempDir(), "issue149-shared-send.json")
+	a1, st1 := wsTestAttach(t, path)
+	a1.startAt(1)
+	tt1 := ui.NewTesterWith(a1.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	tt1.Frame()
+	tt1.Frame()
+	if err := tt1.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt1.Type("联动检查当前附件")
+	attach, ok := tt1.AccessNamed("添加附件")
+	if !ok {
+		t.Fatalf("未找到添加附件：%q", tt1.Texts())
+	}
+	nfInside(t, "添加附件", attach.Bounds, w, h)
+	tt1.ClickAt(attach.Bounds.Center())
+	tt1.Frame()
+	tt1.Frame()
+	sample := "截图 · 1440×900.png"
+	item, ok := tt1.AccessByRole(ui.RoleMenuItem, sample)
+	if !ok {
+		item, ok = tt1.AccessNamed(sample)
+	}
+	if !ok {
+		t.Fatalf("附件菜单缺少 %q：%q", sample, tt1.Texts())
+	}
+	nfInside(t, "截图附件菜单项", item.Bounds, w, h)
+	tt1.ClickAt(item.Bounds.Center())
+	tt1.Frame()
+	tt1.Frame()
+	ws1 := sessionWorkspaceFor(a1)
+	if atts := ws1.Attachments(SessionMioMain); len(atts) != 1 || atts[0].Name != sample {
+		t.Fatalf("添加截图后待发附件 = %+v", atts)
+	}
+	if got := a1.Demo().Draft(SessionMioMain); got != "联动检查当前附件" {
+		t.Fatalf("添加附件后草稿 = %q", got)
+	}
+	if err := st1.Flush(); err != nil {
+		t.Fatalf("flush workspace: %v", err)
+	}
+	nfCheckClean(t, tt1)
+	tt1.Close()
+
+	// 同档重启并带 -page 18 语义进入三态样例，共享草稿与待发附件仍在。
+	a2, st2 := wsTestAttach(t, path)
+	a2.startAt(18)
+	tt2 := ui.NewTesterWith(a2.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	t.Cleanup(tt2.Close)
+	tt2.Frame()
+	tt2.Frame()
+	field, ok := tt2.AccessByRole(ui.RoleTextField, "发消息")
+	if !ok || field.Value != "联动检查当前附件" {
+		t.Fatalf("重启第 18 页草稿 = %+v ok=%v", field, ok)
+	}
+	chip, ok := tt2.AccessNamed(sample)
+	if !ok {
+		t.Fatalf("第 18 页未显示待发附件：%q", tt2.Texts())
+	}
+	nfInside(t, "第 18 页待发附件", chip.Bounds, w, h)
+	if remove, ok := tt2.AccessByRole(ui.RoleButton, "移除附件 "+sample); !ok {
+		t.Fatalf("第 18 页待发附件缺少移除按钮：%q", tt2.Texts())
+	} else {
+		nfInside(t, "移除待发附件", remove.Bounds, w, h)
+	}
+	ws2 := sessionWorkspaceFor(a2)
+	if atts := ws2.Attachments(SessionMioMain); len(atts) != 1 || atts[0].Name != sample {
+		t.Fatalf("重启后待发附件 = %+v", atts)
+	}
+	d := a2.Demo()
+	sess := d.Session(SessionMioMain)
+	if sess == nil {
+		t.Fatal("mio-main session missing")
+	}
+	baseMsgs := len(sess.Messages)
+	baseUsage := len(d.UsageRecords())
+
+	sendAndFrame := func() {
+		t.Helper()
+		btn := nfByRole(t, tt2, ui.RoleButton, "发送", w, h)
+		tt2.ClickAt(btn.Bounds.Center())
+		tt2.Frame()
+		tt2.Frame()
+	}
+	assertKept := func(stage string) {
+		t.Helper()
+		if len(sess.Messages) != baseMsgs {
+			t.Errorf("%s：不应追加消息，当前 %d 条", stage, len(sess.Messages))
+		}
+		if got := d.Draft(SessionMioMain); got != "联动检查当前附件" {
+			t.Errorf("%s：草稿丢失 = %q", stage, got)
+		}
+		if got := ws2.Attachments(SessionMioMain); len(got) != 1 || got[0].Name != sample {
+			t.Errorf("%s：附件丢失 = %+v", stage, got)
+		}
+		if got := len(d.UsageRecords()); got != baseUsage {
+			t.Errorf("%s：不应记账，用量条数 = %d", stage, got)
+		}
+	}
+
+	// 停用指定模型：拒绝发送并保留草稿与附件。
+	cfg, _ := d.ResolveSessionModel(SessionMioMain)
+	if cfg.Model == "" {
+		t.Fatal("会话未解析模型")
+	}
+	if err := d.SetModelDisabled(cfg.Model, true); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Frame()
+	tt2.Frame()
+	sendAndFrame()
+	assertKept("模型停用")
+	if err := d.SetModelDisabled(cfg.Model, false); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Frame()
+
+	// 离线：重复点击发送都保留现场；重连后同一请求只发送一次。
+	conn := connectionStoreFor(a2)
+	if !conn.SimulateOffline() {
+		t.Fatal("模拟断线失败")
+	}
+	tt2.Frame()
+	tt2.Frame()
+	sendAndFrame()
+	sendAndFrame()
+	assertKept("离线")
+	if !conn.Reconnect() {
+		t.Fatal("重连失败")
+	}
+	tt2.Frame()
+	tt2.Frame()
+	sendAndFrame()
+	if len(sess.Messages) != baseMsgs+2 {
+		t.Fatalf("重连发送后消息数 = %d，期望 %d", len(sess.Messages), baseMsgs+2)
+	}
+	user := sess.Messages[baseMsgs]
+	if !user.FromUser || user.Origin != OriginUser || !strings.Contains(composerMessageText(user), "联动检查当前附件") {
+		t.Fatalf("发送消息身份/正文不符：%+v text=%q", user, composerMessageText(user))
+	}
+	if len(user.Attachments) != 1 || user.Attachments[0].Name != sample {
+		t.Fatalf("发送消息未带结构化附件：%+v", user.Attachments)
+	}
+	if got := ws2.Attachments(SessionMioMain); len(got) != 0 {
+		t.Fatalf("发送后待发附件未清除：%+v", got)
+	}
+	if got := d.Draft(SessionMioMain); got != "" {
+		t.Errorf("发送后共享草稿 = %q", got)
+	}
+	if got := p18StateOf(a2).narrow.draft.Peek(); got != "" {
+		t.Errorf("发送后第 18 页草稿 = %q", got)
+	}
+	if got := len(d.UsageRecords()); got != baseUsage+1 {
+		t.Errorf("发送后用量条数 = %d，期望 %d", got, baseUsage+1)
+	}
+	reply := sess.Messages[baseMsgs+1]
+	if reply.Origin != OriginMock || reply.ReplyTo != user.ID || !reply.Streaming {
+		t.Fatalf("共享流式回复不符：%+v", reply)
+	}
+	if !tt2.HasText("联动检查当前附件") {
+		t.Error("第 18 页未显示刚发送的消息")
+	}
+	if _, ok := tt2.AccessByRole(ui.RoleButton, "移除附件 "+sample); ok {
+		t.Error("发送后第 18 页仍显示待发附件移除按钮")
+	}
+
+	// 生成中：新草稿和新附件再次发送被拒绝并保留，待流式回复完成后才可发送。
+	if err := tt2.Focus("发消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Type("生成中草稿")
+	if err := ws2.ToggleAttachment(SessionMioMain, ChatAttachment{Name: "guard.log", Meta: "18 KB"}); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Frame()
+	tt2.Frame()
+	if _, ok := tt2.AccessNamed("guard.log"); !ok {
+		t.Fatalf("生成中新附加的待发附件未显示：%q", tt2.Texts())
+	}
+	beforeGenerating := len(sess.Messages)
+	sendAndFrame()
+	if len(sess.Messages) != beforeGenerating {
+		t.Errorf("生成中不应追加消息，当前 %d 条", len(sess.Messages))
+	}
+	if got := d.Draft(SessionMioMain); got != "生成中草稿" {
+		t.Errorf("生成中草稿丢失：%q", got)
+	}
+	if got := ws2.Attachments(SessionMioMain); len(got) != 1 || got[0].Name != "guard.log" {
+		t.Errorf("生成中附件丢失：%+v", got)
+	}
+	tt2.Advance(3 * time.Second)
+	tt2.Frame()
+	tt2.Frame()
+	if sess.Running || reply.Streaming {
+		t.Fatalf("流式回复未结束：running=%v streaming=%v", sess.Running, reply.Streaming)
+	}
+	if text := strings.TrimSpace(composerMessageText(reply)); text == "" || strings.Contains(text, "（本地模拟回复）已收到，本期只演示本机交互") {
+		t.Errorf("回复仍为旧固定文案或为空：%q", text)
+	}
+	if reply.ReplyTo != user.ID {
+		t.Errorf("回复来源 = %q，期望 %q", reply.ReplyTo, user.ID)
+	}
+	sendAndFrame()
+	if len(sess.Messages) != beforeGenerating+2 {
+		t.Fatalf("流式完成后发送消息数 = %d，期望 %d", len(sess.Messages), beforeGenerating+2)
+	}
+	user2 := sess.Messages[beforeGenerating]
+	if len(user2.Attachments) != 1 || user2.Attachments[0].Name != "guard.log" {
+		t.Errorf("第二条消息附件 = %+v", user2.Attachments)
+	}
+	if got := ws2.Attachments(SessionMioMain); len(got) != 0 {
+		t.Errorf("第二条发送后待发附件未清除：%+v", got)
+	}
+	if got := len(d.UsageRecords()); got != baseUsage+2 {
+		t.Errorf("两次发送后用量条数 = %d，期望 %d", got, baseUsage+2)
+	}
+	tt2.Advance(3 * time.Second)
+	tt2.Frame()
+	tt2.Frame()
+	nfCheckClean(t, tt2)
+
+	// 关闭再重启：附件消息保留，已清空的待发附件不再复活。
+	if err := st2.Flush(); err != nil {
+		t.Fatalf("flush second workspace: %v", err)
+	}
+	tt2.Close()
+	a3, st3 := wsTestAttach(t, path)
+	if status := st3.Status(); status.LastError != "" || status.ReadOnly {
+		t.Fatalf("重启工作台状态异常：%+v", status)
+	}
+	if got := sessionWorkspaceFor(a3).Attachments(SessionMioMain); len(got) != 0 {
+		t.Errorf("重启后待发附件复活：%+v", got)
+	}
+	d3 := a3.Demo()
+	if got := len(d3.UsageRecords()); got < baseUsage+2 {
+		t.Errorf("重启后用量条数 = %d，期望至少 %d", got, baseUsage+2)
+	}
+	foundScreenshot, foundGuard := false, false
+	for _, m := range d3.Session(SessionMioMain).Messages {
+		if m == nil || len(m.Attachments) == 0 {
+			continue
+		}
+		for _, at := range m.Attachments {
+			if at.Name == sample && strings.Contains(composerMessageText(m), "联动检查当前附件") {
+				foundScreenshot = true
+			}
+			if at.Name == "guard.log" && strings.Contains(composerMessageText(m), "生成中草稿") {
+				foundGuard = true
+			}
+		}
+	}
+	if !foundScreenshot || !foundGuard {
+		t.Errorf("重启后附件消息未完整保留：screenshot=%v guard=%v", foundScreenshot, foundGuard)
+	}
+}
+
 // TestNarrowCapture149 在 MIO_CAPTURE_149 指定路径时输出原生脱敏实图：
 // 390×480 第18页共享草稿与抽屉搜索（合成数据），用于 PR 说明。
 func TestNarrowCapture149(t *testing.T) {
