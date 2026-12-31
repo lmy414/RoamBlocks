@@ -55,6 +55,7 @@ type ProjectBrowserState struct {
 type ProjectTerminalTab struct {
 	ID     string
 	Label  string
+	HostID string
 	User   string
 	Path   string
 	Active bool
@@ -109,10 +110,11 @@ type p05BrowserSnapshot struct {
 }
 
 type p09TerminalTabSnapshot struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	User  string `json:"user,omitempty"`
-	Path  string `json:"path,omitempty"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	HostID string `json:"hostId,omitempty"`
+	User   string `json:"user,omitempty"`
+	Path   string `json:"path,omitempty"`
 }
 
 type p09TerminalSnapshot struct {
@@ -245,7 +247,7 @@ func (st *projectToolState) applySnapshot(s *ProjectToolsStore, snap projectTool
 	if snap.Terminal != nil {
 		st.terminal = newP09StateWith(snap.Terminal, onChange)
 	} else if st.terminal == nil {
-		st.terminal = newP09StateWith(nil, onChange)
+		st.terminal = newP09StateForProject(app, onChange)
 	}
 	if snap.Files != nil {
 		defaultSel := ""
@@ -286,7 +288,7 @@ func (s *ProjectToolsStore) browserFor(projectID string) *p05State {
 func (s *ProjectToolsStore) terminalFor(projectID string) *p09State {
 	st := s.project(projectID)
 	if st.terminal == nil {
-		st.terminal = newP09StateWith(nil, func() { _ = s.Touch() })
+		st.terminal = newP09StateForProject(s.app, func() { _ = s.Touch() })
 	}
 	return st.terminal
 }

@@ -621,6 +621,36 @@ func TestAppearanceNewModulesThemeResolution(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyEscape)
 			tt.Frame()
+
+			// #142 节点校验提示与状态色纳入当前主题解析。
+			a.GoTo(16)
+			tt.Frame()
+			p16 := p16StateOf(a)
+			p16.openAdd()
+			p16.edName.Set("cred-host")
+			p16.edDesc.Set("https://cloud.example.invalid/?token=abc123")
+			tt.Frame()
+			if err := tt.Click("添加"); err != nil {
+				t.Fatalf("提交非法节点说明: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasExactText("连接说明不能包含密码、令牌、私钥或带凭据的链接") {
+				t.Errorf("缺少节点校验错误提示: %q", tt.Texts())
+			}
+			for _, pair := range []struct {
+				name string
+				fg   s.Color
+			}{
+				{"节点错误提示", kitToneText(false, kitToneErr)},
+				{"节点正常状态", kitToneText(false, kitToneOK)},
+				{"节点警告状态", kitToneText(false, kitToneWarn)},
+			} {
+				if ratio := contrast(pair.fg, pal.Card); ratio < 4.5 {
+					t.Errorf("%s 对比度 %.2f < 4.5", pair.name, ratio)
+				}
+			}
+			p16.edOpen.Set(false)
+			tt.Frame()
 			checkViewClean(t, tt)
 		})
 	}

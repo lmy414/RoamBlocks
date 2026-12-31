@@ -45,6 +45,8 @@ const records = [
 	"planRun",
 	"approval",
 	"signal",
+	"source",
+	"delivery",
 	"node",
 ];
 const topics = records.flatMap((kind) => [`${kind}.created`, `${kind}.changed`]);
@@ -96,6 +98,7 @@ export class Gateway {
 		workspace,
 		runtime,
 		release,
+		receipts,
 		trustedRoots: roots = [],
 		browser,
 		terminal,
@@ -110,6 +113,7 @@ export class Gateway {
 		]);
 		this.store = new Store(file, clock);
 		this.runtime = runtime;
+		this.receipts = receipts;
 		this.connections = new Set();
 		this.listeners = new Set();
 		this.methods = { ...methods, "search.files": fileSearch };
