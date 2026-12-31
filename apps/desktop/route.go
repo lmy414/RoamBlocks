@@ -135,6 +135,8 @@ func NewApp() *App {
 	a := newApp(routes)
 	// 共享连接模块在 App 创建时初始化一次，工作台扩展随 #130 存储挂载与读取。
 	_ = connectionStoreFor(a)
+	// 节点与监听服务（#142）同样在首次初始化时注册一次工作台扩展。
+	_ = p16StateOf(a)
 	return a
 }
 

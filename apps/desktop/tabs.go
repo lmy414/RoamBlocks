@@ -356,6 +356,11 @@ func tabsTopKey(a *App, page int, st *tabsState) string {
 		}
 		fmt.Fprintf(&b, "%s:%s:%s:%d:", s.ID, s.Kind, title, w.Unread(s.ID))
 	}
+	if d != nil {
+		if rem := d.UsageReminder(); rem.Text != "" {
+			fmt.Fprintf(&b, "usage:%s:%s|", rem.Level, rem.Text)
+		}
+	}
 	return b.String()
 }
 
@@ -431,6 +436,11 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 		// Global simulated connection toggle (#138): visible on wide and narrow
 		// windows on every page with the top chrome.
 		connectionToggle(a, light)
+
+		// #143 80% / 超限用量提醒：达到阈值时在顶栏轻提示，不中断当前任务。
+		ui.Show(func() bool { return !narrow() }, func() {
+			usageTopReminder(a, p)
+		})
 
 		// Right-panel toggle: the shell hides the panel on narrow windows,
 		// so the toggle shows only on the wide layout of pages with a panel.
