@@ -286,17 +286,22 @@ func (a *App) drawPageContent(page int) {
 }
 
 // openPalette is the Ctrl+K action. Once page 08 is registered it owns the
-// command palette, so Ctrl+K goes there and, while already on 08, closes it by
-// returning to the page it came from (or to page 01 when there is no history,
-// as after -page 8). Before 08 is registered, Ctrl+K opens and closes the
-// built-in page picker.
+// in-place command palette (#146): Ctrl+K opens and closes the palette above
+// the current view without changing the page, history, focus context or narrow
+// drawer. On the page-08 design sample itself Ctrl+K keeps closing the overlay
+// by returning to the previous page. Before 08 is registered, Ctrl+K opens and
+// closes the built-in page picker.
 func (a *App) openPalette() {
 	if _, ok := a.routes.pages[overlaysPage]; ok {
 		if a.page.Peek() == overlaysPage {
 			a.closeOverlays()
 			return
 		}
-		a.GoTo(overlaysPage)
+		next := !a.palette.Peek()
+		if next {
+			p08WarmSources(a)
+		}
+		a.palette.Set(next)
 		return
 	}
 	a.palette.Set(!a.palette.Peek())
@@ -474,9 +479,13 @@ func (a *App) drawPlaceholder(page int) {
 	})
 }
 
-// drawPalette draws the built-in page picker dialog while it is open. It is
-// only opened while page 08 is unregistered; once 08 exists Ctrl+K goes there.
+// drawPalette draws the in-place command palette when page 08 is registered
+// and otherwise the built-in page picker dialog while it is open.
 func (a *App) drawPalette() {
+	if _, ok := a.routes.pages[overlaysPage]; ok {
+		a.drawCommandPalette()
+		return
+	}
 	ui.Dialog(a.palette, func(panel ui.Element) {
 		panel.Label("页面选择").Style(s.Padding(20), s.Gap(12), s.Radius(16)).
 			OnShortcut(ui.Cmd, ui.KeyK, func() { a.palette.Set(false) })

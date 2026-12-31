@@ -423,11 +423,11 @@ func TestWorkspacePaneCtrlKBackAndBrowserOverlayFlow(t *testing.T) {
 		t.Errorf("Esc changed main page/draft: page=%d", a.Page())
 	}
 
-	// Ctrl+K open + Esc returns to 01 with the terminal tool and draft.
+	// Ctrl+K opens in place over 01; Esc keeps the terminal tool and draft.
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
-	if a.Page() != 8 {
-		t.Fatalf("Ctrl+K page = %d, want 8", a.Page())
+	if a.Page() != 1 || !tt.Focused(p08SearchLabel) {
+		t.Fatalf("Ctrl+K changed context: page=%d focused=%v", a.Page(), tt.Focused(p08SearchLabel))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()

@@ -1,0 +1,21 @@
+{
+  "root": false,
+  "formatter": {
+    "indentStyle": "tab",
+    "lineWidth": 110
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true
+    }
+  },
+  "files": {
+    "includes": [
+      "**/*.mjs",
+      "**/*.ts",
+      "!workspace",
+      "!runtime"
+    ]
+  }
+}

@@ -33,6 +33,13 @@ type p06State struct {
 	showAllMem  *ui.Signal[bool]
 	query       *ui.Signal[string]
 
+	// focusPlanID 是命令面板等入口按稳定 ID 定位到的计划，用于高亮和滚动到可见处；
+	// revealPlanSeq 让同一次定位只滚动一次，后续重绘不抢走用户滚动。
+	focusPlanID     *ui.Signal[string]
+	revealPlanSeq   *ui.Signal[uint64]
+	revealPlanID    string
+	revealedPlanSeq uint64
+
 	newOpen    *ui.Signal[bool]
 	newName    *ui.Signal[string]
 	newCron    *ui.Signal[string]
@@ -60,30 +67,32 @@ type p06State struct {
 
 func newP06State() *p06State {
 	return &p06State{
-		showAllRuns: ui.NewSignal(false),
-		showAllMem:  ui.NewSignal(false),
-		query:       ui.NewSignal(""),
-		newOpen:     ui.NewSignal(false),
-		newName:     ui.NewSignal(""),
-		newCron:     ui.NewSignal(""),
-		newType:     ui.NewSignal(0),
-		newAt:       ui.NewSignal(""),
-		newSession:  ui.NewSignal(SessionMioMain),
-		newOutcome:  ui.NewSignal(0),
-		newErr:      ui.NewSignal(""),
-		editOpen:    ui.NewSignal(false),
-		editID:      ui.NewSignal(""),
-		editName:    ui.NewSignal(""),
-		editCron:    ui.NewSignal(""),
-		editType:    ui.NewSignal(0),
-		editAt:      ui.NewSignal(""),
-		editSession: ui.NewSignal(SessionMioMain),
-		editOutcome: ui.NewSignal(0),
-		editErr:     ui.NewSignal(""),
-		adjustOpen:  ui.NewSignal(false),
-		adjustID:    ui.NewSignal(""),
-		adjustAt:    ui.NewSignal(""),
-		adjustErr:   ui.NewSignal(""),
+		showAllRuns:   ui.NewSignal(false),
+		showAllMem:    ui.NewSignal(false),
+		query:         ui.NewSignal(""),
+		focusPlanID:   ui.NewSignal(""),
+		revealPlanSeq: ui.NewSignal(uint64(0)),
+		newOpen:       ui.NewSignal(false),
+		newName:       ui.NewSignal(""),
+		newCron:       ui.NewSignal(""),
+		newType:       ui.NewSignal(0),
+		newAt:         ui.NewSignal(""),
+		newSession:    ui.NewSignal(SessionMioMain),
+		newOutcome:    ui.NewSignal(0),
+		newErr:        ui.NewSignal(""),
+		editOpen:      ui.NewSignal(false),
+		editID:        ui.NewSignal(""),
+		editName:      ui.NewSignal(""),
+		editCron:      ui.NewSignal(""),
+		editType:      ui.NewSignal(0),
+		editAt:        ui.NewSignal(""),
+		editSession:   ui.NewSignal(SessionMioMain),
+		editOutcome:   ui.NewSignal(0),
+		editErr:       ui.NewSignal(""),
+		adjustOpen:    ui.NewSignal(false),
+		adjustID:      ui.NewSignal(""),
+		adjustAt:      ui.NewSignal(""),
+		adjustErr:     ui.NewSignal(""),
 	}
 }
 
@@ -92,6 +101,42 @@ func p06StateOf(a *App) *p06State {
 		return st
 	}
 	return newP06State()
+}
+
+// p06FocusPlan 按稳定 ID 选中一条计划并请求滚动到可见处；计划不存在时返回 false。
+func p06FocusPlan(a *App, planID string) bool {
+	if a == nil || strings.TrimSpace(planID) == "" {
+		return false
+	}
+	sched := scheduleStoreFor(a)
+	if sched == nil || sched.findPlan(planID) == nil {
+		return false
+	}
+	st := p06StateOf(a)
+	if st.focusPlanID == nil {
+		st.focusPlanID = ui.NewSignal("")
+	}
+	st.focusPlanID.Set(planID)
+	if st.revealPlanSeq == nil {
+		st.revealPlanSeq = ui.NewSignal(uint64(0))
+	}
+	st.revealPlanID = planID
+	st.revealPlanSeq.Set(st.revealPlanSeq.Peek() + 1)
+	return true
+}
+
+// p06PlanRevealPending reports whether this plan row should scroll into view once
+// for the latest locate request.
+func p06PlanRevealPending(st *p06State, planID string) bool {
+	if st == nil || st.revealPlanSeq == nil || st.revealPlanID == "" || st.revealPlanID != planID {
+		return false
+	}
+	seq := st.revealPlanSeq.Peek()
+	if seq == 0 || seq == st.revealedPlanSeq {
+		return false
+	}
+	st.revealedPlanSeq = seq
+	return true
 }
 
 type p06SessionOption struct {
@@ -527,6 +572,12 @@ func p06Scroll(a *App, st *p06State, sched *ScheduleStore, c Colors, narrow bool
 			}
 			ui.Dynamic(func() {
 				_ = sched.Version().Get()
+				if st.focusPlanID != nil {
+					_ = st.focusPlanID.Get()
+				}
+				if st.revealPlanSeq != nil {
+					_ = st.revealPlanSeq.Get()
+				}
 				for _, p := range sched.Plans {
 					p06PlanRow(a, st, sched, p, c, narrow)
 				}
@@ -580,11 +631,21 @@ func p06DrawPlanActions(a *App, st *p06State, sched *ScheduleStore, p *ScheduleP
 }
 
 func p06PlanRow(a *App, st *p06State, sched *ScheduleStore, p *SchedulePlan, c Colors, narrow bool) {
+	if p == nil {
+		return
+	}
+	focused := st != nil && st.focusPlanID != nil && st.focusPlanID.Peek() == p.ID
+	focusedStyle := func(attrs ...s.Attr) []s.Attr {
+		if focused {
+			attrs = append(attrs, s.Background(c.Active()))
+		}
+		return attrs
+	}
 	if narrow {
-		ui.Column().Style(
+		row := ui.Column().Style(focusedStyle(
 			s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6),
 			s.Padding(15, 4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-		).Children(func() {
+		)...).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				ui.Text(p.Title).Style(
 					s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5),
@@ -613,18 +674,24 @@ func p06PlanRow(a *App, st *p06State, sched *ScheduleStore, p *SchedulePlan, c C
 				})
 			})
 		})
+		if p06PlanRevealPending(st, p.ID) {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
 		return
 	}
-	ui.Row().Style(
+	row := ui.Row().Style(focusedStyle(
 		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16),
 		s.Padding(15, 4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-	).Children(func() {
+	)...).Children(func() {
 		p06PlanInfo(sched, p, c)
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 			p06DrawPlanActions(a, st, sched, p, c)
 			p06PlanSwitch(sched, p)
 		})
 	})
+	if p06PlanRevealPending(st, p.ID) {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
 }
 
 func p06PlanSwitch(sched *ScheduleStore, p *SchedulePlan) {

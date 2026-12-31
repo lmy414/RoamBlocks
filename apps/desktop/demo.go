@@ -381,6 +381,9 @@ type Demo struct {
 	// 统一模型供应商、角色默认值与会话选择（#132），随 Demo 导出字段持久化。
 	ModelConfig *ModelConfig `json:"modelConfig,omitempty"`
 
+	// 本地模拟用量账本与预算配置（#143），随 Demo 导出字段持久化。
+	Usage *UsageLedger `json:"usage,omitempty"`
+
 	archived []HistoryEntry
 	nextMsg  int
 	rev      uint64

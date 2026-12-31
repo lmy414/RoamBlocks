@@ -684,8 +684,11 @@ func TestUpdateFlowPage08ToastHiddenAfterReject(t *testing.T) {
 	}
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
-	if a.Page() != p08Page {
-		t.Fatalf("Ctrl+K landed on page %d, want 8", a.Page())
+	if a.Page() != 14 {
+		t.Fatalf("Ctrl+K changed page to %d, want 14", a.Page())
+	}
+	if !tt.Focused(p08SearchLabel) {
+		t.Fatal("Ctrl+K did not focus the in-place command search")
 	}
 	if p08ToastShown(a, p08StateFor(a)) {
 		t.Error("update toast still shown after rejection")

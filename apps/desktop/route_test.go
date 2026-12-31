@@ -234,20 +234,29 @@ func TestCtrlKWithOverlaysPage(t *testing.T) {
 	a := newApp(r)
 	tt := testerFor(t, a, 1000, 800)
 	tt.Key(ui.Cmd, ui.KeyK)
-	if a.Page() != 8 || !tt.HasText("系统浮层内容") {
+	if a.Page() != 1 || !tt.HasText("主聊天内容") {
 		t.Fatalf("Ctrl+K with page 08 registered: page %d, texts %q", a.Page(), tt.Texts())
+	}
+	if _, ok := tt.Find("命令面板"); !ok {
+		t.Errorf("Ctrl+K did not open the in-place command palette")
+	}
+	if !tt.Focused(p08SearchLabel) {
+		t.Errorf("Ctrl+K did not focus the command search")
 	}
 	if tt.HasText("前往页面") {
 		t.Errorf("built-in picker opened even though page 08 is registered")
 	}
 	tt.Key(ui.Cmd, ui.KeyK)
 	if a.Page() != 1 || !tt.HasText("主聊天内容") {
-		t.Fatalf("Ctrl+K on page 08 did not close it: page %d, texts %q", a.Page(), tt.Texts())
+		t.Fatalf("Ctrl+K did not close the in-place palette: page %d, texts %q", a.Page(), tt.Texts())
+	}
+	if _, ok := tt.Find("命令面板"); ok {
+		t.Errorf("command palette stayed open after Ctrl+K")
 	}
 	a.Back()
 	tt.Frame()
 	if a.Page() != 1 {
-		t.Errorf("Back after closing 08 went to %d, want 1", a.Page())
+		t.Errorf("Back after closing the palette went to %d, want 1", a.Page())
 	}
 
 	// Started directly on 08 (-page 8): no history, Ctrl+K still returns to 1
@@ -268,25 +277,34 @@ func TestCtrlKWithOverlaysPage(t *testing.T) {
 		t.Errorf("Back after closing started-on-08 went to %d, want 1", b.Page())
 	}
 	tb.Key(ui.Cmd, ui.KeyK)
-	if b.Page() != 8 {
-		t.Errorf("Ctrl+K from page 1 with 08 registered went to %d, want 8", b.Page())
+	if b.Page() != 1 {
+		t.Errorf("Ctrl+K from page 1 with 08 registered changed page to %d, want 1", b.Page())
 	}
-	// An unregistered page's picker entry goes to 08 too, without opening the
-	// built-in picker.
+	if _, ok := tb.Find("命令面板"); !ok {
+		t.Errorf("Ctrl+K from page 1 did not open the in-place palette")
+	}
+	tb.Key(ui.Cmd, ui.KeyK)
+	tb.Frame()
+	// The placeholder's button uses the same in-place entry.
 	b.GoTo(2)
 	tb.Frame()
 	if b.Page() != 2 {
 		t.Fatalf("GoTo(2): page %d", b.Page())
 	}
 	if err := tb.Click("打开页面选择  Ctrl+K"); err != nil {
-		t.Fatalf("click picker entry on unregistered page: %v", err)
+		t.Fatalf("click palette entry on unregistered page: %v", err)
 	}
-	if b.Page() != 8 {
-		t.Errorf("picker entry with 08 registered went to %d, want 8", b.Page())
+	if b.Page() != 2 {
+		t.Errorf("picker entry with 08 registered changed page to %d, want 2", b.Page())
+	}
+	if _, ok := tb.Find("命令面板"); !ok {
+		t.Errorf("picker entry with 08 registered did not open the in-place palette")
 	}
 	if tb.HasText("前往页面") {
 		t.Errorf("built-in picker opened even though page 08 is registered")
 	}
+	tb.Key(ui.Cmd, ui.KeyK)
+	tb.Frame()
 	checkViewClean(t, tb)
 }
 
