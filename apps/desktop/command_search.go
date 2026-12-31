@@ -807,6 +807,7 @@ func p08Activate(a *App, st *p08State) {
 
 // p08PrepareAction closes the palette (or the page-08 sample overlay) before
 // an entry changes the workbench, so commands never leave page 08 in history.
+// Cancelling uses p08Close instead, which keeps the narrow drawer and focus.
 func p08PrepareAction(a *App) {
 	if a == nil {
 		return
@@ -818,127 +819,154 @@ func p08PrepareAction(a *App) {
 	a.palette.Set(false)
 }
 
+// p08CloseDrawerAfterAction closes an obscuring narrow drawer after an entry
+// succeeds. It leaves a tool sheet opened by the action itself (for example a
+// #141 file locate) untouched so the located tool stays visible.
+func p08CloseDrawerAfterAction(a *App) {
+	if a == nil {
+		return
+	}
+	st := shellStateFor(a)
+	if st != nil && st.drawerOpen != nil && st.drawerOpen.Peek() {
+		st.drawerOpen.Set(false)
+	}
+}
+
 // p08Execute runs one palette entry by its stable ID, re-reading the current
-// object at execution time so renamed or moved objects still resolve.
+// object at execution time so renamed or moved objects still resolve. Only a
+// successful entry closes the obscuring narrow drawer; cancelling never does.
 func p08Execute(a *App, e p08Entry) {
 	if a == nil || e.id == "" {
 		return
 	}
-	if !(e.id == fmt.Sprintf("page:%02d", p08Page) && a.Page() == p08Page) {
-		p08PrepareAction(a)
+	if e.id == fmt.Sprintf("page:%02d", p08Page) && a.Page() == p08Page {
+		// Choosing page 08 from the page-08 sample itself clears the query and
+		// keeps the palette open, as the design regression expects.
+		p08GoPage(a, p08Page)
+		return
 	}
+	p08PrepareAction(a)
+	done := false
 	switch {
 	case strings.HasPrefix(e.id, "cmd:"):
 		if cmd, ok := commandByID(e.id); ok {
 			cmd.Run(a)
+			done = true
 		}
 	case e.id == "model:inherit":
-		p08ApplyModelCommand(a, "", true)
+		done = p08ApplyModelCommand(a, "", true)
 	case strings.HasPrefix(e.id, "model:"):
-		p08ApplyModelCommand(a, strings.TrimPrefix(e.id, "model:"), false)
+		done = p08ApplyModelCommand(a, strings.TrimPrefix(e.id, "model:"), false)
 	case strings.HasPrefix(e.id, "bot:"):
-		p08OpenBotByID(a, strings.TrimPrefix(e.id, "bot:"))
+		done = p08OpenBotByID(a, strings.TrimPrefix(e.id, "bot:"))
 	case strings.HasPrefix(e.id, "session:"):
-		a.OpenSession(strings.TrimPrefix(e.id, "session:"))
+		done = a.OpenSession(strings.TrimPrefix(e.id, "session:"))
 	case strings.HasPrefix(e.id, "task:"):
-		p08OpenTaskByID(a, strings.TrimPrefix(e.id, "task:"))
+		done = p08OpenTaskByID(a, strings.TrimPrefix(e.id, "task:"))
 	case strings.HasPrefix(e.id, "file:"):
-		p08OpenFileByID(a, strings.TrimPrefix(e.id, "file:"))
+		done = p08OpenFileByID(a, strings.TrimPrefix(e.id, "file:"))
 	case strings.HasPrefix(e.id, "memory:"):
-		p08OpenMemoryByID(a, strings.TrimPrefix(e.id, "memory:"))
+		done = p08OpenMemoryByID(a, strings.TrimPrefix(e.id, "memory:"))
 	case strings.HasPrefix(e.id, "plan:"):
-		p08OpenPlanByID(a, strings.TrimPrefix(e.id, "plan:"))
+		done = p08OpenPlanByID(a, strings.TrimPrefix(e.id, "plan:"))
 	case strings.HasPrefix(e.id, "setting:"), strings.HasPrefix(e.id, "page:"):
-		if e.page > 0 {
+		if e.page > 0 && a.validTarget(e.page) {
 			p08GoPage(a, e.page)
+			done = true
 		}
 	default:
-		if e.page > 0 {
+		if e.page > 0 && a.validTarget(e.page) {
 			p08GoPage(a, e.page)
+			done = true
 		}
+	}
+	if done {
+		p08CloseDrawerAfterAction(a)
 	}
 }
 
-func p08OpenBotByID(a *App, id string) {
+func p08OpenBotByID(a *App, id string) bool {
 	id = strings.TrimSpace(id)
 	if a == nil || id == "" || a.Demo() == nil {
-		return
+		return false
 	}
 	d := a.Demo()
 	c := d.Contact(id)
 	if c == nil {
-		return
+		return false
 	}
 	if c.Kind == ContactKindMio {
 		if main := d.PrimarySession(id); main != nil && a.OpenSession(main.ID) {
-			return
+			return true
 		}
-		_ = a.OpenSession(SessionMioMain)
-		return
+		return a.OpenSession(SessionMioMain)
 	}
 	if !d.ProjectArchived(id) && a.OpenProjectMain(id) {
-		return
+		return true
 	}
 	p12OpenEdit(a, id)
+	return true
 }
 
-func p08OpenTaskByID(a *App, id string) {
+func p08OpenTaskByID(a *App, id string) bool {
 	id = normalizeTaskID(id)
 	if a == nil || id == "" || a.Demo() == nil {
-		return
+		return false
 	}
 	d := a.Demo()
 	if d.Task(id) == nil || !d.OpenTask(id) {
-		return
+		return false
 	}
 	p08Navigate(a, 11)
+	return true
 }
 
-func p08OpenFileByID(a *App, rest string) {
+func p08OpenFileByID(a *App, rest string) bool {
 	if a == nil {
-		return
+		return false
 	}
 	projectID, path, ok := strings.Cut(rest, ":")
 	if !ok || strings.TrimSpace(projectID) == "" || strings.TrimSpace(path) == "" {
-		return
+		return false
 	}
 	if _, found := a.QueryProjectFile(projectID, path); !found {
-		return
+		return false
 	}
-	a.OpenProjectFile(projectID, path)
+	return a.OpenProjectFile(projectID, path)
 }
 
-func p08OpenMemoryByID(a *App, id string) {
+func p08OpenMemoryByID(a *App, id string) bool {
 	if a == nil || strings.TrimSpace(id) == "" {
-		return
+		return false
 	}
 	m := memoryStoreFor(a).Get(strings.TrimSpace(id))
 	if m == nil {
-		return
+		return false
 	}
 	citation, ok := MemoryCitationFromMemory(m)
 	if !ok {
-		return
+		return false
 	}
-	OpenMemoryCitation(a, citation)
+	return OpenMemoryCitation(a, citation)
 }
 
-func p08OpenPlanByID(a *App, id string) {
+func p08OpenPlanByID(a *App, id string) bool {
 	id = strings.TrimSpace(id)
 	if a == nil || id == "" {
-		return
+		return false
 	}
 	// Select the plan by stable ID on page 06, highlight it and scroll its row
 	// into view, even when several plans share the same title.
 	if !p06FocusPlan(a, id) {
-		return
+		return false
 	}
 	p08Navigate(a, 6)
+	return true
 }
 
-func p08ApplyModelCommand(a *App, name string, inherit bool) {
+func p08ApplyModelCommand(a *App, name string, inherit bool) bool {
 	if a == nil || a.Demo() == nil {
-		return
+		return false
 	}
 	d := a.Demo()
 	sessionID := a.CurrentSessionID()
@@ -946,16 +974,15 @@ func p08ApplyModelCommand(a *App, name string, inherit bool) {
 		sessionID = d.SessionID
 	}
 	if sessionID == "" || d.Session(sessionID) == nil {
-		return
+		return false
 	}
 	if inherit {
-		_ = d.InheritSessionModel(sessionID)
-		return
+		return d.InheritSessionModel(sessionID) == nil
 	}
 	if !d.ModelAvailable(name) {
-		return
+		return false
 	}
-	_ = d.SetSessionModelField(sessionID, true, name)
+	return d.SetSessionModelField(sessionID, true, name) == nil
 }
 
 // p08GoPage opens any registered page from the palette, syncing the shared demo
@@ -980,6 +1007,7 @@ func p08GoPage(a *App, page int) {
 		}
 		a.palette.Set(false)
 		a.GoTo(p08Page)
+		p08CloseDrawerAfterAction(a)
 		return
 	}
 	d := a.Demo()
@@ -1040,6 +1068,7 @@ func p08Navigate(a *App, page int) {
 	if a.Page() != page {
 		a.GoTo(page)
 	}
+	p08CloseDrawerAfterAction(a)
 }
 
 // p08Close cancels the palette. From the page-08 sample it returns to the
