@@ -33,6 +33,7 @@ const state = enumeration(
 );
 const verdict = enumeration("pass", "revise", "hold");
 const brief = { title: str(160), text: str(), criteria: str(), write: bool };
+export const head = { ...str(64), pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" };
 const task = obj({
 	...fields,
 	...brief,
@@ -47,6 +48,8 @@ const task = obj({
 	jobId: id,
 	branch: nullable(str(300)),
 	tree: nullable(str(2048)),
+	head: nullable(head),
+	reviewSessionId: nullable(id),
 	report: nullable(str(64000)),
 	evidence: nullable(str()),
 	review: nullable(str(64000)),
@@ -56,6 +59,7 @@ const task = obj({
 	grantVersion: int(1),
 });
 const step = obj({
+	head: nullable(head),
 	...fields,
 	taskId: id,
 	sessionId: id,
@@ -75,6 +79,7 @@ export function move(store, t, patch, text, sessionId = t.sessionId) {
 		state: next.state,
 		text: clean(text),
 		evidence: next.evidence,
+		head: next.head,
 		verdict: next.verdict,
 		jobId: next.jobId,
 	});
@@ -138,8 +143,10 @@ export function assign(ctx, p, source = null) {
 			jobId: randomUUID(),
 			branch: null,
 			tree: null,
+			reviewSessionId: null,
 			report: null,
 			evidence: null,
+			head: null,
 			review: null,
 			verdict: null,
 			acceptance: null,
@@ -155,6 +162,7 @@ export function assign(ctx, p, source = null) {
 		state: "queued",
 		text: result.text,
 		evidence: null,
+		head: null,
 		verdict: null,
 		jobId: result.jobId,
 	});
@@ -204,6 +212,89 @@ register(
 		return ctx.store.page("step", ctx.projectId, ctx.params, (t) => t.taskId === ctx.params.id);
 	},
 	project,
+);
+function storeReview(store, t) {
+	return store.add("session", t.projectId, {
+		title: `独立审查 · ${t.title.slice(0, 90)} · ${t.round}`,
+		role: "reviewer",
+		taskId: t.id,
+		nativeSessionId: null,
+		archived: false,
+	}).id;
+}
+register(
+	"task.board",
+	"全局看板和主聊、工程 Bot 的任务进度",
+	page({ sessionId: id, state }),
+	list(task),
+	(ctx) => {
+		const { params: p, store } = ctx;
+		const session = p.sessionId ? store.get("session", p.sessionId) : null;
+		return store.page(
+			"task",
+			undefined,
+			p,
+			(t) =>
+				(!p.state || p.state === t.state) &&
+				(!session ||
+					session.role === "private" ||
+					t.originId === session.id ||
+					(session.projectId === t.projectId && session.role === "main") ||
+					session.taskId === t.id),
+		);
+	},
+);
+register(
+	"task.edit",
+	"编辑尚未执行的委托和验收条件",
+	obj({ ...revision, title: brief.title, text: brief.text, criteria: brief.criteria }),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["queued"]);
+		check(
+			t.round === 1 && !ctx.store.db.prepare("SELECT 1 FROM dispatches WHERE id=?").get(t.jobId),
+			"已有执行记录",
+			"CONFLICT",
+		);
+		const { text, title, criteria } = ctx.params;
+		check(text.trim() && title.trim() && criteria.trim(), "请填写任务和验收条件");
+		const s = ctx.store.get("session", t.sessionId, t.projectId);
+		ctx.store.update("session", s, { title });
+		return move(ctx.store, t, { text: clean(text), title, criteria: clean(criteria) }, "已编辑委托");
+	},
+	projectChange,
+);
+register(
+	"task.reopen",
+	"重新打开已验收的委托，沿用原会话",
+	obj({ ...revision, text: str() }),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["closed"]);
+		check(ctx.params.text.trim(), "缺少重开理由");
+		const next = move(
+			ctx.store,
+			t,
+			{
+				state: "queued",
+				round: t.round + 1,
+				jobId: randomUUID(),
+				grantVersion: ctx.project.grantVersion,
+				reason: null,
+				report: null,
+				evidence: null,
+				head: null,
+				review: clean(ctx.params.text),
+				reviewSessionId: null,
+				verdict: null,
+				acceptance: null,
+			},
+			`重开：${ctx.params.text}`,
+		);
+		ctx.afterCommit(() => ctx.service.wake());
+		return next;
+	},
+	projectChange,
 );
 function current(ctx, states) {
 	const t = ctx.store.get("task", ctx.params.id, ctx.projectId);
@@ -276,7 +367,13 @@ register(
 		const result = move(
 			ctx.store,
 			t,
-			{ state: "reviewQueued", jobId: randomUUID(), reason: null, grantVersion: ctx.project.grantVersion },
+			{
+				state: "reviewQueued",
+				reviewSessionId: storeReview(ctx.store, t),
+				jobId: randomUUID(),
+				reason: null,
+				grantVersion: ctx.project.grantVersion,
+			},
 			"提交独立审查",
 		);
 		ctx.afterCommit(() => ctx.service.wake());
@@ -290,7 +387,7 @@ register(
 	obj({ ...revision, text: str() }),
 	task,
 	(ctx) => {
-		const t = current(ctx, ["rework", "acceptance", "hold", "closed"]);
+		const t = current(ctx, ["rework", "acceptance", "hold"]);
 		check(ctx.params.text.trim(), "请填写返工理由");
 		const result = move(
 			ctx.store,
@@ -302,6 +399,8 @@ register(
 				reason: null,
 				report: null,
 				evidence: null,
+				head: null,
+				reviewSessionId: null,
 				review: clean(ctx.params.text),
 				verdict: null,
 				acceptance: null,
@@ -340,9 +439,20 @@ export function finishTask(store, t, job, reply) {
 	if (job.kind === "execute") {
 		check(reply.evidence?.trim() && session.nativeSessionId, "缺少执行证据或原生绑定");
 		check(!t.write || (t.branch && t.tree), "缺少工作树绑定");
-		patch = { state: "reviewReady", report: text, evidence: clean(reply.evidence), reason: null };
+		check(!t.write || reply.head, "缺少待审提交");
+		patch = {
+			state: "reviewReady",
+			report: text,
+			evidence: clean(reply.evidence),
+			head: reply.head ?? null,
+			reason: null,
+		};
 	} else {
 		check(session.nativeSessionId && reply.verdict, "缺少独立审查结论");
+		check(!t.head || reply.head === t.head, "审查提交与执行回报不一致");
+		const reviewer = store.get("session", job.reviewerSessionId, t.projectId);
+		append(store, reviewer, "assistant", text, { jobId: job.id, taskId: t.id });
+		store.update("session", session, { archived: true });
 		patch = {
 			state: { pass: "acceptance", revise: "rework", hold: "hold" }[reply.verdict],
 			review: text,

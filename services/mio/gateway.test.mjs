@@ -125,8 +125,15 @@ test("现场只传授权，数据不落重放表，撤权后停止订阅", async
 	await call("workspace.input", params, p.id, "first", "CONFLICT");
 	const stream = await subscribe({ method: "workspace.output", params, projectId: p.id }, "/v1/stream");
 	assert.equal((await stream.next()).event, "terminal-output");
+	const renamed = await call(
+		"project.update",
+		{ revision: 1, changes: { avatar: "cat", name: "新名称" } },
+		p.id,
+	);
+	assert.equal(renamed.grantVersion, p.grantVersion);
+	assert.equal(revoked, false);
 	const done = once(stream.ws, "close");
-	await call("project.update", { revision: 1, changes: { permissions: [] } }, p.id);
+	await call("project.update", { revision: 2, changes: { permissions: [] } }, p.id);
 	await done;
 	await call("workspace.input", params, p.id, "first", "FORBIDDEN");
 	await close();

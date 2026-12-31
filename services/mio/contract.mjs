@@ -1,13 +1,19 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { event, request } from "./gateway.mjs";
-import { errors, id, int, methods, obj, str } from "./schema.mjs";
+import { enumeration, errors, id, int, methods, obj, str } from "./schema.mjs";
 
 export function contract(service) {
+	const error = obj({
+		error: obj({ code: enumeration(...Object.keys(errors)), message: str(1024), details: {} }, [
+			"code",
+			"message",
+		]),
+	});
 	const api = Object.fromEntries(
 		Object.entries(service?.methods ?? methods).map(([name, spec]) => {
 			const { description, params, result, scope, capability, write } = spec;
-			return [name, { description, params, result, scope, capability, write }];
+			return [name, { description, params, result, response: obj({ result }), scope, capability, write }];
 		}),
 	);
 	return {
@@ -22,14 +28,29 @@ export function contract(service) {
 			key: id,
 		},
 		errors,
+		error,
 		methods: api,
 		websocket: {
 			maxBytes: 4194304,
-			events: { path: "/v1/events", first: obj({ after: int() }), event },
+			error,
+			close: "认证失败拒绝握手。无效首帧、超限、撤权或断开时结束连接并释放订阅。每连接只接受一个订阅首帧。",
+			events: {
+				path: "/v1/events",
+				first: obj({ after: int() }),
+				ready: obj({ ready: enumeration(true), cursor: int() }),
+				event,
+				frame: obj({ event }),
+				ordering: "ready 后先补读，再按全局 seq 递增推送。断线后用最后已应用的 seq 重新订阅。",
+			},
 			streams: {
 				path: "/v1/stream",
 				first: obj({ method: str(128), projectId: id, params: { type: "object" } }),
-				methods: service?.streams ?? {},
+				methods: Object.fromEntries(
+					Object.entries(service?.streams ?? {}).map(([name, spec]) => [
+						name,
+						{ ...spec, frame: obj({ event: spec.event }) },
+					]),
+				),
 			},
 		},
 	};

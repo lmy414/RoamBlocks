@@ -45,7 +45,12 @@ node cli.mjs "$data"
 | `runner.mjs`、`tasks.mjs`、`runtime.test.mjs` | [原生绑定和交付回报](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/ledger.ts#L480-L499) 与 [结算](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/ledger.ts#L829-L878) 按原身份和轮次核对。独立服务只写一份任务状态，适配器返回原生绑定、证据和独立审查结论。未知投递只查原请求。 |
 | `models.mjs` | 直接复用 [selectSetting](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/plugins/roamblocks-home/roles.ts#L244-L262) 和 [UsageStore](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/usage.ts#L727-L866)。服务把微单位报价转换为原账本金额，按调用编号去重。费用缺失标为未知。 |
 
-运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。受控运行时只提供原生接口回执，实际 Pi 联测另行安排。
+| `memory.mjs` | [记忆授权和候选处理](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/plugins/roamblocks-home/memory.ts#L408-L463) 由站长控制共享和确认。复用 `preferenceKey` 去重，改按会话授权，保存版本和原消息索引。 |
+| `plans.mjs`、`plans.test.mjs` | [长期计划定义](../../docs/Mio.md#谁决定长期计划) 区分单次调整与修改周期。[原型存储](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/apps/desktop/schedule.go#L83-L112) 保存下次运行索引。独立服务改用时间戳，触发、回传和后续时间在同一事务内提交。 |
+
+每轮独立审查都使用新会话，长期审查角色只保留回报。写任务的审查必须核对原工作树、分支和提交。站长从 `task.board` 查询全局进度，可按私人主聊、项目主聊或执行会话定位同一任务。任务仅在首次执行前可编辑，重开沿用原执行身份。
+
+运行 `node --test plans.test.mjs` 验证记忆授权、当次改期、周期恢复和执行回传。运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。受控运行时只提供原生接口回执，实际 Pi 联测另行安排。
 
 运行 `node --test gateway.test.mjs` 验证项目权限、重发、重启、事件补读和工作现场撤权。工作现场使用受控模块。实际 Pi 适配、工作现场及客户端接线另行验证。
 

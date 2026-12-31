@@ -164,13 +164,16 @@ register(
 		const { project: p, store, params, service } = ctx;
 		check(Object.keys(params.changes).length, "缺少修改项");
 		const next = settings(service, { ...p, ...params.changes }, p.id);
-		const grantVersion = p.grantVersion + 1;
+		const changed = ["roots", "permissions", "loops", "release"].some(
+			(k) => JSON.stringify(p[k]) !== JSON.stringify(next[k]),
+		);
+		const grantVersion = p.grantVersion + Number(changed);
 		const updated = store.update("project", p, { ...next, grantVersion }, params.revision);
 		if (p.botName !== updated.botName) {
 			const session = store.all("session", p.id, (s) => s.role === "main")[0];
 			store.update("session", session, { title: updated.botName });
 		}
-		ctx.afterCommit(() => service.revoke(p.id));
+		if (changed) ctx.afterCommit(() => service.revoke(p.id));
 		return updated;
 	},
 	projectChange,

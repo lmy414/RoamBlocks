@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
 import { append } from "./chat.mjs";
+import { memories } from "./memory.mjs";
 import { initUsage, recordUsage, selectModel } from "./models.mjs";
+import { planRun, resultForPlan, tick } from "./plans.mjs";
 import { rootsFor } from "./projects.mjs";
 import {
 	bool,
@@ -18,7 +20,7 @@ import {
 	validate,
 } from "./schema.mjs";
 import { encode } from "./store.mjs";
-import { finishTask, notify } from "./tasks.mjs";
+import { finishTask, head, notify } from "./tasks.mjs";
 
 const binding = obj(
 	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
@@ -41,14 +43,14 @@ const usage = obj(
 );
 const fragment = obj({ type: enumeration("delta", "progress"), text: str(16000) });
 const replySchema = obj(
-	{ text: str(64000), evidence: str(), verdict: enumeration("pass", "revise", "hold") },
+	{ text: str(64000), evidence: str(), head, verdict: enumeration("pass", "revise", "hold") },
 	["text"],
 );
 const activeStates = ["running", "reviewing"];
 const workStates = ["queued", "reviewQueued", "uncertain"];
 function roleSession(store, t, kind) {
 	if (kind === "execute") return store.get("session", t.sessionId, t.projectId);
-	return store.all("session", t.projectId, (s) => s.role === "reviewer")[0];
+	return store.get("session", t.reviewSessionId, t.projectId);
 }
 function files(store, m) {
 	return (m.attachments ?? []).map((id) => {
@@ -92,14 +94,23 @@ function build(service, kind, item, session, project, model) {
 		text,
 		grant,
 		model,
-		history,
-		memories: service.memories?.(session) ?? [],
+		history: kind === "review" ? [] : history,
+		memories: kind === "review" ? [] : memories(store, session),
 		attachments: [],
 		startedAt: store.now(),
 	};
 	if (task) {
 		job.previous = kind === "review" ? item.report : (item.review ?? undefined);
 		job.evidence = item.evidence ?? undefined;
+		job.tree = item.tree ?? undefined;
+		job.branch = item.branch ?? undefined;
+		job.head = item.head ?? undefined;
+		if (kind === "review")
+			job.reviewerSessionId = store.all(
+				"session",
+				item.projectId,
+				(s) => s.role === "reviewer" && !s.taskId,
+			)[0].id;
 	}
 	return job;
 }
@@ -133,7 +144,12 @@ function bind(store, job, event) {
 function apply(service, run, event) {
 	const { store } = service;
 	const { job, controller } = run;
-	check(!controller.signal.aborted, "原请求已撤销", "CANCELLED");
+	check(
+		!controller.signal.aborted && service.runner.running.get(job.id) === run,
+		"原请求已撤销",
+		"CANCELLED",
+	);
+	check(event.type === "bound" || run.bound, "原请求尚未绑定", "FORBIDDEN");
 	store.transaction(() => {
 		if (event.type === "usage") {
 			validate(usage, event);
@@ -148,6 +164,7 @@ function apply(service, run, event) {
 		} else if (event.type === "bound") {
 			validate(binding, event);
 			bind(store, job, event);
+			run.bound = true;
 		} else {
 			validate(fragment, event);
 			const prev = store.db.prepare("SELECT text FROM fragments WHERE id=?").get(job.id)?.text ?? "";
@@ -192,7 +209,17 @@ export class Runner {
 		this.store = service.store;
 		service.usage = initUsage(this.store);
 		this.running = new Map();
+		this.stopping = new Set();
 		this.closed = false;
+		this.timer = setInterval(() => {
+			try {
+				tick(service);
+				this.wake();
+			} catch {
+				service.timingFailure = true;
+			}
+		}, 500);
+		this.timer.unref();
 		this.store.transaction(() => {
 			this.store.db.exec(
 				"CREATE TABLE IF NOT EXISTS dispatches(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fragments(id TEXT PRIMARY KEY,text TEXT NOT NULL)",
@@ -236,11 +263,19 @@ export class Runner {
 		if (project?.state && project.state !== "active") return;
 		const recover = item.state === "uncertain";
 		if (recover && item.reason) return;
+		if (this.stopping.has(item.jobId)) return;
 		const saved = recover
 			? JSON.parse(store.db.prepare("SELECT data FROM dispatches WHERE id=?").get(item.jobId).data)
 			: null;
 		const kind =
-			saved?.kind ?? (type === "message" ? "chat" : item.state === "reviewQueued" ? "review" : "execute");
+			saved?.kind ??
+			(type === "message"
+				? planRun(store, item)
+					? "plan"
+					: "chat"
+				: item.state === "reviewQueued"
+					? "review"
+					: "execute");
 		const session =
 			type === "message"
 				? store.get("session", item.sessionId, item.projectId)
@@ -261,7 +296,11 @@ export class Runner {
 				"FORBIDDEN",
 			);
 		}
-		const { model, estimate } = recover ? { model: saved.model } : selectModel(service, session);
+		const modelSession =
+			kind === "review"
+				? store.all("session", item.projectId, (s) => s.role === "reviewer" && !s.taskId)[0]
+				: session;
+		const { model, estimate } = recover ? { model: saved.model } : selectModel(service, modelSession);
 		const job = saved ?? build(service, kind, item, session, project, model);
 		if (saved) {
 			check(saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
@@ -291,27 +330,38 @@ export class Runner {
 		});
 		if (!next) return;
 		const controller = new AbortController();
-		const run = { job, controller, type, item: next };
+		const run = { job, controller, type, item: next, bound: false };
 		this.running.set(job.id, run);
 		service.track(this.perform(run, recover));
 	}
 	async perform(run, recover) {
 		const { job, controller, item, type } = run;
 		const { service, store } = this;
-		const ctx = { signal: controller.signal, emit: (event) => apply(service, run, event) };
+		const ctx = {
+			signal: controller.signal,
+			emit: (event) => {
+				try {
+					apply(service, run, event);
+				} catch (e) {
+					run.invalid = true;
+					throw e;
+				}
+			},
+		};
 		try {
 			const reply = await service.runtime[recover ? "recover" : "run"](job, ctx);
 			if (controller.signal.aborted) return;
-			check(reply, "原请求结果尚不可核实");
+			check(reply && !run.invalid, "原请求结果尚不可核实");
 			validate(replySchema, reply);
 			store.transaction(() => {
 				const current = store.get(type, item.id, item.projectId);
 				check(current.jobId === job.id && activeStates.includes(current.state), "原请求状态变化", "CONFLICT");
 				const session = store.get("session", job.sessionId, job.projectId);
-				check(session.nativeSessionId, "缺少原生会话绑定");
+				check(run.bound && session.nativeSessionId === job.nativeSessionId, "缺少原生会话绑定");
 				if (type === "task") finishTask(store, current, job, reply);
 				else {
 					store.update("message", current, { state: "completed", reason: null });
+					resultForPlan(store, current, "completed", clean(reply.text));
 					append(store, session, "assistant", reply.text, { jobId: job.id });
 					notify(store, item.projectId, "message", session.id, "收到回复");
 				}
@@ -329,8 +379,10 @@ export class Runner {
 			if (!controller.signal.aborted)
 				store.transaction(() => {
 					const current = store.get(type, item.id, item.projectId);
-					if (activeStates.includes(current.state))
+					if (activeStates.includes(current.state)) {
 						store.update(type, current, { state: "uncertain", reason: "运行结果待核实，请查询原请求" });
+						if (type === "message") resultForPlan(store, current, "uncertain");
+					}
 				});
 		} finally {
 			this.running.delete(job.id);
@@ -351,8 +403,10 @@ export class Runner {
 					const current = this.store.get(type, item.id, item.projectId);
 					if (current.state !== "uncertain" || current.jobId !== id) return;
 					this.service.usage.cancel(id);
-					if (type === "message") this.store.update(type, current, { state: "stopped", reason: null });
-					else
+					if (type === "message") {
+						this.store.update(type, current, { state: "stopped", reason: null });
+						resultForPlan(this.store, current, "stopped");
+					} else
 						this.store.update(type, current, {
 							state: job.kind === "review" ? "reviewQueued" : "queued",
 							jobId: randomUUID(),
@@ -363,7 +417,13 @@ export class Runner {
 				this.service.publish();
 			} catch {}
 		};
-		this.service.track(stop());
+		this.stopping.add(id);
+		this.service.track(
+			stop().finally(() => {
+				this.stopping.delete(id);
+				this.wake();
+			}),
+		);
 	}
 	revoke(pid) {
 		for (const run of this.running.values()) {
@@ -379,6 +439,7 @@ export class Runner {
 	}
 	async close() {
 		this.closed = true;
+		clearInterval(this.timer);
 		for (const run of this.running.values()) run.controller.abort();
 		await this.service.runtime?.close();
 	}

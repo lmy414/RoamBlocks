@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
+import { resultForPlan } from "./plans.mjs";
 import { fields } from "./projects.mjs";
 import {
 	arr,
@@ -293,6 +294,7 @@ register(
 			},
 			params.revision,
 		);
+		if (m.state === "queued") resultForPlan(store, m, "stopped");
 		ctx.afterCommit(() => service.stop(m.jobId));
 		return result;
 	},

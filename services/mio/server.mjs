@@ -73,7 +73,7 @@ function subscribe(service, ws, stream) {
 	};
 	async function begin(input) {
 		if (stream) {
-			const spec = service.streams[input.method];
+			const spec = Object.hasOwn(service.streams, input.method) ? service.streams[input.method] : null;
 			validate(obj({ method: idOrMethod, projectId: id, params: { type: "object" } }), input);
 			const project = service.authorize(input, spec && { ...spec, scope: "project" });
 			conn.projectId = project.id;

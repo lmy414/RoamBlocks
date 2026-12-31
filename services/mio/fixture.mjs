@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { start } from "./server.mjs";
 
 const WebSocket = createRequire(import.meta.url)("ws");
@@ -78,4 +79,12 @@ export async function fixture(t, options = {}) {
 			await open();
 		},
 	};
+}
+export async function until(read, predicate) {
+	for (let i = 0; i < 80; i++) {
+		const value = await read();
+		if (predicate(value)) return value;
+		await wait(25);
+	}
+	assert.fail(`超时：${JSON.stringify(await read())}`);
 }

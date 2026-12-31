@@ -8,7 +8,11 @@ async function main() {
 	const config = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], "utf8")) : {};
 	const { trustedRoots, browser, terminal, port } = config;
 	const workspace = config.workspace ? await import("./workspace/index.mjs") : undefined;
+	const runtime = config.runtime
+		? await (await import("./runtime/index.mjs")).createRuntime(config.runtime)
+		: undefined;
 	const server = await start({
+		runtime,
 		file: join(resolve(dir), "mio.sqlite"),
 		token: process.env.MIO_TOKEN,
 		port,
