@@ -26,4 +26,4 @@ labels: []
 
 <!-- 公开内容请移除私人会话、个人路径、密钥、日志和登录链接。 -->
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

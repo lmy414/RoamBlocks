@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { mioBadge, mioTrailer } from "../coordinator/attribution.ts";
 import { audit, redact, reviewerId } from "../coordinator/audit.ts";
 import { clean, QueueBusy, taskTreeId } from "../coordinator/ledger.ts";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
@@ -450,7 +451,9 @@ export function operations(paths, ledger, wake, ports = {}) {
 						"\n\n提交 " +
 						event.sha +
 						"\n\n## 验收条件\n\n复现问题，补充回归测试并由独立会话审查。\n\n" +
-						marker,
+						marker +
+						"\n\n" +
+						mioBadge,
 				]);
 				return;
 			}
@@ -668,6 +671,8 @@ export function operations(paths, ledger, wake, ports = {}) {
 						job.head,
 						"-m",
 						"docs(home): 补充 #" + job.issue + " 隔离验证截图",
+						"-m",
+						mioTrailer,
 					)
 				).trim();
 				await run(

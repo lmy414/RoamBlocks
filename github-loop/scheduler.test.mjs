@@ -28,6 +28,7 @@ import { createRequire, registerHooks } from "node:module";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { withMioBadge } from "../coordinator/attribution.ts";
 import * as ledgerModule from "../coordinator/ledger.ts";
 import { Service } from "../coordinator/service.ts";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
@@ -389,7 +390,7 @@ test("无关历史阻塞不挡新单：主聊忙时建树入会话回报，重�
 		assert.notEqual(tree.folder, project);
 		assert.equal(
 			readFileSync(join(tree.folder, "docs/event.md"), "utf8"),
-			"second\n",
+			withMioBadge("second\n"),
 		);
 		assert.equal(ledger.view().busy, true);
 		assert.equal(book.turns.length, 2);

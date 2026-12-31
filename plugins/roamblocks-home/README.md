@@ -107,4 +107,4 @@ Lead 把站长的 Bot 标记保存在 Pi 会话上。工作台只读取当前站
 
 [交付与源码依据](../../docs/任务工作树.md) · [体验记录](../../docs/体验记录.md)
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

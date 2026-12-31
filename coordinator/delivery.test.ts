@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { mioBadge, mioTrailer } from "./attribution.ts";
 import { Deliveries } from "./delivery.ts";
 import { Ledger } from "./ledger.ts";
 import { projectAction } from "./project.ts";
@@ -104,7 +105,10 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 				assert.throws(() => sessions.action(session, req.round - 1, read));
 				assert.throws(() => sessions.action(session, req.round, { ...read, path: "../README.md" }));
 				assert.throws(() => sessions.action(req.bot, req.round, read));
-				assert.equal(sessions.action(session, req.round, read).trim(), req.round === 1 ? "base" : "left");
+				assert.equal(
+					sessions.action(session, req.round, read).trim(),
+					req.round === 1 ? "base" : "left\n\n" + mioBadge,
+				);
 				return { report: { text: "ready", failed: false, submission: randomUUID() } };
 			}
 			if (req.op === "check") {
@@ -181,7 +185,16 @@ test("parallel task checkouts survive restart, revision, stale PR proof and inte
 	assert.equal(ledger.read().tasks[0].delivery?.room?.phase, "active");
 	assert.equal(ledger.read().tasks[0].delivery?.room?.session, session);
 	projectAction(ledger, again, x, "change", { path, before: "left", after: "revised" });
+	assert.equal(readFileSync(join(x, path), "utf8"), "revised\n\n" + mioBadge + "\n");
 	await runtime.submit(again, x);
+	assert.equal(
+		ledger.read().tasks[0].writes?.[path],
+		createHash("sha256")
+			.update("revised\n\n" + mioBadge + "\n")
+			.digest("hex"),
+	);
+	assert.ok(git("-C", x, "show", "-s", "--format=%B", "HEAD").split("\n").includes(mioTrailer));
+	assert.equal(git("-C", x, "show", "HEAD:" + path), "revised\n\n" + mioBadge);
 	settle(again);
 	ledger.accept("owner", root, { kind: "accept", request: randomUUID(), task: a.id, round: 2, text: "checked" });
 	const current = () => ledger.read().tasks[0];
@@ -413,4 +426,73 @@ test("a viewed legacy restore left pending on failure stays available to the nex
 	assert.equal(third.delivery?.branch, second.delivery?.branch);
 	assert.equal((await sessions.run(third, folder, third.input)).text, "resumed");
 	assert.deepEqual(ops, ["run", "run"]);
+});
+
+test("delivery markdown writes keep one Mio badge, hash and shared trailer", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-markdown-")),
+		repo = join(dir, "RoamBlocks");
+	mkdirSync(join(repo, "scripts"), { recursive: true });
+	mkdirSync(join(repo, "docs"));
+	copyFileSync(new URL("../scripts/guard.mjs", import.meta.url), join(repo, "scripts", "guard.mjs"));
+	const legacy = "[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)";
+	const note = "docs/note.md";
+	writeFileSync(join(repo, note), "# 说明\n\n现有正文\n\n" + legacy + "\n\n" + legacy + "\n");
+	const git = (...args: string[]) =>
+		execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+			encoding: "utf8",
+			windowsHide: true,
+		}).trim();
+	git("init", "-q", "-b", "main");
+	git("add", ".");
+	git("commit", "-qm", "base");
+	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo, true);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const runtime = new Deliveries(ledger, repo, dir);
+	const target = { id: randomUUID(), name: "RoamBlocks", bot: { id: randomUUID(), name: "Bot" } };
+	ledger.accept("owner", ledger.root, {
+		kind: "assign",
+		request: randomUUID(),
+		target,
+		text: "edit docs",
+		write: true,
+		issues: "49",
+	});
+	const task = ledger.claim()!;
+	const folder = await runtime.prepare(task);
+	const patch = projectAction(ledger, task, folder, "change", {
+		path: note,
+		before: "现有正文",
+		after: "新正文",
+	});
+	assert.ok(patch.includes("新正文") && patch.includes(mioBadge));
+	const expected = "# 说明\n\n新正文\n\n" + mioBadge + "\n";
+	assert.equal(readFileSync(join(folder, note), "utf8"), expected);
+	assert.equal(ledger.read().tasks[0].writes?.[note], createHash("sha256").update(expected).digest("hex"));
+	const example = "\u0060\u0060\u0060md\n" + legacy + "\n\u0060\u0060\u0060";
+	const created = "docs/new.md";
+	const source = "# 新建\n\n" + example + "\n";
+	projectAction(ledger, task, folder, "change", { path: created, before: "", after: source });
+	const expectedNew = source + "\n" + mioBadge + "\n";
+	assert.equal(readFileSync(join(folder, created), "utf8"), expectedNew);
+	assert.equal(ledger.read().tasks[0].writes?.[created], createHash("sha256").update(expectedNew).digest("hex"));
+	assert.throws(
+		() =>
+			projectAction(ledger, task, folder, "change", {
+				path: "docs/bad.md",
+				before: "",
+				after: "# 未闭合\n\n~~~js\nlet x = 1;\n",
+			}),
+		/代码围栏未闭合/,
+	);
+	assert.equal(existsSync(join(folder, "docs/bad.md")), false);
+	await runtime.submit(task, folder);
+	const head = ledger.read().tasks[0].delivery!.head!;
+	const message = git("show", "-s", "--format=%B", head);
+	assert.ok(message.split("\n").includes(mioTrailer));
+	assert.ok(!message.includes("Powered-by: Alma"));
+	assert.equal(git("show", head + ":" + note), expected.trimEnd());
+	assert.equal(git("show", head + ":" + created), expectedNew.trimEnd());
 });

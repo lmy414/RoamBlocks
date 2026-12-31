@@ -83,4 +83,4 @@ node scripts/guard.mjs install-hooks
 - 密钥、owner 登录链接、个人数据、日志、`.local/` 和 `node_modules/` 不提交。
 - 本仓库自有代码采用 [MIT 许可证](LICENSE)。许可证只覆盖本仓库自己的代码。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

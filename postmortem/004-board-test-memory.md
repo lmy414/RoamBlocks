@@ -41,4 +41,4 @@
 
 如再次出现内存骤增，先核对测试进程和命令行。在隔离环境用受限堆重现，保留限长错误信息和内存变化记录，以便查清具体分配来源。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

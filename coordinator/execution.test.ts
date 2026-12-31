@@ -35,6 +35,7 @@ import {
 	usageCall,
 } from "../plugins/roamblocks-home/task-wire.ts";
 import { actorSources, openActor } from "./agent.ts";
+import { mioBadge } from "./attribution.ts";
 import { bindingReason, Ledger, pausedReason, type Task, taskTreeId } from "./ledger.ts";
 import { Service } from "./service.ts";
 import { checkExecutionBudget, ExecutionBudget } from "./sessions.ts";
@@ -301,7 +302,7 @@ test("native rounds retain worker, tree and session, select by session and block
 	assert.equal(second.delivery?.room?.session, room.session);
 	assert.equal(second.delivery?.branch, tree.branch);
 	assert.notEqual(second.delivery?.head, first.delivery?.head);
-	assert.equal(readFileSync(join(tree.folder, "docs/a.md"), "utf8"), "three\n");
+	assert.equal(readFileSync(join(tree.folder, "docs/a.md"), "utf8"), "three\n\n" + mioBadge + "\n");
 	assert.equal(readFileSync(join(f.repo, "docs/a.md"), "utf8"), "one\n");
 	const expected = ["executor", target.id, target.bot.id, first.id, first.worker, room.session].join("/");
 	assert.deepEqual(scopes, [expected, expected]);
@@ -384,7 +385,7 @@ test("late result after pause cannot commit, wake or occupy an unrelated worker 
 	assert.equal(late.delivery?.room?.phase, "resting");
 	const tree = lab.service.deliveries.trees.get(taskTreeId(late.id))!;
 	assert.equal((await git(tree.folder, "rev-parse", "HEAD")).trim(), tree.base);
-	assert.equal(readFileSync(join(tree.folder, "docs/a.md"), "utf8"), "draft\n");
+	assert.equal(readFileSync(join(tree.folder, "docs/a.md"), "utf8"), "draft\n\n" + mioBadge + "\n");
 	await f.restart();
 	await f.run();
 	assert.equal(calls.length, 4);

@@ -35,4 +35,4 @@ PR #44 于 2026-12-31 合入，0.3.17 的发布副本不再带页面：`scripts/
 
 `github-loop/checks.mjs`、`scripts/test-native.py`、`scripts/test-home-update.py`、`scripts/release.mjs`、`docs/GitHub事件循环.md`、`postmortem/009-browser-entry.md`
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

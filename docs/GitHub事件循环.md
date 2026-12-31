@@ -65,4 +65,4 @@ $loop = ".\.local\rb-releases\$version\github-loop\cli.mjs"
 
 候选门禁按候选自己的发布形态选检查入口，依据是 `github-loop/checks.mjs` 的 `candidateRelease`（#46）。候选 `plugins/roamblocks-home/plugin.json` 的版本为 0.3.17 及以上时运行 `scripts/test-native.py`，只认最后一行 `native checks completed`，0.3.16 及以下保留 `scripts/test-home-update.py` 和 `completedBrowser` 回执。缺回执和原生候选的旧版界面截图请求都报 `RB_BROWSER_RECEIPT` 并阻止发布，原生候选不生成旧版界面截图。隔离目录只联五个带页面原件：有 `roamblocks/native.json` 记录时取记录的 `from`，无记录且未切换时用联接当前指向。仓库路径、带 `web.tsx` 和已知 5 个目录、14 个插件 ID 的核对由门禁的 JS 父进程 `nativeRoots` 负责，`scripts/test-native.py` 不单独执行同样的插件 ID 检查，只核对切换记录与联接、原件。不带入正式 Pi 数据或私人配置。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

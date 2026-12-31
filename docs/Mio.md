@@ -136,4 +136,4 @@ Mio 到时按已有约定执行，不必每次再问。遇到异常时说明原�
 - **一次安排只影响一次。** 按周报示例逐项核对本周和下周的触发时间。重启后复查，确保不重复，无授权时计划无变化。
 - **修复和新增分开处理。** 同一条反馈同时提到周报漏发和希望增加趋势图。验证漏发修复可以独立推进，趋势图留作建议，发送频率保持不变。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

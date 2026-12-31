@@ -22,8 +22,6 @@
 
 旧工作区 `63891f7` 的 `plugins/roamblocks-bunny/queue.ts` 用 `Queue.create` 建立委托。当前实现把项目、Bot、轮次和待送回报放进同一 SQLite 账本，重启后仍可核实原任务。用 [core.test.ts](../coordinator/core.test.ts) 的 `Owner and round gates` 和 `An existing 0.3.0 assignment keeps its original worker and scope` 用例复核，命令是 `node --test coordinator/core.test.ts`。正式账本上的旧单补证尚未实测。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
-
 ---
 
 ## 本地 main 分叉版本（合并前原文保留）
@@ -86,4 +84,4 @@ node --test coordinator/core.test.ts scripts/test-home-contacts.mjs
 node coordinator/node_modules/typescript/bin/tsc -p coordinator
 ```
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

@@ -33,4 +33,4 @@ labels: []
 - [ ] 按上述步骤验证修复并补充回归结果
 - [ ] 代码改动通过关联本单的 PR 交付
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

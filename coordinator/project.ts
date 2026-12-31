@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, renameSync, writeFi
 import { dirname, join, resolve } from "node:path";
 import { createPatch } from "diff";
 import { transformSync } from "esbuild";
+import { withMioBadge } from "./attribution.ts";
 import { clean, type Ledger, type Ticket } from "./ledger.ts";
 
 const folders = ["plugins", "docs", "scripts", "postmortem", "coordinator"];
@@ -80,7 +81,8 @@ export function projectAction(
 		throw Error("没有该文件的修改授权");
 	const pos = src.indexOf(before);
 	if (!create && (pos < 0 || src.indexOf(before, pos + 1) >= 0)) throw Error("原文不唯一，请重新读取");
-	const next = create ? after : src.slice(0, pos) + after + src.slice(pos + before.length);
+	let next = create ? after : src.slice(0, pos) + after + src.slice(pos + before.length);
+	if (task.delivery && path.endsWith(".md") && next !== src) next = withMioBadge(next);
 	if (next === src || Buffer.byteLength(next) > 1024 * 1024) throw Error("没有差异或文件过大");
 	const loader = path.split(".").pop() as "ts" | "tsx" | "css" | "md";
 	let check = "文本冲突标记检查";
@@ -104,7 +106,7 @@ export function projectAction(
 			throw Error("没有该文件的修改授权");
 	};
 	recheck();
-	if (create) writeFileSync(target, after, { flag: "wx" });
+	if (create) writeFileSync(target, next, { flag: "wx" });
 	else {
 		const scratch = join(dirname(target), "." + randomUUID() + ".tmp");
 		writeFileSync(scratch, next, { flag: "wx" });

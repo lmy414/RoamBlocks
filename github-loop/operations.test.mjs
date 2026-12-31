@@ -38,6 +38,7 @@ import {
 import { createRequire, registerHooks } from "node:module";
 import { join, relative } from "node:path";
 import test from "node:test";
+import { mioBadge, withMioBadge } from "../coordinator/attribution.ts";
 import {
 	Ledger,
 	QueueBusy,
@@ -242,6 +243,63 @@ async function installation(t) {
 		releases: home,
 	};
 }
+
+test("审查发现 Issue 在 marker 后附唯一 Mio 徽标，重复和旧回执不重发", async () => {
+	operations ??= loadOperations();
+	const event = { id: "finding-event", sha: "a".repeat(40) };
+	const marker =
+		"<!-- rb-finding-" +
+		createHash("sha256").update(event.id).digest("hex") +
+		" -->";
+	const note = "新增行 2 缺少回归测试";
+	const writes = [];
+	let rows = [];
+	const ops = operations(
+		{
+			home: "unused",
+			project: "unused",
+			dir: "unused",
+			data: "unused",
+			releases: "unused",
+			transport: {
+				api: async (path) => {
+					assert.equal(path, "issues?state=all&per_page=100&page=1");
+					return rows;
+				},
+				gh: async (args) => {
+					writes.push(args);
+					return "";
+				},
+			},
+		},
+		{ db: { exec() {} } },
+		() => {},
+	);
+	await ops.finding(event, { note });
+	assert.equal(writes.length, 1);
+	const args = writes[0];
+	assert.deepEqual(args.slice(0, 4), [
+		"api",
+		"--hostname",
+		"github.com",
+		"repos/" + repoName + "/issues",
+	]);
+	const body = args.find((a) => a.startsWith("body=")).slice(5);
+	assert.equal(body.split(marker).length - 1, 1);
+	assert.equal(body.split(mioBadge).length - 1, 1);
+	assert.ok(body.endsWith(`${marker}\n\n${mioBadge}`));
+	assert.ok(body.includes("## 审查发现\n\n" + note));
+	assert.ok(args.includes("title=[审查] 核对提交 " + event.sha.slice(0, 12) + " 引入的问题"));
+	for (const existing of [
+		{ body: `## 审查发现\n\n${marker}\n\n${mioBadge}` },
+		{ body: `## 审查发现\n\n${marker}` },
+	]) {
+		rows = [existing];
+		writes.length = 0;
+		await ops.finding(event, { note });
+		assert.deepEqual(writes, []);
+	}
+});
 
 test("a legacy PR rechecks unaccepted CI failures and resumes executed revisions without another accept or wake", async (t) => {
 	const { home, project, ledger, journal, base, target, config, owner } =
@@ -878,7 +936,7 @@ test("双路重试只登记一个执行者，重启后补唤醒并从独立工�
 		);
 		assert.equal(
 			readFileSync(join(tree.folder, "docs/event.md"), "utf8"),
-			"second\n",
+			withMioBadge("second\n"),
 		);
 		await progress(restarted, recovered);
 		assert.equal(restarted.job(25).phase, "audit");
@@ -1210,7 +1268,7 @@ async function modelLab(t, exercise) {
 	);
 	const { folder } = service.deliveries.trees.get(taskTreeId(first.task));
 	assert(roomCalls.every((c) => c.folder === folder));
-	assert.equal(readFileSync(join(folder, "docs/event.md"), "utf8"), "third\n");
+	assert.equal(readFileSync(join(folder, "docs/event.md"), "utf8"), withMioBadge("third\n"));
 	assert.equal(readFileSync(join(project, "docs/event.md"), "utf8"), "first\n");
 	const secondId = `audit-${second.task}-${second.head}-r2`;
 	const chosen = await loadSource({

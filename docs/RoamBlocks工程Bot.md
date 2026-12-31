@@ -22,4 +22,4 @@
 
 会话依据为 Lead 的 [Bot 和 Bots](https://github.com/lmy414/RoamBlocks/blob/e82616333e300952a19a565a19b58c23d879d6e3/plugins/roamblocks-lead/bots.ts#L9-L18)、Bunny 0.2.0 的 [People](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/people.tsx#L70-L99) 和 0.3.0 的 [contacts](../plugins/roamblocks-home/contacts.ts#L24-L51)。沿用站长个人标记和可见会话筛选。旧版的事项绑定、首页的目录展示和独立协调服务的执行记录各自保存。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
