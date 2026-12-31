@@ -261,7 +261,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 		in.Label("任务标题")
 		in.AutoFocus()
 		in.OnSubmit(func() { p04Create(a, st) })
-		ui.Text("新任务进入「进行中」，负责人 Mio。").Style(
+		ui.Text("新任务进入「排队中」，负责人 Mio。").Style(
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		ui.Row().Style(s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
@@ -277,8 +277,8 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 }
 
 // p04Create 新建一条本地演示任务：先校验标题非空，再交给 Demo.CreateTask。
-// 新任务排在「进行中」末尾，因此建好后切到「全部」并跳到它所在的页，保证新建后
-// 立刻看得到；随后清空输入并关闭浮层。
+// 新任务默认进入「排队中」分组（位于全部筛选首组），因此建好后切到「全部」并跳到
+// 它所在的页，保证新建后立刻看得到；随后清空输入并关闭浮层。
 func p04Create(a *App, st *p04State) {
 	title := strings.TrimSpace(st.title.Peek())
 	if title == "" {
@@ -297,11 +297,12 @@ func p04Create(a *App, st *p04State) {
 	}
 }
 
-// p04TaskPage 返回任务在「全部」筛选下所在的页码：先按 进行中 → 待审查 → 已完成
-// 分组，再按任务的先后顺序，每页 BoardPageSize（10）项，与 Demo.BoardView 一致。
+// p04TaskPage 返回任务在「全部」筛选下所在的页码：按看板状态分组顺序
+// （排队中 → 进行中 → 已暂停 → 待审查 → 待验收 → 已完成 → 已取消）与任务先后
+// 顺序计算，每页 BoardPageSize（10）项，与 Demo.BoardView 一致。
 func p04TaskPage(d *Demo, taskID string) int {
 	idx := 0
-	for _, status := range [3]string{TaskDoing, TaskReviewing, TaskDone} {
+	for _, status := range taskStatusOrder() {
 		for _, t := range d.Tasks {
 			if t.Status != status {
 				continue
