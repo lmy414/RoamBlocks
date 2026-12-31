@@ -23,6 +23,7 @@ jobs:
         with:
           node-version: 26.15.1
       - run: node scripts/guard.mjs all
+      - run: node --test scripts/guard.test.mjs
 
   plugin:
     name: 插件：类型、格式、测试
@@ -62,3 +63,35 @@ jobs:
           (cd plugins/roamblocks-home && node --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit channel-page.test.tsx navigation-page.test.tsx)
       - name: 插件构建检查
         run: npx pi-roam plugin check .
+
+  mygo:
+    name: Windows 桌面端 · MyGo 原生组件与示例构建
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: vendor/mygo
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: vendor/mygo/go.mod
+          cache-dependency-path: vendor/mygo/go.sum
+      - name: 从同仓源码构建 Windows 原生聊天示例
+        run: go build -o "$RUNNER_TEMP/chat.exe" ./examples/markdown-chat
+      - name: 验证桌面输入、列表、渲染和本地修改
+        run: |
+          go test -short ./examples/markdown-chat ./i18n ./netproxy ./native ./ui/markdown ./ui/editor
+          go test -short -run 'TestRoute|TestBreakAllMinContent|TestList|TestTextInputComposition|TestTextAreaIME' ./ui
+          go test -short -run 'TestIME|TestPhysicalKeyDoesNotEscapeIME|TestLoaderVariables' ./internal/windows
+          go test -short -run 'TestShaderBytecode|TestResizeSettles' ./internal/gpu/d3d11
+          go test -short -run 'TestS3Signature|TestParsePlayServiceAccount|TestWindowsManifest' ./cmd/mygo
+          go test -short -run 'TestPathAt|TestQuotePaths|TestSameDir' ./plugins/terminal ./internal/update
+          go mod verify
+          git diff --exit-code -- go.mod go.sum

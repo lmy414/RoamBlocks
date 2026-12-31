@@ -66,6 +66,7 @@ node scripts/guard.mjs install-hooks
 | `plugins/` | 首页与联系人 `roamblocks-home`、总管入口 `roamblocks-lead`、窗口外壳 `roamblocks-shell`、工作树模块 `roamblocks-bunny`、会话内步骤 `roamblocks-steps`、旧工作台源码 `roamblocks-ui`、骨架 `roamblocks-starter` |
 | `coordinator/` | Bunny 协调服务 |
 | `github-loop/` | 本仓库 GitHub 事件循环 |
+| `vendor/mygo/` | Mio 独立客户端采用的 Go 原生界面框架。来源、构建与补丁见 [MyGo 同仓维护](docs/工程资产清单.md#mygo-同仓维护) |
 | `ui/tone/` | Tone UI 官方组件的构建入口、独立预览入口 `browser/` 和源样式 `styles/` |
 | `scripts/` | 启动、门禁、本机发布、隔离测试、工作树迁移与回收 |
 | `.github/` | CI、PR 模板和 issue 模板 |
@@ -74,7 +75,7 @@ node scripts/guard.mjs install-hooks
 
 1. 读 `AGENTS.md`、[产品需求](docs/产品需求.md)、[Mio 工作台与项目全景](docs/Mio.md)、[版本与安装来源](docs/工程资产清单.md#版本与安装来源)和[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。
 2. 读 `TASKS.md` 的当前任务，只做其中一条。
-3. 改动走 Issue、独立分支、PR、审查和门禁，见[参与说明](CONTRIBUTING.md)。
+3. 仅协作者可以新建 Issue 和 PR。改动走独立分支、PR、审查和门禁，见[参与说明](CONTRIBUTING.md)。
 
 ## 约束
 
