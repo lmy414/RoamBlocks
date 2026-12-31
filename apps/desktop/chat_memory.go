@@ -244,7 +244,7 @@ func chatMemoryDock(a *App, light bool) {
 			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0))).Children(func() {
 				icon("brain", 13, p.Muted)
 				ui.Text(n.Text).Style(s.Of(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Ink),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Ink),
 					s.MaxLines(1), s.Ellipsis("…"),
 				))
 			})
@@ -293,29 +293,29 @@ func chatMemoryDialog(a *App, light bool) {
 			s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Strong), s.Font(kitFontSans),
 		)
 		ui.Text("生成记忆候选").Style(
-			s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+			s.FontSize(kitFont(15)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
 		)
 		ui.Text("只生成待确认候选，确认前不参与模拟回复引用。不会自动推断个人偏好。").Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		ui.ScrollView().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(formMax),
 		).Label("记忆候选表单").Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
 				ui.Text("候选标题（必填）").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
 				title := kitInput(light, st.title, "例如：交付前先在隔离环境自测")
 				title.Style(s.Width(s.Fill))
 				title.Label("候选标题")
 				ui.Text("候选内容（必填）").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
 				detail := kitTextArea(light, st.detail, "从消息带入的内容，可继续修改", 96)
 				detail.Style(s.Width(s.Fill))
 				detail.Label("候选内容")
 				ui.Text("记忆范围").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
 				kitSegmented(light, MemoryScopeOptions, st.scope)
 				ui.Dynamic(func() {
@@ -324,12 +324,12 @@ func chatMemoryDialog(a *App, light bool) {
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6)).Children(func() {
 						ui.Text("所属项目（必填）").Style(
-							s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
+							s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
 						)
 						projects := MemoryProjectOptions(a.Demo())
 						if len(projects) == 0 {
 							ui.Text("暂无可选项目 Bot，请先创建项目或改选个人范围。").Style(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+								s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 							)
 							return
 						}
@@ -408,7 +408,7 @@ func memoryProjectPicker(light bool, selected *ui.Signal[string], projects []*Co
 		s.Height(32), s.MinWidth(136), s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Ink),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 		s.Hover(s.BorderColor(p.Ink.Alpha(0.28))),
 	)).Role(ui.RoleButton).Focusable().
 		Label(func() string { return "所属项目：" + current() }).
@@ -424,7 +424,7 @@ func memoryProjectPicker(light bool, selected *ui.Signal[string], projects []*Co
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Offset: 6}}).Children(func() {
 		ui.Text(func() string { return current() }).Style(s.Of(
-			s.FontSize(kitSizeCaption), s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+			s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		icon("chevron-down", 13, p.Muted)
 	})
@@ -445,7 +445,7 @@ func renderMemoryCitations(a *App, light bool, citations []MemoryCitation) {
 		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
 			icon("brain", 12, p.Muted)
 			ui.Text("引用记忆").Style(s.Of(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Muted),
 			))
 		})
 		for _, c := range citations {
@@ -466,23 +466,23 @@ func renderMemoryCitations(a *App, light bool, citations []MemoryCitation) {
 						s.Hover(s.Background(p.Hover())),
 					)).Children(func() {
 						ui.Text(c.Title + " · v" + strconv.Itoa(c.Version)).Style(s.Of(
-							s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
+							s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
 						))
 						ui.Text("来源：" + c.SourceLabel()).Style(s.Of(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 						))
 						if strings.TrimSpace(c.Detail) != "" {
 							ui.Text(c.Detail).Style(s.Of(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+								s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
 							))
 						}
 					})
 				} else {
 					ui.Text(c.Title + " · v" + strconv.Itoa(c.Version)).Style(s.Of(
-						s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
+						s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					))
 					ui.Text("来源：" + c.SourceLabel() + " · 来源记忆已删除").Style(s.Of(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					))
 				}
 				if exists && c.SourceSessionID != "" {
@@ -492,7 +492,7 @@ func renderMemoryCitations(a *App, light bool, citations []MemoryCitation) {
 					src.Style(s.Of(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.AlignSelf(s.Start),
 						s.Height(22), s.Padding(0, 6), s.Radius(6), s.Background(s.Transparent),
-						s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+						s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.TextColor(p.Subtle), s.Cursor(s.CursorPointer), kitButtonMotion,
 						s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 					)).Children(func() {
@@ -525,15 +525,11 @@ func chatMemoryActionButton(a *App, light bool, m *Message, sessionID string) {
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
 	)).Children(func() {
 		icon("brain", 13, p.Subtle)
-		ui.Text("记入记忆").Style(s.Of(s.FontSize(kitSizeCaption), s.LineHeight(1.5)))
+		ui.Text("记入记忆").Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5)))
 	})
 }
 
 // memorySourceBadge 在来源消息旁标记「记忆来源」，让来源跳转有明确落点。
 func memorySourceBadge(light bool) {
-	if light {
-		kitTag(true, "记忆来源")
-		return
-	}
-	kitTag(false, "记忆来源")
+	kitTag(palette(light).IsLight(), "记忆来源")
 }

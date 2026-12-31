@@ -250,7 +250,7 @@ func p06SessionSelect(sig *ui.Signal[string], label string, opts []p06SessionOpt
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.NoShrink(true),
 		s.Radius(kitRadiusField), s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
 		s.Pressed(s.Scale(0.99)),
@@ -271,7 +271,7 @@ func p06SessionSelect(sig *ui.Signal[string], label string, opts []p06SessionOpt
 			sel.Item(opt.ID).Label(opt.Label).Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Width(s.Fill), s.MinHeight(28), s.Padding(0, 8), s.Radius(6),
-				s.Cursor(s.CursorPointer), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Ink), kitButtonMotion,
 				s.Focused(s.Background(c.Veil(0.08))),
 			).Children(func() {
@@ -501,14 +501,14 @@ func p06Head(a *App, st *p06State, sched *ScheduleStore, c Colors, narrow bool) 
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Baseline), s.Gap(10), s.MinWidth(0)).Children(func() {
 			ui.Text("定时计划").Style(
-				s.FontSize(18), s.FontWeight(s.Semibold), s.LetterSpacing(-0.36),
+				s.FontSize(kitFont(18)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.36),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(func() string {
 				_ = sched.Version().Get()
 				return fmt.Sprintf("%d 项", len(sched.Plans))
 			}).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"),
 			)
 		})
@@ -520,7 +520,7 @@ func p06Head(a *App, st *p06State, sched *ScheduleStore, c Colors, narrow bool) 
 						_ = sched.Version().Get()
 						return "模拟 " + formatScheduleClock(sched.Now)
 					}).Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 						s.FontFeatures("tnum"), s.NoWrap(true),
 					)
 				})
@@ -549,7 +549,7 @@ func p06ClockRow(sched *ScheduleStore, c Colors) {
 				_ = sched.Version().Get()
 				return "模拟时钟 " + formatScheduleClock(sched.Now)
 			}).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"), s.NoWrap(true),
 			)
 		})
@@ -594,7 +594,7 @@ func p06PlanInfo(sched *ScheduleStore, p *SchedulePlan, c Colors) ui.Element {
 	}
 	return ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(4), s.Direction(s.Vertical)).Children(func() {
 		ui.Text(p.Title).Style(
-			s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(14)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinWidth(0)).Children(func() {
 			p06Avatar(p.Owner, 16)
@@ -602,15 +602,15 @@ func p06PlanInfo(sched *ScheduleStore, p *SchedulePlan, c Colors) ui.Element {
 				kitMonoStyle(false), s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 			)
 			ui.Text("·").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			)
 			ui.Text(func() string { return sched.metaText(p) }).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(metaColor),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(metaColor),
 				s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 			)
 		})
 		ui.Text(func() string { return sched.nextLabel(p) }).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 		)
 	})
@@ -648,7 +648,7 @@ func p06PlanRow(a *App, st *p06State, sched *ScheduleStore, p *SchedulePlan, c C
 		)...).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				ui.Text(p.Title).Style(
-					s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.FontSize(kitFont(14)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 					s.TextColor(c.Ink), s.MinWidth(0), s.Grow(1),
 				)
 				p06PlanSwitch(sched, p)
@@ -658,15 +658,15 @@ func p06PlanRow(a *App, st *p06State, sched *ScheduleStore, p *SchedulePlan, c C
 				ui.Text(p.scheduleText()).Style(
 					kitMonoStyle(false), s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 				)
-				ui.Text("·").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle))
+				ui.Text("·").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle))
 				ui.Text(func() string { return sched.metaText(p) }).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 				)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				ui.Text(func() string { return sched.nextLabel(p) }).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.FontFeatures("tnum"), s.MinWidth(0), s.Grow(1),
 				)
 				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
@@ -772,7 +772,7 @@ func p06History(st *p06State, sched *ScheduleStore, c Colors) {
 			ui.Text("最近执行").Style(
 				s.Width(s.Fill), s.Padding(0, 4, 8),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
 			show := p06RunsInitial
@@ -815,7 +815,7 @@ func p06RunRow(run p06RunView, sched *ScheduleStore, c Colors) {
 			kitDot(false, run.Tone)
 		})
 		ui.Text(run.Name).Style(
-			s.Grow(1), s.MinWidth(0), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Grow(1), s.MinWidth(0), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true), s.MaxLines(1),
 		)
 		noteColor := c.Subtle
@@ -823,12 +823,12 @@ func p06RunRow(run p06RunView, sched *ScheduleStore, c Colors) {
 			noteColor = kitToneText(false, kitToneErr)
 		}
 		ui.Text(run.Note).Style(
-			s.Width(128), s.NoShrink(true), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Width(128), s.NoShrink(true), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(noteColor), s.TextAlign(s.End), s.FontFeatures("tnum"),
 			s.NoWrap(true), s.MaxLines(1),
 		)
 		ui.Text(run.Time).Style(
-			s.Width(72), s.NoShrink(true), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Width(72), s.NoShrink(true), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle), s.TextAlign(s.End), s.FontFeatures("tnum"),
 			s.NoWrap(true), s.MaxLines(1),
 		)
@@ -852,7 +852,7 @@ func p06FoldButton(light bool, open func() bool, label func() string, onClick fu
 	attrs := []s.Attr{
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.Padding(4, 0),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.TextColor(c.Muted), s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.TextColor(c.Ink)),
 	}
@@ -892,13 +892,13 @@ func p06Dock(sched *ScheduleStore, c Colors) {
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				icon("clock", 14, c.Ink)
-				ui.Text(u.Text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Ink))
+				ui.Text(u.Text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Ink))
 			})
 			undo := ui.Button("").Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 				s.Height(24), s.Padding(0, 9), s.Radius(5), s.NoShrink(true),
 				s.Background(c.Veil(0.08)), s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(c.Veil(0.14))),
 			).Label("撤回").OnClick(func() { sched.UndoLast() })
@@ -912,14 +912,14 @@ func p06Dock(sched *ScheduleStore, c Colors) {
 
 func p06FormLabel(text string, c Colors) ui.Element {
 	return ui.Text(text).Style(
-		s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+		s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
 	)
 }
 
 func p06ErrorText(sig *ui.Signal[string], c Colors) {
 	ui.Show(func() bool { return strings.TrimSpace(sig.Get()) != "" }, func() {
 		ui.Text(func() string { return sig.Get() }).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
 		)
 	})
 }
@@ -957,10 +957,10 @@ func p06DialogScroll(fixed float32, label string, children func()) {
 
 func p06DialogTitle(title, desc string, c Colors) {
 	ui.Text(title).Style(
-		s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
+		s.FontSize(kitFont(15)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
 	)
 	ui.Text(desc).Style(
-		s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+		s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 	)
 }
 
@@ -1169,11 +1169,11 @@ func p06Panel(a *App) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
 				icon("brain", 14, c.Ink)
 				ui.Text("长期记忆").Style(
-					s.FontSize(13), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
+					s.FontSize(kitFont(13)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
 				)
 			})
 			ui.Text(func() string { return p06MemCount(store, st) }).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"),
 			)
 		})
@@ -1191,7 +1191,7 @@ func p06Panel(a *App) {
 				in.Style(
 					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0),
 					s.Background(s.Transparent), s.BorderWidth(0),
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 					s.PlaceholderColor(c.Subtle), s.CaretColor(c.Ink),
 					s.SelectionColor(c.Ink.Alpha(0.2)),
 				)
@@ -1209,7 +1209,7 @@ func p06Panel(a *App) {
 					matches := store.Search(q)
 					if len(matches) == 0 {
 						ui.Text("没有匹配的记忆").Style(
-							s.Padding(13, 0), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Padding(13, 0), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(c.Subtle),
 						)
 						return
@@ -1262,16 +1262,16 @@ func p06MemItem(m *Memory, c Colors) {
 		s.Padding(13, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text(m.Title).Style(
-			s.FontSize(13), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(13)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(m.Summary).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		ui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.MarginTop(2),
 		).Children(func() {
 			ui.Text(m.ShortCategory()+" · "+m.Recency).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 			)
 		})

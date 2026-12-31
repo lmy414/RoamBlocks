@@ -51,11 +51,11 @@ func p19Header(c Colors) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text("站长").Style(
-			s.FontSize(20), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
+			s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("关于 Mio、工作台偏好与本地演示数据管理。").Style(
-			s.FontSize(13), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
+			s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
 		)
 	})
 }
@@ -81,7 +81,7 @@ func p19Notice(st *adminState, c Colors) {
 			)).Children(func() {
 				kitDot(false, tone)
 				ui.Text(msg).Style(
-					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 					s.LineHeight(1.5), s.TextColor(kitToneText(false, tone)),
 				)
 			})
@@ -95,11 +95,11 @@ func p19KVRow(label, value string, c Colors) {
 		s.Padding(7, 0),
 	)).Children(func() {
 		ui.Text(label).Style(
-			s.Width(84), s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Width(84), s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		ui.Text(value).Style(
-			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.5), s.TextColor(c.Ink), s.FontFeatures("tnum"),
 		)
 	})
@@ -117,7 +117,7 @@ func p19About(c Colors) {
 			p19KVRow("界面", "Windows 原生界面（MyGo）", c)
 			p19KVRow("数据范围", "仅本地模拟数据", c)
 			ui.Text("不连接真实模型、终端、文件、后端或会话，不嵌入 WebView，也不修改 Pi Roam 基座与正式版本。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(8),
 			)
 		})
@@ -133,11 +133,11 @@ func p19PrefsEntry(a *App, c Colors) {
 		)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text("外观与快捷键").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Ink),
 				)
 				ui.Text("主题、显示与 Windows 快捷键的共享设置入口。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle), s.MarginTop(3),
 				)
 			})
@@ -181,7 +181,7 @@ func p19Storage(a *App, admin *adminState, c Colors) {
 					s.Justify(s.SpaceBetween), s.Gap(12),
 				)).Children(func() {
 					ui.Text("演示数据").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 						s.LineHeight(1.5), s.TextColor(c.Ink),
 					)
 					kitStatus(false, tone, stateText)
@@ -195,12 +195,12 @@ func p19Storage(a *App, admin *adminState, c Colors) {
 				}
 				if status.Memory {
 					ui.Text("当前为隔离运行或截图模式，修改只在本次会话内保留，不写入用户文件。").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(c.Subtle),
 					)
 				} else {
 					ui.Text("普通启动只读写独立的本地演示文件，与折叠偏好、Pi Roam 数据和正式版本分开。").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(c.Subtle),
 					)
 				}
@@ -219,17 +219,17 @@ func p19Storage(a *App, admin *adminState, c Colors) {
 				)).Children(func() {
 					kitDot(false, kitToneErr)
 					ui.Text("存储异常").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 						s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
 					)
 				})
 				ui.Text("本地演示存储暂时无法覆盖写入，当前修改只在内存中保留，原文件不会被破坏。可以先备份并重置恢复初始数据。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Muted),
 				)
 				if reason != "" {
 					ui.Text("原因："+reason).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(c.Subtle), s.FontFeatures("tnum"),
 					)
 				}
@@ -261,7 +261,7 @@ func p19ResetSection(a *App, admin *adminState, c Colors) {
 			s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong), s.Gap(10),
 		)).Children(func() {
 			ui.Text("恢复初始数据会清除本地演示的任务、审批、Bot、会话、草稿、运行状态、工具选择和已注册扩展数据。重置前先保留可恢复备份，只影响本地演示存储，不改动正式版本、Pi Roam 数据或窗口偏好。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Muted),
 			)
 			ui.Row().Style(s.Of(
@@ -269,7 +269,7 @@ func p19ResetSection(a *App, admin *adminState, c Colors) {
 				s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true),
 			)).Children(func() {
 				ui.Text("需要二次确认后才会执行。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				)
 				kitButtonWith(false, kitBtnDanger, "重置演示数据", func() {
@@ -292,7 +292,7 @@ func p19ConfirmItem(text string, c Colors) {
 			s.NoShrink(true), s.Background(kitToneColor(false, kitToneWarn)),
 		))
 		ui.Text(text).Style(
-			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.5), s.TextColor(c.Muted),
 		)
 	})
@@ -332,7 +332,7 @@ func p19ConfirmDialog(a *App, admin *adminState, c Colors) {
 			s.Font(kitFontSans), s.Overflow(s.Clip),
 		))
 		ui.Text("确认重置演示数据？").Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+			s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 
@@ -354,7 +354,7 @@ func p19ConfirmDialog(a *App, admin *adminState, c Colors) {
 				s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8),
 			)).Children(func() {
 				ui.Text("将清除以下本地演示数据并恢复初始内容：").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Muted),
 				)
 				p19ConfirmItem("本机演示任务、看板、审批队列与版本快照", c)
@@ -368,7 +368,7 @@ func p19ConfirmDialog(a *App, admin *adminState, c Colors) {
 					}
 					return "现有演示文件会先改名为同目录的 .bak 备份保留，可手动恢复。重置只影响本地演示存储，不改动正式版本、Pi Roam 数据、窗口偏好文件或其他路径。"
 				}).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				)
 			})

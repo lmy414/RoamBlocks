@@ -479,7 +479,7 @@ func p05UserBubble(c Colors, text string) {
 	).Children(func() {
 		ui.Text(text).Selectable().Style(
 			s.MaxWidth(p05UserBubbleMax), s.Background(c.Elevated), s.Padding(10, 14), s.Radius(12),
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(p05TextLineHeight), s.TextColor(c.Ink),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(p05TextLineHeight), s.TextColor(c.Ink),
 		)
 	})
 }
@@ -526,7 +526,7 @@ func p05ToolRow(c Colors, b Block) {
 		}
 		icon(iconName, 14, c.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Muted), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"),
 		)
 		ui.Row().Style(
@@ -550,7 +550,7 @@ func p05Prose(c Colors, text string) {
 		return
 	}
 	codeStyle := s.Of(
-		s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 		s.Background(c.Veil(0.06)), s.Padding(1, 5), s.Radius(4),
 	)
 	ui.RichText(func() {
@@ -569,8 +569,8 @@ func p05Prose(c Colors, text string) {
 			rest = rest[idx+len(code):]
 		}
 	}).Style(
-		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
-		s.LineHeight(p05ProseLineHeight), s.TextColor(p05ProseColor),
+		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+		s.LineHeight(p05ProseLineHeight), s.TextColor(proseInkFor(c)),
 	)
 }
 
@@ -604,7 +604,7 @@ func p05ActionPill(a *App, c Colors, act BlockAction, strong bool) {
 		s.Height(p05ActionHeight), s.NoShrink(true),
 		s.PaddingLeft(p05ActionPadH), s.PaddingRight(p05ActionPadH), s.Radius(p05ActionRadius),
 		s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Regular), s.TextColor(fg),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Regular), s.TextColor(fg),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28)), s.TextColor(c.Ink)),
 		s.Pressed(s.Scale(0.96)),
@@ -618,7 +618,7 @@ func p05ActionPill(a *App, c Colors, act BlockAction, strong bool) {
 		}
 		icon(iconName, 13, iconCol)
 		ui.Text(act.Label).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(fg), s.NoWrap(true),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(fg), s.NoWrap(true),
 		)
 	})
 }
@@ -754,7 +754,7 @@ func p05UrlPill(a *App, st *p05State, c Colors) {
 	el.Children(func() {
 		icon("globe", 12, c.Muted)
 		ui.Text(path).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"),
 		)
 	})
@@ -771,9 +771,15 @@ func p05Viewport(a *App, st *p05State, c Colors, full bool) {
 			maxW = p05MobileMaxW
 		}
 	}
+	viewportBG := p05ViewportColor
+	previewBG := p05PreviewColor
+	if c.IsLight() {
+		viewportBG = c.Well
+		previewBG = c.Card
+	}
 	ui.Box().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-		s.Background(p05ViewportColor), s.Padding(p05ViewportPad),
+		s.Background(viewportBG), s.Padding(p05ViewportPad),
 	).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(s.Fill),
@@ -781,7 +787,7 @@ func p05Viewport(a *App, st *p05State, c Colors, full bool) {
 		).Children(func() {
 			attrs := []s.Attr{
 				s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-				s.Background(p05PreviewColor), s.Radius(8),
+				s.Background(previewBG), s.Radius(8),
 				s.BorderWidth(1), s.BorderColor(c.Line), s.Overflow(s.Clip),
 			}
 			if maxW > 0 {
@@ -794,8 +800,6 @@ func p05Viewport(a *App, st *p05State, c Colors, full bool) {
 	})
 }
 
-// p05PreviewPage 画本地模拟预览页（.br-page）：顶部 36px 品牌条「Mio Preview」
-// 与版本，正文标题、五行检查结果与底部「状态正常 / 外部打开」。
 func p05PreviewPage(c Colors, route p05PreviewRoute) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(p05PreviewNavH), s.NoShrink(true),
@@ -821,11 +825,11 @@ func p05PreviewPage(c Colors, route p05PreviewRoute) {
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(3)).Children(func() {
 			ui.Text(route.Title).Style(
-				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(p05PreviewTitleSize), s.FontWeight(s.Semibold),
+				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(p05PreviewTitleSize)), s.FontWeight(s.Semibold),
 				s.TextColor(c.Ink), s.MaxLines(1), s.Ellipsis("…"),
 			)
 			ui.Text(route.Subtitle).Style(
-				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 				s.MaxLines(1), s.Ellipsis("…"),
 			)
 		})
@@ -1017,7 +1021,7 @@ func p05OverlayModal(a *App, st *p05State) {
 							p05Type(kitSizeBody, s.Medium, c.Ink), s.NoWrap(true),
 						)
 						ui.Text(st.routeAt().Path).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 							s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"),
 						)
 					})
@@ -1035,5 +1039,5 @@ func p05OverlayModal(a *App, st *p05State) {
 
 // p05Type 组合字号、字重和文字色，供本页没有专用 kit 样式的小文本使用。
 func p05Type(size float32, weight s.Weight, color s.Color) s.Attr {
-	return s.Of(s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight), s.TextColor(color))
+	return s.Of(s.Font(kitFontSans), s.FontSize(kitFont(size)), s.FontWeight(weight), s.TextColor(color))
 }

@@ -614,7 +614,7 @@ func p09SeedTurn(m *Message, narrow func() bool) {
 			ui.Text(text).Style(s.Of(
 				s.MaxWidth(p09BubbleMax), s.Background(p.Elevated), s.TextColor(p.Ink),
 				s.Padding(10, 14), s.Radius(12),
-				s.Font(kitFontSans), s.FontSize(13), s.LineHeight(1.55),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.55),
 			))
 		})
 		return
@@ -623,10 +623,10 @@ func p09SeedTurn(m *Message, narrow func() bool) {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.FontWeight(s.Medium), s.TextColor(p.Ink),
 			))
 			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(12), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
+				s.Font(kitFontSans), s.FontSize(kitFont(12)), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			))
 		})
 		ui.Column().Style(s.Of(
@@ -671,7 +671,12 @@ func p09Prose(text string) {
 				ui.Text(before)
 			}
 			ui.Text(mark).Style(s.Of(
-				s.Font(p09FontMono), s.FontSize(12), s.Background(p09CodeBG),
+				s.Font(p09FontMono), s.FontSize(kitFont(12)), s.Background(func() s.Color {
+					if p.IsLight() {
+						return p.Veil(0.06)
+					}
+					return p09CodeBG
+				}()),
 				s.Padding(1, 5), s.Radius(4), s.TextColor(p.Ink),
 			))
 			if after := text[i+len(mark):]; after != "" {
@@ -682,7 +687,7 @@ func p09Prose(text string) {
 		ui.Text(text)
 	})
 	el.Style(s.Of(
-		s.Font(kitFontSans), s.FontSize(13), s.LineHeight(1.65), s.TextColor(p09ProseColor),
+		s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.65), s.TextColor(proseInkFor(p)),
 	))
 }
 
@@ -770,13 +775,13 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 			)).Children(func() {
 				p09TermStatusMark(host, linked)
 				ui.Text(t.label).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(12), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(12)), s.FontWeight(s.Medium),
 					s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 					s.MinWidth(0), s.Shrink(1),
 				))
 				if linked {
 					ui.Text(nodeConnLabel(host.ConnState)).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoShrink(true),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.NoShrink(true),
 						s.TextColor(p.Subtle), s.NoWrap(true),
 					))
 				}
@@ -798,6 +803,7 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 							activeEl = chip
 						}
 					}
+
 				})
 			})
 			if activeEl.Valid() {
@@ -839,7 +845,7 @@ func p09TermChip(a *App, st *p09State, p Colors, t *p09Term, idx int, full bool)
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 		s.Height(26), s.Padding(0, 7), s.Radius(6), s.NoShrink(true), s.MaxWidth(maxW),
 		s.Background(bg), s.TextColor(fg),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
 	)).Role(ui.RoleTab).Label(t.label).Checked(active).Focusable().
@@ -878,7 +884,7 @@ func p09TermNotice(p Colors) {
 	)).Children(func() {
 		icon("shield", 13, p.Muted)
 		ui.Text("独立 PTY · 密码与按键不写入模型上下文").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1),
 		))
 	})
@@ -891,7 +897,7 @@ func p09TermScreen(a *App, st *p09State, blink *ui.Animated, full bool) {
 		// 定稿 .term-screen padding:16px 14px + overflow:auto 在右缘按
 		// padding box 裁剪（卡片右缘），溢出的行尾进入右侧留白至卡片边。
 		s.PaddingTop(16), s.PaddingBottom(16), s.PaddingLeft(14),
-		s.Font(p09FontMono), s.FontSize(12), s.TextColor(p09PlainColor),
+		s.Font(p09FontMono), s.FontSize(kitFont(12)), s.TextColor(p09PlainColor),
 	)).Label("安全终端输出").TextClient(p09TextClient{st: st}).OnKey(func(k ui.KeyEvent) bool {
 		return p09ScreenKey(st, k)
 	})
@@ -954,13 +960,13 @@ func p09LineRow(line p09Line, cursor bool, blink *ui.Animated) {
 		spans = append(spans, ui.Span{
 			Text: sp.Text,
 			Style: s.Of(
-				s.Font(p09FontMono), s.FontSize(12), s.FontWeight(weight),
+				s.Font(p09FontMono), s.FontSize(kitFont(12)), s.FontWeight(weight),
 				s.TextColor(p09ToneColor(sp.Tone)),
 			),
 		})
 	}
 	base := s.Of(
-		s.Font(p09FontMono), s.FontSize(12), s.LineHeight(1.72), s.TextColor(p09PlainColor),
+		s.Font(p09FontMono), s.FontSize(kitFont(12)), s.LineHeight(1.72), s.TextColor(p09PlainColor),
 	)
 	var layout *ui.TextLayout
 	if len(spans) > 0 {
@@ -1034,10 +1040,11 @@ func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 				statusText = "SSH · " + nodeConnLabel(host.ConnState) + " · 24×80（本地模拟）"
 			}
 			ui.Text(statusText).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
 			))
 		})
+
 		chip := ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(24), s.Padding(0, 4), s.Radius(5), s.NoShrink(true),
@@ -1052,7 +1059,7 @@ func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 		chip.Children(func() {
 			icon("globe", 12, p.Muted)
 			ui.Text(browserLabel).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.NoWrap(true),
 			))
 		})
 	})
@@ -1120,11 +1127,11 @@ func p09OverlayHeader(p Colors) {
 			)).Children(func() {
 				icon("terminal", 12, p.Ink)
 				ui.Text("终端").Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				))
 			})
 			ui.Text("独立安全终端 · 本地演示").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.NoWrap(true), s.MaxLines(1),
 			))
 		})
@@ -1133,7 +1140,7 @@ func p09OverlayHeader(p Colors) {
 		)).Children(func() {
 			kitKbd(false, "Esc")
 			ui.Text("返回对话").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			))
 		})
 	})

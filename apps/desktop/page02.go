@@ -77,24 +77,21 @@ func init() {
 }
 
 func p02AddInk(light bool) s.Color {
-	if light {
+	if effectiveLight(light) {
 		return kitToneText(true, kitToneOK)
 	}
 	return s.Hex("#9EDBB9")
 }
 
 func p02DelInk(light bool) s.Color {
-	if light {
+	if effectiveLight(light) {
 		return kitToneText(true, kitToneErr)
 	}
 	return s.Hex("#E5A0A0")
 }
 
 func p02ProseInk(p Colors) s.Color {
-	if p.IsLight() {
-		return p.Ink
-	}
-	return s.Hex("#E4E4E7")
+	return proseInkFor(p)
 }
 
 // drawP02Page draws the main card body of page 02 under the shell's 52px
@@ -157,15 +154,15 @@ func p02ContextStrip(a *App, p Colors) {
 		)).Children(func() {
 			icon("git-branch", 13, p.Muted)
 			ui.Text(role).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1),
 			))
 			ui.Text("·").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.NoWrap(true), s.MaxLines(1),
 			))
 			ui.Text(contactName).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 				s.MinWidth(0), s.Shrink(1), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 			))
 			ui.Show(func() bool {
@@ -176,7 +173,7 @@ func p02ContextStrip(a *App, p Colors) {
 				p02RunningMark(p)
 			}, func() {
 				ui.Text("已停止").Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					s.NoWrap(true), s.MaxLines(1),
 				))
 			})
@@ -194,7 +191,7 @@ func p02RunningMark(p Colors) {
 		p02Equalizer()
 		shimmer := ui.Loop(2400*time.Millisecond, ui.Linear)
 		ui.Text("执行中").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoWrap(true), s.MaxLines(1),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.NoWrap(true), s.MaxLines(1),
 			s.TextColor(func() s.Color {
 				t := float64(shimmer.Get())
 				k := 0.5 - 0.5*math.Cos(2*math.Pi*t)
@@ -240,7 +237,7 @@ func p02TaskLink(a *App, p Colors, taskID, label string) {
 	})
 	el.Children(func() {
 		ui.Text(label).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontFeatures("tnum"),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontFeatures("tnum"),
 			s.NoWrap(true), s.MaxLines(1),
 		))
 		icon("arrow-up-right", 13, p.Muted)
@@ -291,7 +288,7 @@ func p02Message(a *App, p Colors, sess *Session, m *Message, size ui.Reader[ui.S
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
 			ui.Text(p02PlainText(m)).Selectable().Style(s.Of(
 				s.MaxWidth(530), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55), s.TextColor(p.Ink),
 			))
 		})
 		return
@@ -302,10 +299,10 @@ func p02Message(a *App, p Colors, sess *Session, m *Message, size ui.Reader[ui.S
 		)).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Ink),
 			))
 			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"),
 			))
 		})
@@ -342,7 +339,7 @@ func p02Block(a *App, p Colors, sess *Session, b Block) {
 			return
 		}
 		ui.Text(b.Text).Selectable().Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p02ProseInk(p)),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(p02ProseInk(p)),
 		))
 	case BlockToolRow:
 		p02ToolRow(p, b)
@@ -351,7 +348,7 @@ func p02Block(a *App, p Colors, sess *Session, b Block) {
 	default:
 		if b.Text != "" {
 			ui.Text(b.Text).Selectable().Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p02ProseInk(p)),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(p02ProseInk(p)),
 			))
 		}
 	}
@@ -368,7 +365,7 @@ func p02ToolRow(p Colors, b Block) {
 			icon(b.Icon, 14, p.Muted)
 		}
 		ui.Text(b.Text).Style(s.Of(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		ui.Row().Style(s.Of(
@@ -376,7 +373,7 @@ func p02ToolRow(p Colors, b Block) {
 		)).Children(func() {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 				))
 			}
@@ -400,7 +397,7 @@ func p02ToolBlock(a *App, p Colors, sess *Session, b Block) {
 			})
 		case len(b.Output) > 0:
 			ui.Text(strings.Join(b.Output, "\n")).Selectable().Style(s.Of(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.65),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.65),
 				s.Padding(10, 12), s.Width(s.Fill), s.TextColor(p.Muted),
 			))
 		}
@@ -418,7 +415,7 @@ func p02ToolBlockHead(a *App, p Colors, sess *Session, b Block) {
 			icon(b.Icon, 14, p.Muted)
 		}
 		ui.Text(b.Text).Style(s.Of(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		ui.Row().Style(s.Of(
@@ -427,14 +424,14 @@ func p02ToolBlockHead(a *App, p Colors, sess *Session, b Block) {
 			if len(b.Diff) > 0 || b.Add > 0 || b.Del > 0 {
 				if b.Add > 0 {
 					ui.Text(fmt.Sprintf("+%d", b.Add)).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.TextColor(p02AddInk(light)), s.FontFeatures("tnum"),
 						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 					))
 				}
 				if b.Del > 0 {
 					ui.Text(fmt.Sprintf("-%d", b.Del)).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.TextColor(p02DelInk(light)), s.FontFeatures("tnum"),
 						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 					))
@@ -443,7 +440,7 @@ func p02ToolBlockHead(a *App, p Colors, sess *Session, b Block) {
 			}
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 				))
 			}
@@ -470,13 +467,13 @@ func chatDiffButton(p Colors, label string, onClick func()) ui.Element {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.NoShrink(true),
 		s.Height(22), s.Padding(0, 6), s.Radius(5),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 		s.Cursor(s.CursorPointer), p02HoverMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
 	)).Children(func() {
 		ui.Text("查看 Diff").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted), s.NoWrap(true),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted), s.NoWrap(true),
 		)
 	})
 	return btn
@@ -499,7 +496,7 @@ func p02DiffLine(p Colors, dl DiffLine) {
 		s.Background(bg), s.Padding(1, 12),
 	)).Children(func() {
 		ui.Text(dl.Text).Selectable().Style(s.Of(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.6),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.6),
 			s.TextColor(fg), s.Grow(1), s.MinWidth(0),
 		))
 	})
@@ -547,7 +544,7 @@ func p02UndoToast(a *App, p Colors) {
 		)).Children(func() {
 			icon("archive", 14, p.Ink)
 			ui.Text(text).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 				s.NoWrap(true), s.MaxLines(1),
 			))
 		})
@@ -564,7 +561,7 @@ func p02UndoToast(a *App, p Colors) {
 		undo.Children(func() {
 			icon("undo-2", 12, p.Ink)
 			ui.Text(label).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.NoWrap(true), s.MaxLines(1),
 			))
 		})

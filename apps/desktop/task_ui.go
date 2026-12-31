@@ -280,7 +280,7 @@ func taskSelect(sig *ui.Signal[string], label string, options func() []taskChoic
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		s.Height(kitInputHeight), s.MinWidth(width), s.Padding(0, 8), s.NoShrink(false),
 		s.Radius(kitRadiusField), s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Ink), s.Cursor(s.CursorPointer),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink), s.Cursor(s.CursorPointer),
 		p04Wash,
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
 		s.Pressed(s.Scale(0.99)),
@@ -299,7 +299,7 @@ func taskSelect(sig *ui.Signal[string], label string, options func() []taskChoic
 			sel.Item(opt.Value).Label(label+"选项 "+opt.Label).Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Padding(0, 8), s.MinHeight(28), s.Radius(6),
-				s.Cursor(s.CursorPointer), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Ink), p04Wash,
 				s.Focused(s.Background(c.Veil(0.08))),
 			).Children(func() {
@@ -550,7 +550,7 @@ func taskEditPopover(a *App, t *Task, anchor ui.Element, c Colors) {
 			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}),
 		)
 		ui.Text("编辑任务 "+taskID).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(c.Ink), s.SingleLine(true), s.NoShrink(true),
 		)
 		locked := t.Status == TaskDone || t.Status == TaskCancelled
@@ -562,31 +562,31 @@ func taskEditPopover(a *App, t *Task, anchor ui.Element, c Colors) {
 				in.AutoFocus()
 
 				ui.Text("验收标准").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Subtle),
 				)
 				if locked {
 					if len(t.Criteria) == 0 {
 						ui.Text("暂无验收标准。").Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 						)
 					} else {
 						for _, cr := range t.Criteria {
 							ui.Text("· "+cr.Text).Style(
-								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 								s.TextColor(c.Muted), s.SingleLine(true),
 							)
 						}
 					}
 					ui.Text("已完成或已取消任务的验收标准已锁定，只能修改标题。").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					)
 				} else {
 					ui.Dynamic(func() {
 						rows := st.editRows.Get()
 						if rows == nil || len(rows.Rows) == 0 {
 							ui.Text("暂无验收标准，可在下方添加。").Style(
-								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 							)
 							return
 						}
@@ -600,7 +600,7 @@ func taskEditPopover(a *App, t *Task, anchor ui.Element, c Colors) {
 									remove := ui.ButtonBase().Label(fmt.Sprintf("删除标准 %d", i+1)).Style(
 										s.Height(kitInputHeight), s.Padding(0, 8), s.Radius(kitRadiusField),
 										s.Background(c.Veil(0.06)), s.Cursor(s.CursorPointer),
-										s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 										s.Hover(s.Background(c.Veil(0.10)), s.TextColor(c.Ink)),
 										s.Pressed(s.Scale(0.96)), s.NoShrink(true),
 									).OnClick(func() { taskEditRemoveRow(st, i) })
@@ -618,13 +618,13 @@ func taskEditPopover(a *App, t *Task, anchor ui.Element, c Colors) {
 							Style(s.Height(kitInputHeight), s.Padding(0, 10))
 					})
 					ui.Text("修改标准文字会清除该项勾选，新文字须与其他标准不同。").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					)
 				}
 				ui.Dynamic(func() {
 					if msg := st.editErr.Get(); msg != "" {
 						ui.Text(msg).Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(kitToneText(false, kitToneErr)),
 						)
 					}

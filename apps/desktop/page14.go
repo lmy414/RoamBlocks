@@ -241,7 +241,7 @@ func p14PageHead(a *App, light bool, d *Demo, narrow bool) {
 // p14HeadTitle 是定稿的 .page-title：17px semibold、-0.02em 字距、墨色，等宽数字。
 func p14HeadTitle(light bool, p Colors, title string) ui.Element {
 	return ui.Text(title).Style(
-		s.Font(kitFontSans), s.FontSize(17), s.FontWeight(s.Semibold), s.LineHeight(p14LineHeight),
+		s.Font(kitFontSans), s.FontSize(kitFont(17)), s.FontWeight(s.Semibold), s.LineHeight(p14LineHeight),
 		s.LetterSpacing(-0.34), s.TextColor(p.Ink), s.FontFeatures("tnum"), s.NoWrap(true),
 	)
 }
@@ -432,7 +432,12 @@ func p14PopPlacement() ui.Placement {
 func p14ConfirmPanel(light bool, p Colors, panel ui.Element, version string, confirm, cancel func()) {
 	panel.Style(
 		s.Width(p14PopWidth), s.Padding(p14PopPad), s.Direction(s.Vertical), s.Gap(8),
-		s.Radius(p14PopRadius), s.Background(s.Hex(p14PopBackground)),
+		s.Radius(p14PopRadius), s.Background(func() s.Color {
+			if p.IsLight() {
+				return p.Card
+			}
+			return s.Hex(p14PopBackground)
+		}()),
 		s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.52)}),
 	)
@@ -761,7 +766,7 @@ func p14Tag(light bool, p Colors, label string, col s.Color) {
 // 数字用等宽数字（.tnum）让版本号、时间和计数对齐。
 func p14Type(size float32, weight s.Weight, col s.Color) s.Attr {
 	return s.Of(
-		s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight), s.TextColor(col),
+		s.Font(kitFontSans), s.FontSize(kitFont(size)), s.FontWeight(weight), s.TextColor(col),
 		s.LineHeight(p14LineHeight), s.FontFeatures("tnum"),
 	)
 }
