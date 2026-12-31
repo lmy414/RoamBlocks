@@ -166,6 +166,9 @@ type Message struct {
 	// Citations 是这条模拟回复引用的已确认记忆快照（#136）。只保存本地模拟值，
 	// 随 Demo 导出字段自动持久化，供追溯引用与来源跳转复用。
 	Citations []MemoryCitation `json:"citations,omitempty"`
+	// Attachments 是消息携带的本地合成附件（#144），只记录合成样例名称与大小说明，
+	// 不保存真实文件内容、路径或凭据。
+	Attachments []MessageAttachment `json:"attachments,omitempty"`
 }
 
 // Block 是消息内的一个结构化块。
