@@ -63,6 +63,20 @@ func shellTestRoutes() routeTable {
 			)).Label("panel-" + shellTwoDigits(id))
 		}
 	}
+	// #137 owner (19) and workbench preferences (20) reuse the shell and
+	// settings layout; register them so the rail and settings entries can open.
+	for _, p := range []int{ownerPage, prefsPage} {
+		id := p
+		pages[id] = pageDef{
+			id:    id,
+			title: "Page " + shellTwoDigits(id),
+			draw: func(a *App) {
+				ui.Box().Style(s.Of(
+					s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent),
+				)).Label(shellTestPageLabel(id))
+			},
+		}
+	}
 	return routeTable{pages: pages, panels: panels, shell: shellView}
 }
 
@@ -250,7 +264,7 @@ func TestShellDesktopLayout(t *testing.T) {
 		t.Fatalf("panel should start open on page 1")
 	}
 	// Rail and sidebar labels.
-	for _, want := range []string{"收起侧栏", "对话", "看板", "定时", "记忆", "版本更新", "设置", "站长（未开放）", "搜索", "Mio", "项目 Bots", "RoamBlocks 工程 Bot", "统筹", "开发 · 侧栏重构", "独立审查 · #14", "新建项目 Bot"} {
+	for _, want := range []string{"收起侧栏", "对话", "看板", "定时", "记忆", "版本更新", "设置", "站长", "搜索", "Mio", "项目 Bots", "RoamBlocks 工程 Bot", "统筹", "开发 · 侧栏重构", "独立审查 · #14", "新建项目 Bot"} {
 		if !tt.HasText(want) && !tt.HasExactText(want) {
 			// Buttons carry their names as accessibility labels, not text.
 			if _, ok := tt.Find(want); !ok {
@@ -275,14 +289,21 @@ func TestShellDesktopLayout(t *testing.T) {
 		t.Errorf("untracked %v owned writes %v", u, w)
 	}
 
-	// 站长 has no design screen: it is marked unavailable and pressing it
-	// keeps the page where it is.
-	if err := tt.Click("站长（未开放）"); err != nil {
+	// 站长 opens the real owner page 19 (#137) and returns to page 1.
+	if err := tt.Click("站长"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if a.Page() != ownerPage {
+		t.Fatalf("page = %d after pressing 站长, want %d", a.Page(), ownerPage)
+	}
+	if _, ok := tt.Find("page-19"); !ok {
+		t.Errorf("owner page content missing")
+	}
+	a.GoTo(1)
+	tt.Frame()
 	if a.Page() != 1 {
-		t.Fatalf("page = %d after pressing unavailable 站长, want 1", a.Page())
+		t.Fatalf("page = %d after returning to workspace, want 1", a.Page())
 	}
 
 	// Closing the panel restores the main card width to what it is on a page
@@ -503,7 +524,7 @@ func TestShellOverlayDismiss(t *testing.T) {
 func TestShellSettingsNavigation(t *testing.T) {
 	shellSaveChrome(t, nil, nil)
 	a, tt := shellNewTest(t, 7, 1440, 900)
-	for _, want := range []string{"通用", "外观与快捷键", "服务器与登录", "版本与更新", "模型与额度", "模型供应商", "角色与推理", "用量与预算", "工作区", "Bot 与权限", "渠道与监听"} {
+	for _, want := range []string{"通用", "外观与快捷键", "服务器与登录", "版本与更新", "站长菜单", "模型与额度", "模型供应商", "角色与推理", "用量与预算", "工作区", "Bot 与权限", "渠道与监听"} {
 		if !tt.HasText(want) {
 			t.Errorf("settings sidebar missing %q", want)
 		}
@@ -534,18 +555,32 @@ func TestShellSettingsNavigation(t *testing.T) {
 	if a.Page() != 7 {
 		t.Fatalf("page = %d after rail 设置, want 7", a.Page())
 	}
-	// Rows without a design screen are marked 未开放 and do not pretend to be
-	// clickable: pressing 外观与快捷键 leaves the page where it is.
-	if !tt.HasText("未开放") {
-		t.Errorf("unavailable settings row should show 未开放")
+	// #137 makes 外观与快捷键 lead to the workbench preferences page and
+	// 站长菜单 lead to the owner page; no settings row stays unavailable.
+	if tt.HasText("未开放") {
+		t.Errorf("settings rows should all be open; texts %q", tt.Texts())
 	}
 	if err := tt.Click("外观与快捷键"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Page() != 7 {
-		t.Fatalf("page = %d after pressing unavailable row, want 7", a.Page())
+	if a.Page() != prefsPage {
+		t.Fatalf("page = %d after 外观与快捷键, want %d", a.Page(), prefsPage)
 	}
+	if _, ok := tt.Find("page-20"); !ok {
+		t.Errorf("workbench preferences page content missing")
+	}
+	a.GoTo(7)
+	tt.Frame()
+	if err := tt.Click("站长菜单"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.Page() != ownerPage {
+		t.Fatalf("page = %d after 站长菜单, want %d", a.Page(), ownerPage)
+	}
+	a.GoTo(7)
+	tt.Frame()
 	// The remaining settings rows lead to existing design pages.
 	steps := []struct {
 		label string

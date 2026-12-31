@@ -552,7 +552,7 @@ func (s *ScheduleStore) deliverRun(run *ScheduleRun) {
 	msg := &Message{
 		ID:     d.nextMessageID(),
 		Origin: OriginMock,
-		Author: authorForSession(sess),
+		Author: d.authorForSession(sess),
 		Time:   formatScheduleLabel(run.At, s.Now),
 		Blocks: []Block{prose(scheduleResultText(run))},
 	}

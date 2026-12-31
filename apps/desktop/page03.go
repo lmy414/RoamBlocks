@@ -65,20 +65,29 @@ func init() {
 // 输入器。输入器在静态分支里，不受审查消息的局部重画影响，打字时不会重建或失焦。
 func p03Draw(a *App) {
 	updateFlowBind(a)
-	c := palette(false)
-	d := a.Demo()
-	sess := d.Session(p03SessionID)
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		p03CtxStrip(a, c, sess)
-		p03Chat(a, c, sess)
-		placeholder := "补充审查意见…"
-		if sess != nil && sess.Placeholder != "" {
-			placeholder = sess.Placeholder
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != p03SessionID {
+			drawDynamicSession(a, sess)
+			return
 		}
-		composer(a, placeholder)
+		c := palette(false)
+		d := a.Demo()
+		sess := d.Session(p03SessionID)
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+			s.Background(c.Card), s.Font(kitFontSans),
+		).Children(func() {
+			p03CtxStrip(a, c, sess)
+			p03Chat(a, c, sess)
+			placeholder := "补充审查意见…"
+			if sess != nil && sess.Placeholder != "" {
+				placeholder = sess.Placeholder
+			}
+			composer(a, placeholder)
+		})
 	})
 }
 

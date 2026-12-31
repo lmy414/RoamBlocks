@@ -114,8 +114,15 @@ func p02HistorySearch(a *App, p Colors, st *p02State) {
 func p02HistoryList(a *App, p Colors, st *p02State) {
 	key := func() string {
 		a.DemoVersion().Get()
-		v := a.Demo().HistoryView()
-		return fmt.Sprintf("%s|%s|%d", v.Scope, v.Query, v.Page)
+		d := a.Demo()
+		v := d.HistoryView()
+		contactID := ContactBotID
+		if s := d.Session(d.SessionID); s != nil {
+			if c := d.Contact(s.ContactID); c != nil && c.Kind == ContactKindBot {
+				contactID = c.ID
+			}
+		}
+		return fmt.Sprintf("%s|%s|%s|%d", contactID, v.Scope, v.Query, v.Page)
 	}
 	ui.DynamicOn(key, func(_ string) {
 		v := a.Demo().HistoryView()

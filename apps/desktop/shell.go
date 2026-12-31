@@ -83,9 +83,11 @@ const (
 	shellPaneFadeDur    = 220 * time.Millisecond
 )
 
-// Page roles the shell keys on. The numbers follow the design's 01..18.
+// Page roles the shell keys on. The numbers follow the design's 01..18,
+// plus the #137 owner (19) and workbench preferences (20) pages that reuse the
+// settings layout and sidebar.
 func isSettingsPage(page int) bool {
-	return page == 7 || page == 15 || page == 16
+	return page == 7 || page == 15 || page == 16 || page == ownerPage || page == prefsPage
 }
 
 // shellPageHasTools reports whether the right card shows the shared tools
@@ -112,7 +114,7 @@ func shellRailSection(page int) string {
 		return "memory"
 	case 14:
 		return "update"
-	case 7, 15, 16:
+	case 7, 15, 16, 19, 20:
 		return "settings"
 	}
 	return ""
@@ -868,9 +870,13 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 			if shellPageHasTools(page) {
 				// #62 draws the 52px tools row; the body and selected tab
 				// follow the current session's tool and rerender only when
-				// that tool changes (#127).
-				ui.Dynamic(func() {
+				// that tool or the active session identity changes (#127/#133).
+				ui.DynamicOn(func() string {
 					workspaceWatch(a)
+					_ = a.DemoVersion().Get()
+					tool := workspaceActiveToolNow(a, page)
+					return workspaceCurrentSessionID(a) + "|" + tool
+				}, func(string) {
 					if tools := shellToolsFn(); tools != nil {
 						tools(a)
 					} else {

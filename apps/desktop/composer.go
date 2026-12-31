@@ -121,10 +121,24 @@ type composerStream struct {
 	requestID string // 关联的发送请求标识（#138），重试回复为空
 }
 
+// composerSessionFor resolves the conversation the composer and chat turns
+// belong to: the active Demo session (including dynamic #133 sessions that
+// share a design shell), falling back to the page's fixed sample session.
+func composerSessionFor(a *App, page int) string {
+	if a != nil {
+		if id := workspaceCurrentSessionID(a); id != "" {
+			if d := a.Demo(); d != nil && d.Session(id) != nil {
+				return id
+			}
+		}
+	}
+	return composerSessionID(page)
+}
+
 // composerConvFor returns the composer state of the conversation the
 // page shows, making it from Demo's draft and running flag on first use.
 func composerConvFor(a *App, page int) *composerConv {
-	session := composerSessionID(page)
+	session := composerSessionFor(a, page)
 	return a.Local("composer/"+session, func() any {
 		d := a.Demo()
 		draft := ""
@@ -147,7 +161,7 @@ func composerConvFor(a *App, page int) *composerConv {
 // placeholder is the page's own, such as「发消息，@ 或 /」. The page draws
 // its floating pill or undo toast above the call.
 func composer(a *App, placeholder string) {
-	page := a.Page()
+	page := a.page.Peek()
 	light := page == 1
 	p := palette(light)
 	conv := composerConvFor(a, page)
@@ -844,7 +858,7 @@ func composerReply(n int) string {
 // the simulated replies (Origin mock), streaming or settled. Pages draw
 // their seed messages above it and call chatTurns last.
 func chatTurns(a *App) {
-	page := a.Page()
+	page := a.page.Peek()
 	light := page == 1
 	conv := composerConvFor(a, page)
 	// The snapshot changes when a local turn changes, and not when the
@@ -903,6 +917,28 @@ func composerMessageText(m *Message) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// composerAuthorAvatar follows the session owner's configured avatar so
+// local replies of dynamic project Bots keep their identity (#133).
+func composerAuthorAvatar(a *App, sessionID string, m *Message, size float32) {
+	if m != nil && m.Author == "Mio" {
+		avatar(true, size)
+		return
+	}
+	if d := a.Demo(); d != nil {
+		if s := d.Session(sessionID); s != nil {
+			if c := d.Contact(s.ContactID); c != nil && c.Kind == ContactKindMio {
+				avatar(true, size)
+				return
+			}
+			if c := d.Contact(s.ContactID); c != nil && c.Avatar != "" {
+				p12Avatar(c.Avatar, size)
+				return
+			}
+		}
+	}
+	avatar(false, size)
+}
+
 // composerTurn draws one locally sent turn: the user's message in the
 // right-aligned elevated bubble, a mock reply as its author's message
 // with the avatar, the streaming text and the copy and retry actions.
@@ -933,7 +969,7 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 	reveal := memoryRevealPending(a, m.ID)
 	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-			avatar(m.Author == "Mio", 24)
+			composerAuthorAvatar(a, conv.session, m, 24)
 			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
 			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
 			if focused {
