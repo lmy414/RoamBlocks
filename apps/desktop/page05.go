@@ -903,7 +903,7 @@ func p05StatusBar(a *App, st *p05State, c Colors) {
 		})
 		chip.Children(func() {
 			icon("terminal", 12, c.Muted)
-			ui.Text("切至安全终端 ⌘\\").Style(
+			ui.Text("切至安全终端").Style(
 				p05Type(kitSizeCaption, s.Regular, c.Muted), s.NoWrap(true),
 			)
 		})
@@ -980,15 +980,16 @@ func p05DrawOverlay(a *App) {
 }
 
 func p05OverlayModal(a *App, st *p05State) {
+	// #147 全宽预览是模态层，按当前快捷键绑定先收起浮层再打开命令面板。
+	shortcutBind(a, shortcutActionOpenPalette, func() {
+		st.setFull(false)
+		a.openPalette()
+	})
 	c := palette(false)
 	root := ui.Box().Style(s.Of(
 		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 	)).Modal().Role(ui.RoleDialog).Label("Mio Preview · 全宽预览").
-		OverlayShortcut(0, ui.KeyEscape, func() { st.setFull(false) }).
-		OverlayShortcut(ui.Cmd, ui.KeyK, func() {
-			st.setFull(false)
-			a.openPalette()
-		})
+		OverlayShortcut(0, ui.KeyEscape, func() { st.setFull(false) })
 	root.Children(func() {
 		ui.Box().Style(s.Of(
 			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),

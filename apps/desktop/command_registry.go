@@ -183,7 +183,7 @@ func commandOpenPage(a *App, page int) {
 
 func init() {
 	registerCommandDefault(paletteCommand{
-		ID: "cmd:new-bot", Group: "常用操作", Label: "新建项目 Bot", Meta: "⌘N",
+		ID: "cmd:new-bot", Group: "常用操作", Label: "新建项目 Bot", Meta: "Ctrl+N",
 		Icon:     "plus",
 		Keywords: []string{"新建", "创建", "项目 bot", "bot", "new", "new-bot"},
 		Run: func(a *App) {
@@ -192,7 +192,7 @@ func init() {
 		},
 	})
 	registerCommandDefault(paletteCommand{
-		ID: "cmd:terminal", Group: "常用操作", Label: "打开独立安全终端", Meta: "⌘\\",
+		ID: "cmd:terminal", Group: "常用操作", Label: "打开独立安全终端", Meta: "页面",
 		Icon:     "terminal",
 		Keywords: []string{"安全终端", "终端", "pty", "terminal"},
 		Run: func(a *App) {
@@ -200,7 +200,7 @@ func init() {
 		},
 	})
 	registerCommandDefault(paletteCommand{
-		ID: "cmd:browser", Group: "常用操作", Label: "打开内置浏览器", Meta: "⌘B",
+		ID: "cmd:browser", Group: "常用操作", Label: "打开内置浏览器", Meta: "Ctrl+B",
 		Icon:     "globe",
 		Keywords: []string{"浏览器", "内置浏览器", "browser", "预览"},
 		Run: func(a *App) {
@@ -208,7 +208,7 @@ func init() {
 		},
 	})
 	registerCommandDefault(paletteCommand{
-		ID: "cmd:settings", Group: "常用操作", Label: "进入设置", Meta: "⌘,",
+		ID: "cmd:settings", Group: "常用操作", Label: "进入设置", Meta: "Ctrl+,",
 		Icon:     "settings",
 		Keywords: []string{"设置", "settings", "偏好", "模型"},
 		Run: func(a *App) {

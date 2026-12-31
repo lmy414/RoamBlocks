@@ -126,6 +126,9 @@ type appearanceState struct {
 	systemLight bool
 	// appliedZoom 记录上次应用到窗口的缩放百分比，0 表示尚未应用。
 	appliedZoom int
+	// initializing 在首次注册扩展并同步应用旧数据时为 true，避免在视图
+	// body 内写信号触发 MyGo 的 owned write 诊断。
+	initializing bool
 
 	rev *ui.Signal[uint64]
 }
@@ -145,12 +148,13 @@ func appearanceFor(a *App) *appearanceState {
 func newAppearanceState(a *App) *appearanceState {
 	def := defaultAppearanceSettings()
 	st := &appearanceState{
-		app:         a,
-		theme:       def.Theme,
-		fontPercent: def.FontPercent,
-		zoomPercent: def.ZoomPercent,
-		motion:      def.Motion,
-		rev:         ui.NewSignal(uint64(0)),
+		app:          a,
+		theme:        def.Theme,
+		fontPercent:  def.FontPercent,
+		zoomPercent:  def.ZoomPercent,
+		motion:       def.Motion,
+		initializing: true,
+		rev:          ui.NewSignal(uint64(0)),
 	}
 	_ = a.RegisterWorkspaceExtension(WorkspaceExtension{
 		Key:   appearanceExtKey,
@@ -158,6 +162,9 @@ func newAppearanceState(a *App) *appearanceState {
 		Load:  func(raw json.RawMessage) error { return st.Restore(raw) },
 		Reset: func() { st.Reset() },
 	})
+	st.mu.Lock()
+	st.initializing = false
+	st.mu.Unlock()
 	return st
 }
 
@@ -193,7 +200,12 @@ func (st *appearanceState) Restore(raw json.RawMessage) error {
 	st.zoomPercent = norm.ZoomPercent
 	st.motion = norm.Motion
 	st.mu.Unlock()
-	st.bump()
+	st.mu.RLock()
+	init := st.initializing
+	st.mu.RUnlock()
+	if !init {
+		st.bump()
+	}
 	return nil
 }
 
@@ -536,13 +548,38 @@ func appearanceChoiceButton(light bool, selected bool, label string, onClick fun
 	return el
 }
 
-func appearanceChoiceRow(light bool, title string, c Colors, children func()) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Padding(10, 0))).Children(func() {
-		ui.Text(title).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
+func appearanceInfoRow(label, value string, mono bool, c Colors) {
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+		s.Justify(s.SpaceBetween), s.Gap(16), s.Padding(4, 0),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	)).Children(func() {
+		ui.Text(label).Style(
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center))).Children(children)
+		style := []s.Attr{
+			s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+			s.LineHeight(1.5), s.TextColor(c.Muted), s.FontFeatures("tnum"),
+		}
+		if mono {
+			style[1] = s.Font(kitFontMono)
+		}
+		ui.Text(value).Style(style...)
+	})
+}
+
+func appearanceChoiceRow(light bool, title string, c Colors, children func()) {
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Wrap(true),
+	)).Children(func() {
+		ui.Text(title).Style(
+			s.Width(64), s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+		)
+		ui.Row().Style(s.Of(
+			s.Grow(1), s.MinWidth(0), s.Wrap(true), s.Gap(6), s.Align(s.Center),
+		)).Children(children)
 	})
 }
 
@@ -555,8 +592,8 @@ func p20AppearanceSection(a *App, c Colors) {
 		if st != nil && st.rev != nil {
 			_ = st.rev.Get()
 		}
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			p20InfoRow("当前主题", appearanceThemeSummary(st), false, c)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			appearanceInfoRow("当前主题", appearanceThemeSummary(st), false, c)
 			appearanceChoiceRow(light, "主题模式", c, func() {
 				theme := st.Theme()
 				appearanceChoiceButton(light, theme == appearanceThemeLight, "浅色", func() { st.SetTheme(appearanceThemeLight) })
@@ -582,9 +619,12 @@ func p20AppearanceSection(a *App, c Colors) {
 				appearanceChoiceButton(light, motion == appearanceMotionReduced, "减弱动效", func() { st.SetMotion(appearanceMotionReduced) })
 				appearanceChoiceButton(light, motion == appearanceMotionFull, "完整动效", func() { st.SetMotion(appearanceMotionFull) })
 			})
-			p20Note("当前："+appearanceFontLabel(st.FontPercent())+" · 缩放 "+
+			ui.Text("当前："+appearanceFontLabel(st.FontPercent())+" · 缩放 "+
 				strings.TrimSpace(fmt.Sprintf("%d%%", st.ZoomPercent()))+" · "+appearanceMotionLabel(st.Motion())+
-				"。偏好保存在本地演示存储，重启恢复；v12 定稿对照保持 01 浅色，02 至 18 深色。", c)
+				"。偏好保存在本地演示存储，重启恢复；v12 定稿对照保持 01 浅色，02 至 18 深色。").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+				s.TextColor(c.Subtle), s.MarginTop(4),
+			)
 		})
 	})
 }

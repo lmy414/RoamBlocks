@@ -622,6 +622,55 @@ func TestAppearanceNewModulesThemeResolution(t *testing.T) {
 			tt.Key(0, ui.KeyEscape)
 			tt.Frame()
 
+			// #148 通知面板背景与正文跟随当前主题，面板可打开和关闭。
+			if err := tt.Click("通知"); err != nil {
+				t.Fatalf("打开通知面板: %v", err)
+			}
+			tt.Frame()
+			notif, ok := tt.AccessByRole(ui.RoleDialog, "通知中心")
+			if !ok || !tt.HasText("通知中心") {
+				t.Fatalf("通知面板未打开: %q", tt.Texts())
+			}
+			if got := tt.Image().RGBAAt(int(notif.Bounds.X)+8, int(notif.Bounds.Y)+8); !nearColor(got, dialogPal.Card, 4) {
+				t.Errorf("通知面板底色 = %v，期望 %v（rect %+v）", got, dialogPal.Card, notif.Bounds)
+			}
+			for _, pair := range []struct {
+				name   string
+				fg, bg s.Color
+			}{
+				{"通知正文", dialogPal.Ink, dialogPal.Card},
+				{"通知次级", dialogPal.Muted, dialogPal.Card},
+				{"通知三级", dialogPal.Subtle, dialogPal.Card},
+			} {
+				if ratio := contrast(pair.fg, pair.bg); ratio < 4.5 {
+					t.Errorf("%s 对比度 %.2f < 4.5", pair.name, ratio)
+				}
+			}
+			if err := tt.Click("关闭通知"); err != nil {
+				t.Fatalf("关闭通知面板: %v", err)
+			}
+			tt.Frame()
+
+			// #147 快捷键录制在浅色、深色与 v12 下真实可点，录制、取消与焦点保持。
+			a.GoTo(prefsPage)
+			tt.Frame()
+			if got := tt.Image().RGBAAt(960, 120); !nearColor(got, pal.Card, 3) {
+				t.Errorf("快捷键偏好页面底色 = %v，期望 %v", got, pal.Card)
+			}
+			ownerClickScrolled(t, tt, "折叠或展开侧栏 快捷键", 1000, 800)
+			tt.Frame()
+			if !tt.CapturingKeys() || !tt.Focused("折叠或展开侧栏 快捷键") {
+				t.Errorf("快捷键录制控件未进入录制或失焦")
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if tt.CapturingKeys() || !tt.Focused("折叠或展开侧栏 快捷键") {
+				t.Errorf("快捷键 Esc 取消后仍录制或失去焦点")
+			}
+			if !tt.HasText("恢复默认快捷键") || !tt.HasText("折叠或展开侧栏") {
+				t.Errorf("快捷键区块内容缺失")
+			}
+
 			// #142 节点校验提示与状态色纳入当前主题解析。
 			a.GoTo(16)
 			tt.Frame()

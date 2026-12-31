@@ -392,12 +392,13 @@ func p08Layer(a *App, st *p08State) {
 
 	// The scrim has no animation in the design and closes the palette when
 	// pressed. Modal gives the layer focus confinement and focus restore.
+	// #147 弹层内按当前命令面板快捷键关闭，改绑后行为同步。
+	shortcutBind(a, shortcutActionOpenPalette, func() { p08Close(a) })
 	ui.Box().Style(s.Of(
 		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 		s.Background(p08Scrim),
 	)).Modal().
 		OverlayShortcut(0, ui.KeyEscape, func() { p08Close(a) }).
-		OverlayShortcut(ui.Cmd, ui.KeyK, func() { p08Close(a) }).
 		OnClick(func() { p08Close(a) })
 
 	p08Palette(a, st, p, c, motionOn)

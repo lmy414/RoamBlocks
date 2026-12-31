@@ -30,10 +30,10 @@ async function main() {
 	const release = config.release ? createRelease(config.release) : undefined;
 	const receipts = config.delivery ? localReceipts(config.delivery) : undefined;
 	const workspace = config.workspace ? await import("./workspace/index.mjs") : undefined;
-	let runtime;
+	let runtimeFactory;
 	if (config.runtime) {
 		const api = await import("./runtime/index.mjs");
-		runtime = connectRuntime(api.createRuntime, config.runtime);
+		runtimeFactory = () => connectRuntime(api.createRuntime, config.runtime);
 	}
 	const protectedPaths = [
 		process.argv[3],
@@ -48,7 +48,7 @@ async function main() {
 		config.runtime?.executable,
 	].filter(Boolean);
 	const server = await start({
-		runtime,
+		runtimeFactory,
 		release,
 		receipts,
 		protectedPaths,
