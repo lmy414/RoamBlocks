@@ -829,7 +829,7 @@ func p10WtBar(st *p10State, c Colors, worktree string, changedCount int) {
 		).Children(func() {
 			icon("git-branch", 13, c.Ink)
 			ui.Text(worktree).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.Grow(1), s.Shrink(1), s.MinWidth(0),
 				s.SingleLine(true), s.Ellipsis("…"),
 			)
@@ -852,7 +852,7 @@ func p10ScopeSegmented(st *p10State, c Colors, changedCount int) ui.Element {
 				s.Height(24), s.Padding(0, 10), s.Radius(5), s.NoShrink(true),
 				s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Background(s.Transparent), s.TextColor(p.Subtle),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(s.Transparent), s.TextColor(p.Muted)),
 				s.Pressed(s.Background(p.Veil(0.06))),
@@ -891,7 +891,7 @@ func p10FileList(st *p10State, c Colors, files []p10File, selected string) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 				s.PaddingLeft(p10PanelPadH), s.PaddingRight(p10PanelPadH),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(c.Line),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.Cursor(s.CursorPointer), p10Wash,
 				s.Hover(s.Background(c.Hover())),
 				s.Pressed(s.Background(c.Active())),
@@ -918,7 +918,7 @@ func p10FileList(st *p10State, c Colors, files []p10File, selected string) {
 				}
 				icon(p10FileIcon(f.Path), 14, iconCol)
 				ui.Text(f.Path).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(weight),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(weight),
 					s.TextColor(textCol), s.Grow(1), s.Shrink(1), s.MinWidth(0),
 					s.SingleLine(true), s.Ellipsis("…"),
 				)
@@ -927,11 +927,11 @@ func p10FileList(st *p10State, c Colors, files []p10File, selected string) {
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
 					).Children(func() {
 						ui.Text(fmt.Sprintf("+%d", f.Add)).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p10StatAdd),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p10StatAdd),
 							s.FontFeatures("tnum"), s.NoWrap(true),
 						)
 						ui.Text(fmt.Sprintf("-%d", f.Del)).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p10StatDel),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p10StatDel),
 							s.FontFeatures("tnum"), s.NoWrap(true),
 						)
 					})
@@ -964,11 +964,11 @@ func p10DiffHead(c Colors, path string) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text(path).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 		)
 		ui.Text(p10UTF8).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true),
 		)
 	})
@@ -1007,9 +1007,15 @@ func p10DiffRow(c Colors, dl p10DiffLine) {
 	case "add":
 		bg = p10AddBg
 		fg = p10AddInk
+		if c.IsLight() {
+			fg = kitToneText(true, kitToneOK)
+		}
 	case "del":
 		bg = p10DelBg
 		fg = p10DelInk
+		if c.IsLight() {
+			fg = kitToneText(true, kitToneErr)
+		}
 	}
 	attrs := []s.Attr{
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.NoShrink(true),
@@ -1021,7 +1027,7 @@ func p10DiffRow(c Colors, dl p10DiffLine) {
 	}
 	ui.Row().Style(attrs...).Children(func() {
 		ui.Text(dl.Text).Selectable().Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.65),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.65),
 			s.TextColor(fg), s.NoWrap(true), s.MaxLines(1),
 		)
 	})
@@ -1041,14 +1047,14 @@ func p10FoldButton(st *p10State, c Colors, file p10File, expanded bool) {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
 		s.Padding(0), s.Radius(0), s.Background(s.Transparent),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.TextColor(c.Muted), s.Cursor(s.CursorPointer), p10Wash,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
 	).Children(func() {
 		icon(iconName, 13, c.Muted)
 		ui.Text(label).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 		)
 	})
@@ -1086,18 +1092,18 @@ func p10StatusBar(a *App, c Colors) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true),
 				s.Height(p10StatusH), s.Padding(0), s.Background(s.Transparent),
 				s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 				s.Cursor(s.CursorPointer), p10Wash,
 				s.Hover(s.TextColor(c.Ink)),
 			)).Children(func() {
 				icon("arrow-left", 12, c.Muted)
 				ui.Text("返回原操作").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.NoWrap(true),
 				)
 			})
 		} else {
 			ui.Text(p10RepoLabel(a)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 			)
 		}
@@ -1108,6 +1114,7 @@ func p10StatusBar(a *App, c Colors) {
 			chip = chip.KeyShortcuts(k.Mods, k.Key)
 		}
 		chip = chip.Tooltip(browserTip)
+
 		chip.Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true),
 			s.Height(p10StatusH), s.Padding(0), s.Background(s.Transparent),
@@ -1116,7 +1123,7 @@ func p10StatusBar(a *App, c Colors) {
 		).Children(func() {
 			icon("globe", 12, c.Muted)
 			ui.Text(browserLabel).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.NoWrap(true),
 			)
 		})
 	})

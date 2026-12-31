@@ -58,7 +58,7 @@ func connectionBanner(a *App, light bool, state string) {
 		)).Children(func() {
 			kitBeacon(light, kitToneWarn)
 			ui.Text(text).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 				s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 			))
 		})
@@ -75,7 +75,7 @@ func connectionBanner(a *App, light bool, state string) {
 		reconnect.Children(func() {
 			icon("rotate-ccw", 12, p.Muted)
 			ui.Text(button).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted), s.NoWrap(true),
 			))
 		})
 	})
@@ -138,7 +138,7 @@ func connectionToggle(a *App, light bool) {
 				kitBeacon(light, kitToneWarn)
 			}
 			ui.Text(visible).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(ink), s.NoWrap(true),
 			))
 		})

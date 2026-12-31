@@ -120,6 +120,7 @@ type composerStream struct {
 	cancel    func()
 	done      bool
 	requestID string // 关联的发送请求标识（#138），重试回复为空
+	targetID  string // 明确流式写入的目标消息编号（#144），空时兼容最后一条流式回复
 }
 
 // composerSessionFor resolves the conversation the composer and chat turns
@@ -202,13 +203,18 @@ func composer(a *App, placeholder string) {
 		cfg, _ := a.Demo().ResolveSessionModel(conv.session)
 		return cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model)
 	})
-	usage := composerUsage(page, sess)
+	usageBase := composerUsage(page, sess)
+	usage := ui.NewMemo(func() int {
+		a.DemoVersion().Get()
+		return chatUsageForSession(a.Demo(), conv.session, usageBase).Percent
+	})
 
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
 		s.PaddingLeft(composerGutter), s.PaddingRight(composerGutter), s.PaddingBottom(composerBottom),
 		s.Gap(8),
 	)).Children(func() {
+		chatBackToLatestButton(a, light, conv.session)
 		// Attached samples sit in a wrapping row above the card, so the
 		// card keeps its 94 DIPs whether or not anything is attached.
 		ui.Show(func() bool { return len(conv.attach.Get()) > 0 }, func() {
@@ -287,7 +293,7 @@ func composerField(a *App, conv *composerConv, light bool, placeholder string) {
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Hover(s.BorderColor(s.Transparent)),
 		s.Focused(s.BorderColor(s.Transparent)),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 	))
 	field.OnChange(func() {
@@ -316,35 +322,82 @@ func (conv *composerConv) focusDraft() {
 
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
-func composerBar(a *App, conv *composerConv, page int, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-	)).Children(func() {
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-			composerAttachButton(light, conv)
-			delegateComposerButton(a, conv, page, light)
-		})
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-			ui.Show(func() bool { return modelDisabled.Get() }, func() {
-				ui.Text("模型已停用").Style(s.Of(
-					s.FontSize(kitSizeCaption), s.TextColor(kitToneText(light, kitToneWarn)),
-				))
+func composerBar(a *App, conv *composerConv, page int, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage *ui.Memo[int]) {
+	size := ui.Current().Size()
+	mode := func() int {
+		w := size.Get().Width
+		switch {
+		case w > 600:
+			return 0
+		case w > 430:
+			return 1
+		case w > 360:
+			return 2
+		default:
+			return 3
+		}
+	}
+	ui.DynamicOn(mode, func(m int) {
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		)).Children(func() {
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true))).Children(func() {
+				composerAttachButton(light, conv)
+				delegateComposerButton(a, conv, page, light)
 			})
-			composerSelectPill(light, a, conv, "模型", model, true, func() []string {
-				return a.Demo().ModelCatalog()
-			}, func(name string) {
-				composerSetField(a, conv, true, name)
-				conv.focusDraft()
+			ui.Row().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+				s.Grow(1), s.MinWidth(0), s.Justify(s.End),
+			)).Children(func() {
+				ui.Show(func() bool { return modelDisabled.Get() }, func() {
+					ui.Text("模型已停用").Style(s.Of(
+						s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(light, kitToneWarn)),
+						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
+					))
+				})
+				if m == 0 {
+					composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+						return a.Demo().ModelCatalog()
+					}, func(name string) {
+						composerSetField(a, conv, true, name)
+						conv.focusDraft()
+					}, false, 150)
+					composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
+						return composerEfforts
+					}, func(name string) {
+						composerSetField(a, conv, false, name)
+						conv.focusDraft()
+					}, false, 150)
+					composerContextRing(light, usage)
+				} else if m == 1 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 108)
+					}, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 72)
+					})
+				} else if m == 2 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 100)
+					}, func() {})
+				}
+				composerSendButton(a, conv, light)
 			})
-			composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
-				return composerEfforts
-			}, func(name string) {
-				composerSetField(a, conv, false, name)
-				conv.focusDraft()
-			})
-			composerContextRing(light, usage)
-			composerSendButton(a, conv, light)
 		})
 	})
 }
@@ -378,16 +431,20 @@ func composerAttachButton(light bool, conv *composerConv) {
 // and a chevron, opening a menu of options with the current one checked.
 // A disabled model keeps its name and shows an explicit note; every menu
 // offers "恢复继承" to clear only this session's override.
-func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string)) {
+func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string), compact bool, maxText float32) {
 	p := palette(light)
-	ui.Box().Style(s.Of(
+	style := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
 		s.PaddingLeft(8), s.PaddingRight(8), s.Radius(kitRadiusSmall),
 		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Muted),
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
 		s.Focused(s.Background(p.Active()), s.TextColor(p.Ink)),
-	)).Role(ui.RoleButton).Focusable().
+	)
+	if compact {
+		style = s.Of(style, s.MinWidth(0), s.Shrink(1))
+	}
+	ui.Box().Style(style).Role(ui.RoleButton).Focusable().
 		Label(func() string { return label + "：" + value.Get() }).
 		PopoverMenuButton(func(m *ui.Menu) {
 			names := options()
@@ -426,7 +483,7 @@ func composerSelectPill(light bool, a *App, conv *composerConv, label string, va
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
 		ui.Text(value).Style(s.Of(
-			s.FontSize(kitSizeCaption), s.MaxWidth(150), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+			s.FontSize(kitFont(kitSizeCaption)), s.MaxWidth(maxText), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		icon("chevron-down", 13, p.Muted)
 	})
@@ -446,24 +503,27 @@ func composerSetField(a *App, conv *composerConv, model bool, name string) {
 
 // composerContextRing is the 16px usage ring and its percentage, from the
 // design's .ctx-ring.
-func composerContextRing(light bool, usage int) {
+func composerContextRing(light bool, usage *ui.Memo[int]) {
 	p := palette(light)
 	track := p.Veil(0.14)
-	if light {
+	if p.IsLight() {
 		track = p.Veil(0.16)
 	}
-	ui.Row().Style(s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-		s.PaddingLeft(6), s.PaddingRight(6), s.NoShrink(true),
-	)).Children(func() {
-		ui.Box().Style(s.Of(s.Width(16), s.Height(16), s.NoShrink(true))).
-			Label(fmt.Sprintf("上下文用量 %d%%", usage)).
-			Draw(func(painter *ui.Painter, r ui.Rect) {
-				drawComposerRing(painter, r, usage, track, p.Subtle)
-			})
-		ui.Text(fmt.Sprintf("%d%%", usage)).Style(s.Of(
-			s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
-		))
+	ui.Dynamic(func() {
+		u := usage.Get()
+		ui.Row().Style(s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+			s.PaddingLeft(6), s.PaddingRight(6), s.NoShrink(true),
+		)).Children(func() {
+			ui.Box().Style(s.Of(s.Width(16), s.Height(16), s.NoShrink(true))).
+				Label(fmt.Sprintf("上下文用量 %d%%", u)).
+				Draw(func(painter *ui.Painter, r ui.Rect) {
+					drawComposerRing(painter, r, u, track, p.Subtle)
+				})
+			ui.Text(fmt.Sprintf("%d%%", u)).Style(s.Of(
+				s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
+			))
+		})
 	})
 }
 
@@ -553,8 +613,8 @@ func composerAttachmentChip(light bool, at composerAttachment, remove func()) {
 		s.Radius(kitRadiusSmall), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
 	)).Children(func() {
 		icon("paperclip", 12, p.Muted)
-		ui.Text(at.Name).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Ink)))
-		ui.Text(at.Meta).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+		ui.Text(at.Name).Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink)))
+		ui.Text(at.Meta).Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
 		ui.Box().Style(s.Of(
 			s.Width(22), s.Height(22), s.Radius(kitRadiusSmall), s.Align(s.Center), s.Justify(s.Center),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
@@ -658,7 +718,12 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			return false
 		}
 		if s := d.Session(conv.session); s != nil && len(s.Messages) > 0 {
-			conn.connectionRecordUserMessage(req, s.Messages[len(s.Messages)-1].ID)
+			last := s.Messages[len(s.Messages)-1]
+			if len(attached) > 0 {
+				last.Attachments = chatMessageAttachmentsFromChat(attached)
+				d.Touch()
+			}
+			conn.connectionRecordUserMessage(req, last.ID)
 		}
 	} else {
 		// Same request already delivered a user message: never append a
@@ -678,6 +743,9 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			conn.Touch()
 			return true
 		}
+		if src := composerReplySource(d.Session(conv.session), msg); src != nil {
+			msg.ReplyTo = src.ID
+		}
 		conn.connectionRecordReply(req, msg.ID)
 		// #143：消息只使用合成用量；同一发送请求（含断线重发）只计一次。
 		d.SimulateChatUsage(conv.session, "chat:"+req.ID)
@@ -686,9 +754,9 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			d.Touch()
 		}
 		if reply := composerCitationReply(citations); reply != "" {
-			conv.startReplyTextRequest(a, reply, req.ID)
+			conv.startReplyTextRequestFor(a, reply, req.ID, msg.ID)
 		} else {
-			conv.startReplyRequest(a, req.ID)
+			conv.startSceneReplyFor(a, query, names, req.ID, msg.ID)
 		}
 	} else {
 		// An earlier reply for this request exists (streaming or interrupted):
@@ -740,11 +808,17 @@ func composerOffline(a *App) bool {
 // Demo marks the streaming message Stopped and the session not Running.
 func composerStop(a *App, conv *composerConv) {
 	requestID := ""
+	targetID := ""
 	if conv.stream != nil {
 		requestID = conv.stream.requestID
+		targetID = conv.stream.targetID
 	}
 	conv.cancelStream()
-	a.Demo().StopGeneration(conv.session)
+	if targetID != "" {
+		a.Demo().StopGenerationFor(conv.session, targetID)
+	} else {
+		a.Demo().StopGeneration(conv.session)
+	}
 	if requestID != "" {
 		connectionStoreFor(a).CompleteRequest(requestID)
 	}
@@ -766,6 +840,9 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 	}
 	sess := a.Demo().Session(conv.session)
 	if sess == nil || sess.Running {
+		return
+	}
+	if target != nil && !chatMessageCanRetry(a, conv.session, target) {
 		return
 	}
 	conv.cancelStream()
@@ -790,37 +867,50 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 			msg.Citations = append([]MemoryCitation(nil), target.Citations...)
 			citationsChanged = true
 		}
+		if target.ReplyTo != "" {
+			msg.ReplyTo = target.ReplyTo
+		} else if src := composerReplySource(sess, target); src != nil {
+			msg.ReplyTo = src.ID
+		}
+	} else if src := composerReplySource(sess, msg); src != nil {
+		msg.ReplyTo = src.ID
 	}
 	if citationsChanged {
 		a.Demo().Touch()
 	}
 	replyText := composerCitationReply(msg.Citations)
+	ctxReply := target
+	if ctxReply == nil {
+		ctxReply = msg
+	}
+	query, atts := composerQueryContext(sess, ctxReply)
 	if interrupted != nil {
 		conn.connectionBindRetry(interrupted, msg.ID)
 		// #143：断线中断后的重试沿用同一请求编号，重启和重复重试不重复计费。
 		a.Demo().SimulateChatUsage(conv.session, "chat:"+interrupted.ID)
 		if replyText != "" {
-			conv.startReplyTextRequest(a, replyText, interrupted.ID)
+			conv.startReplyTextRequestFor(a, replyText, interrupted.ID, msg.ID)
 		} else {
-			conv.startReplyRequest(a, interrupted.ID)
+			conv.startSceneReplyFor(a, query, atts, interrupted.ID, msg.ID)
 		}
 		return
 	}
 	if replyText != "" {
-		conv.startReplyText(a, replyText)
+		conv.startReplyTextFor(a, replyText, msg.ID)
 	} else {
-		conv.startReply(a)
+		conv.startSceneReplyFor(a, query, atts, "", msg.ID)
 	}
 }
 
 // startReply schedules the chunks of the next canned reply.
 func (conv *composerConv) startReply(a *App) {
-	conv.startReplyRequest(a, "")
+	query, atts := composerQueryContext(a.Demo().Session(conv.session), nil)
+	conv.startSceneReply(a, query, atts, "")
 }
 
 func (conv *composerConv) startReplyRequest(a *App, requestID string) {
-	conv.replies++
-	conv.startStream(a, composerReply(conv.replies), requestID)
+	query, atts := composerQueryContext(a.Demo().Session(conv.session), nil)
+	conv.startSceneReply(a, query, atts, requestID)
 }
 
 // startReplyText schedules a reply with a specific local text (for citations).
@@ -829,13 +919,27 @@ func (conv *composerConv) startReplyText(a *App, text string) {
 	conv.startStream(a, text, "")
 }
 
+func (conv *composerConv) startReplyTextFor(a *App, text, targetID string) {
+	conv.replies++
+	conv.startStreamFor(a, text, "", targetID)
+}
+
 func (conv *composerConv) startReplyTextRequest(a *App, text, requestID string) {
 	conv.replies++
 	conv.startStream(a, text, requestID)
 }
 
+func (conv *composerConv) startReplyTextRequestFor(a *App, text, requestID, targetID string) {
+	conv.replies++
+	conv.startStreamFor(a, text, requestID, targetID)
+}
+
 func (conv *composerConv) startStream(a *App, text, requestID string) {
-	st := &composerStream{full: []rune(text), requestID: requestID}
+	conv.startStreamFor(a, text, requestID, "")
+}
+
+func (conv *composerConv) startStreamFor(a *App, text, requestID, targetID string) {
+	st := &composerStream{full: []rune(text), requestID: requestID, targetID: targetID}
 	conv.stream = st
 	conv.schedule(a, st)
 }
@@ -851,9 +955,9 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 		rest := string(st.full[st.shown:])
 		st.shown = len(st.full)
 		if rest != "" {
-			a.Demo().AppendMockReplyChunk(conv.session, rest)
+			a.Demo().AppendMockReplyChunkFor(conv.session, st.targetID, rest)
 		}
-		a.Demo().FinishMockReply(conv.session)
+		a.Demo().FinishMockReplyFor(conv.session, st.targetID)
 		st.done = true
 		conv.stream = nil
 		if st.requestID != "" {
@@ -866,15 +970,20 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 			return
 		}
 		n := 2 + (st.shown*5+1)%4
+		// 长回复按约 20 步均分输出，避免长消息在演示中拖太久，同时保留
+		// 停下来的中途状态与流式观感。
+		if step := (len(st.full) + 19) / 20; step > n {
+			n = step
+		}
 		if st.shown+n > len(st.full) {
 			n = len(st.full) - st.shown
 		}
 		if n > 0 {
-			a.Demo().AppendMockReplyChunk(conv.session, string(st.full[st.shown:st.shown+n]))
+			a.Demo().AppendMockReplyChunkFor(conv.session, st.targetID, string(st.full[st.shown:st.shown+n]))
 			st.shown += n
 		}
 		if st.shown >= len(st.full) {
-			a.Demo().FinishMockReply(conv.session)
+			a.Demo().FinishMockReplyFor(conv.session, st.targetID)
 			st.done = true
 			conv.stream = nil
 			if st.requestID != "" {
@@ -899,20 +1008,6 @@ func (conv *composerConv) cancelStream() {
 		st.cancel()
 		st.cancel = nil
 	}
-}
-
-// composerReply is the canned text of the n-th simulated reply. The
-// replies say plainly that they are local demo text.
-func composerReply(n int) string {
-	replies := [...]string{
-		"这是本地模拟的流式回复：界面只演示本机交互，不会连接真实模型，也不会改动真实会话、文件或服务。",
-		"已收到。可以试试停止生成、切换模型或推理档位，或者点回形针添加一份本地模拟附件。",
-		"本地演示完成：草稿和消息只保存在前端演示状态里，右侧面板和页面正文由对应页面提供。",
-	}
-	if n < 1 {
-		n = 1
-	}
-	return replies[(n-1)%len(replies)]
 }
 
 // chatTurns draws the locally sent turns of the page's conversation at
@@ -944,8 +1039,14 @@ func chatTurns(a *App) {
 				continue
 			}
 			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%t|%s|%s|%d\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Interrupted, m.Author, m.Time, len(m.Citations))
-			b.WriteString(composerMessageText(m))
+			b.WriteString(chatMessageDisplayMarkdown(m))
 			b.WriteByte('\n')
+			for _, at := range chatMessageAttachments(m) {
+				fmt.Fprintf(&b, "att:%s|%s\n", at.Name, at.Meta)
+			}
+			for _, c := range m.Citations {
+				fmt.Fprintf(&b, "cite:%s|%d|%s\n", c.MemoryID, c.Version, c.Title)
+			}
 		}
 		return b.String()
 	}
@@ -959,8 +1060,9 @@ func chatTurns(a *App) {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			composerTurn(a, conv, light, m, focus == m.ID)
+			chatMessageItem(a, conv, light, m, focus == m.ID)
 		}
+		chatUsageCompactionNotice(a, light, conv.session, composerUsage(page, sess))
 	})
 }
 
@@ -999,99 +1101,4 @@ func composerAuthorAvatar(a *App, sessionID string, m *Message, size float32) {
 		}
 	}
 	avatar(false, size)
-}
-
-// composerTurn draws one locally sent turn: the user's message in the
-// right-aligned elevated bubble, a mock reply as its author's message
-// with the avatar, the streaming text and the copy and retry actions.
-func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bool) {
-	p := palette(light)
-	text := composerMessageText(m)
-	if m.FromUser || m.Origin == OriginUser {
-		reveal := memoryRevealPending(a, m.ID)
-		row := ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End))).Children(func() {
-			ui.Text(text).Selectable().Style(s.Of(
-				s.MaxWidth(composerBubbleMax), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
-				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
-			))
-			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-				if focused {
-					memorySourceBadge(light)
-				}
-				if conv.session == SessionMioMain {
-					chatMemoryActionButton(a, light, m, conv.session)
-				}
-			})
-		})
-		if reveal {
-			row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
-		}
-		return
-	}
-	reveal := memoryRevealPending(a, m.ID)
-	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-			composerAuthorAvatar(a, conv.session, m, 24)
-			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
-			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
-			if focused {
-				memorySourceBadge(light)
-			}
-		})
-		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
-			switch {
-			case m.Streaming && text == "":
-				ui.Text("正在生成…").Style(s.Of(s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Subtle)))
-			case m.Streaming:
-				ui.Text(text + " ▍").Selectable().Style(s.Of(
-					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
-				))
-			default:
-				ui.Text(text).Selectable().Style(s.Of(
-					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
-				))
-				if m.Interrupted {
-					ui.Text("连接中断，已保留已输出内容").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
-				} else if m.Stopped {
-					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
-				}
-			}
-			if len(m.Citations) > 0 {
-				renderMemoryCitations(a, light, m.Citations)
-			}
-			if !m.Streaming {
-				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-					composerActionButton(light, "复制", "copy", func() {
-						if conv.ctx != nil {
-							conv.ctx.WriteClipboard(text)
-						}
-						conv.focusDraft()
-					})
-					composerActionButton(light, "重试", "rotate-ccw", func() {
-						composerRetryMessage(a, conv, m)
-						conv.focusDraft()
-					})
-					if conv.session == SessionMioMain {
-						chatMemoryActionButton(a, light, m, conv.session)
-					}
-				})
-			}
-		})
-	})
-	if reveal {
-		col.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
-	}
-}
-
-// composerActionButton is a 26px quiet action under a local reply.
-func composerActionButton(light bool, label, iconName string, onClick func()) {
-	p := palette(light)
-	ui.Box().Style(s.Of(
-		s.Width(26), s.Height(26), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Subtle),
-		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
-	)).Role(ui.RoleButton).Focusable().Label(label).Tooltip(label).OnClick(onClick).Children(func() {
-		icon(iconName, 14, p.Subtle)
-	})
 }

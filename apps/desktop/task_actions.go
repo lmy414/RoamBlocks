@@ -37,7 +37,7 @@ func p11OpInput(st *p11State, placeholder, label string, c Colors) *ui.TextInput
 	in.Label(label).Style(
 		s.Width(s.Fill), s.Height(kitInputHeight), s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(c.Ink), s.PlaceholderColor(c.Subtle),
 		s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
@@ -163,7 +163,7 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 				p11ReopenPopover(a, d, t, st, reopenBtn, round, c)
 			case TaskCancelled:
 				ui.Text("任务已取消，保留当前轮执行现场与证据，不能编辑、退回或重新打开。").Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				)
 			}
 		})
@@ -176,7 +176,7 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 		ui.Dynamic(func() {
 			if msg := st.opNotice.Get(); msg != "" {
 				ui.Text("操作未执行："+msg).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneErr)),
 				)
 			}
@@ -191,10 +191,10 @@ func p11CancelButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Elemen
 	ui.Popover(btn, st.cancelOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("取消任务？").Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("取消后为终态，保留当前轮执行现场与证据，不能重新打开。").Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		confirm := func() {
 			note := strings.TrimSpace(st.opNote.Peek())
@@ -220,10 +220,10 @@ func p11ReopenPopover(a *App, d *Demo, t *Task, st *p11State, btn ui.Element, ro
 	ui.Popover(btn, st.reopenOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("重新打开任务？").Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(fmt.Sprintf("将开启第 %d 轮排队并沿用原执行会话；验收标准需重新勾选，旧轮记录保留。", round+1)).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		confirm := func() {
 			note := strings.TrimSpace(st.opNote.Peek())
@@ -252,10 +252,10 @@ func p11ReviewRejectPopover(a *App, d *Demo, t *Task, st *p11State, btn ui.Eleme
 			title = "复审退回？"
 		}
 		ui.Text(title).Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(fmt.Sprintf("将退回第 %d 轮并沿用原执行会话开启第 %d 轮返工，旧轮记录保留；本轮验收标准需重新勾选。", round, round+1)).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		confirm := func() {
 			note := strings.TrimSpace(st.opNote.Peek())
@@ -310,12 +310,12 @@ func p11AcceptanceConditions(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 					}
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
 						ui.Text(cond.Label).Style(
-							s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+							s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 							s.TextColor(c.Ink),
 						)
 						if cond.Detail != "" {
 							ui.Text(cond.Detail).Style(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+								s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 							)
 						}
 					})
@@ -324,7 +324,7 @@ func p11AcceptanceConditions(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 		})
 		if !acc.Ready {
 			ui.Text("未满足条件："+strings.Join(acc.Blockers, "；")).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(kitToneText(false, kitToneWarn)),
 			)
 		}
@@ -334,13 +334,13 @@ func p11AcceptanceConditions(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 			}
 			if acc.Ready {
 				ui.Text("验收条件已满足，可以验收结案。").Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneOK)),
 				)
 				return
 			}
 			ui.Text("不能验收："+strings.Join(acc.Blockers, "；")).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(kitToneText(false, kitToneErr)),
 			)
 		})
@@ -383,16 +383,16 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.Text(fmt.Sprintf("第 %d 轮 · %s", roundAtLeastOne(rec.Round), state)).Style(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			if sessionID != "" {
 				ui.Text("会话 "+sessionID).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
 				)
 			}
 			if rec.ContactID != "" {
 				ui.Text("负责人 "+rec.ContactID).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
 				)
 			}
 		})
@@ -422,17 +422,17 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				parts = append(parts, "提交 "+rec.SubmittedAt)
 			}
 			ui.Text(strings.Join(parts, " · ")).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.FontFeatures("tnum"),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.FontFeatures("tnum"),
 			)
 		}
 		if rec.Summary != "" {
 			ui.Text("摘要："+rec.Summary).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(c.Muted),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(c.Muted),
 			)
 		}
 		if len(rec.Steps) == 0 && rec.State == ExecutionQueued {
 			ui.Text("尚未开始执行。").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			)
 		}
 		for _, step := range rec.Steps {
@@ -444,7 +444,7 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				timePrefix = "[" + step.Time + "] "
 			}
 			ui.Text("· "+timePrefix+step.Text).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(c.Muted),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(c.Muted),
 			)
 		}
 		for _, chk := range rec.Checks {
@@ -453,11 +453,11 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 				ui.Text("检查 "+chk.Name).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 					s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 				)
 				ui.Text(chk.Result).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.FontFeatures("tnum"),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.FontFeatures("tnum"),
 					s.TextColor(kitToneText(false, map[bool]kitTone{true: kitToneOK, false: kitToneErr}[chk.OK])),
 					s.NoShrink(true), s.SingleLine(true),
 				)
@@ -469,11 +469,11 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 				ui.Text("改动 "+f.Path).Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 					s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 				)
 				ui.Text(fmt.Sprintf("+%d -%d", f.Add, f.Del)).Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.NoShrink(true),
 				)
 			})
@@ -487,12 +487,12 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				line += " · " + cm.Message
 			}
 			ui.Text(line).Style(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(c.Muted),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(c.Muted),
 				s.Wrap(true),
 			)
 			if len(cm.Files) > 0 {
 				ui.Text("提交文件："+strings.Join(cm.Files, "、")).Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.Wrap(true),
 				)
 			}
@@ -506,7 +506,7 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				line += " · " + rec.Review.Note
 			}
 			ui.Text(line).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(c.Muted), s.Wrap(true),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(c.Muted), s.Wrap(true),
 			)
 		}
 		if rec.ReturnReason != "" || rec.ReturnedBy != "" {
@@ -521,7 +521,7 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				line += "（" + rec.ReturnedAt + "）"
 			}
 			ui.Text(line).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 				s.TextColor(kitToneText(false, kitToneWarn)), s.Wrap(true),
 			)
 		}
@@ -537,7 +537,7 @@ func p11ExecutionRecordCard(t *Task, rec *TaskExecutionRecord, c Colors) {
 				line += "（" + rec.AcceptedAt + "）"
 			}
 			ui.Text(line).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 				s.TextColor(kitToneText(false, kitToneOK)), s.Wrap(true),
 			)
 		}

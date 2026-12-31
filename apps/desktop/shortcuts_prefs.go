@@ -59,7 +59,7 @@ func shortcutPrefsSection(a *App, c Colors) {
 	uiState := shortcutPrefsFor(a)
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		ui.Text("修改后立即生效并写入本地演示数据，重启后保持。点击按键框后按下新组合，Esc 取消，Backspace 清除绑定。").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle), s.PaddingBottom(4),
 		))
 		for _, act := range shortcutActionsSnapshot() {
@@ -78,7 +78,7 @@ func shortcutPrefsSection(a *App, c Colors) {
 			)).Children(func() {
 				for _, note := range st.ConflictNotes() {
 					ui.Text(note).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(kitToneText(c.IsLight(), kitToneWarn)),
 					))
 				}
@@ -86,7 +86,7 @@ func shortcutPrefsSection(a *App, c Colors) {
 		})
 		ui.Show(func() bool { return uiState.notice.Get() != "" }, func() {
 			ui.Text(func() string { return uiState.notice.Get() }).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(func() s.Color { return kitToneText(c.IsLight(), uiState.tone.Get()) }),
 			)).Role(ui.RoleStatus)
 		})
@@ -102,13 +102,13 @@ func shortcutPrefsSection(a *App, c Colors) {
 				}
 			}).Disabled(func() bool { return !st.HasCustomLive() })
 			ui.Text("恢复默认只重置本区块的快捷键。").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.NoWrap(true),
 			))
 		})
 		ui.Text("输入状态与中文组词时不触发折叠；弹窗打开时窗口快捷键让位于弹层。" +
 			"快捷键只保存在本地演示数据，不保存凭据或终端输入。").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle), s.MarginTop(10),
 		))
 	})
@@ -128,12 +128,12 @@ func shortcutFixedRow(act shortcutAction, c Colors) {
 			s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical), s.Gap(2),
 		)).Children(func() {
 			ui.Text(act.Label).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			))
 			if act.Description != "" {
 				ui.Text(act.Description).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				))
 			}
@@ -155,7 +155,7 @@ func shortcutEditableRow(a *App, st *ShortcutStore, uiState *shortcutPrefsState,
 		)).Children(func() {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 				ui.Text(act.Label).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Ink),
 				))
 				ui.Show(func() bool { return st.IsCustomLive(act.ID) }, func() {
@@ -164,7 +164,7 @@ func shortcutEditableRow(a *App, st *ShortcutStore, uiState *shortcutPrefsState,
 			})
 			if act.Description != "" {
 				ui.Text(act.Description).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				))
 			}

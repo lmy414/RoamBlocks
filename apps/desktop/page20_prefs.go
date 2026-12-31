@@ -139,11 +139,11 @@ func p20Header(c Colors) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text("工作台偏好").Style(
-			s.FontSize(20), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
+			s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("外观与快捷键的共享设置入口。").Style(
-			s.FontSize(13), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
+			s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
 		)
 	})
 }
@@ -155,11 +155,11 @@ func p20InfoRow(label, value string, mono bool, c Colors) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	)).Children(func() {
 		ui.Text(label).Style(
-			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeBody),
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		style := []s.Attr{
-			s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.5), s.TextColor(c.Muted), s.FontFeatures("tnum"),
 		}
 		if mono {
@@ -172,7 +172,7 @@ func p20InfoRow(label, value string, mono bool, c Colors) {
 
 func p20Note(text string, c Colors) {
 	ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(c.Subtle), s.MarginTop(10),
 	)
 }
@@ -218,7 +218,7 @@ func p20DataSection(a *App, admin *adminState, c Colors) {
 				s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong),
 			)).Children(func() {
 				ui.Text(summary).Style(
-					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 					s.LineHeight(1.5), s.TextColor(c.Muted),
 				)
 				kitButton(false, kitBtnSecondary, "管理本地演示存储", func() {

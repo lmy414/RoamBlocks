@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
+import { storageLimits } from "./attachments.mjs";
 import { resultForPlan } from "./plans.mjs";
 import { fields } from "./projects.mjs";
 import {
@@ -30,7 +31,7 @@ export const sessionSchema = obj({
 	nativeSessionId: nullable(str(200)),
 	archived: bool,
 });
-const attachments = arr(id, 8);
+const attachments = arr(id, storageLimits.maxFiles);
 const draft = obj({ ...fields, text: str(16000, 0), attachments });
 const file = obj({ ...fields, sessionId: id, name: str(255), mime: str(120), size: int(), sha256: str(64) });
 const data = str(5592408);
@@ -44,6 +45,17 @@ const message = obj(
 		jobId: nullable(id),
 		taskId: nullable(id),
 		stepId: nullable(id),
+		failureCode: enumeration(
+			"FORBIDDEN",
+			"UNAVAILABLE",
+			"INVALID_ARGUMENT",
+			"LIMIT",
+			"CONFLICT",
+			"NOT_FOUND",
+			"CANCELLED",
+			"INTERNAL",
+		),
+		draftRevision: int(1),
 		state: enumeration("queued", "running", "completed", "failed", "stopped", "uncertain"),
 		reason: nullable(str(512)),
 		hidden: bool,
@@ -95,7 +107,7 @@ function verifyFiles(ctx, ids) {
 		check(f.sessionId === ctx.params.sessionId, "附件归属不符", "FORBIDDEN");
 		size += f.size;
 	}
-	check(size <= 4194304, "附件合计超过 4 MiB", "LIMIT");
+	check(size <= storageLimits.maxTotalBytes, "附件合计超过 4 MiB", "LIMIT");
 }
 register(
 	"session.list",
@@ -162,7 +174,7 @@ register(
 			"文件名或类型无效",
 		);
 		const bytes = Buffer.from(p.data, "base64");
-		check(bytes.length <= 4194304, "附件超过 4 MiB", "LIMIT");
+		check(bytes.length <= storageLimits.maxFileBytes, "附件超过 4 MiB", "LIMIT");
 		check(bytes.toString("base64") === p.data, "附件编码无效");
 		const f = store.add("attachment", ctx.projectId, {
 			sessionId: p.sessionId,
@@ -274,6 +286,7 @@ register(
 		const files = p.attachments ?? [];
 		check(p.text.trim() || files.length, "消息不能为空");
 		verifyFiles(ctx, files);
+		service.runner.checkSend(s, files);
 		if (p.draftRevision !== undefined) {
 			const d = store.get("draft", s.id, ctx.projectId);
 			check(
@@ -285,7 +298,13 @@ register(
 		}
 		const jobId = randomUUID();
 		const reason = service.status().available ? null : "运行时离线，等待连接";
-		const m = append(store, s, "owner", p.text, { attachments: files, jobId, state: "queued", reason });
+		const m = append(store, s, "owner", p.text, {
+			attachments: files,
+			jobId,
+			state: "queued",
+			reason,
+			...(p.draftRevision === undefined ? {} : { draftRevision: p.draftRevision + 1 }),
+		});
 		ctx.afterCommit(() => service.wake());
 		return m;
 	},

@@ -240,17 +240,17 @@ func p08BackdropMessages(p Colors) {
 	ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
 		ui.Text(p08BackdropUser).Style(s.Of(
 			s.MaxWidth(530), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55), s.TextColor(p.Ink),
 		))
 	})
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10))).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			avatar(true, 24)
 			ui.Text("Mio").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Ink),
 			))
 			ui.Text("19:04").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"),
 			))
 		})
@@ -266,7 +266,7 @@ func p08BackdropMessages(p Colors) {
 // the 1px inline code chip (mono 12px, 6% veil fill, 4px corners, 1×5 padding).
 func p08Prose(p Colors, text string) {
 	codeStyle := s.Of(
-		s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 		s.Background(p.Veil(0.06)), s.Padding(1, 5), s.Radius(4),
 	)
 	ui.RichText(func() {
@@ -283,8 +283,8 @@ func p08Prose(p Colors, text string) {
 			ui.Text(after)
 		}
 	}).Style(s.Of(
-		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
-		s.LineHeight(1.65), s.TextColor(p08ProseColor),
+		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+		s.LineHeight(1.65), s.TextColor(proseInkFor(p)),
 	))
 }
 
@@ -323,21 +323,21 @@ func p08DrawPanel(a *App) {
 			ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6))).Children(func() {
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
 					ui.Text(taskID).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Medium),
 						s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.LineHeight(1.4),
 					))
 					ui.Text(title).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+						s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 						s.LetterSpacing(-0.15), s.TextColor(p.Ink), s.LineHeight(1.4), s.SingleLine(true),
 					))
 				})
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 					kitDot(false, p08StatusTone(status))
 					ui.Text(status).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 					))
 					ui.Text(tm).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 						s.FontFeatures("tnum"),
 					))
 				})
@@ -420,7 +420,7 @@ func p08Palette(a *App, st *p08State, p Colors, c *ui.Context, motionOn func() b
 			return (w - p08PaletteWidth(w)) / 2
 		}),
 		s.Width(func() float32 { return p08PaletteWidth(c.Size().Get().Width) }),
-		s.Direction(s.Vertical), s.Background(p08PaletteBG),
+		s.Direction(s.Vertical), s.Background(page08PopupBG(p)),
 		s.Radius(12), s.BorderWidth(1), s.BorderColor(p.Strong), s.Overflow(s.Clip),
 		s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Color: s.RGBA(0, 0, 0, 0.58)}),
 		p08PopMotion,
@@ -457,7 +457,7 @@ func p08SearchRow(a *App, st *p08State, p Colors) {
 			s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0), s.Radius(0),
 			s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 			s.Hover(s.BorderColor(s.Transparent)), s.Focused(s.BorderColor(s.Transparent)),
-			s.Font(kitFontSans), s.FontSize(kitSizeHeading), s.TextColor(p.Ink),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.TextColor(p.Ink),
 			s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 		))
 		input.OnChange(func() { st.sel.Set(0) })
@@ -541,11 +541,11 @@ func p08ResultsBody(a *App, st *p08State, p Colors, results []p08Entry, query st
 					s.Gap(4), s.Padding(24, 10),
 				)).Children(func() {
 					ui.Text(p08EmptyTitle).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 						s.TextColor(p.Muted),
 					))
 					ui.Text(p08EmptyHint).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					))
 				})
 				return
@@ -575,7 +575,7 @@ func p08ResultsBody(a *App, st *p08State, p Colors, results []p08Entry, query st
 func p08GroupLabel(label string, p Colors) {
 	ui.Text(label).Style(s.Of(
 		s.Padding(6, 10, 2), s.NoShrink(true), s.LineHeight(1.5),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.TextColor(p.Subtle),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(p.Subtle),
 	))
 }
 
@@ -587,7 +587,7 @@ func p08Item(a *App, st *p08State, e p08Entry, idx, n int, p Colors) ui.Element 
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
 		s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(s.Transparent), s.TextColor(p.Muted),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Regular), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Regular), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), p08Wash,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Checked(s.Background(p.Active()), s.TextColor(p.Ink)),
@@ -626,7 +626,7 @@ func p08Item(a *App, st *p08State, e p08Entry, idx, n int, p Colors) ui.Element 
 			s.Grow(1), s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		ui.Text(e.meta).Style(s.Of(
-			s.NoShrink(true), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.NoShrink(true), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		))
 	})
 	return el
@@ -660,13 +660,13 @@ func p08Footer(n int, p Colors) {
 		s.Width(s.Fill), s.Height(p08FootH), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Padding(0, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 	)).Children(func() {
 		ui.Text(p08FootHint).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		))
 		ui.Text(fmt.Sprintf("%d 项结果", n)).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			s.FontFeatures("tnum"),
 		))
 	})
@@ -679,9 +679,9 @@ func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 		s.Position(s.Absolute), s.Right(p08ToastInset), s.Bottom(p08ToastInset), s.ZIndex(30),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
 		s.Height(p08ToastH), s.Padding(0, 12, 0, 14), s.Radius(10),
-		s.Background(p08ToastBG), s.BorderWidth(1), s.BorderColor(p.Strong),
+		s.Background(page08ToastBGFor(p)), s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.45)}),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 		p08ToastMotion,
 		s.When(motionOn, s.Enter(s.Opacity(0), s.Y(8))),
 	)).Role(ui.RoleStatus).OnClick(func() {}).Children(func() {
@@ -705,11 +705,11 @@ func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 			}
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center))).Children(func() {
 				ui.Text(title).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Bold),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Bold),
 					s.TextColor(p.Ink), s.NoWrap(true),
 				))
 				ui.Text(" · " + note).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.NoWrap(true),
 				))
 			})
 			switch flow.Phase {
@@ -739,4 +739,18 @@ func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 			}
 		})
 	})
+}
+
+func page08PopupBG(p Colors) s.Color {
+	if p.IsLight() {
+		return p.Elevated
+	}
+	return p08PaletteBG
+}
+
+func page08ToastBGFor(p Colors) s.Color {
+	if p.IsLight() {
+		return p.Elevated
+	}
+	return p08ToastBG
 }

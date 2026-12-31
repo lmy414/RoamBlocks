@@ -80,7 +80,7 @@ func p02HistoryTools(a *App, p Colors, st *p02State) {
 				a.DemoVersion().Get()
 				return fmt.Sprintf("%d 条", a.Demo().HistoryView().Total)
 			}).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 			))
 		})
@@ -102,7 +102,7 @@ func p02HistorySearch(a *App, p Colors, st *p02State) {
 			s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 			s.Hover(s.BorderColor(s.Transparent)),
 			s.Focused(s.BorderColor(s.Transparent)),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 			s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 		))
 		in.OnChange(func() {
@@ -132,7 +132,7 @@ func p02HistoryList(a *App, p Colors, st *p02State) {
 			if len(v.Items) == 0 {
 				ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(24, 14))).Children(func() {
 					ui.Text("没有匹配的会话").Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					))
 				})
 				return
@@ -178,17 +178,17 @@ func p02HistoryRow(a *App, p Colors, st *p02State, e HistoryEntry) {
 			s.Justify(s.SpaceBetween), s.Gap(10),
 		)).Children(func() {
 			ui.Text(e.Title).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(p.Ink),
 				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 			))
 			ui.Text(e.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 			))
 		})
 		ui.Text(e.Desc).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 	})
@@ -283,7 +283,7 @@ func p02Pager(a *App, p Colors) {
 	)).Role(ui.RoleNavigation).Label("会话历史分页")
 	pager.Children(func() {
 		ui.Text(p02PagerInfo(v)).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1), s.NoShrink(true),
 		))
 		ui.Row().Style(s.Of(
@@ -299,7 +299,7 @@ func p02Pager(a *App, p Colors) {
 						s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 					)).Children(func() {
 						ui.Text("…").Style(s.Of(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 						))
 					})
 					continue
@@ -341,7 +341,7 @@ func p02PagerPage(a *App, p Colors, page int, current bool) {
 	attrs := []s.Attr{
 		s.Width(24), s.Height(24), s.NoShrink(true), s.Radius(kitRadiusSmall),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontFeatures("tnum"),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontFeatures("tnum"),
 		s.Cursor(s.CursorPointer), p02HoverMotion,
 	}
 	if current {

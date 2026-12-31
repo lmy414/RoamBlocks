@@ -1,5 +1,5 @@
 // 运行时暂时不可达时保留服务，重连只创建适配器，不重复提交请求。
-export function connectRuntime(factory, config) {
+export function connectRuntime(factory, config, capabilities = {}) {
 	let instance;
 	let closed = false;
 	let connecting;
@@ -21,6 +21,13 @@ export function connectRuntime(factory, config) {
 	}
 	connect();
 	return {
+		attachmentLimits: capabilities.attachmentLimits,
+		validateAttachments(items) {
+			const validate = capabilities.validateAttachments ?? instance?.validateAttachments;
+			if (!validate)
+				throw Object.assign(new Error("附件能力不可用"), { code: "UNAVAILABLE", beforeSubmit: true });
+			return validate(items);
+		},
 		status() {
 			connect();
 			return instance?.status() ?? { available: false, reason: "运行时暂不可用，等待连接" };

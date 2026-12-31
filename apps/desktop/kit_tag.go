@@ -36,6 +36,7 @@ var (
 // kitToneColor returns the dot color of a tone: the exact design values for
 // live, ok, warn and error; the palette's subtle ink for neutral.
 func kitToneColor(light bool, tone kitTone) s.Color {
+	light = effectiveLight(light)
 	switch tone {
 	case kitToneLive:
 		return kitLiveColor
@@ -53,6 +54,7 @@ func kitToneColor(light bool, tone kitTone) s.Color {
 // kitToneText returns the text color of a tone, at WCAG AA (>= 4.5:1) on the
 // card in both appearances: the dot color on dark, a darker shade on light.
 func kitToneText(light bool, tone kitTone) s.Color {
+	light = effectiveLight(light)
 	switch tone {
 	case kitToneLive:
 		if light {
@@ -87,7 +89,7 @@ func kitTag[V ui.StringValue](light bool, v V) ui.Element {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(20), s.Padding(0, 7), s.Radius(4), s.Background(p.Veil(0.05)), s.NoShrink(true),
 	).Children(func() {
-		ui.Text(v).Style(s.FontSize(kitSizeCaption), s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1))
+		ui.Text(v).Style(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1))
 	})
 }
 
@@ -100,7 +102,7 @@ func kitCount[V ui.StringValue](light bool, v V) ui.Element {
 		s.Height(20), s.MinWidth(20), s.Padding(0, 6), s.Radius(kitRadiusSmall),
 		s.Background(p.Veil(0.05)), s.NoShrink(true),
 	).Children(func() {
-		ui.Text(v).Style(s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold), s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1))
+		ui.Text(v).Style(s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1))
 	})
 }
 
@@ -112,7 +114,7 @@ func kitKbd[V ui.StringValue](light bool, v V) ui.Element {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Padding(1, 6), s.Radius(4), s.Background(p.Veil(0.06)), s.NoShrink(true),
 	).Children(func() {
-		ui.Text(v).Style(s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.NoWrap(true), s.MaxLines(1))
+		ui.Text(v).Style(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.NoWrap(true), s.MaxLines(1))
 	})
 }
 
@@ -125,14 +127,14 @@ func kitPillStyle(light bool) s.Attr {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
 		s.Height(28), s.Padding(0, 12), s.Radius(kitRadiusPill), s.NoShrink(true),
 		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 	)
 }
 
 // kitPill is a floating pill showing label.
 func kitPill[V ui.StringValue](light bool, v V) ui.Element {
 	return ui.Row().Style(kitPillStyle(light)).Children(func() {
-		ui.Text(v).Style(s.FontSize(kitSizeCaption), s.TextColor(palette(light).Muted), s.NoWrap(true), s.MaxLines(1))
+		ui.Text(v).Style(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(palette(light).Muted), s.NoWrap(true), s.MaxLines(1))
 	})
 }
 
@@ -213,7 +215,7 @@ func kitSpinRing() ui.Element {
 func kitStatus[V ui.StringValue](light bool, tone kitTone, label V) ui.Element {
 	return ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 		kitDot(light, tone)
-		ui.Text(label).Style(s.FontSize(kitSizeCaption), s.TextColor(palette(light).Subtle), s.NoWrap(true), s.MaxLines(1))
+		ui.Text(label).Style(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(palette(light).Subtle), s.NoWrap(true), s.MaxLines(1))
 	})
 }
 

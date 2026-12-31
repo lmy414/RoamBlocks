@@ -122,6 +122,12 @@
 | `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 联测 |
 | `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 联测 |
 
+## 附件与投递状态
+
+先查 `service.status` 的 `attachments`。普通存储限制见 `storage`，原生提及限制见 `runtime`。没有相应声明时返回 `null`。单件上限取 `maxBytesPerItem` 和 `maxBytesTotal` 除以附件数后向下取整的较小值。
+
+发送前拒绝保留原草稿。已排队的消息若确认未提交，返回 `failed` 和 `failureCode`。投递结果未知时返回 `uncertain`，用 `message.recover` 查询原请求。
+
 ## 业务事件
 
 每条事件含 `seq`、`projectId`、`type`、`at` 和 `data`。时间为 Unix 毫秒。以下记录类事件的 `data` 包含 `id` 和 `revision`。收到后按标识重读最新记录。

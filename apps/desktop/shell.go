@@ -126,7 +126,8 @@ type shellColors struct {
 }
 
 func newShellColors(light bool) shellColors {
-	return shellColors{light: light, p: palette(light)}
+	p := palette(light)
+	return shellColors{light: p.IsLight(), p: p}
 }
 
 // shellHoverMotion is the 140ms background/color wash of rows and icon
@@ -634,10 +635,14 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 					if overlay == nil {
 						continue
 					}
+					// #199 未展开的浮层容器不参与命中，避免吞掉聊天滚轮；
+					// 展开时仍由模态层隔离输入，不透传。
 					ui.Box().Style(s.Of(
 						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 						s.ZIndex(shellOverlayZ),
-					)).Children(func() { overlay(a) })
+					)).IgnoreInput(func() bool {
+						return !shellOverlayActive(a, id)
+					}).Children(func() { overlay(a) })
 				}
 			})
 		})
