@@ -1,0 +1,148 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// defaultWidth and defaultHeight match the 1440x900 design reference.
+	defaultWidth  = 1440
+	defaultHeight = 900
+)
+
+// desktopOptions are the command line flags of the desktop binary.
+type desktopOptions struct {
+	page      int
+	capture   string
+	width     int
+	height    int
+	widthSet  bool
+	heightSet bool
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stderr); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "mio:", err)
+		os.Exit(1)
+	}
+}
+
+func parseOptions(args []string, stderr io.Writer) (desktopOptions, error) {
+	var o desktopOptions
+	fs := flag.NewFlagSet("mio-desktop", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.IntVar(&o.page, "page", defaultPage, "initial page, 1..18")
+	fs.StringVar(&o.capture, "capture", "", "render one frame headlessly with ui.NewTester and write a PNG here (no window opens)")
+	fs.IntVar(&o.width, "width", defaultWidth, "window or capture width in DIPs")
+	fs.IntVar(&o.height, "height", defaultHeight, "window or capture height in DIPs")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: mio-desktop [-page 1..18] [-width N] [-height N] [-capture out.png]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if fs.NArg() > 0 {
+		return o, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if o.page < 1 || o.page > PageCount {
+		return o, fmt.Errorf("page %d is outside 1..%d", o.page, PageCount)
+	}
+	if o.width <= 0 || o.height <= 0 {
+		return o, fmt.Errorf("width and height must be positive, got %dx%d", o.width, o.height)
+	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "width":
+			o.widthSet = true
+		case "height":
+			o.heightSet = true
+		}
+	})
+	return o, nil
+}
+
+// run either renders one page to a PNG with ui.NewTester (-capture) or opens
+// the real native window. Capture mode never calls mygo.App.Run and production
+// mode never falls back to the Tester.
+func run(args []string, stderr io.Writer) error {
+	o, err := parseOptions(args, stderr)
+	if err != nil {
+		return err
+	}
+	a := NewApp()
+	a.startAt(o.page)
+	if o.capture != "" {
+		return captureApp(a, o.width, o.height, o.capture)
+	}
+	return runWindow(a, o)
+}
+
+// runWindow opens the production native window with MyGo's own UI engine.
+func runWindow(a *App, o desktopOptions) error {
+	mygo.App.WhenReady(func() {
+		mygo.NewWindow(mygo.WindowOptions{
+			Title:     "Mio",
+			Width:     o.width,
+			Height:    o.height,
+			MinWidth:  390,
+			MinHeight: 480,
+			StateKey:  windowStateKey(o),
+			Content:   ui.View(a.View),
+		})
+	})
+	return mygo.App.Run()
+}
+
+// windowStateKey returns StateKey "main" so normal launches remember the
+// window's position and size. MyGo restores that saved state over
+// WindowOptions.Width/Height, so an explicit -width or -height drops the state
+// key and the requested size always takes effect.
+func windowStateKey(o desktopOptions) string {
+	if o.widthSet || o.heightSet {
+		return ""
+	}
+	return "main"
+}
+
+// renderApp renders one frame of a without a window using ui.NewTester. It is
+// the shared capture entry for every page branch and for tests.
+func renderApp(a *App, width, height int) image.Image {
+	tt := ui.NewTester(a.View, float32(width), float32(height))
+	defer tt.Close()
+	return tt.Image()
+}
+
+// captureApp renders a with ui.NewTester and writes it as a PNG. Parent
+// directories are created when missing.
+func captureApp(a *App, width, height int, path string) error {
+	img := renderApp(a, width, height)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create capture directory: %w", err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("create capture file: %w", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		return fmt.Errorf("encode capture: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close capture file: %w", err)
+	}
+	return nil
+}
