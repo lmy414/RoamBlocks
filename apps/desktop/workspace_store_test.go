@@ -146,9 +146,9 @@ func TestWorkspaceRoundTripRestart(t *testing.T) {
 	}
 	d.SetDraft(SessionBotMain, "Bot 会话草稿：重启后还在")
 	d.SetDraft(SessionMioMain, "Mio 会话草稿")
-	if sess := d.Session(SessionBotMain); sess != nil {
-		sess.Model = "GPT-5"
-		sess.Effort = "低"
+	// 用公共方法写入单独的会话模型指定，让配置与持久化一起保存。
+	if err := d.SetSessionModel(SessionBotMain, "GPT-5", "低"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
 	}
 	a1.DemoChanged()
 	d.SelectPane(PaneTerminal)
@@ -1115,6 +1115,7 @@ func TestWorkspaceSparseOptionalFieldsDoNotInheritSamples(t *testing.T) {
 	d.History = nil
 	d.Approvals = nil
 	d.Update = UpdateState{}
+	d.ModelConfig = nil
 	for _, sess := range d.Sessions {
 		sess.PaneTab = ""
 		sess.Model = ""
