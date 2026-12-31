@@ -358,9 +358,10 @@ func p09Enter(st *p09State) {
 	st.touch()
 }
 
-// p09ScreenKey handles Enter/Backspace and swallows keys in password mode.
-// Printable keys in prompt mode go to the input method and arrive through
-// TextClient.InsertText.
+// p09ScreenKey handles Enter/Backspace and swallows printable keys in
+// password mode. Escape and Tab are left to the window so the full-width
+// modal can close and move the focus inside itself. Printable keys in prompt
+// mode go to the input method and arrive through TextClient.InsertText.
 func p09ScreenKey(st *p09State, k ui.KeyEvent) bool {
 	if k.Mods != 0 {
 		return false
@@ -372,6 +373,8 @@ func p09ScreenKey(st *p09State, k ui.KeyEvent) bool {
 	case ui.KeyBackspace:
 		p09Backspace(st)
 		return true
+	case ui.KeyEscape, ui.KeyTab:
+		return false
 	}
 	t := st.activeTerm()
 	if t != nil && t.mode == p09ModePassword {
@@ -610,8 +613,8 @@ func p09TermBody(a *App, st *p09State, p Colors, full bool) {
 	})
 	p09TermNotice(p)
 	blink := ui.Loop(1050*time.Millisecond, ui.Linear)
-	p09TermScreen(st, blink)
-	p09StatusBar(a, st, p)
+	p09TermScreen(st, blink, full)
+	p09StatusBar(a, st, p, full)
 }
 
 func p09TermBar(st *p09State, p Colors, full bool) {
@@ -665,26 +668,32 @@ func p09TermBar(st *p09State, p Colors, full bool) {
 		ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 		)).Children(func() {
-			p09ToolButton(p, "新建终端", "plus", 14, func() { p09NewTerminal(st) })
-			p09ToolButton(p, "清屏", "rotate-ccw", 13, func() { p09ClearTerm(st) })
+			// 全宽浮层里不加悬停提示层：键盘焦点上的提示层会先吞掉 Esc；
+			// 按钮名称仍由 Label 暴露给辅助技术。
+			tip := !full
+			p09ToolButton(p, "新建终端", "plus", 14, tip, func() { p09NewTerminal(st) })
+			p09ToolButton(p, "清屏", "rotate-ccw", 13, tip, func() { p09ClearTerm(st) })
 			if full {
-				p09ToolButton(p, "退出全宽", "x", 14, func() { st.setExpanded(false) })
+				p09ToolButton(p, "退出全宽", "x", 14, tip, func() { st.setExpanded(false) })
 			} else {
-				p09ToolButton(p, "全宽打开", "expand", 14, func() { st.setExpanded(true) })
+				p09ToolButton(p, "全宽打开", "expand", 14, tip, func() { st.setExpanded(true) })
 			}
 		})
 	})
 }
 
 // p09ToolButton is the 26×26 quiet icon button of .term-tools.
-func p09ToolButton(p Colors, label, iconName string, iconSize float32, onClick func()) {
+func p09ToolButton(p Colors, label, iconName string, iconSize float32, tip bool, onClick func()) {
 	el := ui.Row().Style(s.Of(
 		s.Width(26), s.Height(26), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Transparent), s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink), s.Scale(0.96)),
-	)).Label(label).Tooltip(label).Role(ui.RoleButton).Focusable().OnClick(onClick)
+	)).Label(label).Role(ui.RoleButton).Focusable().OnClick(onClick)
+	if tip {
+		el = el.Tooltip(label)
+	}
 	el.Children(func() { icon(iconName, iconSize, p.Muted) })
 }
 
@@ -703,7 +712,7 @@ func p09TermNotice(p Colors) {
 	})
 }
 
-func p09TermScreen(st *p09State, blink *ui.Animated) {
+func p09TermScreen(st *p09State, blink *ui.Animated, full bool) {
 	el := ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p09ScreenBG),
@@ -714,6 +723,12 @@ func p09TermScreen(st *p09State, blink *ui.Animated) {
 	)).Label("安全终端输出").TextClient(p09TextClient{st: st}).OnKey(func(k ui.KeyEvent) bool {
 		return p09ScreenKey(st, k)
 	})
+	if full {
+		// In the full-width modal the terminal takes the keys directly, so
+		// typing (or the fixed password mask state) never lands on the chat
+		// composer behind it.
+		el.AutoFocus()
+	}
 	el.Children(func() {
 		ui.Dynamic(func() {
 			st.rev.Get()
@@ -823,7 +838,7 @@ func p09Cursor(blink *ui.Animated, left, top float32) {
 	))
 }
 
-func p09StatusBar(a *App, st *p09State, p Colors) {
+func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(32), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -839,8 +854,11 @@ func p09StatusBar(a *App, st *p09State, p Colors) {
 			s.Background(s.Transparent), s.TextColor(p.Muted),
 			s.Cursor(s.CursorPointer), kitButtonMotion,
 			s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-		)).Label("切至内置浏览器 ⌘B").Tooltip("切至内置浏览器（Ctrl+B）").
+		)).Label("切至内置浏览器 ⌘B").
 			Role(ui.RoleButton).Focusable().OnClick(func() { p09OpenBrowser(a, st) })
+		if !full {
+			chip = chip.Tooltip("切至内置浏览器（Ctrl+B）")
+		}
 		chip.Children(func() {
 			icon("globe", 12, p.Muted)
 			ui.Text("切至内置浏览器 ⌘B").Style(s.Of(
@@ -853,23 +871,43 @@ func p09StatusBar(a *App, st *p09State, p Colors) {
 // ---------------------------------------------------------------------------
 // Full-window terminal overlay (全宽打开 / narrow-window entry)
 
+// p09DrawOverlay keeps the full-width terminal in its own modal layer rather
+// than in the page tree: assistive technology sees only the terminal, the
+// pointer and Tab cannot reach the chat behind it, Escape or Ctrl+K closes
+// it, and the focus returns to the control that opened it. Ctrl+B still
+// switches to the browser page, since window shortcuts outside the modal
+// wait while it is open.
+//
+// 源码依据（MyGo 固定 e7379af5，vendor/mygo）：ui.Overlay（ui/overlay.go）、
+// Element.Modal 与 OverlayShortcut（ui/inputmore.go）建立独占层与还焦
+// （ui/layer.go popLayer），辅助功能树从 topModal 起读（ui/access.go
+// accessTreeIn）。细节见 docs/09.md。
 func p09DrawOverlay(a *App) {
 	st := p09StateOf(a)
-	ui.Show(st.expanded, func() {
-		p := palette(false)
-		ui.Shortcut(0, ui.KeyEscape, func() { st.setExpanded(false) })
-		root := ui.Box().Style(s.Of(
-			s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Ground),
-			s.Padding(kitInsetGap), s.Direction(s.Horizontal), s.Align(s.Stretch),
-			s.Overflow(s.Clip),
-		)).OnClick(func() {})
-		root.Children(func() {
-			ui.Column().Style(s.Of(
-				kitCardStyle(false), s.Grow(1), s.Width(s.Fill), s.Height(s.Fill),
-				s.Direction(s.Vertical),
-			)).Children(func() {
-				p09OverlayHeader(p)
-				p09TermBody(a, st, p, true)
+	ui.Show(st.expanded.Get, func() {
+		ui.Overlay(func() {
+			p := palette(false)
+			root := ui.Box().Style(s.Of(
+				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+				s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Ground),
+				s.Padding(kitInsetGap), s.Direction(s.Horizontal), s.Align(s.Stretch),
+				s.Overflow(s.Clip),
+			)).Modal().Role(ui.RoleDialog).Label("独立安全终端 · 本地演示").
+				OverlayShortcut(0, ui.KeyEscape, func() { st.setExpanded(false) }).
+				OverlayShortcut(ui.Cmd, ui.KeyK, func() {
+					st.setExpanded(false)
+					a.openPalette()
+				}).
+				OverlayShortcut(ui.Cmd, ui.KeyB, func() { p09OpenBrowser(a, st) }).
+				OnClick(func() {})
+			root.Children(func() {
+				ui.Column().Style(s.Of(
+					kitCardStyle(false), s.Grow(1), s.Width(s.Fill), s.Height(s.Fill),
+					s.Direction(s.Vertical),
+				)).Children(func() {
+					p09OverlayHeader(p)
+					p09TermBody(a, st, p, true)
+				})
 			})
 		})
 	})

@@ -539,3 +539,306 @@ func TestP05TerminalSwitchRoutesToPage09(t *testing.T) {
 		t.Errorf("full preview should close when switching to the terminal page")
 	}
 }
+
+// p05FocusedAccessName 返回辅助功能树里当前聚焦元素的名称。
+func p05FocusedAccessName(tr *ui.Tester) string {
+	for _, n := range tr.AccessAll() {
+		if n.Focused {
+			return n.Name
+		}
+	}
+	return ""
+}
+
+func p05AccessCount(tr *ui.Tester, name string) int {
+	n := 0
+	for _, a := range tr.AccessAll() {
+		if a.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+// TestP05FullOverlayFocusIsolation 检查 #118：390×796 真实外壳里打开全宽预览，
+// 它是独占的 Modal 层：下层聊天输入/发送和按钮不在辅助功能树里，Tab 只在浮层
+// 内循环，Esc（含焦点在工具栏按钮上）与关闭按钮都能一次性退出并把焦点还给
+// 触发控件；草稿保留、不误发消息。
+func TestP05FullOverlayFocusIsolation(t *testing.T) {
+	a := NewApp()
+	a.startAt(p05Page)
+	tr := ui.NewTesterWith(a.View, 390, 796, ui.TesterOptions{Now: p05TestNow()})
+	defer tr.Close()
+	d := a.Demo()
+	if !d.SetDraft(SessionBotMain, "还没发的草稿") {
+		t.Fatal("set draft failed")
+	}
+	before := len(d.Session(SessionBotMain).Messages)
+	if _, ok := tr.AccessNamed("消息"); !ok {
+		t.Fatal("composer missing before opening the full preview")
+	}
+	if err := tr.Click("全宽打开浏览器"); err != nil {
+		t.Fatalf("open full preview: %v", err)
+	}
+	if !p05StateFor(a).full {
+		t.Fatal("full preview did not open")
+	}
+	if _, ok := tr.AccessByRole(ui.RoleDialog, "Mio Preview · 全宽预览"); !ok {
+		t.Errorf("full preview is not a named dialog in the accessibility tree")
+	}
+	for _, hidden := range []string{"消息", "发送", "全宽打开浏览器", "全宽打开", "切到安全终端", "打开导航菜单", "RoamBlocks 工程 Bot"} {
+		if _, ok := tr.AccessNamed(hidden); ok {
+			t.Errorf("full preview exposes underlying %q to accessibility", hidden)
+		}
+	}
+	for _, want := range []string{"退出全宽", "刷新", "地址：127.0.0.1:5173/workbench", "手机视口", "切至安全终端"} {
+		if _, ok := tr.AccessNamed(want); !ok {
+			t.Errorf("full preview missing accessible %q", want)
+		}
+	}
+	if got := p05FocusedAccessName(tr); got != "退出全宽" {
+		t.Errorf("initial full-preview focus = %q, want 退出全宽", got)
+	}
+	allowed := map[string]bool{
+		"退出全宽": true, "刷新": true, "地址：127.0.0.1:5173/workbench": true,
+		"桌面视口": true, "手机视口": true, "截屏发给对话": true, "切至安全终端": true,
+	}
+	seen := map[string]bool{}
+	for i := 0; i < 16; i++ {
+		tr.Key(0, ui.KeyTab)
+		name := p05FocusedAccessName(tr)
+		if !allowed[name] {
+			t.Fatalf("Tab %d focused %q, outside the full preview", i, name)
+		}
+		seen[name] = true
+		if tr.Focused("消息") || tr.Focused("发送") || tr.Focused("全宽打开浏览器") {
+			t.Fatalf("Tab %d reached the chat behind the full preview", i)
+		}
+	}
+	for name := range allowed {
+		if !seen[name] {
+			t.Errorf("Tab never reached %q inside the full preview", name)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		tr.Key(ui.Shift, ui.KeyTab)
+		if name := p05FocusedAccessName(tr); !allowed[name] {
+			t.Fatalf("Shift+Tab %d focused %q, outside the full preview", i, name)
+		}
+	}
+
+	// Esc from the focused toolbar control closes in one press (the full
+	// overlay omits tooltip layers that would consume Escape first).
+	tr.Key(0, ui.KeyEscape)
+	if p05StateFor(a).full || tr.HasText("Mio Preview · 全宽预览") {
+		t.Error("Esc did not close the full preview")
+	}
+	if !tr.Focused("全宽打开浏览器") {
+		t.Errorf("focus did not return to 全宽打开浏览器 after Esc")
+	}
+	if _, ok := tr.AccessNamed("消息"); !ok {
+		t.Error("composer not accessible again after closing the full preview")
+	}
+	if got := d.Draft(SessionBotMain); got != "还没发的草稿" {
+		t.Errorf("draft after closing full preview = %q", got)
+	}
+	if got := len(d.Session(SessionBotMain).Messages); got != before {
+		t.Errorf("messages after closing full preview = %d, want %d", got, before)
+	}
+
+	// Switching the viewport inside the overlay keeps it open; Esc still
+	// closes it and restores the chat trigger.
+	if err := tr.Click("全宽打开浏览器"); err != nil {
+		t.Fatalf("reopen full preview: %v", err)
+	}
+	if err := tr.Click("手机视口"); err != nil {
+		t.Fatalf("switch viewport in full preview: %v", err)
+	}
+	if !tr.HasText("本地预览 · 390×844") {
+		t.Errorf("full preview viewport switch missing: %q", tr.Texts())
+	}
+	tr.Key(0, ui.KeyEscape)
+	if p05StateFor(a).full || !tr.Focused("全宽打开浏览器") {
+		t.Errorf("Esc after viewport switch: full=%v trigger=%v", p05StateFor(a).full, tr.Focused("全宽打开浏览器"))
+	}
+
+	// The close button also returns focus to the chat action and keeps data.
+	if err := tr.Click("全宽打开浏览器"); err != nil {
+		t.Fatalf("reopen full preview for close button: %v", err)
+	}
+	if err := tr.Click("退出全宽"); err != nil {
+		t.Fatalf("close full preview: %v", err)
+	}
+	if p05StateFor(a).full || !tr.Focused("全宽打开浏览器") {
+		t.Errorf("退出全宽: full=%v trigger=%v", p05StateFor(a).full, tr.Focused("全宽打开浏览器"))
+	}
+	if got := d.Draft(SessionBotMain); got != "还没发的草稿" {
+		t.Errorf("draft after full preview interactions = %q", got)
+	}
+	if got := len(d.Session(SessionBotMain).Messages); got != before {
+		t.Errorf("messages after full preview interactions = %d, want %d", got, before)
+	}
+}
+
+// TestP05WideFullOverlayRestoresToolbarFocus 检查 1440 宽窗从右栏工具栏打开
+// 全宽预览后，下层输入器对辅助技术隐藏，Esc 关闭并把焦点还给工具栏按钮。
+func TestP05WideFullOverlayRestoresToolbarFocus(t *testing.T) {
+	a := NewApp()
+	a.startAt(p05Page)
+	tr := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{Now: p05TestNow()})
+	defer tr.Close()
+	if err := tr.Click("全宽打开"); err != nil {
+		t.Fatalf("open full preview from toolbar: %v", err)
+	}
+	if _, ok := tr.AccessByRole(ui.RoleDialog, "Mio Preview · 全宽预览"); !ok {
+		t.Fatalf("wide full preview dialog missing")
+	}
+	if _, ok := tr.AccessNamed("消息"); ok {
+		t.Error("wide full preview exposes the composer to accessibility")
+	}
+	if _, ok := tr.AccessNamed("全宽打开"); ok {
+		t.Error("full preview toolbar should not expose an ineffective 全宽打开 button")
+	}
+	tr.Key(0, ui.KeyEscape)
+	if p05StateFor(a).full {
+		t.Error("Esc did not close the wide full preview")
+	}
+	if !tr.Focused("全宽打开") {
+		t.Errorf("focus did not return to the toolbar 全宽打开 button")
+	}
+	if _, ok := tr.AccessNamed("全宽打开"); !ok {
+		t.Error("toolbar 全宽打开 button not accessible again after closing the full preview")
+	}
+}
+
+// TestP05FullOverlayFromNarrowToolsSheet 检查 #118 与 #94 的联动：390×796
+// 抽屉的「本页工具 · 浏览器」中再次打开全宽预览时只有一层在最上，不重复、不
+// 串层；Esc 先关全宽并还原焦点到工具浮层按钮，再关工具浮层，草稿保留。
+func TestP05FullOverlayFromNarrowToolsSheet(t *testing.T) {
+	a := NewApp()
+	a.startAt(p05Page)
+	tr := ui.NewTesterWith(a.View, 390, 796, ui.TesterOptions{Now: p05TestNow()})
+	defer tr.Close()
+	d := a.Demo()
+	if !d.SetDraft(SessionBotMain, "工具浮层草稿") {
+		t.Fatal("set draft failed")
+	}
+	if err := tr.Click("打开导航菜单"); err != nil {
+		t.Fatalf("open drawer: %v", err)
+	}
+	if err := tr.Click("本页工具 · 浏览器"); err != nil {
+		t.Fatalf("open narrow browser tools sheet: %v", err)
+	}
+	tr.Frame()
+	if !shellStateFor(a).toolViewOpen.Peek() || a.DrawerOpen() {
+		t.Fatalf("browser tools sheet did not open cleanly: sheet=%v drawer=%v", shellStateFor(a).toolViewOpen.Peek(), a.DrawerOpen())
+	}
+	if err := tr.Click("全宽打开"); err != nil {
+		t.Fatalf("open full preview from tools sheet: %v", err)
+	}
+	if !p05StateFor(a).full || !shellStateFor(a).toolViewOpen.Peek() {
+		t.Fatalf("full preview over tools sheet state wrong: full=%v sheet=%v", p05StateFor(a).full, shellStateFor(a).toolViewOpen.Peek())
+	}
+	if _, ok := tr.AccessByRole(ui.RoleDialog, "Mio Preview · 全宽预览"); !ok {
+		t.Error("full preview dialog missing over the tools sheet")
+	}
+	if p05AccessCount(tr, "退出全宽") != 1 || p05AccessCount(tr, "全宽打开") != 0 {
+		t.Errorf("full preview over tools sheet state wrong: 退出全宽=%d 全宽打开=%d, want 1 and 0", p05AccessCount(tr, "退出全宽"), p05AccessCount(tr, "全宽打开"))
+	}
+	if _, ok := tr.AccessNamed("本页工具 · 浏览器"); ok {
+		t.Error("tools sheet behind the full preview is exposed to accessibility")
+	}
+	if _, ok := tr.AccessNamed("消息"); ok {
+		t.Error("chat composer behind the full preview is exposed to accessibility")
+	}
+
+	tr.Key(0, ui.KeyEscape)
+	if p05StateFor(a).full || !shellStateFor(a).toolViewOpen.Peek() {
+		t.Errorf("Esc over tools sheet should close only the full preview: full=%v sheet=%v", p05StateFor(a).full, shellStateFor(a).toolViewOpen.Peek())
+	}
+	if !tr.Focused("全宽打开") {
+		t.Error("focus did not return to 全宽打开 inside the tools sheet")
+	}
+	if _, ok := tr.AccessNamed("本页工具 · 浏览器"); !ok {
+		t.Error("tools sheet not accessible again after closing the full preview")
+	}
+	if p05AccessCount(tr, "全宽打开") != 1 {
+		t.Errorf("tools sheet 全宽打开 accessible count after closing overlay = %d, want 1", p05AccessCount(tr, "全宽打开"))
+	}
+
+	// Reopen and close by button: still a single top layer, no ineffective
+	// toolbar 全宽打开 in the foreground, and focus comes back to the sheet.
+	if err := tr.Click("全宽打开"); err != nil {
+		t.Fatalf("reopen full preview from tools sheet: %v", err)
+	}
+	if p05AccessCount(tr, "退出全宽") != 1 || p05AccessCount(tr, "全宽打开") != 0 {
+		t.Errorf("reopened full preview over tools sheet: 退出全宽=%d 全宽打开=%d, want 1 and 0", p05AccessCount(tr, "退出全宽"), p05AccessCount(tr, "全宽打开"))
+	}
+	if err := tr.Click("退出全宽"); err != nil {
+		t.Fatalf("close full preview from tools sheet: %v", err)
+	}
+	if p05StateFor(a).full || !shellStateFor(a).toolViewOpen.Peek() || !tr.Focused("全宽打开") {
+		t.Errorf("close button over tools sheet: full=%v sheet=%v focus=%v", p05StateFor(a).full, shellStateFor(a).toolViewOpen.Peek(), tr.Focused("全宽打开"))
+	}
+
+	tr.Key(0, ui.KeyEscape)
+	tr.Frame()
+	if shellStateFor(a).toolViewOpen.Peek() {
+		t.Error("second Esc should close the tools sheet")
+	}
+	if got := d.Draft(SessionBotMain); got != "工具浮层草稿" {
+		t.Errorf("draft after tools sheet flow = %q", got)
+	}
+	if _, ok := tr.AccessNamed("消息"); !ok {
+		t.Error("composer not accessible after closing the tools sheet")
+	}
+}
+
+// TestP05FullOverlayCtrlKAndNavigation 检查全宽预览打开时 Ctrl+K 先收起浮层
+// 再进入命令面板，返回 05 不会重新弹开或丢草稿；浮层内「切至安全终端」也会
+// 先收起再路由到 09。
+func TestP05FullOverlayCtrlKAndNavigation(t *testing.T) {
+	a := NewApp()
+	a.startAt(p05Page)
+	tr := ui.NewTesterWith(a.View, 390, 796, ui.TesterOptions{Now: p05TestNow()})
+	defer tr.Close()
+	d := a.Demo()
+	if !d.SetDraft(SessionBotMain, "CtrlK草稿") {
+		t.Fatal("set draft failed")
+	}
+	before := len(d.Session(SessionBotMain).Messages)
+	if err := tr.Click("全宽打开浏览器"); err != nil {
+		t.Fatal(err)
+	}
+	tr.Key(ui.Cmd, ui.KeyK)
+	if a.Page() != 8 || p05StateFor(a).full {
+		t.Fatalf("Ctrl+K from full preview: page=%d full=%v", a.Page(), p05StateFor(a).full)
+	}
+	if !tr.HasText("命令面板") || !tr.Focused("搜索会话、任务或命令") {
+		t.Errorf("Ctrl+K did not open the command palette with search focus; texts %q", tr.Texts())
+	}
+	tr.Key(0, ui.KeyEscape)
+	tr.Frame()
+	if a.Page() != p05Page || p05StateFor(a).full {
+		t.Fatalf("closing command palette: page=%d full=%v", a.Page(), p05StateFor(a).full)
+	}
+	if tr.HasText("Mio Preview · 全宽预览") {
+		t.Error("full preview reappeared after returning from the command palette")
+	}
+	if _, ok := tr.AccessNamed("消息"); !ok {
+		t.Error("composer not accessible after returning from the command palette")
+	}
+	if d.Draft(SessionBotMain) != "CtrlK草稿" || len(d.Session(SessionBotMain).Messages) != before {
+		t.Errorf("Ctrl+K flow changed demo data: draft=%q messages=%d", d.Draft(SessionBotMain), len(d.Session(SessionBotMain).Messages))
+	}
+
+	if err := tr.Click("全宽打开浏览器"); err != nil {
+		t.Fatalf("reopen full preview: %v", err)
+	}
+	if err := tr.Click("切至安全终端"); err != nil {
+		t.Fatalf("click terminal chip inside full preview: %v", err)
+	}
+	if a.Page() != 9 || p05StateFor(a).full {
+		t.Errorf("terminal switch from full preview: page=%d full=%v", a.Page(), p05StateFor(a).full)
+	}
+}
