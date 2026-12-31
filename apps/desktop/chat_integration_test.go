@@ -403,6 +403,190 @@ func TestChatDelegateReportsSurviveEditAndRegenerateRestart(t *testing.T) {
 		t.Fatal("重启后仍不应允许编辑交办来源")
 	}
 	assertReportsIntact("重启后再次尝试操作", a2, d2, s2)
+
+	// 7. 两次重启分别对同一非末条普通回复主动重新生成：每次各计一笔用量，
+	//    请求编号跨重启稳定递增且不重复，不重复去重为同一笔。
+	ordinaryReplyID := ordinaryReply.ID
+	reply2, idx2 := chatFindMessage(d2.Session(SessionMioMain), ordinaryReplyID)
+	if reply2 == nil || idx2 < 0 || idx2 >= len(d2.Session(SessionMioMain).Messages)-1 {
+		t.Fatalf("重启后找不到非末条普通回复 %s：%+v", ordinaryReplyID, reply2)
+	}
+	beforeFirst := len(d2.UsageRecordsForSession(SessionMioMain))
+	if !composerRegenerateMessage(a2, conv2, reply2) {
+		t.Fatal("重启后第一次主动重新生成失败")
+	}
+	firstRecs := d2.UsageRecordsForSession(SessionMioMain)
+	if len(firstRecs) != beforeFirst+1 {
+		t.Fatalf("重启后第一次重新生成用量数 = %d，期望 %d", len(firstRecs), beforeFirst+1)
+	}
+	firstID := firstRecs[len(firstRecs)-1].RequestID
+	if !strings.HasPrefix(firstID, "regen:") {
+		t.Errorf("第一次重新生成请求编号 = %q", firstID)
+	}
+	assertReportsIntact("重启后第一次重新生成", a2, d2, s2)
+	if err := st2.Flush(); err != nil {
+		t.Fatalf("第二次保存失败：%v", err)
+	}
+
+	a3, st3 := wsTestAttach(t, path)
+	if !st3.Status().Loaded {
+		t.Fatalf("第二次重启未加载存档：%+v", st3.Status())
+	}
+	d3 := a3.Demo()
+	s3 := delegateSceneFor(a3)
+	assertReportsIntact("第二次重启后", a3, d3, s3)
+	reply3, idx3 := chatFindMessage(d3.Session(SessionMioMain), ordinaryReplyID)
+	if reply3 == nil || idx3 < 0 || idx3 >= len(d3.Session(SessionMioMain).Messages)-1 {
+		t.Fatalf("第二次重启后找不到非末条普通回复 %s：%+v", ordinaryReplyID, reply3)
+	}
+	beforeSecond := len(d3.UsageRecordsForSession(SessionMioMain))
+	conv3 := composerConvFor(a3, 1)
+	if !composerRegenerateMessage(a3, conv3, reply3) {
+		t.Fatal("第二次重启后再次主动重新生成失败")
+	}
+	secondRecs := d3.UsageRecordsForSession(SessionMioMain)
+	if len(secondRecs) != beforeSecond+1 {
+		t.Fatalf("第二次重启重新生成用量数 = %d，期望 %d", len(secondRecs), beforeSecond+1)
+	}
+	secondID := secondRecs[len(secondRecs)-1].RequestID
+	if !strings.HasPrefix(secondID, "regen:") || secondID == firstID {
+		t.Errorf("跨重启重新生成请求编号应不同：第一次 %q，第二次 %q", firstID, secondID)
+	}
+	if len(secondRecs) != beforeFirst+2 {
+		t.Errorf("两次主动重新生成总用量 = %d，期望 %d", len(secondRecs), beforeFirst+2)
+	}
+	assertReportsIntact("第二次重启重新生成后", a3, d3, s3)
+}
+
+// TestChatEditRegenerateInterruptStopPreserveBusiness 核对重新生成与编辑重发
+// 在 #138 断线中断与主动停止时只修改自己的目标消息，不波及业务回报，重试
+// 仍使用原站长消息上下文并保留保护记录。
+func TestChatEditRegenerateInterruptStopPreserveBusiness(t *testing.T) {
+	a := NewApp()
+	a.startAt(1)
+	tt := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{Now: chatIntegrationNow()})
+	defer tt.Close()
+	tt.Frame()
+	d := a.Demo()
+	sess := d.Session(SessionMioMain)
+	seed := len(sess.Messages)
+	user := chatAppendUser(d, SessionMioMain, "普通问题用于中断")
+	reply := d.AppendMockReply(SessionMioMain, "普通回复初始")
+	reply.ReplyTo = user.ID
+	reportText := "本地模拟交办回报：任务 #22 第 2 轮结案，业务记录受保护。"
+	report := &Message{
+		ID: "biz-report-1", Origin: OriginMock, Author: "Mio", Time: "刚刚",
+		Blocks: []Block{prose(reportText)}, Kind: MessageKindDelegateReport,
+	}
+	if !d.AppendMessage(SessionMioMain, report) {
+		t.Fatal("追加业务回报失败")
+	}
+	d.Touch()
+	tt.Frame()
+
+	assertReport := func(label string) {
+		t.Helper()
+		if report.Streaming || report.Stopped || report.Interrupted || composerMessageText(report) != reportText || report.Kind != MessageKindDelegateReport {
+			t.Fatalf("%s：业务回报被改动：%+v", label, report)
+		}
+	}
+	conv := composerConvFor(a, 1)
+
+	// 1. 重新生成中途断线：目标被中断并保留已输出内容，业务回报不受影响。
+	if !composerRegenerateMessage(a, conv, reply) {
+		t.Fatal("启动重新生成失败")
+	}
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	connectionStoreFor(a).SimulateOffline()
+	tt.Frame()
+	if reply.Streaming || !reply.Interrupted || !reply.Stopped || sess.Running {
+		t.Fatalf("重新生成断线状态异常：reply=%+v running=%v", reply, sess.Running)
+	}
+	assertReport("重新生成中途断线")
+	partial := composerMessageText(reply)
+	tt.Advance(2 * time.Second)
+	if composerMessageText(reply) != partial {
+		t.Errorf("重新生成断线后旧计时器仍追加：%q", composerMessageText(reply))
+	}
+	// 重连后重试中断的普通回复：新回复沿用原站长消息上下文，业务回报保留。
+	connectionStoreFor(a).ForceOnline()
+	tt.Frame()
+	composerRetryMessage(a, conv, reply)
+	if len(sess.Messages) != seed+4 {
+		t.Fatalf("重试后消息数 = %d，期望 %d", len(sess.Messages), seed+4)
+	}
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	retried := sess.Messages[len(sess.Messages)-1]
+	if retried.ID == reply.ID || retried.ReplyTo != user.ID {
+		t.Errorf("重试回复上下文 = %+v，期望 ReplyTo %q", retried, user.ID)
+	}
+	assertReport("重新生成中断重试后")
+
+	// 2. 编辑重发中途主动停止：只停止新回复，旧轮次与业务回报保留。
+	beforeEdit := len(sess.Messages)
+	if !composerEditAndResend(a, conv, user.ID, "普通问题编辑后停止") {
+		t.Fatal("编辑重发启动失败")
+	}
+	tt.Frame()
+	if len(sess.Messages) != beforeEdit+1 {
+		t.Fatalf("编辑重发追加消息数 = %d，期望 %d", len(sess.Messages), beforeEdit+1)
+	}
+	editReply := sess.Messages[len(sess.Messages)-1]
+	if editReply.ReplyTo != user.ID {
+		t.Errorf("编辑重发回复上下文 = %+v", editReply.ReplyTo)
+	}
+	tt.Advance(80 * time.Millisecond)
+	composerStop(a, conv)
+	tt.Frame()
+	if editReply.Streaming || !editReply.Stopped || editReply.Interrupted || sess.Running {
+		t.Fatalf("编辑重发停止状态异常：editReply=%+v running=%v", editReply, sess.Running)
+	}
+	stopped := composerMessageText(editReply)
+	tt.Advance(2 * time.Second)
+	if composerMessageText(editReply) != stopped {
+		t.Errorf("编辑重发停止后仍追加：%q", composerMessageText(editReply))
+	}
+	assertReport("编辑重发主动停止后")
+
+	// 3. 编辑重发中途断线：标记中断而不追加，重连重试保留原消息上下文。
+	beforeInterrupt := len(sess.Messages)
+	if !composerEditAndResend(a, conv, user.ID, "普通问题编辑后中断") {
+		t.Fatal("再次编辑重发启动失败")
+	}
+	tt.Frame()
+	editInterrupted := sess.Messages[len(sess.Messages)-1]
+	tt.Advance(80 * time.Millisecond)
+	connectionStoreFor(a).SimulateOffline()
+	tt.Frame()
+	if editInterrupted.Streaming || !editInterrupted.Stopped || !editInterrupted.Interrupted || sess.Running {
+		t.Fatalf("编辑重发断线状态异常：%+v running=%v", editInterrupted, sess.Running)
+	}
+	if len(sess.Messages) != beforeInterrupt+1 {
+		t.Errorf("编辑重发断线追加消息：%d，期望 %d", len(sess.Messages), beforeInterrupt+1)
+	}
+	interruptedText := composerMessageText(editInterrupted)
+	tt.Advance(2 * time.Second)
+	if composerMessageText(editInterrupted) != interruptedText {
+		t.Errorf("编辑重发断线后旧计时器仍追加：%q", composerMessageText(editInterrupted))
+	}
+	assertReport("编辑重发中途断线")
+	connectionStoreFor(a).ForceOnline()
+	tt.Frame()
+	composerRetryMessage(a, conv, editInterrupted)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	retriedEdit := sess.Messages[len(sess.Messages)-1]
+	if retriedEdit.ID == editInterrupted.ID || retriedEdit.ReplyTo != user.ID {
+		t.Errorf("编辑重发中断重试上下文 = %+v，期望 ReplyTo %q", retriedEdit, user.ID)
+	}
+	assertReport("编辑重发中断重试后")
+	if got := chatMessageDisplayMarkdown(user); !strings.Contains(got, "编辑后中断") {
+		t.Errorf("站长消息 = %q", got)
+	}
 }
 
 // TestChatUsageCompactionOnPage 在 05 页长会话中验证用量环更新与压缩提示显示。

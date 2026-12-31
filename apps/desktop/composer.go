@@ -692,6 +692,9 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			conn.Touch()
 			return true
 		}
+		if src := composerReplySource(d.Session(conv.session), msg); src != nil {
+			msg.ReplyTo = src.ID
+		}
 		conn.connectionRecordReply(req, msg.ID)
 		// #143：消息只使用合成用量；同一发送请求（含断线重发）只计一次。
 		d.SimulateChatUsage(conv.session, "chat:"+req.ID)
@@ -813,12 +816,23 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 			msg.Citations = append([]MemoryCitation(nil), target.Citations...)
 			citationsChanged = true
 		}
+		if target.ReplyTo != "" {
+			msg.ReplyTo = target.ReplyTo
+		} else if src := composerReplySource(sess, target); src != nil {
+			msg.ReplyTo = src.ID
+		}
+	} else if src := composerReplySource(sess, msg); src != nil {
+		msg.ReplyTo = src.ID
 	}
 	if citationsChanged {
 		a.Demo().Touch()
 	}
 	replyText := composerCitationReply(msg.Citations)
-	query, atts := composerQueryContext(a.Demo().Session(conv.session), msg)
+	ctxReply := target
+	if ctxReply == nil {
+		ctxReply = msg
+	}
+	query, atts := composerQueryContext(sess, ctxReply)
 	if interrupted != nil {
 		conn.connectionBindRetry(interrupted, msg.ID)
 		// #143：断线中断后的重试沿用同一请求编号，重启和重复重试不重复计费。

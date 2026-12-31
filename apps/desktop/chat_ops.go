@@ -97,11 +97,17 @@ func chatReplyForTurn(a *App, sessionID, query string, attachments []string, cit
 	return chatSceneReply(a.Demo(), sessionID, query, attachments, turn)
 }
 
-// composerQueryContext 返回某条模拟回复之前最近的站长消息正文与合成附件，
-// 供场景化重试、重新生成与引用保留复用上下文。
-func composerQueryContext(sess *Session, reply *Message) (string, []string) {
+// composerReplySource 返回某条模拟回复所回应的站长消息。优先使用消息上的
+// ReplyTo，避免编辑重发或非末条重新生成后因后续轮次插入而找错上下文；
+// 旧消息没有 ReplyTo 时回退到它之前最近的站长消息。
+func composerReplySource(sess *Session, reply *Message) *Message {
 	if sess == nil {
-		return "", nil
+		return nil
+	}
+	if reply != nil && reply.ReplyTo != "" {
+		if m, _ := chatFindMessage(sess, reply.ReplyTo); m != nil && (m.FromUser || m.Origin == OriginUser) {
+			return m
+		}
 	}
 	idx := len(sess.Messages) - 1
 	if reply != nil {
@@ -112,16 +118,57 @@ func composerQueryContext(sess *Session, reply *Message) (string, []string) {
 	for i := idx - 1; i >= 0; i-- {
 		m := sess.Messages[i]
 		if m != nil && (m.FromUser || m.Origin == OriginUser) {
-			return strings.TrimSpace(chatMessageDisplayMarkdown(m)), chatAttachmentNames(m)
+			return m
 		}
 	}
 	for i := len(sess.Messages) - 1; i >= 0; i-- {
 		m := sess.Messages[i]
 		if m != nil && (m.FromUser || m.Origin == OriginUser) {
-			return strings.TrimSpace(chatMessageDisplayMarkdown(m)), chatAttachmentNames(m)
+			return m
 		}
 	}
-	return "", nil
+	return nil
+}
+
+// composerQueryContext 返回某条模拟回复所回应的站长消息正文与合成附件，
+// 供场景化重试、重新生成与引用保留复用上下文。
+func composerQueryContext(sess *Session, reply *Message) (string, []string) {
+	src := composerReplySource(sess, reply)
+	if src == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(chatMessageDisplayMarkdown(src)), chatAttachmentNames(src)
+}
+
+// nextChatOpRequestID 返回跨重启递增且不与已有用量记录冲突的主动操作请求
+// 编号。序号持久保存在 Demo.NextChatOp，重启后不复用旧的 #143 请求编号。
+func (d *Demo) nextChatOpRequestID(prefix string) string {
+	if d == nil {
+		return prefix + ":1"
+	}
+	for {
+		d.NextChatOp++
+		if d.NextChatOp < 1 {
+			d.NextChatOp = 1
+		}
+		id := fmt.Sprintf("%s:%d", prefix, d.NextChatOp)
+		if !d.usageRequestIDExists(id) {
+			d.Touch()
+			return id
+		}
+	}
+}
+
+func (d *Demo) usageRequestIDExists(id string) bool {
+	if d == nil || d.Usage == nil {
+		return false
+	}
+	for _, r := range d.Usage.Records {
+		if r != nil && r.RequestID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // composerEditAndResend 实现「编辑重发」：只改写普通聊天问答的站长消息，
@@ -147,6 +194,7 @@ func composerEditAndResend(a *App, conv *composerConv, messageID, newText string
 	if msg == nil {
 		return true
 	}
+	msg.ReplyTo = messageID
 	if len(citations) > 0 {
 		msg.Citations = append([]MemoryCitation(nil), citations...)
 		d.Touch()
@@ -172,14 +220,14 @@ func composerRegenerateMessage(a *App, conv *composerConv, target *Message) bool
 	if m == nil || idx < 0 || !chatMessageCanRegenerate(a, conv.session, m) {
 		return false
 	}
-	var query string
+	src := composerReplySource(sess, m)
+	query := ""
 	var attachments []string
-	for i := idx - 1; i >= 0; i-- {
-		prev := sess.Messages[i]
-		if prev != nil && (prev.FromUser || prev.Origin == OriginUser) {
-			query = strings.TrimSpace(chatMessageDisplayMarkdown(prev))
-			attachments = chatAttachmentNames(prev)
-			break
+	if src != nil {
+		query = strings.TrimSpace(chatMessageDisplayMarkdown(src))
+		attachments = chatAttachmentNames(src)
+		if m.ReplyTo == "" {
+			m.ReplyTo = src.ID
 		}
 	}
 	conv.cancelStream()
@@ -199,8 +247,8 @@ func composerRegenerateMessage(a *App, conv *composerConv, target *Message) bool
 	sess.Running = true
 	a.Demo().Touch()
 	conv.replies++
-	reqID := fmt.Sprintf("regen:%s:%d", m.ID, conv.replies)
-	// #143：每次主动重新生成计一笔，请求编号按目标与序号区分，不重复计费。
+	reqID := a.Demo().nextChatOpRequestID("regen:" + m.ID)
+	// #143：每次主动重新生成计一笔，请求编号跨重启持久递增，不重复计费。
 	a.Demo().SimulateChatUsage(conv.session, reqID)
 	text := chatReplyForTurn(a, conv.session, query, attachments, citations, conv.replies)
 	conv.startStreamFor(a, text, "", m.ID)
