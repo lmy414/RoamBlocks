@@ -11,6 +11,7 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -764,4 +765,348 @@ func TestConnectionStopCleansRequest(t *testing.T) {
 		t.Fatalf("停止后同文新发送消息数 = %d，期望 %d", len(sess.Messages), seed+4)
 	}
 	tt.Advance(3 * time.Second)
+}
+
+func connRetryButtons(tt *ui.Tester) []ui.AccessInfo {
+	var out []ui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == "重试" && info.Bounds.W > 0 {
+			out = append(out, info)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bounds.Y != out[j].Bounds.Y {
+			return out[i].Bounds.Y < out[j].Bounds.Y
+		}
+		return out[i].Bounds.X < out[j].Bounds.X
+	})
+	return out
+}
+
+// TestConnectionRetryPreservesCitationsAndReplyBinding 复现实机顺序：确认个人
+// 记忆后同问并流式中断，重启重连后点该中断回复的重试，必须保留原引用、作者
+// 与对应的原请求；多条中断回复并存时旧消息的重试按钮不能消耗另一条请求。
+func TestConnectionRetryPreservesCitationsAndReplyBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conn-citations.json")
+	a1 := NewApp()
+	st1 := attachWorkspaceStore(a1, path)
+	store := memoryStoreFor(a1)
+	cand := store.AddCandidate(MemoryCandidate{
+		Title: "资料代号为蓝杉三角", Summary: "蓝杉三角", Detail: "资料代号为蓝杉三角",
+		Category: MemoryCategoryFact, Scope: MemoryScopePersonal,
+		Source: "站长 · Mio 主对话", SourceSessionID: SessionMioMain, Time: "19:40",
+	})
+	if cand == nil {
+		t.Fatal("add memory candidate failed")
+	}
+	p13ConfirmCandidate(p13StateFor(a1), cand.ID)
+	a1.GoTo(1)
+	tt1 := ui.NewTesterWith(composerTestView(a1, 1, composerPlaceholder(1)), 1440, 1600,
+		ui.TesterOptions{Now: connTestNow()})
+	sess1 := a1.Demo().Session(SessionMioMain)
+	if err := tt1.Focus("消息"); err != nil {
+		tt1.Close()
+		t.Fatal(err)
+	}
+	tt1.Type("资料代号为蓝杉三角是什么")
+	tt1.Key(0, ui.KeyEnter)
+	tt1.Frame()
+	tt1.Advance(50 * time.Millisecond)
+	reply1 := sess1.Messages[len(sess1.Messages)-1]
+	if len(reply1.Citations) != 1 {
+		tt1.Close()
+		t.Fatalf("首个模拟回复引用 = %+v，期望 1 条", reply1.Citations)
+	}
+	reply1ID := reply1.ID
+	reply1Author := reply1.Author
+	connectionStoreFor(a1).SimulateOffline()
+	tt1.Frame()
+	if req := connectionStoreFor(a1).RequestByID("req-1"); req == nil || req.Status != connectionReqInterrupted || req.ReplyID != reply1ID {
+		tt1.Close()
+		t.Fatalf("中断请求 = %+v，期望绑定 %s", req, reply1ID)
+	}
+	if !reply1.Interrupted || len(reply1.Citations) != 1 {
+		tt1.Close()
+		t.Fatalf("中断回复状态或引用丢失：%+v", reply1)
+	}
+	if err := st1.Flush(); err != nil {
+		tt1.Close()
+		t.Fatal(err)
+	}
+	tt1.Close()
+
+	// 重启恢复离线、引用消息与 req-1；重连后再制造第二条中断回复，使两条并存。
+	a2 := NewApp()
+	st2 := attachWorkspaceStore(a2, path)
+	if st2.Status().LastError != "" {
+		t.Fatalf("restart load: %s", st2.Status().LastError)
+	}
+	if !connectionReconnect(a2) {
+		t.Fatal("重启后首次重连应恢复在线")
+	}
+	a2.GoTo(1)
+	tt2 := ui.NewTesterWith(composerTestView(a2, 1, composerPlaceholder(1)), 1440, 1600,
+		ui.TesterOptions{Now: connTestNow()})
+	defer tt2.Close()
+	sess2 := a2.Demo().Session(SessionMioMain)
+	restored1 := connectionFindMessage(sess2, reply1ID)
+	if restored1 == nil || len(restored1.Citations) != 1 || !restored1.Interrupted {
+		t.Fatalf("重启后原中断回复 = %+v", restored1)
+	}
+	if err := tt2.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Type("资料代号为蓝杉三角再说一次")
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Frame()
+	tt2.Advance(50 * time.Millisecond)
+	reply2 := sess2.Messages[len(sess2.Messages)-1]
+	if len(reply2.Citations) != 1 {
+		t.Fatalf("第二条模拟回复引用 = %+v，期望 1 条", reply2.Citations)
+	}
+	reply2ID := reply2.ID
+	connectionStoreFor(a2).SimulateOffline()
+	tt2.Frame()
+	conn2 := connectionStoreFor(a2)
+	req1 := conn2.RequestByID("req-1")
+	req2 := conn2.RequestByID("req-2")
+	if req1 == nil || req1.Status != connectionReqInterrupted || req1.ReplyID != reply1ID {
+		t.Fatalf("req-1 = %+v", req1)
+	}
+	if req2 == nil || req2.Status != connectionReqInterrupted || req2.ReplyID != reply2ID {
+		t.Fatalf("req-2 = %+v", req2)
+	}
+	if !connectionReconnect(a2) {
+		t.Fatal("重连应成功")
+	}
+	tt2.Frame()
+
+	buttons := connRetryButtons(tt2)
+	if len(buttons) < 2 {
+		t.Fatalf("两条中断回复应各有重试按钮，实际 %d：%+v", len(buttons), buttons)
+	}
+	// 先点旧消息（上方）的重试：只绑定 req-1，不能消耗另一条 req-2。
+	tt2.ClickAt(buttons[0].Bounds.Center())
+	tt2.Frame()
+	tt2.Advance(3 * time.Second)
+	if conn2.RequestByID("req-1") != nil {
+		t.Errorf("旧消息重试成功后 req-1 未清理：%+v", conn2.RequestByID("req-1"))
+	}
+	if req := conn2.RequestByID("req-2"); req == nil || req.Status != connectionReqInterrupted || req.ReplyID != reply2ID {
+		t.Errorf("旧消息重试错误消耗了 req-2：%+v", req)
+	}
+	new1 := sess2.Messages[len(sess2.Messages)-1]
+	if new1.ID == reply1ID || new1.ID == reply2ID {
+		t.Fatalf("重试未追加新模拟回复：%+v", new1)
+	}
+	if len(new1.Citations) != 1 || new1.Citations[0].MemoryID != reply1.Citations[0].MemoryID {
+		t.Errorf("重试回复未保留原引用：%+v", new1.Citations)
+	}
+	if new1.Author != reply1Author {
+		t.Errorf("重试回复作者 = %q，期望 %q", new1.Author, reply1Author)
+	}
+	if text := composerMessageText(new1); !strings.Contains(text, "《资料代号为蓝杉三角》v1") {
+		t.Errorf("重试回复文案缺少引用：%q", text)
+	}
+	if restored := connectionFindMessage(sess2, reply1ID); restored == nil || len(restored.Citations) != 1 || !restored.Interrupted {
+		t.Errorf("旧中断回复被改动：%+v", restored)
+	}
+
+	// 再点第二条中断回复（按钮列表第 2 个）的重试：绑定并清理 req-2，仍保留引用。
+	buttons = connRetryButtons(tt2)
+	if len(buttons) < 2 {
+		t.Fatalf("第二条中断回复缺少重试按钮：%+v", buttons)
+	}
+	tt2.ClickAt(buttons[1].Bounds.Center())
+	tt2.Frame()
+	tt2.Advance(3 * time.Second)
+	if conn2.RequestByID("req-2") != nil {
+		t.Errorf("第二条重试成功后 req-2 未清理：%+v", conn2.RequestByID("req-2"))
+	}
+	new2 := sess2.Messages[len(sess2.Messages)-1]
+	if new2.ID == new1.ID {
+		t.Fatalf("第二次重试未追加新回复：%+v", new2)
+	}
+	if len(new2.Citations) != 1 || new2.Citations[0].MemoryID != reply2.Citations[0].MemoryID {
+		t.Errorf("第二次重试未保留原引用：%+v", new2.Citations)
+	}
+	if new2.Author != reply2.Author {
+		t.Errorf("第二次重试作者 = %q，期望 %q", new2.Author, reply2.Author)
+	}
+}
+
+// TestConnectionDynamicBotOfflineRetryPendingCoexist 覆盖 #133 动态项目 Bot 会话：
+// 中断 req-1 后离线输入新草稿并重复点发送，只保留一个新 pending（req-2），
+// 原 interrupted 的 req-1 不被淘汰；关窗重启后两者并存，重连先重试旧消息
+// 清理 req-1 并保留草稿附件，再发送新草稿清理 req-2 且只追加一次。
+func TestConnectionDynamicBotOfflineRetryPendingCoexist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conn-dynamic-bot.json")
+	a1 := NewApp()
+	st1 := attachWorkspaceStore(a1, path)
+	a1.GoTo(1)
+	d := a1.Demo()
+	contact, err := d.CreateProject(DefaultProjectConfig("蓝杉云工程组", "owner/lanshan138"))
+	if err != nil {
+		t.Fatalf("create project bot: %v", err)
+	}
+	if !a1.OpenProjectMain(contact.ID) {
+		t.Fatal("OpenProjectMain failed")
+	}
+	dynID := a1.CurrentSessionID()
+	if dynID == "" || dynID == SessionBotMain || a1.Page() != 5 {
+		t.Fatalf("dynamic bot route = page %d session %q", a1.Page(), dynID)
+	}
+	a1.DemoChanged()
+	tt1 := ui.NewTesterWith(a1.View, 1440, 900, ui.TesterOptions{Now: connTestNow()})
+	tt1.Frame()
+	sess1 := a1.Demo().Session(dynID)
+	if err := tt1.Focus("消息"); err != nil {
+		tt1.Close()
+		t.Fatal(err)
+	}
+	tt1.Type("动态 Bot 的第一条指令")
+	tt1.Key(0, ui.KeyEnter)
+	tt1.Frame()
+	tt1.Advance(50 * time.Millisecond)
+	conn1 := connectionStoreFor(a1)
+	connectionStoreFor(a1).SimulateOffline()
+	tt1.Frame()
+	req1 := conn1.RequestByID("req-1")
+	if req1 == nil || req1.Status != connectionReqInterrupted || req1.SessionID != dynID {
+		tt1.Close()
+		t.Fatalf("动态会话中断请求 = %+v", req1)
+	}
+	var oldReply *Message
+	for _, m := range sess1.Messages {
+		if m != nil && m.Interrupted {
+			oldReply = m
+		}
+	}
+	if oldReply == nil {
+		tt1.Close()
+		t.Fatal("动态会话缺少中断回复")
+	}
+	oldReplyID := oldReply.ID
+	oldAuthor := oldReply.Author
+
+	// 离线输入新草稿并重复发送两次：只产生一个 pending，原 interrupted 并存。
+	if err := tt1.Focus("消息"); err != nil {
+		tt1.Close()
+		t.Fatal(err)
+	}
+	tt1.Type("离线时的新草稿")
+	tt1.Frame()
+	tt1.Key(0, ui.KeyEnter)
+	tt1.Key(0, ui.KeyEnter)
+	tt1.Frame()
+	if err := tt1.Click("发送"); err != nil {
+		tt1.Close()
+		t.Fatalf("离线点击发送失败：%v", err)
+	}
+	tt1.Frame()
+	if req := conn1.RequestByID("req-1"); req == nil || req.Status != connectionReqInterrupted || req.ReplyID != oldReplyID {
+		tt1.Close()
+		t.Fatalf("新草稿淘汰了原 interrupted：%+v", req)
+	}
+	req2 := conn1.RequestByID("req-2")
+	if req2 == nil || req2.Status != connectionReqPending || req2.SessionID != dynID {
+		tt1.Close()
+		t.Fatalf("新草稿 pending 请求 = %+v", req2)
+	}
+	if conn1.RequestByID("req-3") != nil || len(conn1.Requests) != 2 {
+		tt1.Close()
+		t.Fatalf("重复发送产生了多余请求：%+v", conn1.Requests)
+	}
+	if got := a1.Demo().Draft(dynID); got != "离线时的新草稿" {
+		tt1.Close()
+		t.Fatalf("离线新草稿 = %q", got)
+	}
+	if err := st1.Flush(); err != nil {
+		tt1.Close()
+		t.Fatal(err)
+	}
+	tt1.Close()
+
+	// 关窗重启：离线状态、req-1 interrupted、req-2 pending 与新草稿同时恢复。
+	a2 := NewApp()
+	st2 := attachWorkspaceStore(a2, path)
+	if st2.Status().LastError != "" {
+		t.Fatalf("restart load: %s", st2.Status().LastError)
+	}
+	if !a2.OpenSession(dynID) {
+		t.Fatal("reopen dynamic bot session failed")
+	}
+	if a2.CurrentSessionID() != dynID || a2.Page() != 5 {
+		t.Fatalf("restart dynamic route = page %d session %q", a2.Page(), a2.CurrentSessionID())
+	}
+	tt2 := ui.NewTesterWith(a2.View, 1440, 900, ui.TesterOptions{Now: connTestNow()})
+	defer tt2.Close()
+	tt2.Frame()
+	conn2 := connectionStoreFor(a2)
+	if conn2.Online() {
+		t.Fatal("重启后应保持离线")
+	}
+	if req := conn2.RequestByID("req-1"); req == nil || req.Status != connectionReqInterrupted || req.ReplyID != oldReplyID {
+		t.Fatalf("重启后 req-1 = %+v", req)
+	}
+	if req := conn2.RequestByID("req-2"); req == nil || req.Status != connectionReqPending || req.SessionID != dynID {
+		t.Fatalf("重启后 req-2 = %+v", req)
+	}
+	if got := a2.Demo().Draft(dynID); got != "离线时的新草稿" {
+		t.Fatalf("重启后新草稿 = %q", got)
+	}
+	if err := tt2.Click(p17ReconnectLabel); err != nil {
+		t.Fatalf("点击立即重连失败：%v", err)
+	}
+	tt2.Frame()
+	if !conn2.Online() {
+		t.Fatal("重连后仍离线")
+	}
+	// 重连后先补回附件，再点旧消息的重试：只清理 req-1，草稿附件保留。
+	connAttachGuard(t, tt2)
+	if err := tt2.Click("重试"); err != nil {
+		t.Fatalf("点击旧中断回复的重试失败：%v", err)
+	}
+	tt2.Frame()
+	tt2.Advance(3 * time.Second)
+	if conn2.RequestByID("req-1") != nil {
+		t.Errorf("重试旧消息后 req-1 未清理：%+v", conn2.RequestByID("req-1"))
+	}
+	if req := conn2.RequestByID("req-2"); req == nil || req.Status != connectionReqPending {
+		t.Errorf("重试旧消息影响了新草稿 req-2：%+v", req)
+	}
+	sess2 := a2.Demo().Session(dynID)
+	newReply := sess2.Messages[len(sess2.Messages)-1]
+	if newReply.ID == oldReplyID || newReply.Author != oldAuthor {
+		t.Errorf("重试回复作者或消息异常：%+v，期望作者 %q", newReply, oldAuthor)
+	}
+	if got := a2.Demo().Draft(dynID); got != "离线时的新草稿" || !tt2.HasText("移除附件 guard.log") {
+		t.Errorf("重试旧消息清掉了新草稿或附件：%q", got)
+	}
+	// 再发送保留的新草稿：清理 req-2，只追加一条用户消息和一条回复。
+	before := len(sess2.Messages)
+	if err := tt2.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Frame()
+	if len(sess2.Messages) != before+2 {
+		t.Fatalf("发送新草稿消息数 = %d，期望 %d", len(sess2.Messages), before+2)
+	}
+	if got := composerMessageText(sess2.Messages[before]); got != "离线时的新草稿\n附件：guard.log" {
+		t.Errorf("新草稿用户消息 = %q", got)
+	}
+	tt2.Advance(3 * time.Second)
+	if conn2.RequestByID("req-2") != nil {
+		t.Errorf("新草稿发送成功后 req-2 未清理：%+v", conn2.RequestByID("req-2"))
+	}
+	count := 0
+	for _, m := range sess2.Messages {
+		if m != nil && m.FromUser && composerMessageText(m) == "动态 Bot 的第一条指令" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("第一条用户消息出现 %d 次，期望 1 次", count)
+	}
 }

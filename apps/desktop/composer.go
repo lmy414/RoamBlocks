@@ -726,9 +726,15 @@ func composerStop(a *App, conv *composerConv) {
 
 // composerRetry starts another simulated reply for the conversation; an
 // offline connection keeps it from sending, as it does for the composer.
-// When the conversation has a send request interrupted by a disconnect,
-// the retry binds to that request so a successful retry cleans it up.
 func composerRetry(a *App, conv *composerConv) {
+	composerRetryMessage(a, conv, nil)
+}
+
+// composerRetryMessage retries the reply action under a specific turn. It
+// binds only to the interrupted request of that reply (so an old message's
+// retry button never consumes another interrupted request), preserves the
+// original author and memory citations, and cleans the request on success.
+func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 	if conv.sending.Peek() || composerOffline(a) {
 		return
 	}
@@ -738,17 +744,45 @@ func composerRetry(a *App, conv *composerConv) {
 	}
 	conv.cancelStream()
 	conn := connectionStoreFor(a)
-	interrupted := conn.InterruptedRequestForSession(conv.session)
+	var interrupted *connectionRequest
+	if target != nil {
+		interrupted = conn.InterruptedRequestForReply(conv.session, target.ID)
+	} else {
+		interrupted = conn.InterruptedRequestForSession(conv.session)
+	}
 	msg := a.Demo().StartMockReply(conv.session)
 	if msg == nil {
 		return
 	}
+	citationsChanged := false
+	if target != nil {
+		if target.Author != "" && msg.Author != target.Author {
+			msg.Author = target.Author
+			citationsChanged = true
+		}
+		if len(target.Citations) > 0 {
+			msg.Citations = append([]MemoryCitation(nil), target.Citations...)
+			citationsChanged = true
+		}
+	}
+	if citationsChanged {
+		a.Demo().Touch()
+	}
+	replyText := composerCitationReply(msg.Citations)
 	if interrupted != nil {
 		conn.connectionBindRetry(interrupted, msg.ID)
-		conv.startReplyRequest(a, interrupted.ID)
+		if replyText != "" {
+			conv.startReplyTextRequest(a, replyText, interrupted.ID)
+		} else {
+			conv.startReplyRequest(a, interrupted.ID)
+		}
 		return
 	}
-	conv.startReply(a)
+	if replyText != "" {
+		conv.startReplyText(a, replyText)
+	} else {
+		conv.startReply(a)
+	}
 }
 
 // startReply schedules the chunks of the next canned reply.
@@ -1006,7 +1040,7 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 						conv.focusDraft()
 					})
 					composerActionButton(light, "重试", "rotate-ccw", func() {
-						composerRetry(a, conv)
+						composerRetryMessage(a, conv, m)
 						conv.focusDraft()
 					})
 					if conv.session == SessionMioMain {

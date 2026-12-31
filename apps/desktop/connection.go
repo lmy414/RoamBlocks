@@ -350,8 +350,8 @@ func connectionSendSignature(sessionID, text string, attachments []string) strin
 // RequestForDraft 返回当前草稿对应的发送请求：只有尚未送达的 pending
 // （离线或重连失败时拦下的同一次发送）与仍在生成中的 sent 会按同一会话
 // 同一摘要复用，保证重复点击与断线重发去重；中断和已结束的请求不复用，
-// 用户之后重新输入相同文本会作为新的发送。草稿变化时取消旧草稿尚未发送的
-// pending 请求，避免串到别的草稿。
+// 用户之后重新输入相同文本会作为新的发送。草稿变化时只淘汰旧草稿尚未发送的
+// pending 请求，保留同会话的 interrupted 请求供原中断消息重试。
 func (c *ConnectionStore) RequestForDraft(sessionID, signature string) *connectionRequest {
 	for _, r := range c.Requests {
 		if r != nil && r.SessionID == sessionID && r.Signature == signature &&
@@ -364,7 +364,7 @@ func (c *ConnectionStore) RequestForDraft(sessionID, signature string) *connecti
 		if r == nil {
 			continue
 		}
-		if r.SessionID == sessionID && (r.Status == connectionReqPending || r.Status == connectionReqInterrupted) {
+		if r.SessionID == sessionID && r.Status == connectionReqPending {
 			continue
 		}
 		kept = append(kept, r)
@@ -462,7 +462,7 @@ func (c *ConnectionStore) connectionRecordReply(req *connectionRequest, id strin
 }
 
 // InterruptedRequestForSession 返回该会话最近一条因断线中断的请求；
-// 重试操作会绑定到它并在重试成功后清理，避免留下干扰后续发送的旧记录。
+// 仅供没有具体消息的旧重试入口使用，页面上的消息重试按回复编号匹配。
 func (c *ConnectionStore) InterruptedRequestForSession(sessionID string) *connectionRequest {
 	var found *connectionRequest
 	for _, r := range c.Requests {
@@ -471,6 +471,20 @@ func (c *ConnectionStore) InterruptedRequestForSession(sessionID string) *connec
 		}
 	}
 	return found
+}
+
+// InterruptedRequestForReply 返回该会话中正好对应这条中断回复的请求；
+// 多条中断消息并存时，旧消息的重试按钮不会误消耗另一条中断请求。
+func (c *ConnectionStore) InterruptedRequestForReply(sessionID, replyID string) *connectionRequest {
+	if replyID == "" {
+		return nil
+	}
+	for _, r := range c.Requests {
+		if r != nil && r.SessionID == sessionID && r.Status == connectionReqInterrupted && r.ReplyID == replyID {
+			return r
+		}
+	}
+	return nil
 }
 
 // connectionBindRetry 把中断请求绑定到新的模拟回复，便于成功或再次断线时
