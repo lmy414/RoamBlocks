@@ -1,0 +1,1399 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func wsTestAttach(t *testing.T, path string) (*App, *WorkspaceStore) {
+	t.Helper()
+	a := NewApp()
+	st := attachWorkspaceStore(a, path)
+	if st == nil {
+		t.Fatal("attachWorkspaceStore returned nil")
+	}
+	return a, st
+}
+
+func wsTestReadBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read workspace file: %v", err)
+	}
+	return data
+}
+
+func wsTestReadDoc(t *testing.T, path string) workspaceDocument {
+	t.Helper()
+	var doc workspaceDocument
+	if err := json.Unmarshal(wsTestReadBytes(t, path), &doc); err != nil {
+		t.Fatalf("decode workspace file: %v", err)
+	}
+	return doc
+}
+
+func wsTestWriteDoc(t *testing.T, path string, mutate func(*Demo)) []byte {
+	t.Helper()
+	a, st := wsTestAttach(t, path)
+	_ = a
+	if err := st.Flush(); err != nil {
+		t.Fatalf("flush baseline: %v", err)
+	}
+	doc := wsTestReadDoc(t, path)
+	fresh := newDemo()
+	if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
+		t.Fatalf("decode baseline demo: %v", err)
+	}
+	mutate(fresh)
+	state, err := json.Marshal(fresh)
+	if err != nil {
+		t.Fatalf("encode mutated demo: %v", err)
+	}
+	doc.Demo.State = state
+	data, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatalf("encode mutated doc: %v", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write mutated doc: %v", err)
+	}
+	return data
+}
+
+func TestWorkspacePathIsolationAndOverride(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config")
+	if got := workspacePathFor("", true, cfg); got != "" {
+		t.Errorf("isolated path = %q, want empty", got)
+	}
+	if got, want := workspacePathFor("", false, cfg), filepath.Join(cfg, "Mio", WorkspaceFileName); got != want {
+		t.Errorf("default path = %q, want %q", got, want)
+	}
+	envPath := filepath.Join(t.TempDir(), "isolated.json")
+	if got := workspacePathFor(envPath, false, cfg); got != envPath {
+		t.Errorf("env override = %q, want %q", got, envPath)
+	}
+	if got := workspacePathFor(envPath, true, cfg); got != "" {
+		t.Errorf("isolated must beat env override, got %q", got)
+	}
+	if got := workspacePathFor("  ", false, ""); got != "" {
+		t.Errorf("missing config dir path = %q, want empty", got)
+	}
+
+	// In a test binary or -capture run, even an explicit MIO_DEMO_PATH is
+	// ignored: screenshots and tests never read or write a workspace file.
+	t.Setenv("MIO_DEMO_PATH", envPath)
+	if got := workspaceDataPath(nil); got != "" {
+		t.Errorf("test binary path = %q, want empty", got)
+	}
+	if got := workspaceDataPath([]string{"-capture", "out.png"}); got != "" {
+		t.Errorf("capture path = %q, want empty", got)
+	}
+
+	// NewApp() is isolated even with MIO_DEMO_PATH set and WorkspaceStore()
+	// used in memory mode: nothing reaches disk.
+	a := NewApp()
+	a.Demo().SetDraft(SessionMioMain, "内存草稿")
+	a.Demo().SetDraft(SessionBotMain, "另一条")
+	st := a.WorkspaceStore()
+	if !st.Status().Memory {
+		t.Fatalf("NewApp workspace store status = %+v, want memory", st.Status())
+	}
+	if err := st.Touch(); err != nil {
+		t.Fatalf("memory touch: %v", err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("memory flush: %v", err)
+	}
+	if _, err := os.Stat(envPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("isolated app touched %s: %v", envPath, err)
+	}
+
+	// Two explicitly attached stores use separate files and never cross.
+	p1 := filepath.Join(t.TempDir(), "one.json")
+	p2 := filepath.Join(t.TempDir(), "two.json")
+	a1, st1 := wsTestAttach(t, p1)
+	a2, _ := wsTestAttach(t, p2)
+	a1.Demo().SetDraft(SessionMioMain, "一号")
+	if err := st1.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a2.Demo().Draft(SessionMioMain); got != "" {
+		t.Errorf("second store leaked draft %q", got)
+	}
+	if _, err := os.Stat(p2); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("second store wrote unexpectedly: %v", err)
+	}
+}
+
+func TestWorkspaceRoundTripRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "workspace.json")
+	a1, st1 := wsTestAttach(t, path)
+	d := a1.Demo()
+
+	if !d.OpenSession(SessionBotMain) {
+		t.Fatal("open bot session failed")
+	}
+	d.SetDraft(SessionBotMain, "Bot 会话草稿：重启后还在")
+	d.SetDraft(SessionMioMain, "Mio 会话草稿")
+	if sess := d.Session(SessionBotMain); sess != nil {
+		sess.Model = "GPT-5"
+		sess.Effort = "低"
+	}
+	a1.DemoChanged()
+	d.SelectPane(PaneTerminal)
+	d.SetBoardFilter(FilterDoing)
+	d.SetBoardPage(d.BoardView().Pages)
+	d.SetHistoryScope(HistoryScopeAll)
+	d.SetHistoryQuery("统筹")
+	if d.HistoryView().Pages < 2 {
+		t.Fatalf("query fixture needs 2 pages, got %d", d.HistoryView().Pages)
+	}
+	if !d.SetHistoryPage(2) {
+		t.Fatal("set history page 2 failed")
+	}
+	if !d.ResolveApproval("hot-update-14", true) {
+		t.Fatal("resolve approval failed")
+	}
+	if !d.AddTaskNote("#12", "重启前的备注") {
+		t.Fatal("add task note failed")
+	}
+	created := d.CreateTask("重启后仍存在的任务")
+	if created == nil {
+		t.Fatal("create task returned nil")
+	}
+	if c := d.Contact(ContactBotID); c != nil {
+		c.Name = "RoamBlocks 工程 Bot · 已重启"
+		a1.DemoChanged()
+	}
+	if !d.UndoArchive() {
+		t.Fatal("undo archive failed")
+	}
+	if !d.OpenTask("#12") {
+		t.Fatal("open task failed")
+	}
+	if !d.SendDraft(SessionMioMain) {
+		t.Fatal("send draft failed")
+	}
+	r1 := d.AppendMockReply(SessionMioMain, "第一条本地回复")
+	if r1 == nil {
+		t.Fatal("append mock reply failed")
+	}
+	d.SetDraft(SessionMioMain, "Mio 发送后的新草稿")
+	usedIDs := map[string]bool{}
+	for _, s := range d.Sessions {
+		for _, m := range s.Messages {
+			usedIDs[m.ID] = true
+		}
+	}
+	wantCreatedID := created.ID
+	wantNextMin := 0
+	for id := range usedIDs {
+		if n, ok := parseWorkspaceMsgNumber(id); ok && n > wantNextMin {
+			wantNextMin = n
+		}
+	}
+	if err := st1.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	stStatus := st1.Status()
+	if stStatus.Version != WorkspaceVersion || stStatus.Writes == 0 || stStatus.LastError != "" || stStatus.ReadOnly {
+		t.Fatalf("status after flush = %+v", stStatus)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("workspace file missing after flush: %v", err)
+	}
+
+	// Restart: a fresh App on the same path restores every persisted field.
+	a2, st2 := wsTestAttach(t, path)
+	d2 := a2.Demo()
+	st2Status := st2.Status()
+	if !st2Status.Loaded || st2Status.Version != WorkspaceVersion || st2Status.ReadOnly || st2Status.LastError != "" {
+		t.Fatalf("status after restore = %+v", st2Status)
+	}
+	if got := d2.Draft(SessionBotMain); got != "Bot 会话草稿：重启后还在" {
+		t.Errorf("bot draft after restart = %q", got)
+	}
+	if got := d2.Draft(SessionMioMain); got != "Mio 发送后的新草稿" {
+		t.Errorf("mio draft after restart = %q", got)
+	}
+	if s := d2.Session(SessionBotMain); s == nil || s.Model != "GPT-5" || s.Effort != "低" || s.PaneTab != PaneTerminal {
+		t.Errorf("session fields not restored: %+v", s)
+	}
+	if d2.SessionID != SessionBotMain || d2.Nav != NavBoard || d2.TaskID != "#12" {
+		t.Errorf("selection not restored: session=%q nav=%q task=%q", d2.SessionID, d2.Nav, d2.TaskID)
+	}
+	if d2.BoardFilter != FilterDoing || d2.HistoryScope != HistoryScopeAll || d2.HistoryQuery != "统筹" || d2.HistoryPage != 2 {
+		t.Errorf("filters/pages not restored: board=%q history=%q/%q/%d", d2.BoardFilter, d2.HistoryScope, d2.HistoryQuery, d2.HistoryPage)
+	}
+	if ap := d2.Approval("hot-update-14"); ap == nil || ap.Status != ApprovalApproved {
+		t.Errorf("approval status not restored: %+v", ap)
+	}
+	if ct := d2.Contact(ContactBotID); ct == nil || ct.Name != "RoamBlocks 工程 Bot · 已重启" {
+		t.Errorf("contact name not restored: %+v", ct)
+	}
+	if d2.Task(wantCreatedID) == nil {
+		t.Errorf("created task %q missing after restart", wantCreatedID)
+	}
+	if got := d2.Task("#12"); got == nil || len(got.Timeline) == 0 || got.Timeline[len(got.Timeline)-1].Text != "重启前的备注" {
+		// OpenTask/SendDraft don't add task events; the last event should be the note.
+		if got != nil {
+			t.Logf("timeline tail = %+v", got.Timeline)
+		}
+		t.Errorf("task note not restored")
+	}
+	if d2.HistoryView().Undo != nil {
+		t.Errorf("archived undo toast should stay cleared after restart")
+	}
+	foundArchived := false
+	for _, h := range d2.History {
+		if h.ID == "ha-01" {
+			foundArchived = true
+			break
+		}
+	}
+	if !foundArchived {
+		t.Errorf("restored history missing ha-01 from undo archive")
+	}
+	if len(d2.PendingApprovals()) != 1 {
+		t.Errorf("pending approval count after restart = %d, want 1", len(d2.PendingApprovals()))
+	}
+
+	// Message numbering never reuses an ID after restart.
+	if d2.nextMsg < wantNextMin {
+		t.Errorf("nextMsg = %d, want at least %d", d2.nextMsg, wantNextMin)
+	}
+	d2.SetDraft(SessionMioMain, "重启后的新消息")
+	if !d2.SendDraft(SessionMioMain) {
+		t.Fatal("send draft after restart failed")
+	}
+	sess := d2.Session(SessionMioMain)
+	last := sess.Messages[len(sess.Messages)-1]
+	if last.ID == "" || usedIDs[last.ID] {
+		t.Errorf("new message id %q duplicates a restored id", last.ID)
+	}
+	if !strings.HasPrefix(last.ID, "msg-") {
+		t.Errorf("new message id = %q, want msg-N", last.ID)
+	}
+	if n, ok := parseWorkspaceMsgNumber(last.ID); !ok || n <= wantNextMin {
+		t.Errorf("new message number = %d (%v), want > %d", n, ok, wantNextMin)
+	}
+
+	// Save again and verify the new message survives another restart.
+	if err := st2.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	a3, st3 := wsTestAttach(t, path)
+	if st3.Status().LastError != "" {
+		t.Fatalf("third load error: %s", st3.Status().LastError)
+	}
+	sess3 := a3.Demo().Session(SessionMioMain)
+	if sess3 == nil || len(sess3.Messages) == 0 || sess3.Messages[len(sess3.Messages)-1].ID != last.ID {
+		t.Errorf("new message did not survive second restart")
+	}
+}
+
+func TestWorkspaceInterruptedStreamDoesNotHang(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stream.json")
+	a1, st1 := wsTestAttach(t, path)
+	d := a1.Demo()
+	if d.StartMockReply(SessionMioMain) == nil {
+		t.Fatal("start mock reply failed")
+	}
+	if !d.AppendMockReplyChunk(SessionMioMain, "半截输出") {
+		t.Fatal("append chunk failed")
+	}
+	if !d.Session(SessionCoord).Running {
+		t.Fatal("coord seed session should start running")
+	}
+	if err := st1.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	a2, st2 := wsTestAttach(t, path)
+	if st2.Status().LastError != "" {
+		t.Fatalf("load error: %s", st2.Status().LastError)
+	}
+	d2 := a2.Demo()
+	mio := d2.Session(SessionMioMain)
+	if mio == nil || mio.Running {
+		t.Fatalf("interrupted session should not stay running: %+v", mio)
+	}
+	var stream *Message
+	for _, m := range mio.Messages {
+		if m.Stopped || m.Streaming {
+			stream = m
+		}
+	}
+	if stream == nil || stream.Streaming || !stream.Stopped {
+		t.Fatalf("interrupted message state wrong: %+v", stream)
+	}
+	if len(stream.Blocks) == 0 || stream.Blocks[0].Text != "半截输出" {
+		t.Errorf("interrupted message partial text = %+v", stream.Blocks)
+	}
+	if coord := d2.Session(SessionCoord); coord == nil || !coord.Running {
+		t.Errorf("coord default stop-button state should be preserved: %+v", coord)
+	}
+}
+
+func TestWorkspaceCorruptFilePreservedAndReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broken.json")
+	original := []byte("{not valid json")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a1, st1 := wsTestAttach(t, path)
+	st := st1.Status()
+	if !st.ReadOnly || st.LastError == "" || st.Loaded || st.Memory {
+		t.Fatalf("corrupt load status = %+v", st)
+	}
+	if got := a1.Demo().Draft(SessionMioMain); got != "" {
+		t.Errorf("corrupt load should keep default empty draft, got %q", got)
+	}
+	a1.Demo().SetDraft(SessionMioMain, "不能覆盖坏文件")
+	if err := st1.Touch(); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("Touch on corrupt = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if err := st1.Flush(); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("Flush on corrupt = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if err := flushWorkspaceOnExit(a1); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("exit flush on corrupt = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("corrupt file was overwritten: %q", got)
+	}
+
+	if err := st1.Reset(); err != nil {
+		t.Fatalf("reset after corrupt: %v", err)
+	}
+	st = st1.Status()
+	if st.ReadOnly || st.LastError != "" || st.BackupPath == "" || st.Version != WorkspaceVersion || st.Writes == 0 {
+		t.Fatalf("status after corrupt reset = %+v", st)
+	}
+	if got := wsTestReadBytes(t, st.BackupPath); string(got) != string(original) {
+		t.Errorf("backup does not hold the original corrupt bytes: %q", got)
+	}
+	if got := a1.Demo().Draft(SessionMioMain); got != "" {
+		t.Errorf("reset should restore default demo, draft = %q", got)
+	}
+	doc := wsTestReadDoc(t, path)
+	if doc.Version != WorkspaceVersion || doc.Demo == nil {
+		t.Fatalf("reset workspace doc invalid: %+v", doc)
+	}
+	a2, st2 := wsTestAttach(t, path)
+	if st2.Status().LastError != "" || st2.Status().ReadOnly || !st2.Status().Loaded {
+		t.Fatalf("load after reset status = %+v", st2.Status())
+	}
+	if got := a2.Demo().Draft(SessionMioMain); got != "" {
+		t.Errorf("reset defaults not loaded: %q", got)
+	}
+
+	// A second reset keeps the previous file too and picks a fresh backup name.
+	prev := wsTestReadBytes(t, path)
+	if err := st2.Reset(); err != nil {
+		t.Fatalf("second reset: %v", err)
+	}
+	backup2 := st2.Status().BackupPath
+	if backup2 == "" || backup2 == st.BackupPath {
+		t.Fatalf("second backup path = %q (first %q)", backup2, st.BackupPath)
+	}
+	if got := wsTestReadBytes(t, backup2); string(got) != string(prev) {
+		t.Errorf("second backup mismatch")
+	}
+}
+
+func TestWorkspaceFutureAndInvalidVersionsProtected(t *testing.T) {
+	cases := []struct {
+		name        string
+		content     string
+		wantVersion int
+		wantErrPart string
+	}{
+		{
+			name:        "future version",
+			content:     `{"version":99,"futureField":{"a":1},"demo":{"state":{}}}`,
+			wantVersion: 99,
+			wantErrPart: "future version 99",
+		},
+		{
+			name:        "version zero",
+			content:     `{"version":0,"demo":{"state":{}}}`,
+			wantErrPart: "invalid version 0",
+		},
+		{
+			name:        "missing version",
+			content:     `{"demo":{"state":{}}}`,
+			wantErrPart: "invalid version 0",
+		},
+		{
+			name:        "missing demo state",
+			content:     `{"version":1}`,
+			wantVersion: 1,
+			wantErrPart: "missing demo state",
+		},
+		{
+			name:        "empty demo object",
+			content:     `{"version":1,"demo":{"state":{}}}`,
+			wantVersion: 1,
+			wantErrPart: "contacts empty",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "case.json")
+			original := []byte(tc.content)
+			if err := os.WriteFile(path, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a, st := wsTestAttach(t, path)
+			s := st.Status()
+			if !s.ReadOnly || s.Loaded {
+				t.Fatalf("status = %+v, want read-only, not loaded", s)
+			}
+			if !strings.Contains(s.LastError, tc.wantErrPart) {
+				t.Errorf("LastError = %q, want substring %q", s.LastError, tc.wantErrPart)
+			}
+			if tc.wantVersion != 0 && s.Version != tc.wantVersion {
+				t.Errorf("Version = %d, want %d", s.Version, tc.wantVersion)
+			}
+			a.Demo().SetDraft(SessionMioMain, "不应覆盖")
+			if err := st.Flush(); !errors.Is(err, ErrWorkspaceReadOnly) {
+				t.Errorf("Flush = %v, want ErrWorkspaceReadOnly", err)
+			}
+			if got := wsTestReadBytes(t, path); string(got) != string(original) {
+				t.Errorf("protected file changed")
+			}
+			if err := st.Reset(); err != nil {
+				t.Fatalf("Reset: %v", err)
+			}
+			if got := wsTestReadBytes(t, st.Status().BackupPath); string(got) != string(original) {
+				t.Errorf("Reset backup did not preserve original")
+			}
+			if got := a.Demo().Draft(SessionMioMain); got != "" {
+				t.Errorf("Reset did not restore defaults: draft %q", got)
+			}
+			if err := st.Flush(); err != nil {
+				t.Errorf("Flush after Reset: %v", err)
+			}
+			if got := wsTestReadDoc(t, path); got.Version != WorkspaceVersion {
+				t.Errorf("reset file version = %d, want %d", got.Version, WorkspaceVersion)
+			}
+		})
+	}
+}
+
+func TestWorkspaceRejectsBrokenDemoShapes(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*Demo)
+		wantErr string
+	}{
+		{
+			name: "missing contacts",
+			mutate: func(d *Demo) {
+				d.Contacts = nil
+			},
+			wantErr: "contacts empty",
+		},
+		{
+			name: "missing sessions",
+			mutate: func(d *Demo) {
+				d.Sessions = nil
+			},
+			wantErr: "sessions empty",
+		},
+		{
+			name: "missing tasks",
+			mutate: func(d *Demo) {
+				d.Tasks = nil
+			},
+			wantErr: "tasks empty",
+		},
+		{
+			name: "missing required contact",
+			mutate: func(d *Demo) {
+				out := d.Contacts[:0]
+				for _, c := range d.Contacts {
+					if c.ID != ContactMioID {
+						out = append(out, c)
+					}
+				}
+				d.Contacts = out
+				// Keep sessions referencing an existing contact so the missing
+				// fixed contact check is what fires.
+				for _, s := range d.Sessions {
+					if s.ContactID == ContactMioID {
+						s.ContactID = ContactBotID
+					}
+				}
+			},
+			wantErr: "missing required contact",
+		},
+		{
+			name: "missing required session",
+			mutate: func(d *Demo) {
+				out := d.Sessions[:0]
+				for _, s := range d.Sessions {
+					if s.ID != SessionCoord {
+						out = append(out, s)
+					}
+				}
+				d.Sessions = out
+			},
+			wantErr: "missing required session",
+		},
+		{
+			name: "duplicate session id",
+			mutate: func(d *Demo) {
+				var src *Session
+				for _, s := range d.Sessions {
+					if s.ID == SessionDev {
+						src = s
+						break
+					}
+				}
+				d.Sessions = append(d.Sessions, src)
+			},
+			wantErr: "duplicate session id",
+		},
+		{
+			name: "session missing contact",
+			mutate: func(d *Demo) {
+				for _, s := range d.Sessions {
+					if s.ID == SessionMioMain {
+						s.ContactID = "ghost-contact"
+						break
+					}
+				}
+			},
+			wantErr: "missing contact",
+		},
+		{
+			name: "duplicate contact id",
+			mutate: func(d *Demo) {
+				cp := *d.Contacts[1]
+				d.Contacts = append(d.Contacts, &cp)
+			},
+			wantErr: "duplicate contact id",
+		},
+		{
+			name: "duplicate task id",
+			mutate: func(d *Demo) {
+				cp := *d.Tasks[0]
+				d.Tasks = append(d.Tasks, &cp)
+			},
+			wantErr: "duplicate task id",
+		},
+		{
+			name: "duplicate message id",
+			mutate: func(d *Demo) {
+				for _, s := range d.Sessions {
+					if s.ID == SessionMioMain && len(s.Messages) >= 2 {
+						s.Messages[1].ID = s.Messages[0].ID
+						break
+					}
+				}
+			},
+			wantErr: "duplicate message id",
+		},
+		{
+			name: "task missing session",
+			mutate: func(d *Demo) {
+				d.Tasks[0].SessionID = "ghost-session"
+			},
+			wantErr: "missing session",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bad-shape.json")
+			original := wsTestWriteDoc(t, path, tc.mutate)
+			a, st := wsTestAttach(t, path)
+			s := st.Status()
+			if !s.ReadOnly || s.Loaded {
+				t.Fatalf("status = %+v, want read-only, not loaded", s)
+			}
+			if !strings.Contains(s.LastError, tc.wantErr) {
+				t.Errorf("LastError = %q, want substring %q", s.LastError, tc.wantErr)
+			}
+			if got := a.Demo().Draft(SessionMioMain); got != "" {
+				t.Errorf("bad shape should fall back to defaults, draft = %q", got)
+			}
+			if err := st.Flush(); !errors.Is(err, ErrWorkspaceReadOnly) {
+				t.Errorf("Flush = %v, want ErrWorkspaceReadOnly", err)
+			}
+			if got := wsTestReadBytes(t, path); string(got) != string(original) {
+				t.Errorf("bad shape file was overwritten")
+			}
+		})
+	}
+}
+
+type wsProbeState struct {
+	Items  []string `json:"items"`
+	Resets int      `json:"-"`
+	Loads  int      `json:"-"`
+}
+
+func wsProbeExtension(state *wsProbeState) WorkspaceExtension {
+	return WorkspaceExtension{
+		Key: "probe",
+		Save: func() (any, error) {
+			return map[string]any{"items": append([]string(nil), state.Items...)}, nil
+		},
+		Load: func(raw json.RawMessage) error {
+			var payload struct {
+				Items []string `json:"items"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return err
+			}
+			state.Items = payload.Items
+			state.Loads++
+			return nil
+		},
+		Reset: func() {
+			state.Items = []string{"初始"}
+			state.Resets++
+		},
+	}
+}
+
+func TestWorkspaceExtensionsMountPreserveAndReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ext.json")
+	a1, st1 := wsTestAttach(t, path)
+	probe := &wsProbeState{Items: []string{"初始"}}
+	if err := a1.RegisterWorkspaceExtension(wsProbeExtension(probe)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	probe.Items = []string{"改动一", "改动二"}
+	if err := st1.Touch(); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+	if err := st1.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	// Add an unregistered extension slice to verify it is preserved.
+	doc := wsTestReadDoc(t, path)
+	if doc.Extensions == nil {
+		doc.Extensions = map[string]json.RawMessage{}
+	}
+	doc.Extensions["otherModule"] = json.RawMessage(`{"keep":true}`)
+	rawDoc, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(rawDoc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Registration after load applies the saved JSON immediately.
+	a2, st2 := wsTestAttach(t, path)
+	if st2.Status().LastError != "" {
+		t.Fatalf("load error: %s", st2.Status().LastError)
+	}
+	probe2 := &wsProbeState{Items: []string{"初始"}}
+	if err := a2.RegisterWorkspaceExtension(wsProbeExtension(probe2)); err != nil {
+		t.Fatalf("register after load: %v", err)
+	}
+	if probe2.Loads != 1 || len(probe2.Items) != 2 || probe2.Items[0] != "改动一" {
+		t.Fatalf("extension state not restored: %+v", probe2)
+	}
+	probe2.Items = append(probe2.Items, "重启后改动")
+	if err := st2.Flush(); err != nil {
+		t.Fatalf("flush after load: %v", err)
+	}
+	doc2 := wsTestReadDoc(t, path)
+	var other struct {
+		Keep bool `json:"keep"`
+	}
+	if err := json.Unmarshal(doc2.Extensions["otherModule"], &other); err != nil || !other.Keep {
+		t.Errorf("unknown extension slice = %s (err %v), want preserved", doc2.Extensions["otherModule"], err)
+	}
+	var probeRaw struct {
+		Items []string `json:"items"`
+	}
+	if err := json.Unmarshal(doc2.Extensions["probe"], &probeRaw); err != nil {
+		t.Fatal(err)
+	}
+	if len(probeRaw.Items) != 3 || probeRaw.Items[2] != "重启后改动" {
+		t.Errorf("probe saved items = %v", probeRaw.Items)
+	}
+
+	// Reset calls extension Reset, drops unregistered slices and writes fresh.
+	if err := st2.Reset(); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if probe2.Resets != 1 || len(probe2.Items) != 1 || probe2.Items[0] != "初始" {
+		t.Errorf("probe after reset = %+v", probe2)
+	}
+	doc3 := wsTestReadDoc(t, path)
+	if _, exists := doc3.Extensions["otherModule"]; exists {
+		t.Errorf("reset should clear extension state, found otherModule")
+	}
+	var probeAfterReset struct {
+		Items []string `json:"items"`
+	}
+	if raw, exists := doc3.Extensions["probe"]; !exists {
+		t.Errorf("probe key missing after reset")
+	} else if err := json.Unmarshal(raw, &probeAfterReset); err != nil || len(probeAfterReset.Items) != 1 || probeAfterReset.Items[0] != "初始" {
+		t.Errorf("probe after reset file = %s (err %v)", raw, err)
+	}
+	a3, st3 := wsTestAttach(t, path)
+	if st3.Status().LastError != "" {
+		t.Fatalf("load after reset error: %s", st3.Status().LastError)
+	}
+	probe3 := &wsProbeState{Items: []string{"初始"}}
+	if err := a3.RegisterWorkspaceExtension(wsProbeExtension(probe3)); err != nil {
+		t.Fatal(err)
+	}
+	if len(probe3.Items) != 1 || probe3.Items[0] != "初始" {
+		t.Errorf("probe after reset reload = %v", probe3.Items)
+	}
+}
+
+func TestWorkspaceExtensionRegistrationPanicsAndErrors(t *testing.T) {
+	a, st := wsTestAttach(t, filepath.Join(t.TempDir(), "ext-errors.json"))
+	expectPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s did not panic", name)
+			}
+		}()
+		fn()
+	}
+	expectPanic("empty key", func() {
+		_ = a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "", Save: func() (any, error) { return nil, nil },
+			Load: func(json.RawMessage) error { return nil }, Reset: func() {},
+		})
+	})
+	expectPanic("nil save", func() {
+		_ = a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "x", Load: func(json.RawMessage) error { return nil }, Reset: func() {},
+		})
+	})
+	expectPanic("nil load", func() {
+		_ = a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "x", Save: func() (any, error) { return nil, nil }, Reset: func() {},
+		})
+	})
+	expectPanic("nil reset", func() {
+		_ = a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "x", Save: func() (any, error) { return nil, nil },
+			Load: func(json.RawMessage) error { return nil },
+		})
+	})
+	good := WorkspaceExtension{
+		Key: "dup", Save: func() (any, error) { return nil, nil },
+		Load: func(json.RawMessage) error { return nil }, Reset: func() {},
+	}
+	if err := a.RegisterWorkspaceExtension(good); err != nil {
+		t.Fatalf("first register: %v", err)
+	}
+	expectPanic("duplicate key", func() {
+		_ = a.RegisterWorkspaceExtension(good)
+	})
+
+	// Save errors are reported by Touch/Flush and never create a partial file.
+	path := filepath.Join(t.TempDir(), "save-err.json")
+	a2, st2 := wsTestAttach(t, path)
+	if err := a2.RegisterWorkspaceExtension(WorkspaceExtension{
+		Key: "runaway",
+		Save: func() (any, error) {
+			return nil, errors.New("save boom")
+		},
+		Load:  func(json.RawMessage) error { return nil },
+		Reset: func() {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.Touch(); err == nil || !strings.Contains(err.Error(), "save boom") {
+		t.Errorf("Touch save error = %v", err)
+	}
+	if err := st2.Flush(); err == nil || !strings.Contains(err.Error(), "save boom") {
+		t.Errorf("Flush save error = %v", err)
+	}
+	if st2.Status().LastError == "" {
+		t.Errorf("status missing save diagnostic")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("save failure should not leave a workspace file: %v", err)
+	}
+	_ = st
+
+	// Load error marks the store read-only and keeps the file untouched.
+	loadPath := filepath.Join(t.TempDir(), "load-err.json")
+	_, baseline := wsTestAttach(t, loadPath)
+	if err := baseline.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	doc := wsTestReadDoc(t, loadPath)
+	doc.Extensions = map[string]json.RawMessage{"bad": json.RawMessage(`{"wrong":1}`)}
+	raw, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := append(raw, '\n')
+	if err := os.WriteFile(loadPath, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a3, st3 := wsTestAttach(t, loadPath)
+	if st3.Status().LastError != "" {
+		t.Fatalf("baseline load should succeed: %s", st3.Status().LastError)
+	}
+	resetCalls := 0
+	err = a3.RegisterWorkspaceExtension(WorkspaceExtension{
+		Key:   "bad",
+		Save:  func() (any, error) { return map[string]any{"ok": true}, nil },
+		Load:  func(json.RawMessage) error { return errors.New("load boom") },
+		Reset: func() { resetCalls++ },
+	})
+	if err == nil || !strings.Contains(err.Error(), "load boom") {
+		t.Errorf("register load error = %v", err)
+	}
+	if resetCalls != 1 {
+		t.Errorf("resetCalls = %d, want 1 after failed load", resetCalls)
+	}
+	if s := st3.Status(); !s.ReadOnly || !strings.Contains(s.LastError, "load boom") {
+		t.Errorf("status after extension load failure = %+v", s)
+	}
+	if err := st3.Flush(); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("Flush after load failure = %v", err)
+	}
+	if got := wsTestReadBytes(t, loadPath); string(got) != string(original) {
+		t.Errorf("file changed after extension load failure")
+	}
+}
+
+func TestWorkspaceResetFailureIsReported(t *testing.T) {
+	// Extension Reset failure: error returned, file and Demo left untouched.
+	path := filepath.Join(t.TempDir(), "reset-ext.json")
+	a, st := wsTestAttach(t, path)
+	a.Demo().SetDraft(SessionMioMain, "保留的草稿")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	original := wsTestReadBytes(t, path)
+	if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+		Key: "broken",
+		Save: func() (any, error) {
+			return map[string]any{"ok": true}, nil
+		},
+		Load:  func(json.RawMessage) error { return nil },
+		Reset: func() { panic("reset boom") },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Reset(); err == nil || !strings.Contains(err.Error(), "reset boom") {
+		t.Fatalf("Reset with panicking extension = %v, want error", err)
+	}
+	if got := a.Demo().Draft(SessionMioMain); got != "保留的草稿" {
+		t.Errorf("Demo changed by failed Reset: draft %q", got)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("file changed by failed Reset")
+	}
+	if st.Status().LastError == "" {
+		t.Errorf("failed Reset not reported in status")
+	}
+
+	// Quarantine rename failure (target replaced by a directory) is reported.
+	dirPath := filepath.Join(t.TempDir(), "as-dir.json")
+	if err := os.Mkdir(dirPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, stDir := wsTestAttach(t, dirPath)
+	if err := stDir.Reset(); err == nil {
+		t.Fatalf("Reset on directory path succeeded, want error")
+	}
+	if info, err := os.Stat(dirPath); err != nil || !info.IsDir() {
+		t.Errorf("directory path was disturbed: info=%v err=%v", info, err)
+	}
+}
+
+func TestWorkspaceCoalescesWritesAndFlushesOnClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "debounce.json")
+	a, st := wsTestAttach(t, path)
+	st.debounce = 60 * time.Millisecond
+
+	// Rapid typing coalesces into one debounced write with the latest draft.
+	for i := 0; i < 20; i++ {
+		a.Demo().SetDraft(SessionMioMain, "草稿-"+strings.Repeat("x", i))
+	}
+	if err := flushWorkspaceOnExit(a); err != nil {
+		t.Fatal(err)
+	}
+	if got := wsTestReadDoc(t, path); got.Demo == nil {
+		t.Fatal("missing demo after flush")
+	}
+	var restored Demo
+	doc := wsTestReadDoc(t, path)
+	fresh := newDemo()
+	if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
+		t.Fatal(err)
+	}
+	restored = *fresh
+	if got := restored.Draft(SessionMioMain); got != "草稿-"+strings.Repeat("x", 19) {
+		t.Errorf("immediate flush draft = %q", got)
+	}
+	firstWrites := st.Status().Writes
+	if firstWrites != 1 {
+		t.Errorf("writes after rapid touch + flush = %d, want 1", firstWrites)
+	}
+	// The stopped timer must not write a stale second copy after close.
+	time.Sleep(110 * time.Millisecond)
+	if got := st.Status().Writes; got != firstWrites {
+		t.Errorf("writes after timer window = %d, want %d", got, firstWrites)
+	}
+
+	// Debounced write without an explicit flush writes once with latest state.
+	p2 := filepath.Join(t.TempDir(), "debounced.json")
+	a2, st2 := wsTestAttach(t, p2)
+	st2.debounce = 40 * time.Millisecond
+	for i := 0; i < 15; i++ {
+		a2.Demo().SetDraft(SessionMioMain, "批次-"+strings.Repeat("y", i))
+	}
+	deadline := time.Now().Add(time.Second)
+	for st2.Status().Writes == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st2.Status().Writes != 1 {
+		t.Fatalf("debounced writes = %d, want 1", st2.Status().Writes)
+	}
+	time.Sleep(90 * time.Millisecond)
+	if st2.Status().Writes != 1 {
+		t.Errorf("debounced writes after wait = %d, want 1", st2.Status().Writes)
+	}
+	var payload workspaceDocument
+	if err := json.Unmarshal(wsTestReadBytes(t, p2), &payload); err != nil {
+		t.Fatal(err)
+	}
+	fresh2 := newDemo()
+	if err := json.Unmarshal(payload.Demo.State, fresh2); err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh2.Draft(SessionMioMain); got != "批次-"+strings.Repeat("y", 14) {
+		t.Errorf("debounced file draft = %q", got)
+	}
+}
+
+func TestWorkspaceMainThreadPosterSkipsKeystrokeEncoding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "posted.json")
+	a, st := wsTestAttach(t, path)
+	st.debounce = 25 * time.Millisecond
+
+	var saves atomic.Int64
+	if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+		Key: "counter",
+		Save: func() (any, error) {
+			saves.Add(1)
+			return map[string]any{"n": saves.Load()}, nil
+		},
+		Load:  func(json.RawMessage) error { return nil },
+		Reset: func() {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 1)
+	st.setMainPost(func(fn func()) {
+		posted <- fn
+	})
+	for i := 0; i < 50; i++ {
+		a.Demo().SetDraft(SessionMioMain, "连续输入-"+strings.Repeat("z", i))
+	}
+	if got := saves.Load(); got != 0 {
+		t.Fatalf("serialization happened during typing: %d saves", got)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file written before debounce: %v", err)
+	}
+	var flush func()
+	select {
+	case fn := <-posted:
+		flush = fn
+	case <-time.After(time.Second):
+		t.Fatal("timer did not post main-thread flush")
+	}
+	flush()
+	if st.Status().Writes != 1 {
+		t.Errorf("writes after posted flush = %d, want 1", st.Status().Writes)
+	}
+	if got := saves.Load(); got != 1 {
+		t.Errorf("save calls after posted flush = %d, want 1", got)
+	}
+	// Rapid changes followed by immediate close still flush the latest draft.
+	a.Demo().SetDraft(SessionMioMain, "退出前最后一笔")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	doc := wsTestReadDoc(t, path)
+	fresh := newDemo()
+	if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.Draft(SessionMioMain); got != "退出前最后一笔" {
+		t.Errorf("draft after immediate close flush = %q", got)
+	}
+}
+
+func TestWorkspaceDoesNotPersistTerminalSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.json")
+	a, st := wsTestAttach(t, path)
+	a.startAt(9)
+	termSecret := "super-secret-terminal-password-42"
+	term := p09StateOf(a)
+	if len(term.terms) == 0 {
+		t.Fatal("page09 has no terminal")
+	}
+	term.terms[0].mode = p09ModePrompt
+	term.terms[0].input = termSecret
+	a.Demo().SetDraft(SessionBotMain, "正常聊天草稿")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(wsTestReadBytes(t, path))
+	if strings.Contains(raw, termSecret) {
+		t.Errorf("terminal input leaked into workspace file")
+	}
+	if strings.Contains(raw, "page09") {
+		t.Errorf("page-local terminal state leaked into workspace file")
+	}
+	if !strings.Contains(raw, "正常聊天草稿") {
+		t.Errorf("demo draft missing from workspace file")
+	}
+}
+
+func TestWorkspaceEmptyObjectCloseKeepsBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty-object.json")
+	original := []byte(`{"version":1,"demo":{"state":{}}}`)
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, st := wsTestAttach(t, path)
+	if s := st.Status(); !s.ReadOnly || s.Loaded || !strings.Contains(s.LastError, "contacts empty") {
+		t.Fatalf("empty state status = %+v", s)
+	}
+	// Opening and closing must keep bad bytes exactly as they were.
+	if err := flushWorkspaceOnExit(a); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("exit flush = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if err := st.Flush(); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("explicit flush = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Fatalf("empty state file overwritten: %d bytes -> %d bytes", len(original), len(got))
+	}
+}
+
+func TestWorkspaceSparseOptionalFieldsDoNotInheritSamples(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sparse.json")
+	doc := workspaceDocument{Version: WorkspaceVersion}
+	d := newDemo()
+	// Core identity stays valid; optional sections are intentionally absent.
+	d.Nav = ""
+	d.SessionID = ""
+	d.TaskID = ""
+	d.BoardFilter = ""
+	d.BoardPage = 0
+	d.HistoryScope = ""
+	d.HistoryQuery = ""
+	d.HistoryPage = 0
+	d.History = nil
+	d.Approvals = nil
+	d.Update = UpdateState{}
+	for _, sess := range d.Sessions {
+		sess.PaneTab = ""
+		sess.Model = ""
+		sess.Effort = ""
+		sess.Draft = ""
+		sess.Messages = nil
+	}
+	state, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Demo = &workspaceDemoRecord{State: state}
+	data, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, st := wsTestAttach(t, path)
+	if status := st.Status(); status.LastError != "" || status.ReadOnly || !status.Loaded {
+		t.Fatalf("sparse load status = %+v", status)
+	}
+	got := a.Demo()
+	if len(got.History) != 0 {
+		t.Errorf("sparse state inherited sample history: %d", len(got.History))
+	}
+	if len(got.Approvals) != 0 {
+		t.Errorf("sparse state inherited sample approvals: %d", len(got.Approvals))
+	}
+	if got.Update.CurrentVersion != "" || len(got.Update.Snapshots) != 0 || len(got.Update.Changelog) != 0 {
+		t.Errorf("sparse state inherited sample update: %+v", got.Update)
+	}
+	if got.HistoryView().Undo != nil {
+		t.Errorf("sparse state inherited sample archived history")
+	}
+	if got.Nav != NavChat || got.BoardFilter != FilterAll || got.HistoryScope != HistoryScopeCurrentBot {
+		t.Errorf("normalized sparse defaults wrong: nav=%q filter=%q scope=%q", got.Nav, got.BoardFilter, got.HistoryScope)
+	}
+	if got.BoardPage != 1 || got.HistoryPage != 1 || got.SessionID != SessionMioMain || got.TaskID != "" {
+		t.Errorf("normalized sparse selection wrong: board=%d history=%d session=%q task=%q", got.BoardPage, got.HistoryPage, got.SessionID, got.TaskID)
+	}
+	mio := got.Session(SessionMioMain)
+	if mio == nil {
+		t.Fatal("sparse load lost mio main session")
+	}
+	if len(mio.Messages) != 0 || mio.Draft != "" || mio.PaneTab != "" || mio.Model != "" {
+		t.Errorf("sparse session inherited sample fields: msgs=%d draft=%q pane=%q model=%q", len(mio.Messages), mio.Draft, mio.PaneTab, mio.Model)
+	}
+}
+
+func TestWorkspaceRestoredRouteAndPageFlag(t *testing.T) {
+	// -page explicit flag is tracked separately from its default value.
+	o, err := parseOptions(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.pageSet {
+		t.Errorf("default options marked page explicit")
+	}
+	o, err = parseOptions([]string{"-page", "1"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.pageSet || o.page != 1 {
+		t.Errorf("explicit -page 1 = %+v, want pageSet true", o)
+	}
+	o, err = parseOptions([]string{"-width", "1024"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.pageSet {
+		t.Errorf("-width should not mark page explicit")
+	}
+
+	path := filepath.Join(t.TempDir(), "route.json")
+	a, st := wsTestAttach(t, path)
+	d := a.Demo()
+	// Simulate the #127 scenario: Mio keeps terminal while Bot main keeps files.
+	mio := d.Session(SessionMioMain)
+	bot := d.Session(SessionBotMain)
+	mio.PaneTab = PaneTerminal
+	bot.PaneTab = PaneFiles
+	d.SetDraft(SessionMioMain, "Mio 草稿")
+	d.SetDraft(SessionBotMain, "Bot 草稿")
+	d.OpenSession(SessionBotMain)
+	a.DemoChanged()
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	a2, st2 := wsTestAttach(t, path)
+	if st2.Status().LastError != "" {
+		t.Fatalf("load error: %s", st2.Status().LastError)
+	}
+	if a2.Page() != defaultPage {
+		t.Fatalf("newApp page = %d, want default before routing", a2.Page())
+	}
+	openRestoredWorkspacePage(a2)
+	d2 := a2.Demo()
+	if d2.SessionID != SessionBotMain {
+		t.Errorf("restored active session = %q, want bot-main", d2.SessionID)
+	}
+	if got := d2.Session(SessionMioMain).PaneTab; got != PaneTerminal {
+		t.Errorf("restored mio pane = %q, want terminal", got)
+	}
+	if got := d2.Session(SessionBotMain).PaneTab; got != PaneFiles {
+		t.Errorf("restored bot pane = %q, want files", got)
+	}
+	if got := d2.Draft(SessionMioMain); got != "Mio 草稿" {
+		t.Errorf("restored mio draft = %q", got)
+	}
+	if got := d2.Draft(SessionBotMain); got != "Bot 草稿" {
+		t.Errorf("restored bot draft = %q", got)
+	}
+	if got := a2.Page(); got != 5 {
+		t.Errorf("restored page for bot-main = %d, want 5", got)
+	}
+	if len(a2.history) != 0 {
+		t.Errorf("restored direct route should not push back history: %v", a2.history)
+	}
+
+	// Native NewApp render: the restored composer shows the Bot draft, and
+	// typing edits the restored session draft through the real input field.
+	tt := ui.NewTester(a2.View, 1440, 900)
+	if !tt.HasText("Bot 草稿") {
+		t.Fatalf("restored page 5 composer does not show Bot draft: %v", tt.Texts())
+	}
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatalf("focus restored composer: %v", err)
+	}
+	tt.Type("！")
+	if got := d2.Draft(SessionBotMain); got != "Bot 草稿！" {
+		t.Errorf("restored composer typing draft = %q", got)
+	}
+	tt.Close()
+	if err := st2.Flush(); err != nil {
+		t.Fatalf("flush after rendered typing: %v", err)
+	}
+	if got := d2.Session(SessionMioMain).PaneTab; got != PaneTerminal {
+		t.Errorf("render/routing changed mio pane to %q", got)
+	}
+
+	// Mio active with a terminal pane restores page 1 and its own draft.
+	mioPath := filepath.Join(t.TempDir(), "route-mio.json")
+	mioApp, mioStore := wsTestAttach(t, mioPath)
+	mioD := mioApp.Demo()
+	mioD.Session(SessionMioMain).PaneTab = PaneTerminal
+	mioD.Session(SessionBotMain).PaneTab = PaneFiles
+	mioD.SetDraft(SessionMioMain, "Mio 终端草稿")
+	mioD.SetDraft(SessionBotMain, "Bot 文件草稿")
+	mioD.OpenSession(SessionMioMain)
+	mioApp.DemoChanged()
+	if err := mioStore.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	mioRestored, mioRestoredStore := wsTestAttach(t, mioPath)
+	if mioRestoredStore.Status().LastError != "" {
+		t.Fatalf("mio restore error: %s", mioRestoredStore.Status().LastError)
+	}
+	openRestoredWorkspacePage(mioRestored)
+	if got := mioRestored.Page(); got != 1 {
+		t.Errorf("restored page for mio-main = %d, want 1", got)
+	}
+	if got := mioRestored.Demo().Session(SessionMioMain).PaneTab; got != PaneTerminal {
+		t.Errorf("restored mio pane = %q, want terminal", got)
+	}
+	mioTT := ui.NewTester(mioRestored.View, 1440, 900)
+	if !mioTT.HasText("Mio 终端草稿") {
+		t.Fatalf("restored page 1 composer does not show Mio draft: %v", mioTT.Texts())
+	}
+	mioTT.Close()
+	_ = mioRestoredStore.Flush()
+	_ = mioApp
+
+	// Other restored selections map to their matching pages.
+	cases := []struct {
+		name string
+		set  func(*Demo)
+		want int
+	}{
+		{"mio board", func(d *Demo) { d.OpenSession(SessionMioMain); d.SelectPane(PaneBoard) }, 1},
+		{"mio terminal", func(d *Demo) { d.OpenSession(SessionMioMain); d.SelectPane(PaneTerminal) }, 1},
+		{"bot browser", func(d *Demo) { d.OpenSession(SessionBotMain); d.SelectPane(PaneBrowser) }, 5},
+		{"bot terminal", func(d *Demo) { d.OpenSession(SessionBotMain); d.SelectPane(PaneTerminal) }, 5},
+		{"bot history", func(d *Demo) { d.OpenSession(SessionBotMain); d.SelectPane(PaneHistory) }, 5},
+		{"bot files", func(d *Demo) { d.OpenSession(SessionBotMain); d.SelectPane(PaneFiles) }, 5},
+		{"coord history", func(d *Demo) { d.OpenSession(SessionCoord); d.SelectPane(PaneHistory) }, 2},
+		{"review", func(d *Demo) { d.OpenSession(SessionReview) }, 3},
+		{"dev files", func(d *Demo) { d.OpenSession(SessionDev); d.SelectPane(PaneFiles) }, 10},
+		{"board list", func(d *Demo) { d.BackToBoard() }, 4},
+		{"task detail", func(d *Demo) { d.OpenTask("#12") }, 11},
+		{"schedule", func(d *Demo) { d.SelectNav(NavSchedule) }, 6},
+		{"memory", func(d *Demo) { d.SelectNav(NavMemory) }, 13},
+		{"update", func(d *Demo) { d.SelectNav(NavUpdate) }, 14},
+		{"settings", func(d *Demo) { d.SelectNav(NavSettings) }, 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			other := NewApp()
+			tc.set(other.Demo())
+			if got := workspaceRestoredPage(other); got != tc.want {
+				t.Errorf("restored page = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkspaceRestoreNormalizesProjectState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old-project.json")
+	a, st := wsTestAttach(t, path)
+	d := a.Demo()
+	d.Contacts[1].Profile = nil
+	d.NextProject = 0
+	d.NextSession = 0
+	for _, sess := range d.Sessions {
+		sess.Role = ""
+		sess.ParentID = ""
+	}
+	d.SetDraft(SessionBotMain, "旧数据草稿")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the optional profile/role fields from the saved JSON as old
+	// first-phase data would have them.
+	doc := wsTestReadDoc(t, path)
+	var raw map[string]any
+	if err := json.Unmarshal(doc.Demo.State, &raw); err != nil {
+		t.Fatal(err)
+	}
+	contacts, _ := raw["Contacts"].([]any)
+	if len(contacts) >= 2 {
+		if c, ok := contacts[1].(map[string]any); ok {
+			delete(c, "profile")
+		}
+	}
+	if sessions, ok := raw["Sessions"].([]any); ok {
+		for _, item := range sessions {
+			if sess, ok := item.(map[string]any); ok {
+				delete(sess, "role")
+				delete(sess, "parentId")
+			}
+		}
+	}
+	delete(raw, "NextProject")
+	delete(raw, "NextSession")
+	state, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Demo.State = state
+	data, err := json.MarshalIndent(&doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a2, st2 := wsTestAttach(t, path)
+	if status := st2.Status(); status.LastError != "" || status.ReadOnly || !status.Loaded {
+		t.Fatalf("old project data status = %+v", status)
+	}
+	got := a2.Demo()
+	bot := got.Contact(ContactBotID)
+	if bot == nil || bot.Profile == nil || bot.Profile.Dir == "" || bot.Profile.Archived {
+		t.Fatalf("old project data missing normalized profile: %+v", bot)
+	}
+	if got.NextProject < 1 || got.NextSession < 1 {
+		t.Errorf("cursors not normalized: project=%d session=%d", got.NextProject, got.NextSession)
+	}
+	for _, id := range []string{SessionMioMain, SessionBotMain, SessionCoord, SessionDev, SessionReview} {
+		sess := got.Session(id)
+		if sess == nil || sess.Role == "" {
+			t.Errorf("session %q role not normalized: %+v", id, sess)
+		}
+	}
+	if got.Draft(SessionBotMain) != "旧数据草稿" {
+		t.Errorf("draft lost during normalization: %q", got.Draft(SessionBotMain))
+	}
+}

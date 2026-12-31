@@ -23,6 +23,7 @@ const (
 // desktopOptions are the command line flags of the desktop binary.
 type desktopOptions struct {
 	page      int
+	pageSet   bool
 	capture   string
 	width     int
 	height    int
@@ -66,6 +67,8 @@ func parseOptions(args []string, stderr io.Writer) (desktopOptions, error) {
 	}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "page":
+			o.pageSet = true
 		case "width":
 			o.widthSet = true
 		case "height":
@@ -76,33 +79,73 @@ func parseOptions(args []string, stderr io.Writer) (desktopOptions, error) {
 }
 
 // run either renders one page to a PNG with ui.NewTester (-capture) or opens
-// the real native window. Capture mode never calls mygo.App.Run and production
-// mode never falls back to the Tester.
+// the real native window. Capture mode never calls mygo.App.Run, never loads or
+// writes the workspace file, and production mode never falls back to the
+// Tester. Only an ordinary window launch attaches the workspace store (#130).
 func run(args []string, stderr io.Writer) error {
 	o, err := parseOptions(args, stderr)
 	if err != nil {
 		return err
 	}
 	a := NewApp()
-	a.startAt(o.page)
 	if o.capture != "" {
+		a.startAt(o.page)
 		return captureApp(a, o.width, o.height, o.capture)
+	}
+	restored := false
+	if path := workspaceDataPath(args); path != "" {
+		st := attachWorkspaceStore(a, path)
+		restored = st.Status().Loaded
+		if msg := st.Status().LastError; msg != "" {
+			fmt.Fprintln(stderr, "mio: workspace:", msg)
+		}
+	}
+	if !o.pageSet && restored {
+		// Ordinary launch: reopen the restored session/tool/task route without
+		// calling startAt, so page samples never overwrite restored Demo state.
+		// First launch without a file and explicit -page / -capture keep their
+		// existing sample page entry.
+		openRestoredWorkspacePage(a)
+	} else {
+		a.startAt(o.page)
 	}
 	return runWindow(a, o)
 }
 
 // runWindow opens the production native window with MyGo's own UI engine.
+// Saved demo workspace changes are flushed synchronously before the window
+// closes, when the app quits (OnQuit is the last synchronous hook when the
+// system ends the session), and by the debounced writer during normal use.
 func runWindow(a *App, o desktopOptions) error {
+	flushed := false
+	flush := func() {
+		if flushed {
+			return
+		}
+		if err := flushWorkspaceOnExit(a); err != nil {
+			fmt.Fprintln(os.Stderr, "mio: workspace:", err)
+			return
+		}
+		flushed = true
+	}
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { flush() })
+	mygo.App.OnQuit(flush)
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		w := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Mio",
 			Width:     o.width,
 			Height:    o.height,
 			MinWidth:  390,
 			MinHeight: 480,
 			StateKey:  windowStateKey(o),
-			Content:   ui.View(a.View),
+			Content: ui.View(func() {
+				if st := workspaceStoreIfPresent(a); st != nil {
+					st.setMainPost(ui.Current().Post)
+				}
+				a.View()
+			}),
 		})
+		w.OnClose(func(*mygo.CloseEvent) { flush() })
 	})
 	return mygo.App.Run()
 }
