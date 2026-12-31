@@ -70,9 +70,93 @@ const step = obj({
 	verdict: nullable(verdict),
 	jobId: id,
 });
+const progressSchema = obj({
+	taskId: id,
+	projectId: id,
+	round: int(1),
+	state,
+	paused: bool,
+	reason: nullable(str(512)),
+	verdict: nullable(verdict),
+	stepId: id,
+	updatedAt: int(),
+});
+const stages = {
+	queued: "排队",
+	running: "执行中",
+	reviewReady: "已回报，待审查",
+	reviewQueued: "待独立审查",
+	reviewing: "独立审查中",
+	rework: "审查退回",
+	hold: "审查暂缓",
+	acceptance: "待站长验收",
+	closed: "已验收",
+	uncertain: "待核实",
+};
+function visible(session, t) {
+	return (
+		session.role === "private" ||
+		session.id === t.originId ||
+		(session.role === "main" && session.projectId === t.projectId)
+	);
+}
+function projection(store, t) {
+	const step = store.all("step", t.projectId, (s) => s.taskId === t.id).at(-1);
+	check(step, "缺少任务依据", "CONFLICT");
+	const project = store.get("project", t.projectId, null);
+	const paused = t.paused || project.state !== "active";
+	const reason = project.state !== "active" ? "项目暂停或归档" : t.reason;
+	return {
+		taskId: t.id,
+		projectId: t.projectId,
+		round: t.round,
+		state: t.state,
+		paused,
+		reason,
+		verdict: t.verdict,
+		stepId: step.id,
+		updatedAt: t.updatedAt,
+	};
+}
+export function progressFor(store, session) {
+	return store
+		.all("task", undefined, (t) => visible(session, t))
+		.sort((a, b) => b.updatedAt - a.updatedAt)
+		.slice(0, 20)
+		.map((t) => projection(store, t));
+}
+register(
+	"task.progress",
+	"从原对话或工程 Bot 读取任务进度及证据索引",
+	obj({ sessionId: id, taskId: id }),
+	progressSchema,
+	(ctx) => {
+		const { store, params: p } = ctx;
+		const session = store.get("session", p.sessionId, ctx.projectId);
+		const task = store.get("task", p.taskId);
+		check(visible(session, task), "会话无权查询该任务", "FORBIDDEN");
+		return projection(store, task);
+	},
+	{ scope: "optional" },
+);
+function reportProgress(store, t, step) {
+	const origin = store.get("session", t.originId);
+	const main = store.all("session", t.projectId, (s) => s.role === "main")[0];
+	const text = [
+		`任务 ${t.id}`,
+		`第 ${t.round} 轮`,
+		t.paused ? "暂停" : stages[t.state],
+		t.reason,
+		`依据 ${step.id}`,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const targets = origin.id === main.id ? [origin] : [origin, main];
+	for (const session of targets) append(store, session, "system", text, { taskId: t.id, stepId: step.id });
+}
 export function move(store, t, patch, text, sessionId = t.sessionId) {
 	const next = store.update("task", t, patch);
-	store.add("step", t.projectId, {
+	const record = store.add("step", t.projectId, {
 		taskId: t.id,
 		sessionId,
 		round: next.round,
@@ -83,6 +167,7 @@ export function move(store, t, patch, text, sessionId = t.sessionId) {
 		verdict: next.verdict,
 		jobId: next.jobId,
 	});
+	reportProgress(store, next, record);
 	return next;
 }
 export function notify(store, projectId, kind, target, text) {
@@ -155,7 +240,7 @@ export function assign(ctx, p, source = null) {
 		},
 		taskId,
 	);
-	store.add("step", projectId, {
+	const record = store.add("step", projectId, {
 		taskId,
 		sessionId: session.id,
 		round: 1,
@@ -166,7 +251,7 @@ export function assign(ctx, p, source = null) {
 		verdict: null,
 		jobId: result.jobId,
 	});
-	append(store, origin, "system", `已交办 ${p.title}`, { taskId });
+	reportProgress(store, result, record);
 	ctx.afterCommit(() => ctx.service.wake());
 	return result;
 }
@@ -398,7 +483,7 @@ register(
 			{ state: "closed", acceptance: clean(ctx.params.evidence) },
 			ctx.params.evidence,
 		);
-		append(ctx.store, ctx.store.get("session", t.originId), "system", `已验收 ${t.title}`, { taskId: t.id });
+
 		return result;
 	},
 	projectChange,

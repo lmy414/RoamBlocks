@@ -124,6 +124,12 @@ node receipt.mjs "$config" "$approvalId" success
 
 ### 任务和记忆
 
+从私人主聊或项目主聊调用 `task.progress`，传 `sessionId` 和 `taskId`。项目主聊另传顶层 `projectId`。响应的 `stepId` 指向 `task.steps` 的记录。站长能从任务详情读取执行和审查证据。
+
+每次进度变化，服务在同一事务中向交办会话和项目主聊写入阶段、轮次、阻塞原因和依据编号。两个入口相同时只回传一次。普通聊天可读取最近 20 项进度，专题只读取自己交办的任务。进度摘要不包含执行和审查正文。运行时恢复只查询原请求身份。
+
+[原账本回报](https://github.com/lmy414/RoamBlocks/blob/bdd40f9/services/mio/tasks.mjs#L443-L488) 在工作会话内保存审查依据。新增的 `reportProgress` 和 `progressFor` 沿用原步骤编号。运行 `node --test progress.test.mjs` 验证回传、去重、隔离和重启。
+
 项目默认手动审查。设置 `reviewMode: "automatic"` 并开启开发、复盘和审查权限后，执行回报自动进入独立审查。审查退回时按 `maxReworks` 限次返工，最多 3 次。超出后等待站长决定。暂停和预算仍在每轮执行前核验。
 
 遗忘移除记忆本身、历史版本和对应缓存。原聊天、原生运行时历史和已生成的回答仍按各自的权限保存。恢复时只查询原请求身份，不重新注入记忆或历史。

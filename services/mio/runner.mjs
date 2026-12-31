@@ -20,7 +20,7 @@ import {
 	validate,
 } from "./schema.mjs";
 import { encode } from "./store.mjs";
-import { finishTask, head, notify } from "./tasks.mjs";
+import { finishTask, head, move, notify, progressFor } from "./tasks.mjs";
 
 const binding = obj(
 	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
@@ -101,6 +101,7 @@ function build(service, kind, item, session, project, model) {
 		attachments: [],
 		startedAt: store.now(),
 	};
+	if (kind === "chat") job.progress = progressFor(store, session);
 	if (task) {
 		job.previous = kind === "review" ? item.report : (item.review ?? undefined);
 		job.evidence = item.evidence ?? undefined;
@@ -244,6 +245,19 @@ register(
 	},
 	scopedChange,
 );
+function updateState(store, type, item, patch) {
+	if (type === "task") {
+		const stage = patch.reason ?? (patch.state === "reviewing" ? "独立审查已启动" : "执行已启动");
+		return move(
+			store,
+			item,
+			patch,
+			stage,
+			patch.state === "reviewing" ? item.reviewSessionId : item.sessionId,
+		);
+	}
+	return store.update(type, item, patch);
+}
 export class Runner {
 	constructor(service) {
 		this.service = service;
@@ -275,7 +289,7 @@ export class Runner {
 			}
 			for (const kind of ["message", "task"]) {
 				for (const item of this.store.all(kind, undefined, (x) => activeStates.includes(x.state))) {
-					this.store.update(kind, item, { state: "uncertain", reason: "服务中断，待核对原请求" });
+					updateState(this.store, kind, item, { state: "uncertain", reason: "服务中断，待核对原请求" });
 					if (kind === "message") resultForPlan(this.store, item, "uncertain");
 				}
 			}
@@ -300,7 +314,7 @@ export class Runner {
 					} catch (e) {
 						const reason = e instanceof Fault ? e.message : "无法核实运行条件";
 						if (item.reason !== reason)
-							this.store.transaction(() => this.store.update(kind, item, { reason }));
+							this.store.transaction(() => updateState(this.store, kind, item, { reason }));
 					}
 				}
 			}
@@ -377,14 +391,17 @@ export class Runner {
 				});
 				if (!quote.allowed) {
 					const reason = `预算阻塞：${quote.reason}`;
-					if (item.reason !== reason) store.update(type, item, { reason });
+					if (item.reason !== reason) updateState(store, type, item, { reason });
 					return null;
 				}
 				store.db
 					.prepare("INSERT INTO dispatches VALUES(?,?)")
 					.run(job.id, encode(dispatchIdentity(job, project?.grantVersion ?? 0)));
 			}
-			return store.update(type, item, { state: kind === "review" ? "reviewing" : "running", reason: null });
+			return updateState(store, type, item, {
+				state: kind === "review" ? "reviewing" : "running",
+				reason: null,
+			});
 		});
 		if (!next) return;
 		const controller = new AbortController();
@@ -446,7 +463,7 @@ export class Runner {
 				store.transaction(() => {
 					const current = store.get(type, item.id, item.projectId);
 					if (activeStates.includes(current.state)) {
-						store.update(type, current, { state: "uncertain", reason: "运行结果待核实，请查询原请求" });
+						updateState(store, type, current, { state: "uncertain", reason: "运行结果待核实，请查询原请求" });
 						if (type === "message") resultForPlan(store, current, "uncertain");
 					}
 				});
@@ -470,10 +487,10 @@ export class Runner {
 					if (current.state !== "uncertain" || current.jobId !== id) return;
 					this.service.usage.cancel(id);
 					if (type === "message") {
-						this.store.update(type, current, { state: "stopped", reason: null });
+						updateState(this.store, type, current, { state: "stopped", reason: null });
 						resultForPlan(this.store, current, "stopped");
 					} else
-						this.store.update(type, current, {
+						updateState(this.store, type, current, {
 							state: job.kind === "review" ? "reviewQueued" : "queued",
 							jobId: randomUUID(),
 							paused: true,
@@ -498,7 +515,7 @@ export class Runner {
 			this.store.transaction(() => {
 				const current = this.store.get(type, item.id, pid);
 				if (activeStates.includes(current.state))
-					this.store.update(type, current, { state: "uncertain", reason: "项目授权已变化" });
+					updateState(this.store, type, current, { state: "uncertain", reason: "项目授权已变化" });
 				if (type === "message") resultForPlan(this.store, current, "uncertain");
 			});
 			this.stop(job.id);
