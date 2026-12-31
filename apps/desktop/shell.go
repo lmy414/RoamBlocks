@@ -60,6 +60,11 @@ const (
 	// sidebar folds itself and, failing that, the right card floats over the
 	// stage (design/source/inset-shell.mjs applyLayout).
 	shellMainMinWidth = 560
+	// shellPaneMinWidth and shellPaneMaxWidth bound user-resized right-card
+	// widths while keeping the default kitPaneWidth (328) intact.
+	shellPaneMinWidth = 280
+	shellPaneMaxWidth = 720
+	shellPaneHandleW  = 10
 	// shellNarrowMax is the <= 768px single-column layout.
 	shellNarrowMax = 768
 	// shellMobileBarH is the five-tab bar at the foot of the narrow layout.
@@ -254,10 +259,12 @@ type shellUnfoldKey struct {
 // shellState is the shell's per-App state, stored once in App.Local so every
 // App (and every test) gets its own signals.
 type shellState struct {
-	folded       *ui.Signal[bool] // hand-folded preference, persisted
-	drawerOpen   *ui.Signal[bool] // narrow-window drawer
-	toolViewOpen *ui.Signal[bool] // narrow-window current-page tools/details sheet
-	closedPage   *ui.Signal[int]  // page whose right card the user closed (0 none)
+	folded       *ui.Signal[bool]    // hand-folded preference, persisted
+	paneWidth    *ui.Signal[float32] // custom right-card width (0 = default kitPaneWidth), persisted
+	paneDragging *ui.Signal[bool]    // true while dragging the right-pane divider
+	drawerOpen   *ui.Signal[bool]    // narrow-window drawer
+	toolViewOpen *ui.Signal[bool]    // narrow-window current-page tools/details sheet
+	closedPage   *ui.Signal[int]     // page whose right card the user closed (0 none)
 	unfoldKey    *ui.Signal[shellUnfoldKey]
 
 	// pendingTool is the page whose narrow tools/details sheet opens once the
@@ -281,8 +288,11 @@ func shellStateFor(a *App) *shellState {
 
 func newShellState() *shellState {
 	path := shellPrefsPath()
+	prefs := readShellPrefs(path)
 	return &shellState{
-		folded:       ui.NewSignal(readShellFolded(path)),
+		folded:       ui.NewSignal(prefs.SidebarFolded),
+		paneWidth:    ui.NewSignal(normalizeStoredPaneWidth(prefs.PaneWidth)),
+		paneDragging: ui.NewSignal(false),
 		drawerOpen:   ui.NewSignal(false),
 		toolViewOpen: ui.NewSignal(false),
 		closedPage:   ui.NewSignal(0),
@@ -291,30 +301,45 @@ func newShellState() *shellState {
 	}
 }
 
-// shellPrefs is the JSON of the desktop demo preference file. Only the manual
-// sidebar fold state is kept; it is a local UI preference, never Pi data.
+// shellPrefs is the JSON of the desktop UI preference file. Only local UI
+// preferences (manual sidebar fold state and custom right-pane width) are
+// kept; it is never Pi or business demo data.
 type shellPrefs struct {
-	Version       int  `json:"version"`
-	SidebarFolded bool `json:"sidebarFolded"`
+	Version       int     `json:"version"`
+	SidebarFolded bool    `json:"sidebarFolded"`
+	PaneWidth     float32 `json:"paneWidth,omitempty"`
 }
 
-// shellPrefsPath returns the local demo preference file, or "" when this run
+// shellPrefsPath returns the local UI preference file, or "" when this run
 // must not touch a real preference:
 //
-//   - MIO_DESKTOP_PREFS names a file explicitly (tests, isolated runs);
+//   - MIO_DESKTOP_PREFS names a file explicitly (tests, isolated samples);
 //   - test binaries (MAKE/BINARY ending .test) keep state in memory only, so
 //     tests and screenshots never read or write a user's preference;
 //   - the screenshot CLI (-capture ...) is isolated the same way;
+//   - MIO_CLIENT_DIR places real-mode UI prefs under the real client directory
+//     rather than falling back to the legacy demo profile;
 //   - otherwise the desktop app uses os.UserConfigDir()/Mio/desktop-prefs.json
 //     (on Windows %AppData%\Mio\desktop-prefs.json), never a Pi Roam path.
 func shellPrefsPath() string {
-	if p := strings.TrimSpace(os.Getenv("MIO_DESKTOP_PREFS")); p != "" {
+	return shellPrefsPathFor(os.Getenv, shellIsTestBinary(), shellArgsCapture(os.Args[1:]), os.UserConfigDir)
+}
+
+func shellPrefsPathFor(
+	getenv func(string) string,
+	isTest, isCapture bool,
+	userConfigDir func() (string, error),
+) string {
+	if p := strings.TrimSpace(getenv("MIO_DESKTOP_PREFS")); p != "" {
 		return p
 	}
-	if shellIsTestBinary() || shellArgsCapture(os.Args[1:]) {
+	if isTest || isCapture {
 		return ""
 	}
-	dir, err := os.UserConfigDir()
+	if clientDir := strings.TrimSpace(getenv("MIO_CLIENT_DIR")); clientDir != "" {
+		return filepath.Join(clientDir, "desktop-prefs.json")
+	}
+	dir, err := userConfigDir()
 	if err != nil || dir == "" {
 		return ""
 	}
@@ -336,26 +361,50 @@ func shellArgsCapture(args []string) bool {
 	return false
 }
 
-func readShellFolded(path string) bool {
+func readShellPrefs(path string) shellPrefs {
 	if path == "" {
-		return false
+		return shellPrefs{}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return shellPrefs{}
 	}
 	var prefs shellPrefs
 	if err := json.Unmarshal(data, &prefs); err != nil {
-		return false
+		return shellPrefs{}
 	}
-	return prefs.SidebarFolded
+	return prefs
 }
 
-func (st *shellState) persistFolded(folded bool) {
+func normalizeStoredPaneWidth(w float32) float32 {
+	if w <= 0 {
+		return 0
+	}
+	if w < shellPaneMinWidth {
+		return shellPaneMinWidth
+	}
+	if w > shellPaneMaxWidth {
+		return shellPaneMaxWidth
+	}
+	return w
+}
+
+func normalizePaneTargetWidth(w float32) float32 {
+	if w <= 0 {
+		return kitPaneWidth
+	}
+	return normalizeStoredPaneWidth(w)
+}
+
+func (st *shellState) persistPrefs() {
 	if st == nil || st.prefsPath == "" {
 		return
 	}
-	data, err := json.Marshal(shellPrefs{Version: 1, SidebarFolded: folded})
+	data, err := json.Marshal(shellPrefs{
+		Version:       1,
+		SidebarFolded: st.folded.Peek(),
+		PaneWidth:     normalizeStoredPaneWidth(st.paneWidth.Peek()),
+	})
 	if err != nil {
 		return
 	}
@@ -375,6 +424,10 @@ func (st *shellState) persistFolded(folded bool) {
 	}
 }
 
+func (st *shellState) persistFolded(_ bool) {
+	st.persistPrefs()
+}
+
 // ---------------------------------------------------------------------------
 // Layout geometry
 
@@ -389,21 +442,50 @@ type shellGeom struct {
 	paneWidth    float32 // width of the right card when shown, 0 when closed
 }
 
-// shellGeomAt mirrors applyLayout of design/mio-ui/source/inset-shell.mjs:
-//
-//	pw = pane open ? 328 : 0
-//	gaps = pw ? 16 : 8
-//	autoFold = pw > 0 && w-52-240-pw-gaps < 560 || pw == 0 && w-52-240-8 < 560
-//	overlay  = pw > 0 && w-52-pw-gaps < 560
+// shellPaneMaxFor returns the maximum right-card width allowed at the given
+// window and sidebar widths while keeping the main card >= shellMainMinWidth
+// (side-by-side) or inside the stage (overlay).
+func shellPaneMaxFor(width, sidebarWidth float32, overlay bool) float32 {
+	var maxW float32
+	if overlay {
+		maxW = width - kitRailWidth - sidebarWidth - 2*kitInsetGap
+	} else {
+		maxW = width - kitRailWidth - sidebarWidth - 2*kitInsetGap - shellMainMinWidth
+	}
+	if maxW > shellPaneMaxWidth {
+		maxW = shellPaneMaxWidth
+	}
+	if maxW < shellPaneMinWidth {
+		if overlay {
+			if maxW < 0 {
+				return 0
+			}
+			return maxW
+		}
+		return shellPaneMinWidth
+	}
+	return maxW
+}
+
+// shellGeomAt mirrors applyLayout of design/mio-ui/source/inset-shell.mjs
+// with the default 328px right-card width.
 func shellGeomAt(width float32, userFolded, paneShown bool, unfold shellUnfoldKey) shellGeom {
+	return shellGeomAtWidth(width, userFolded, paneShown, unfold, kitPaneWidth)
+}
+
+// shellGeomAtWidth resolves the desktop shell layout for a desired right-card
+// width, preserving shellMainMinWidth (560px) on side-by-side layouts and
+// adapting to sidebar auto-fold and floating overlay modes.
+func shellGeomAtWidth(width float32, userFolded, paneShown bool, unfold shellUnfoldKey, desiredPaneW float32) shellGeom {
 	g := shellGeom{paneShown: paneShown}
 	if width <= shellNarrowMax {
 		g.narrow = true
 		return g
 	}
+	targetPaneW := normalizePaneTargetWidth(desiredPaneW)
 	paneW := float32(0)
 	if paneShown {
-		paneW = kitPaneWidth
+		paneW = targetPaneW
 	}
 	gaps := float32(kitInsetGap)
 	if paneW > 0 {
@@ -421,15 +503,15 @@ func shellGeomAt(width float32, userFolded, paneShown bool, unfold shellUnfoldKe
 		if g.paneOverlay {
 			stage := width - kitRailWidth - g.sidebarWidth
 			w := stage - 2*kitInsetGap
-			if w > kitPaneWidth {
-				w = kitPaneWidth
+			if w > targetPaneW {
+				w = targetPaneW
 			}
 			if w < 0 {
 				w = 0
 			}
 			g.paneWidth = w
 		} else {
-			g.paneWidth = kitPaneWidth
+			g.paneWidth = targetPaneW
 		}
 	}
 	return g
@@ -440,7 +522,7 @@ func shellGeomAt(width float32, userFolded, paneShown bool, unfold shellUnfoldKe
 func (st *shellState) geom(a *App, page int, width float32) shellGeom {
 	st.lastWidth = width
 	paneOpen := a.HasPanel() && st.closedPage.Get() != page
-	return shellGeomAt(width, st.folded.Get(), paneOpen, st.unfoldKey.Get())
+	return shellGeomAtWidth(width, st.folded.Get(), paneOpen, st.unfoldKey.Get(), st.paneWidth.Get())
 }
 
 // geomNow resolves the geometry outside a binding (from an API call), reading
@@ -451,11 +533,51 @@ func (st *shellState) geomNow(a *App, page int) shellGeom {
 		width = 1440
 	}
 	paneOpen := a.HasPanel() && st.closedPage.Peek() != page
-	return shellGeomAt(width, st.folded.Peek(), paneOpen, st.unfoldKey.Peek())
+	return shellGeomAtWidth(width, st.folded.Peek(), paneOpen, st.unfoldKey.Peek(), st.paneWidth.Peek())
 }
 
 // ---------------------------------------------------------------------------
 // Public shell API used by the app and #62
+
+// PaneWidth returns the current target width of the right card in DIPs
+// (default kitPaneWidth = 328).
+func (a *App) PaneWidth() float32 {
+	return normalizePaneTargetWidth(shellStateFor(a).paneWidth.Get())
+}
+
+// SetPaneWidth updates the right card's target width, clamped to the current
+// window's main-card minimum width constraint, and persists it as a local UI
+// preference.
+func (a *App) SetPaneWidth(w float32) {
+	st := shellStateFor(a)
+	winW := st.lastWidth
+	if winW <= 0 {
+		winW = 1440
+	}
+	g := st.geomNow(a, a.Page())
+	maxW := shellPaneMaxFor(winW, g.sidebarWidth, g.paneOverlay)
+	minW := float32(shellPaneMinWidth)
+	if maxW < minW {
+		minW = maxW
+	}
+	if w < minW {
+		w = minW
+	}
+	if w > maxW {
+		w = maxW
+	}
+	st.paneWidth.Set(w)
+	st.persistPrefs()
+}
+
+// ResetPaneWidth restores the right card to its default width (328 DIPs) and
+// persists the reset in the local UI preference file.
+func (a *App) ResetPaneWidth() {
+	st := shellStateFor(a)
+	st.paneWidth.Set(0)
+	st.unfoldKey.Set(shellUnfoldKey{})
+	st.persistPrefs()
+}
 
 // PanelOpen reports whether the current page has a registered panel and it is
 // shown. It follows the page and panel signals when read in a binding, so #62
@@ -691,7 +813,128 @@ func drawDesktopShell(a *App, st *shellState, page int, next func(), th shellCol
 				ui.Shortcut(0, ui.KeyEscape, func() { a.TogglePanel() })
 			})
 			drawPaneOverlayDismiss(a, th, page, size, geom)
+			drawPaneResizeHandle(a, st, th, size, geom)
 		})
+	})
+}
+
+// drawPaneResizeHandle draws the interactive divider handle on the left edge
+// of the right card (in the 8px inset gap so it never blocks scrolling inside
+// the right-pane tools or main card). Dragging resizes the right card within
+// the main-card minimum width constraint; double-clicking resets to default.
+func drawPaneResizeHandle(a *App, st *shellState, th shellColors, size ui.Reader[ui.Size], geom func() shellGeom) {
+	p := th.p
+	visible := func() bool {
+		g := geom()
+		return g.paneShown && g.paneWidth > 0
+	}
+	dragging := func() bool { return st.paneDragging.Get() }
+
+	var (
+		activeDrag bool
+		startX     float32
+		startW     float32
+	)
+
+	handle := ui.Box().Style(s.Of(
+		s.Position(s.Absolute),
+		s.Top(0), s.Bottom(0),
+		s.Width(shellPaneHandleW),
+		s.Right(func() float32 {
+			g := geom()
+			if !g.paneShown {
+				return 0
+			}
+			return g.paneWidth - 1
+		}),
+		s.ZIndex(shellPaneOverlayZ+2),
+		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.Cursor(s.CursorResizeEW),
+		s.Invisible(func() bool { return !visible() }),
+	)).Label("调整右侧栏宽度").Tooltip("拖动调整宽度 · 双击恢复默认").Group()
+
+	handle.IgnoreInput(func() bool { return !visible() })
+	handle.AccessHidden(func() bool { return !visible() })
+	handle.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			if ev.Clicks >= 2 {
+				activeDrag = false
+				st.paneDragging.Set(false)
+				a.ResetPaneWidth()
+				return
+			}
+			g := st.geomNow(a, a.Page())
+			if !g.paneShown || g.narrow {
+				return
+			}
+			activeDrag = true
+			startX = ev.Window.X
+			startW = g.paneWidth
+			st.paneDragging.Set(true)
+		case ui.PointerMove:
+			if !activeDrag {
+				return
+			}
+			winW := size.Peek().Width
+			if winW <= 0 {
+				winW = st.lastWidth
+			}
+			if winW <= 0 {
+				winW = 1440
+			}
+			g := st.geomNow(a, a.Page())
+			maxW := shellPaneMaxFor(winW, g.sidebarWidth, g.paneOverlay)
+			minW := float32(shellPaneMinWidth)
+			if maxW < minW {
+				minW = maxW
+			}
+			nextW := startW + (startX - ev.Window.X)
+			if nextW < minW {
+				nextW = minW
+			}
+			if nextW > maxW {
+				nextW = maxW
+			}
+			st.paneWidth.Set(nextW)
+		case ui.PointerRelease, ui.PointerCancel:
+			if !activeDrag {
+				return
+			}
+			activeDrag = false
+			st.paneDragging.Set(false)
+			st.persistPrefs()
+		}
+	})
+
+	handle.Children(func() {
+		ui.Box().Style(s.Of(
+			s.Width(func() float32 {
+				if dragging() {
+					return 3
+				}
+				return 2
+			}),
+			s.Height(func() float32 {
+				if dragging() {
+					return 48
+				}
+				return 36
+			}),
+			s.Radius(999),
+			s.Background(func() s.Color {
+				if dragging() {
+					return p.Ink.Alpha(0.55)
+				}
+				return p.Strong
+			}),
+			shellHoverMotion,
+			s.GroupHover(s.Width(3), s.Height(48), s.Background(p.Muted)),
+		))
 	})
 }
 
@@ -844,6 +1087,7 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 			return nil
 		}),
 		shellPaneMotion,
+		s.When(func() bool { return st.paneDragging.Get() }, ui.Animate(nil)),
 	))
 	card.IgnoreInput(func() bool { return !open() })
 	card.AccessHidden(func() bool { return !open() })
