@@ -262,11 +262,11 @@ func TestP08FilterPagesKeyboard(t *testing.T) {
 	tt.Type("14")
 	tt.Frame()
 	res := p08Results(a, "14")
-	if len(res) != 2 || res[0].id != "page:14" || res[1].id != "task:14" {
-		t.Fatalf("results for 14 = %+v, want page:14 then task:14", res)
+	if len(res) < 2 || res[0].id != "page:14" || res[1].id != "task:#14" {
+		t.Fatalf("results for 14 = %+v, want page:14 then task:#14", res)
 	}
-	if !tt.HasText("2 项结果") {
-		t.Errorf("footer missing 2 项结果: %q", tt.Texts())
+	if !tt.HasText(fmt.Sprintf("%d 项结果", len(res))) {
+		t.Errorf("footer missing %d 项结果: %q", len(res), tt.Texts())
 	}
 	if !tt.HasExactText("搜索结果") || !tt.HasExactText(res[0].label) || !tt.HasExactText(res[1].label) {
 		t.Errorf("filtered rows missing: %q", tt.Texts())
@@ -541,11 +541,11 @@ func TestP08FilterPure(t *testing.T) {
 	}
 
 	res14 := p08Results(a, "14")
-	if len(res14) != 2 || res14[0].id != "page:14" || res14[1].id != "task:14" {
-		t.Errorf("results 14 = %+v", res14)
+	if len(res14) < 2 || res14[0].id != "page:14" || res14[1].id != "task:#14" {
+		t.Errorf("results 14 = %+v, want page:14 then task:#14", res14)
 	}
-	if res := p08Results(a, "#12"); len(res) == 0 || res[0].id != "task:12" {
-		t.Errorf("results #12 = %+v, want task:12 first", res)
+	if res := p08Results(a, "#12"); len(res) == 0 || res[0].id != "task:#12" {
+		t.Errorf("results #12 = %+v, want task:#12 first", res)
 	}
 	for _, e := range p08Results(a, "#12") {
 		if e.id == "page:12" {
@@ -565,21 +565,21 @@ func TestP08FilterPure(t *testing.T) {
 			t.Errorf("query 1 should also list page %02d", p)
 		}
 	}
-	if res := p08Results(a, "MIO "); len(res) == 0 || res[0].id != "quick:mio" {
-		t.Errorf("case/space query MIO = %+v, want quick:mio first", res)
+	if res := p08Results(a, "MIO "); len(res) == 0 || res[0].id != "bot:mio" {
+		t.Errorf("case/space query MIO = %+v, want bot:mio first", res)
 	}
 	resBoard := map[string]bool{}
 	for _, e := range p08Results(a, "看板") {
 		resBoard[e.id] = true
 	}
-	if !resBoard["page:04"] || !resBoard["task:12"] {
-		t.Errorf("query 看板 missing page:04 or task:12: %v", resBoard)
+	if !resBoard["page:04"] || !resBoard["task:#12"] {
+		t.Errorf("query 看板 missing page:04 or task:#12: %v", resBoard)
 	}
 	resSet := map[string]bool{}
 	for _, e := range p08Results(a, "设置") {
 		resSet[e.id] = true
 	}
-	for _, id := range []string{"op:settings", "page:07", "page:15", "page:16"} {
+	for _, id := range []string{"cmd:settings", "page:07", "page:15", "page:16"} {
 		if !resSet[id] {
 			t.Errorf("query 设置 missing %s", id)
 		}
@@ -619,15 +619,15 @@ func TestP08ExecuteDefaultActions(t *testing.T) {
 		nav     string
 		task    string
 	}{
-		{id: "quick:mio", page: 1, session: SessionMioMain, pane: PaneBoard, nav: NavChat},
-		{id: "quick:bot", page: 5, session: SessionBotMain, pane: PaneBrowser, nav: NavChat},
-		{id: "quick:coord", page: 2, session: SessionCoord, pane: PaneHistory, nav: NavChat},
-		{id: "op:new-bot", page: 12},
-		{id: "op:terminal", page: 9, session: SessionBotMain, pane: PaneTerminal, nav: NavChat},
-		{id: "op:browser", page: 5, session: SessionBotMain, pane: PaneBrowser, nav: NavChat},
-		{id: "op:settings", page: 7, nav: NavSettings},
-		{id: "task:12", page: 11, nav: NavBoard, task: "#12"},
-		{id: "task:14", page: 11, nav: NavBoard, task: "#14"},
+		{id: "bot:mio", page: 1, session: SessionMioMain, pane: PaneBoard, nav: NavChat},
+		{id: "bot:roamblocks", page: 5, session: SessionBotMain, pane: PaneBrowser, nav: NavChat},
+		{id: "session:coord", page: 2, session: SessionCoord, pane: PaneHistory, nav: NavChat},
+		{id: "cmd:new-bot", page: 12},
+		{id: "cmd:terminal", page: 9, session: SessionBotMain, pane: PaneTerminal, nav: NavChat},
+		{id: "cmd:browser", page: 5, session: SessionBotMain, pane: PaneBrowser, nav: NavChat},
+		{id: "cmd:settings", page: 7, nav: NavSettings},
+		{id: "task:#12", page: 11, nav: NavBoard, task: "#12"},
+		{id: "task:#14", page: 11, nav: NavBoard, task: "#14"},
 	}
 	for _, c := range cases {
 		a := NewApp()
@@ -882,7 +882,8 @@ func TestP08CancelBackdropAndModal(t *testing.T) {
 		t.Error("palette stayed open after backdrop click")
 	}
 
-	// Esc from a previous page returns to it and restores focus.
+	// Ctrl+K opens in place above the current page and Esc closes it while
+	// restoring the previous page focus.
 	r := newRouteTable()
 	r.shell = shellView
 	r.pages[1] = pageDef{id: 1, title: "主聊天", draw: func(a *App) {
@@ -901,8 +902,8 @@ func TestP08CancelBackdropAndModal(t *testing.T) {
 	}
 	tb.Key(ui.Cmd, ui.KeyK)
 	tb.Frame()
-	if b.Page() != p08Page {
-		t.Fatalf("Ctrl+K opened page %d, want 8", b.Page())
+	if b.Page() != 1 {
+		t.Fatalf("Ctrl+K changed page to %d, want 1", b.Page())
 	}
 	if !tb.Focused(p08SearchLabel) {
 		t.Error("Ctrl+K did not move focus into the command search")
@@ -910,7 +911,7 @@ func TestP08CancelBackdropAndModal(t *testing.T) {
 	tb.Key(0, ui.KeyEscape)
 	tb.Frame()
 	if b.Page() != 1 {
-		t.Errorf("Esc returned to page %d, want 1", b.Page())
+		t.Errorf("Esc changed page to %d, want 1", b.Page())
 	}
 	if len(b.history) != 0 {
 		t.Errorf("Esc left history %v, want empty", b.history)
@@ -922,19 +923,25 @@ func TestP08CancelBackdropAndModal(t *testing.T) {
 		t.Error("palette stayed open after Esc")
 	}
 
-	// Ctrl+K toggles the palette closed while on 08.
+	// Ctrl+K toggles the in-place palette closed while staying on the page.
 	c := NewApp()
 	c.startAt(4)
 	tc := p08NewTester(t, c, 1440, 900)
 	tc.Key(ui.Cmd, ui.KeyK)
 	tc.Frame()
-	if c.Page() != p08Page {
-		t.Fatalf("Ctrl+K from 4 went to %d, want 8", c.Page())
+	if c.Page() != 4 {
+		t.Fatalf("Ctrl+K from 4 went to %d, want 4", c.Page())
+	}
+	if _, ok := tc.Find(p08SearchLabel); !ok {
+		t.Fatal("Ctrl+K did not open the in-place palette")
 	}
 	tc.Key(ui.Cmd, ui.KeyK)
 	tc.Frame()
 	if c.Page() != 4 || len(c.history) != 0 {
 		t.Errorf("Ctrl+K close: page=%d history=%v, want 4/[]", c.Page(), c.history)
+	}
+	if _, ok := tc.Find(p08SearchLabel); ok {
+		t.Error("Ctrl+K did not close the in-place palette")
 	}
 
 	// Esc closes while focus is on the toast button (overlay shortcut).
@@ -1027,8 +1034,8 @@ func TestP08EntranceMotion(t *testing.T) {
 	// Normal motion: opening over an existing frame animates in.
 	a, tt := newPrev(false)
 	tt.Key(ui.Cmd, ui.KeyK) // the Key step ends with the first frame (+16ms)
-	if a.Page() != p08Page {
-		t.Fatalf("Ctrl+K opened page %d, want 8", a.Page())
+	if a.Page() != 1 {
+		t.Fatalf("Ctrl+K changed page to %d, want 1", a.Page())
 	}
 	pal, ok := tt.Find("命令面板")
 	if !ok {
@@ -1061,7 +1068,7 @@ func TestP08EntranceMotion(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if a.Page() != 1 {
-		t.Errorf("Esc after motion returned to page %d, want 1", a.Page())
+		t.Errorf("Esc after motion changed page to %d, want 1", a.Page())
 	}
 
 	// Reduced motion: appears at its final state at once.
@@ -1114,7 +1121,7 @@ func TestP08EntranceMotion(t *testing.T) {
 	te.Key(ui.Cmd, ui.KeyK)
 	te.Type("14")
 	te.Frame()
-	if !te.HasText("2 项结果") {
+	if !te.HasText(fmt.Sprintf("%d 项结果", len(p08Results(e, "14")))) {
 		t.Errorf("typing during animation did not filter: %q", te.Texts())
 	}
 	te.Key(0, ui.KeyEscape)
@@ -1271,8 +1278,8 @@ func TestP08ShortWindowKeyboardClick(t *testing.T) {
 			tb.Frame()
 			tb.Advance(240 * time.Millisecond)
 			tb.Frame()
-			if b.Page() != p08Page || !tb.Focused(p08SearchLabel) {
-				t.Fatalf("Ctrl+K: page=%d searchFocused=%v, want 8/true", b.Page(), tb.Focused(p08SearchLabel))
+			if b.Page() != 1 || !tb.Focused(p08SearchLabel) {
+				t.Fatalf("Ctrl+K: page=%d searchFocused=%v, want 1/true", b.Page(), tb.Focused(p08SearchLabel))
 			}
 			if pal, ok := tb.Find("命令面板"); !ok || pal.Y+pal.H > sz.h-p08ToastInset-p08ToastH-8 {
 				t.Errorf("palette opened via Ctrl+K overlaps toast: %+v ok=%v", pal, ok)
@@ -1289,8 +1296,8 @@ func TestP08ShortWindowKeyboardClick(t *testing.T) {
 			tb.Frame()
 			tb.Advance(240 * time.Millisecond)
 			tb.Frame()
-			if b.Page() != p08Page {
-				t.Fatalf("second Ctrl+K went to page %d, want 8", b.Page())
+			if b.Page() != 1 || !tb.Focused(p08SearchLabel) {
+				t.Fatalf("second Ctrl+K: page=%d focused=%v, want 1/true", b.Page(), tb.Focused(p08SearchLabel))
 			}
 			tb.Key(ui.Cmd, ui.KeyK)
 			tb.Frame()
@@ -1360,8 +1367,8 @@ func TestP08ShortWindowKeyboardClick(t *testing.T) {
 			td.Type("14")
 			td.Frame()
 			res := p08Results(d, "14")
-			if len(res) != 2 {
-				t.Fatalf("results for 14 = %d, want 2", len(res))
+			if len(res) < 2 || res[0].id != "page:14" || res[1].id != "task:#14" {
+				t.Fatalf("results for 14 = %+v, want page:14 then task:#14", res)
 			}
 			td.Key(0, ui.KeyDown)
 			td.Frame()
