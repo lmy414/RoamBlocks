@@ -101,3 +101,49 @@ test("运行时工厂延迟就绪，关闭时释放晚到实例", async () => {
 	await done;
 	assert.equal(closed, 1);
 });
+
+test("启动拒绝时不创建原生绑定，合法配置在监听后初始化", async (t) => {
+	const { existsSync } = await import("node:fs");
+	const { createServer } = await import("node:http");
+	const { connectRuntime } = await import("./connect.mjs");
+	const dir = mkdtempSync(join(tmpdir(), "mio-start-"));
+	const data = join(dir, "data");
+	const root = join(dir, "root");
+	const child = join(root, "nested");
+	const bindings = join(child, "bindings.sqlite");
+	mkdirSync(data);
+	mkdirSync(child, { recursive: true });
+	const occupied = createServer();
+	occupied.listen(0, "127.0.0.1");
+	await once(occupied, "listening");
+	t.after(() => {
+		occupied.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	let attempts = 0;
+	const runtimeFactory = () =>
+		connectRuntime(() => {
+			attempts++;
+			writeFileSync(bindings, "isolated");
+			return { status: () => ({ available: true }), close() {} };
+		}, {});
+	const opts = { file: join(data, "mio.sqlite"), token: randomBytes(32).toString("hex"), runtimeFactory };
+	for (const paths of [
+		{ trustedRoots: [root], protectedPaths: [child] },
+		{ trustedRoots: [child], protectedPaths: [root] },
+		{ trustedRoots: [root], protectedPaths: [root] },
+		{ token: "" },
+		{ port: occupied.address().port },
+	]) {
+		await assert.rejects(start({ ...opts, ...paths }));
+		assert.equal(attempts, 0);
+		assert.equal(existsSync(bindings), false);
+	}
+	const server = await start({ ...opts, protectedPaths: [child] });
+	try {
+		assert.equal(attempts, 1);
+		assert.ok(existsSync(bindings));
+	} finally {
+		await server.close();
+	}
+});

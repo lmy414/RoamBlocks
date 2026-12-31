@@ -144,6 +144,7 @@ export async function start(options) {
 	const { token, port = 0 } = options;
 	let service;
 	try {
+		check(!options.runtimeFactory || !options.runtime, "运行时入口重复");
 		check(typeof token === "string" && /^[\w-]{32,128}$/.test(token), "缺少有效的本地身份凭据");
 		service = new Gateway(options);
 	} catch (e) {
@@ -197,6 +198,9 @@ export async function start(options) {
 	try {
 		server.listen({ port, host: "127.0.0.1" });
 		await once(server, "listening");
+		// #191 引用 a3a98cf 的 gateway.mjs:108-125 与 projects.mjs:88-98。
+		// 目录校验、数据库初始化和监听成功后才允许工厂创建原生绑定。
+		if (options.runtimeFactory) service.runtime = options.runtimeFactory();
 		service.wake();
 	} catch (e) {
 		server.close();
