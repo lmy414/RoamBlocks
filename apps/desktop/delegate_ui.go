@@ -388,7 +388,7 @@ func delegateFormView(a *App, st *delegateUIState, d *Demo, light bool, p Colors
 				)
 			}
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 			kitButton(light, kitBtnSecondary, "取消", func() {
 				st.open.Set(false)
 				st.errorMsg.Set("")
@@ -470,7 +470,7 @@ func delegateConfirmView(a *App, st *delegateUIState, light bool) {
 			})
 		})
 		ui.Row().Style(
-			s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center),
+			s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Wrap(true),
 			s.Gap(6), s.MarginTop(2), s.NoShrink(true),
 		).Children(func() {
 			if t.Status == TaskQueued || t.Status == TaskDoing {

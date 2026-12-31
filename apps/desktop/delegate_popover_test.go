@@ -38,7 +38,18 @@ func delegatePopoverDialog(t *testing.T, tt *ui.Tester) ui.Rect {
 	if !ok {
 		t.Fatalf("交办弹层未打开：%q", tt.Texts())
 	}
-	return info.Bounds
+	return info.UnclippedBounds
+}
+
+// delegatePopoverButtonBounds 返回按钮未裁剪的完整矩形，避免只检查中心或
+// 被弹层裁掉右边缘的 Bounds。
+func delegatePopoverButtonBounds(t *testing.T, tt *ui.Tester, label string) ui.Rect {
+	t.Helper()
+	info, ok := tt.AccessNamed(label)
+	if !ok {
+		t.Fatalf("找不到控件 %q；文字 %q", label, tt.Texts())
+	}
+	return info.UnclippedBounds
 }
 
 func TestDelegatePopoverNarrowMaxPrefsPinnedActions(t *testing.T) {
@@ -58,8 +69,8 @@ func TestDelegatePopoverNarrowMaxPrefsPinnedActions(t *testing.T) {
 	dialog := delegatePopoverDialog(t, tt)
 	delegateUIInside(t, "交办弹层", dialog, w, h)
 
-	cancel := delegateUIButtonBounds(t, tt, "取消")
-	confirm := delegateUIButtonBounds(t, tt, "确认交办")
+	cancel := delegatePopoverButtonBounds(t, tt, "取消")
+	confirm := delegatePopoverButtonBounds(t, tt, "确认交办")
 	delegateUIInside(t, "取消按钮", cancel, w, h)
 	delegateUIInside(t, "确认交办按钮", confirm, w, h)
 	delegatePopoverInside(t, "取消按钮", cancel, dialog)
@@ -91,7 +102,7 @@ func TestDelegatePopoverNarrowMaxPrefsPinnedActions(t *testing.T) {
 		t.Fatalf("选择项目：%v", err)
 	}
 	tt.Frame()
-	confirm = delegateUIButtonBounds(t, tt, "确认交办")
+	confirm = delegatePopoverButtonBounds(t, tt, "确认交办")
 	delegateUIInside(t, "选择项目后的确认交办", confirm, w, h)
 	if err := tt.Click("确认交办"); err != nil {
 		t.Fatalf("点击确认交办：%v", err)
@@ -102,10 +113,16 @@ func TestDelegatePopoverNarrowMaxPrefsPinnedActions(t *testing.T) {
 	}
 	dialog = delegatePopoverDialog(t, tt)
 	delegateUIInside(t, "交办结果弹层", dialog, w, h)
-	for _, label := range []string{"关闭", "打开交办任务 #22"} {
-		r := delegateUIButtonBounds(t, tt, label)
+	for _, label := range []string{"后台推进一轮", "关闭", "打开交办任务 #22"} {
+		r := delegatePopoverButtonBounds(t, tt, label)
 		delegateUIInside(t, "交办结果 "+label, r, w, h)
 		delegatePopoverInside(t, "交办结果 "+label, r, dialog)
+	}
+	advance := delegatePopoverButtonBounds(t, tt, "后台推进一轮")
+	closeBtn := delegatePopoverButtonBounds(t, tt, "关闭")
+	openBtn := delegatePopoverButtonBounds(t, tt, "打开交办任务 #22")
+	if delegateUIOverlap(advance, closeBtn) || delegateUIOverlap(advance, openBtn) || delegateUIOverlap(closeBtn, openBtn) {
+		t.Fatalf("交办结果按钮重叠：推进 %+v 关闭 %+v 打开 %+v", advance, closeBtn, openBtn)
 	}
 	if err := tt.Click("打开交办任务 #22"); err != nil {
 		t.Fatalf("点击打开交办任务：%v", err)
@@ -184,8 +201,8 @@ func TestDelegatePopoverMultiProjectReadOnlyAndEmptyTitle(t *testing.T) {
 		t.Fatalf("只读项目创建了任务：%d -> %d", tasksBefore, len(d.Tasks))
 	}
 	// 只读反馈出现后按钮仍在弹层和窗口内。
-	cancel := delegateUIButtonBounds(t, tt, "取消")
-	confirm := delegateUIButtonBounds(t, tt, "确认交办")
+	cancel := delegatePopoverButtonBounds(t, tt, "取消")
+	confirm := delegatePopoverButtonBounds(t, tt, "确认交办")
 	delegatePopoverInside(t, "只读后取消按钮", cancel, dialog)
 	delegatePopoverInside(t, "只读后确认按钮", confirm, dialog)
 	delegateUIInside(t, "只读后取消按钮", cancel, w, h)
@@ -209,8 +226,8 @@ func TestDelegatePopoverMultiProjectReadOnlyAndEmptyTitle(t *testing.T) {
 	// 滚动后取消与确认按钮仍固定在弹层内并可取消。
 	tt.Scroll(ui.Point{X: 200, Y: 140}, 0, 400)
 	tt.Frame()
-	cancel = delegateUIButtonBounds(t, tt, "取消")
-	confirm = delegateUIButtonBounds(t, tt, "确认交办")
+	cancel = delegatePopoverButtonBounds(t, tt, "取消")
+	confirm = delegatePopoverButtonBounds(t, tt, "确认交办")
 	delegatePopoverInside(t, "滚动后取消按钮", cancel, dialog)
 	delegatePopoverInside(t, "滚动后确认按钮", confirm, dialog)
 	if err := tt.Click("取消"); err != nil {
@@ -228,8 +245,8 @@ func TestDelegatePopoverMultiProjectReadOnlyAndEmptyTitle(t *testing.T) {
 	}
 	tt.Frame()
 	dialog = delegatePopoverDialog(t, tt)
-	cancel = delegateUIButtonBounds(t, tt, "取消")
-	confirm = delegateUIButtonBounds(t, tt, "确认交办")
+	cancel = delegatePopoverButtonBounds(t, tt, "取消")
+	confirm = delegatePopoverButtonBounds(t, tt, "确认交办")
 	delegatePopoverInside(t, "空草稿取消按钮", cancel, dialog)
 	delegatePopoverInside(t, "空草稿确认按钮", confirm, dialog)
 	delegateUIInside(t, "空草稿取消按钮", cancel, w, h)
