@@ -42,6 +42,11 @@ node cli.mjs "$data"
 | `server.mjs`、`contract.mjs` | [ws 8.23.2 握手入口](https://github.com/websockets/ws/blob/8.23.2/lib/websocket-server.js#L236-L294) 核对升级请求。使用 MIT 依赖原包和附带许可，另加本机地址、身份、消息上限和事件游标校验。 |
 | `fixture.mjs`、`gateway.test.mjs`、CI | [隔离就绪复盘](../../postmortem/012-isolated-readiness.md) 和 [存储失败复盘](../../postmortem/014-workspace-reset-integrity.md) 提醒区分启动与就绪、保留原档。测试等待实际监听，使用临时数据库并重启原服务。CI 复用仓库 Node 版本，单独检查服务锁文件和契约。 |
 
+| `runner.mjs`、`tasks.mjs`、`runtime.test.mjs` | [原生绑定和交付回报](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/ledger.ts#L480-L499) 与 [结算](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/ledger.ts#L829-L878) 按原身份和轮次核对。独立服务只写一份任务状态，适配器返回原生绑定、证据和独立审查结论。未知投递只查原请求。 |
+| `models.mjs` | 直接复用 [selectSetting](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/plugins/roamblocks-home/roles.ts#L244-L262) 和 [UsageStore](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/coordinator/usage.ts#L727-L866)。服务把微单位报价转换为原账本金额，按调用编号去重。费用缺失标为未知。 |
+
+运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。受控运行时只提供原生接口回执，实际 Pi 联测另行安排。
+
 运行 `node --test gateway.test.mjs` 验证项目权限、重发、重启、事件补读和工作现场撤权。工作现场使用受控模块。实际 Pi 适配、工作现场及客户端接线另行验证。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

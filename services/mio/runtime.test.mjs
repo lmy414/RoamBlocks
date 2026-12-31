@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { fixture } from "./fixture.mjs";
+export async function until(read, predicate) {
+	for (let i = 0; i < 80; i++) {
+		const value = await read();
+		if (predicate(value)) return value;
+		await wait(25);
+	}
+	assert.fail(`超时：${JSON.stringify(await read())}`);
+}
+function adapter() {
+	const calls = [];
+	const recovered = [];
+	const runtime = {
+		status: () => ({ available: true }),
+		models: () =>
+			["a", "b", "c"].map((model, i) => ({
+				provider: "local",
+				model,
+				thinking: ["off"],
+				estimateMicros: 1000 + i,
+			})),
+		async run(job, ctx) {
+			calls.push(job);
+			const nativeSessionId = `pi-${job.sessionId}`;
+			ctx.emit({
+				type: "bound",
+				nativeSessionId,
+				...(job.kind === "execute" ? { branch: "work", tree: "isolated" } : {}),
+			});
+			ctx.emit({ type: "delta", text: "处理中" });
+			const usage = {
+				type: "usage",
+				id: "1",
+				provider: "local",
+				model: job.model?.model ?? "a",
+				input: 100,
+				output: 10,
+				durationMs: 2,
+				basis: "provider",
+				costMicros: 1000,
+			};
+			ctx.emit(usage);
+			ctx.emit(usage);
+			if (job.kind === "review") return { text: "已复核", verdict: job.round === 1 ? "revise" : "pass" };
+			if (job.kind === "execute") return { text: "修复", evidence: `检查 ${job.round}` };
+			return { text: "答复" };
+		},
+		async recover(job) {
+			recovered.push(job);
+			return { text: "找回原回复" };
+		},
+		async stop() {},
+		async close() {},
+	};
+	return { runtime, calls, recovered };
+}
+const project = {
+	name: "仓库",
+	botName: "工程",
+	permissions: ["execute", "write", "review"],
+	loops: { development: true, collection: false, improvement: true },
+};
+const assign = { originId: "main", title: "修复", text: "处理缺陷", criteria: "测试通过", write: true };
+const ref = ({ id, revision }) => ({ id, revision });
+test("从主聊交办到返工复审，原执行会话、分支和目录稳定", async (t) => {
+	const { runtime, calls } = adapter();
+	const { call, read, root } = await fixture(t, { runtime });
+	const p = await call("project.create", { ...project, roots: [root] });
+	const first = await call("task.assign", assign, p.id, "assign");
+	assert.deepEqual(await call("task.assign", assign, p.id, "assign"), first);
+	const get = () => read("task.get", { id: first.id }, p.id);
+	const next = (state) => until(get, (v) => v.state === state);
+	const review = await next("reviewReady");
+	await call("task.accept", { ...ref(review), evidence: "未审" }, p.id, "early", "CONFLICT");
+	await call("task.review", ref(review), p.id);
+	const rework = await next("rework");
+	await call("task.rework", { ...ref(rework), text: "补回归" }, p.id);
+	const second = await next("reviewReady");
+	assert.equal(second.round, 2);
+	await call("task.review", ref(second), p.id);
+	const accepted = await next("acceptance");
+	const closed = await call("task.accept", { ...ref(accepted), evidence: "已复测" }, p.id);
+	assert.equal(closed.state, "closed");
+	assert.equal(calls.length, 4);
+	assert.equal(calls[2].nativeSessionId, calls[0].nativeSessionId);
+	assert.equal(calls[2].sessionId, calls[0].sessionId);
+	assert.notEqual(calls[1].sessionId, calls[0].sessionId);
+	assert.equal(calls[1].grant.write, false);
+	assert.equal(calls[3].evidence, "检查 2");
+	assert.equal((await read("usage.list", { taskId: first.id }, p.id)).items.length, 4);
+	assert.equal((await read("task.list", { originId: "main" }, p.id)).items.length, 1);
+	const steps = await read("task.steps", { id: first.id }, p.id);
+	assert.equal(steps.items.filter((s) => s.verdict === "revise").length, 1);
+});
+test("模型覆盖及超额阻塞，释放后按实际费用结算", async (t) => {
+	const { runtime, calls } = adapter();
+	const { call, read } = await fixture(t, { runtime });
+	const p = await call("project.create", project);
+	const sessionId = (await read("session.list", {}, p.id)).items[0].id;
+	const set = (model, pid, sessionId = null, revision = 0) =>
+		call(
+			"model.set",
+			{ role: "main", sessionId, model: model ? { provider: "local", model } : null, revision },
+			pid,
+		);
+	await set("a");
+	await set("b", p.id);
+	await set("c", p.id, sessionId);
+	const effective = () => read("model.effective", { sessionId }, p.id);
+	assert.equal((await effective()).source, "session");
+	await set(null, p.id, sessionId, 1);
+	assert.equal((await effective()).model.model, "b");
+	const config = { taskId: null, policy: "block", limitMicros: 500, threshold: 50, revision: 0 };
+	await call("budget.set", config, p.id);
+	const m = await call("message.send", { sessionId, text: "聊天" }, p.id);
+	const get = () => read("message.get", { sessionId, id: m.id }, p.id);
+	await until(get, (v) => v.reason?.includes("预算"));
+	assert.equal(calls.length, 0);
+	await call("budget.set", { ...config, revision: 1, limitMicros: 2000 }, p.id);
+	await call("budget.release", { taskId: null }, p.id);
+	await until(get, (v) => v.state === "completed");
+	assert.equal(calls[0].model.model, "b");
+	const { state } = await read("budget.get", { taskId: null }, p.id);
+	assert.equal(state.spent, 0.001);
+	assert.equal(state.reserved, 0);
+});
+test("未知投递结果保留，重启只查原请求，附件和会话身份稳定", async (t) => {
+	const { runtime, calls, recovered } = adapter();
+	runtime.run = async (job, ctx) => {
+		calls.push(job);
+		ctx.emit({ type: "bound", nativeSessionId: "private" });
+		throw Error("结果未知");
+	};
+	const { call, read, restart } = await fixture(t, { runtime });
+	const sessionId = "main";
+	const f = await call("attachment.put", { sessionId, name: "a.txt", mime: "text/plain", data: "YQ==" });
+	const m = await call("message.send", { sessionId, text: "查收", attachments: [f.id] });
+	const get = () => read("message.get", { id: m.id, sessionId });
+	const unknown = await until(get, (v) => v.state === "uncertain");
+	await restart();
+	await call("message.recover", ref(unknown));
+	await until(get, (v) => v.state === "completed");
+	assert.equal(calls.length, 1);
+	assert.equal(recovered[0].requestId, calls[0].requestId);
+	assert.equal(recovered[0].nativeSessionId, "private");
+	assert.equal(recovered[0].attachments[0].data, "YQ==");
+	assert.equal((await read("message.list", { sessionId })).items.length, 2);
+});
+
+test("暂停隔离晚到回报，重启保留暂停，恢复用原会话", async (t) => {
+	const { runtime, calls } = adapter();
+	const run = runtime.run;
+	let release;
+	runtime.run = async (job, ctx) => {
+		if (calls.length) return run(job, ctx);
+		calls.push(job);
+		ctx.emit({ type: "bound", nativeSessionId: "isolated" });
+		await new Promise((resolve) => {
+			release = resolve;
+		});
+		return { text: "迟到回复", evidence: "旧证据" };
+	};
+	const { call, read, restart } = await fixture(t, { runtime });
+	const p = await call("project.create", project);
+	const task = await call("task.assign", { ...assign, write: false }, p.id);
+	const get = () => read("task.get", { id: task.id }, p.id);
+	const current = await until(get, (v) => v.state === "running");
+	await call("task.pause", ref(current), p.id);
+	release();
+	await until(get, (v) => v.paused && v.state === "queued");
+	await restart();
+	const paused = await get();
+	assert.equal(paused.paused, true);
+	assert.equal(calls.length, 1);
+	assert.equal(paused.report, null);
+	await call("task.resume", ref(paused), p.id);
+	await until(get, (v) => v.state === "uncertain");
+	assert.equal(calls[1].nativeSessionId, "isolated");
+	assert.equal((await get()).report, null);
+});
+test("缺失费用不按零处理，未知报价受预算约束", async (t) => {
+	const { runtime } = adapter();
+	runtime.run = async (_job, ctx) => {
+		ctx.emit({ type: "bound", nativeSessionId: "bound" });
+		return { text: "完成" };
+	};
+	const { call, read } = await fixture(t, { runtime });
+	const p = await call("project.create", project);
+	const sessionId = (await read("session.list", {}, p.id)).items[0].id;
+	const m = await call("message.send", { sessionId, text: "一" }, p.id);
+	const get = (id) => read("message.get", { sessionId, id }, p.id);
+	await until(
+		() => get(m.id),
+		(v) => v.state === "completed",
+	);
+	const charges = (await read("usage.list", {}, p.id)).items;
+	assert.equal(charges[0].basis, "unknown");
+	assert.equal(charges[0].costTotal, null);
+	await call(
+		"budget.set",
+		{ taskId: null, limitMicros: 10000, threshold: 80, policy: "block", revision: 0 },
+		p.id,
+	);
+	const next = await call("message.send", { sessionId, text: "二" }, p.id);
+	await until(
+		() => get(next.id),
+		(v) => v.reason?.includes("预算"),
+	);
+	assert.equal((await get(next.id)).state, "queued");
+});

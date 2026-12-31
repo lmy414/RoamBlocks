@@ -1,0 +1,356 @@
+import { randomUUID } from "node:crypto";
+import { clean } from "../../coordinator/ledger.ts";
+import { append } from "./chat.mjs";
+import { fields } from "./projects.mjs";
+import {
+	bool,
+	check,
+	enumeration,
+	id,
+	int,
+	list,
+	nullable,
+	obj,
+	page,
+	project,
+	projectChange,
+	register,
+	revision,
+	str,
+} from "./schema.mjs";
+
+const state = enumeration(
+	"queued",
+	"running",
+	"reviewReady",
+	"reviewQueued",
+	"reviewing",
+	"rework",
+	"hold",
+	"acceptance",
+	"closed",
+	"uncertain",
+);
+const verdict = enumeration("pass", "revise", "hold");
+const brief = { title: str(160), text: str(), criteria: str(), write: bool };
+const task = obj({
+	...fields,
+	...brief,
+	botId: id,
+	sessionId: id,
+	originId: id,
+	originMessageId: nullable(id),
+	round: int(1),
+	state,
+	paused: bool,
+	reason: nullable(str(512)),
+	jobId: id,
+	branch: nullable(str(300)),
+	tree: nullable(str(2048)),
+	report: nullable(str(64000)),
+	evidence: nullable(str()),
+	review: nullable(str(64000)),
+	verdict: nullable(verdict),
+	acceptance: nullable(str()),
+	source: nullable(id),
+	grantVersion: int(1),
+});
+const step = obj({
+	...fields,
+	taskId: id,
+	sessionId: id,
+	round: int(1),
+	state,
+	text: str(64000),
+	evidence: nullable(str()),
+	verdict: nullable(verdict),
+	jobId: id,
+});
+export function move(store, t, patch, text, sessionId = t.sessionId) {
+	const next = store.update("task", t, patch);
+	store.add("step", t.projectId, {
+		taskId: t.id,
+		sessionId,
+		round: next.round,
+		state: next.state,
+		text: clean(text),
+		evidence: next.evidence,
+		verdict: next.verdict,
+		jobId: next.jobId,
+	});
+	return next;
+}
+export function notify(store, projectId, kind, target, text) {
+	return store.add("notification", projectId, { kind, target, text, read: false });
+}
+export function assign(ctx, p, source = null) {
+	const { store, project: projectInfo, projectId } = ctx;
+	check(projectInfo.state === "active", "项目已暂停", "FORBIDDEN");
+	check(
+		projectInfo.permissions.includes("execute") && (!p.write || projectInfo.permissions.includes("write")),
+		"缺少执行授权",
+		"FORBIDDEN",
+	);
+	check(!p.write || projectInfo.roots.length, "写入任务需要授权目录", "FORBIDDEN");
+	const origin = store.get("session", p.originId);
+	check(
+		(origin.projectId === null || origin.projectId === projectId) &&
+			["private", "topic", "main"].includes(origin.role) &&
+			!origin.archived,
+		"交办来源无权操作",
+		"FORBIDDEN",
+	);
+	const originMessageId = p.originMessageId ?? null;
+	if (originMessageId) {
+		const m = store.get("message", originMessageId, origin.projectId);
+		check(m.sessionId === origin.id && m.role === "owner" && !m.hidden, "消息来源无效", "FORBIDDEN");
+		check(
+			!store.all("task", undefined, (t) => t.originMessageId === m.id).length,
+			"该消息已有交办",
+			"CONFLICT",
+		);
+	}
+	check(p.title.trim() && p.text.trim() && p.criteria.trim(), "缺少委托或验收条件");
+	const taskId = randomUUID();
+	const session = store.add("session", projectId, {
+		title: p.title,
+		role: "executor",
+		taskId,
+		nativeSessionId: null,
+		archived: false,
+	});
+	const result = store.add(
+		"task",
+		projectId,
+		{
+			title: p.title,
+			text: clean(p.text),
+			criteria: clean(p.criteria),
+			write: p.write,
+			originId: p.originId,
+			originMessageId,
+			botId: projectInfo.botId,
+			sessionId: session.id,
+			round: 1,
+			state: "queued",
+			paused: false,
+			reason: ctx.service.status().available ? null : "运行时离线，等待连接",
+			jobId: randomUUID(),
+			branch: null,
+			tree: null,
+			report: null,
+			evidence: null,
+			review: null,
+			verdict: null,
+			acceptance: null,
+			source,
+			grantVersion: projectInfo.grantVersion,
+		},
+		taskId,
+	);
+	store.add("step", projectId, {
+		taskId,
+		sessionId: session.id,
+		round: 1,
+		state: "queued",
+		text: result.text,
+		evidence: null,
+		verdict: null,
+		jobId: result.jobId,
+	});
+	append(store, origin, "system", `已交办 ${p.title}`, { taskId });
+	ctx.afterCommit(() => ctx.service.wake());
+	return result;
+}
+register(
+	"task.assign",
+	"明确交办，建立唯一任务和执行会话",
+	obj({ ...brief, originId: id, originMessageId: id }, ["title", "text", "criteria", "write", "originId"]),
+	task,
+	(ctx) => assign(ctx, ctx.params),
+	projectChange,
+);
+register(
+	"task.get",
+	"按项目读取任务和当前轮次",
+	obj({ id }),
+	task,
+	(ctx) => ctx.store.get("task", ctx.params.id, ctx.projectId),
+	project,
+);
+register(
+	"task.list",
+	"从主聊或看板查询同一账本",
+	page({ originId: id, state }),
+	list(task),
+	(ctx) =>
+		ctx.store.page(
+			"task",
+			ctx.projectId,
+			ctx.params,
+			(t) =>
+				(!ctx.params.originId || t.originId === ctx.params.originId) &&
+				(!ctx.params.state || ctx.params.state === t.state),
+		),
+	project,
+);
+register(
+	"task.steps",
+	"按轮次读取执行和审查依据",
+	page({ id }),
+	list(step),
+	(ctx) => {
+		ctx.store.get("task", ctx.params.id, ctx.projectId);
+		return ctx.store.page("step", ctx.projectId, ctx.params, (t) => t.taskId === ctx.params.id);
+	},
+	project,
+);
+function current(ctx, states) {
+	const t = ctx.store.get("task", ctx.params.id, ctx.projectId);
+	check(t.revision === ctx.params.revision && states.includes(t.state), "任务状态或版本不符", "CONFLICT");
+	check(ctx.project.state === "active" && !t.paused, "任务或项目已暂停", "FORBIDDEN");
+	return t;
+}
+register(
+	"task.pause",
+	"暂停任务，保留原执行身份",
+	obj(revision),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["queued", "running", "reviewQueued", "reviewing"]);
+		const running = ["running", "reviewing"].includes(t.state);
+		const result = move(
+			ctx.store,
+			t,
+			{ paused: true, state: running ? "uncertain" : t.state, reason: "站长暂停" },
+			"已暂停",
+		);
+		if (running) ctx.afterCommit(() => ctx.service.stop(t.jobId));
+		return result;
+	},
+	projectChange,
+);
+register(
+	"task.resume",
+	"确认授权后恢复排队或核对原请求",
+	obj(revision),
+	task,
+	(ctx) => {
+		const t = ctx.store.get("task", ctx.params.id, ctx.projectId);
+		check(
+			ctx.project.state === "active" &&
+				t.revision === ctx.params.revision &&
+				(t.paused || t.grantVersion !== ctx.project.grantVersion || t.reason),
+			"任务不可恢复",
+			"CONFLICT",
+		);
+		check(["queued", "reviewQueued", "uncertain"].includes(t.state), "当前阶段不可恢复", "CONFLICT");
+		check(
+			ctx.project.permissions.includes("execute") && (!t.write || ctx.project.permissions.includes("write")),
+			"缺少执行授权",
+			"FORBIDDEN",
+		);
+		const result = move(
+			ctx.store,
+			t,
+			{ paused: false, reason: null, grantVersion: ctx.project.grantVersion },
+			"站长恢复",
+		);
+		ctx.afterCommit(() => ctx.service.wake());
+		return result;
+	},
+	projectChange,
+);
+register(
+	"task.review",
+	"交给独立审查角色复核本轮依据",
+	obj(revision),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["reviewReady", "hold"]);
+		check(
+			ctx.project.permissions.includes("review") && ctx.project.loops.improvement,
+			"独立审查未授权",
+			"FORBIDDEN",
+		);
+		const result = move(
+			ctx.store,
+			t,
+			{ state: "reviewQueued", jobId: randomUUID(), reason: null, grantVersion: ctx.project.grantVersion },
+			"提交独立审查",
+		);
+		ctx.afterCommit(() => ctx.service.wake());
+		return result;
+	},
+	projectChange,
+);
+register(
+	"task.rework",
+	"退回原执行会话，保留工作树和分支",
+	obj({ ...revision, text: str() }),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["rework", "acceptance", "hold", "closed"]);
+		check(ctx.params.text.trim(), "请填写返工理由");
+		const result = move(
+			ctx.store,
+			t,
+			{
+				round: t.round + 1,
+				state: "queued",
+				jobId: randomUUID(),
+				reason: null,
+				report: null,
+				evidence: null,
+				review: clean(ctx.params.text),
+				verdict: null,
+				acceptance: null,
+				grantVersion: ctx.project.grantVersion,
+			},
+			ctx.params.text,
+		);
+		ctx.afterCommit(() => ctx.service.wake());
+		return result;
+	},
+	projectChange,
+);
+register(
+	"task.accept",
+	"站长核对独立审查和交付证据后结案",
+	obj({ ...revision, evidence: str() }),
+	task,
+	(ctx) => {
+		const t = current(ctx, ["acceptance"]);
+		check(t.verdict === "pass" && t.evidence && ctx.params.evidence.trim(), "缺少验收依据", "CONFLICT");
+		const result = move(
+			ctx.store,
+			t,
+			{ state: "closed", acceptance: clean(ctx.params.evidence) },
+			ctx.params.evidence,
+		);
+		append(ctx.store, ctx.store.get("session", t.originId), "system", `已验收 ${t.title}`, { taskId: t.id });
+		return result;
+	},
+	projectChange,
+);
+export function finishTask(store, t, job, reply) {
+	const session = store.get("session", job.sessionId, job.projectId);
+	const text = clean(reply.text);
+	let patch;
+	if (job.kind === "execute") {
+		check(reply.evidence?.trim() && session.nativeSessionId, "缺少执行证据或原生绑定");
+		check(!t.write || (t.branch && t.tree), "缺少工作树绑定");
+		patch = { state: "reviewReady", report: text, evidence: clean(reply.evidence), reason: null };
+	} else {
+		check(session.nativeSessionId && reply.verdict, "缺少独立审查结论");
+		patch = {
+			state: { pass: "acceptance", revise: "rework", hold: "hold" }[reply.verdict],
+			review: text,
+			verdict: reply.verdict,
+			reason: null,
+		};
+	}
+	const result = move(store, t, patch, text, session.id);
+	append(store, session, "assistant", text, { jobId: job.id, taskId: t.id });
+	notify(store, t.projectId, "task", t.id, `${t.title} · ${result.state}`);
+}

@@ -1,0 +1,385 @@
+import { randomUUID } from "node:crypto";
+import { clean } from "../../coordinator/ledger.ts";
+import { append } from "./chat.mjs";
+import { initUsage, recordUsage, selectModel } from "./models.mjs";
+import { rootsFor } from "./projects.mjs";
+import {
+	bool,
+	check,
+	enumeration,
+	Fault,
+	id,
+	int,
+	obj,
+	register,
+	revision,
+	scopedChange,
+	str,
+	validate,
+} from "./schema.mjs";
+import { encode } from "./store.mjs";
+import { finishTask, notify } from "./tasks.mjs";
+
+const binding = obj(
+	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
+	["type", "nativeSessionId"],
+);
+const usage = obj(
+	{
+		type: enumeration("usage"),
+		id,
+		provider: str(120),
+		model: str(160),
+		thinking: str(32),
+		input: int(),
+		output: int(),
+		durationMs: int(),
+		costMicros: int(),
+		basis: enumeration("provider", "catalog", "unknown"),
+	},
+	["type", "id", "provider", "model", "input", "output", "durationMs", "basis"],
+);
+const fragment = obj({ type: enumeration("delta", "progress"), text: str(16000) });
+const replySchema = obj(
+	{ text: str(64000), evidence: str(), verdict: enumeration("pass", "revise", "hold") },
+	["text"],
+);
+const activeStates = ["running", "reviewing"];
+const workStates = ["queued", "reviewQueued", "uncertain"];
+function roleSession(store, t, kind) {
+	if (kind === "execute") return store.get("session", t.sessionId, t.projectId);
+	return store.all("session", t.projectId, (s) => s.role === "reviewer")[0];
+}
+function files(store, m) {
+	return (m.attachments ?? []).map((id) => {
+		const f = store.get("attachment", id, m.projectId);
+		const bytes = store.db.prepare("SELECT bytes FROM attachments WHERE id=?").get(id).bytes;
+		return { id, name: f.name, mime: f.mime, data: Buffer.from(bytes).toString("base64") };
+	});
+}
+function build(service, kind, item, session, project, model) {
+	const { store } = service;
+	const task = kind === "execute" || kind === "review";
+	const history = store
+		.all(
+			"message",
+			item.projectId,
+			(m) => m.sessionId === session.id && m.id !== item.id && !m.hidden && m.state === "completed",
+		)
+		.slice(-40)
+		.map((m) => ({ role: m.role, text: m.text }));
+	const text = task ? `${item.text}\n验收条件：${item.criteria}` : item.text;
+	const grant = {
+		roots: project ? rootsFor(service, project.id) : [],
+		permissions: project
+			? project.permissions.filter(
+					(k) => k === "execute" || (kind === "execute" && k === "write" && item.write),
+				)
+			: [],
+		write: kind === "execute" && item.write,
+	};
+	const job = {
+		kind,
+		id: item.jobId,
+		requestId: item.jobId,
+		sessionId: session.id,
+		nativeSessionId: session.nativeSessionId,
+		projectId: item.projectId,
+		botId: project?.botId ?? null,
+		taskId: task ? item.id : null,
+		role: session.role === "topic" ? "private" : session.role,
+		round: task ? item.round : 0,
+		text,
+		grant,
+		model,
+		history,
+		memories: service.memories?.(session) ?? [],
+		attachments: [],
+		startedAt: store.now(),
+	};
+	if (task) {
+		job.previous = kind === "review" ? item.report : (item.review ?? undefined);
+		job.evidence = item.evidence ?? undefined;
+	}
+	return job;
+}
+function bind(store, job, event) {
+	const session = store.get("session", job.sessionId, job.projectId);
+	check(
+		!session.nativeSessionId || session.nativeSessionId === event.nativeSessionId,
+		"原会话绑定变化",
+		"CONFLICT",
+	);
+	check(
+		!store.all(
+			"session",
+			undefined,
+			(s) => s.id !== session.id && s.nativeSessionId === event.nativeSessionId,
+		).length,
+		"原生身份已占用",
+		"CONFLICT",
+	);
+	if (job.kind === "execute") {
+		const t = store.get("task", job.taskId, job.projectId);
+		check(!t.branch || t.branch === event.branch, "原分支变化", "CONFLICT");
+		check(!t.tree || t.tree === event.tree, "原工作树变化", "CONFLICT");
+		check(!t.write || (event.branch && event.tree), "缺少工作树绑定");
+		if (!t.branch && event.branch)
+			store.update("task", t, { branch: event.branch, tree: event.tree ?? null });
+	}
+	if (!session.nativeSessionId) store.update("session", session, { nativeSessionId: event.nativeSessionId });
+	job.nativeSessionId = event.nativeSessionId;
+}
+function apply(service, run, event) {
+	const { store } = service;
+	const { job, controller } = run;
+	check(!controller.signal.aborted, "原请求已撤销", "CANCELLED");
+	store.transaction(() => {
+		if (event.type === "usage") {
+			validate(usage, event);
+			check((event.basis === "unknown") === (event.costMicros === undefined), "费用依据不符");
+			if (job.model)
+				check(
+					event.model === job.model.model && event.provider === job.model.provider,
+					"实际模型与授权不符",
+					"FORBIDDEN",
+				);
+			recordUsage(service, job, event);
+		} else if (event.type === "bound") {
+			validate(binding, event);
+			bind(store, job, event);
+		} else {
+			validate(fragment, event);
+			const prev = store.db.prepare("SELECT text FROM fragments WHERE id=?").get(job.id)?.text ?? "";
+			const text = event.type === "delta" ? prev + event.text : event.text;
+			check(text.length <= 64000, "消息片段过长", "LIMIT");
+			store.db.prepare("INSERT OR REPLACE INTO fragments VALUES(?,?)").run(job.id, clean(text));
+			store.emit(job.projectId, "job.progress", { id: job.id });
+		}
+	});
+	service.publish();
+}
+register(
+	"job.progress",
+	"读取当前请求的最新生成片段",
+	obj({ id }),
+	obj({ text: str(64000, 0) }),
+	(ctx) => {
+		const { store, projectId, params } = ctx;
+		const row = store.db.prepare("SELECT data FROM dispatches WHERE id=?").get(params.id);
+		check(row && JSON.parse(row.data).projectId === projectId, "请求不存在", "NOT_FOUND");
+		return { text: store.db.prepare("SELECT text FROM fragments WHERE id=?").get(params.id)?.text ?? "" };
+	},
+	{ scope: "optional" },
+);
+register(
+	"message.recover",
+	"核对原请求结果，不重新发送",
+	obj(revision),
+	obj({ requested: bool }),
+	(ctx) => {
+		const m = ctx.store.get("message", ctx.params.id, ctx.projectId);
+		check(m.state === "uncertain" && m.revision === ctx.params.revision, "消息不可恢复", "CONFLICT");
+		ctx.store.update("message", m, { reason: null });
+		ctx.afterCommit(() => ctx.service.wake());
+		return { requested: true };
+	},
+	scopedChange,
+);
+export class Runner {
+	constructor(service) {
+		this.service = service;
+		this.store = service.store;
+		service.usage = initUsage(this.store);
+		this.running = new Map();
+		this.closed = false;
+		this.store.transaction(() => {
+			this.store.db.exec(
+				"CREATE TABLE IF NOT EXISTS dispatches(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fragments(id TEXT PRIMARY KEY,text TEXT NOT NULL)",
+			);
+			for (const kind of ["message", "task"]) {
+				for (const item of this.store.all(kind, undefined, (x) => activeStates.includes(x.state))) {
+					this.store.update(kind, item, { state: "uncertain", reason: "服务中断，待核对原请求" });
+				}
+			}
+		});
+	}
+	wake() {
+		if (this.closed || this.scheduled) return;
+		this.scheduled = true;
+		queueMicrotask(() => {
+			this.scheduled = false;
+			if (this.closed || !this.service.status().available) return;
+			for (const kind of ["message", "task"]) {
+				const queued = this.store.all(
+					kind,
+					undefined,
+					(x) => workStates.includes(x.state) && !x.paused && x.jobId,
+				);
+				for (const item of queued) {
+					if (this.running.has(item.jobId)) continue;
+					try {
+						this.launch(kind, item);
+					} catch (e) {
+						const reason = e instanceof Fault ? e.message : "无法核实运行条件";
+						if (item.reason !== reason)
+							this.store.transaction(() => this.store.update(kind, item, { reason }));
+					}
+				}
+			}
+			this.service.publish();
+		});
+	}
+	launch(type, item) {
+		const { service, store } = this;
+		const project = item.projectId ? store.get("project", item.projectId, null) : null;
+		if (project?.state && project.state !== "active") return;
+		const recover = item.state === "uncertain";
+		if (recover && item.reason) return;
+		const saved = recover
+			? JSON.parse(store.db.prepare("SELECT data FROM dispatches WHERE id=?").get(item.jobId).data)
+			: null;
+		const kind =
+			saved?.kind ?? (type === "message" ? "chat" : item.state === "reviewQueued" ? "review" : "execute");
+		const session =
+			type === "message"
+				? store.get("session", item.sessionId, item.projectId)
+				: roleSession(store, item, kind);
+		if (session.archived || [...this.running.values()].some((r) => r.job.sessionId === session.id)) return;
+		if (type === "task") {
+			check(item.grantVersion === project.grantVersion, "项目授权变化，需确认恢复", "FORBIDDEN");
+			check(
+				project.permissions.includes("execute") && (!item.write || project.permissions.includes("write")),
+				"缺少执行授权",
+				"FORBIDDEN",
+			);
+			check(
+				kind === "review"
+					? project.loops.improvement && project.permissions.includes("review")
+					: project.loops.development,
+				"对应循环未启用",
+				"FORBIDDEN",
+			);
+		}
+		const { model, estimate } = recover ? { model: saved.model } : selectModel(service, session);
+		const job = saved ?? build(service, kind, item, session, project, model);
+		if (saved) {
+			check(saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
+			job.nativeSessionId = session.nativeSessionId;
+		}
+		job.attachments = files(store, item);
+		const next = store.transaction(() => {
+			if (!recover) {
+				const quote = service.usage.quote({
+					quoteId: job.id,
+					projectId: job.projectId ?? undefined,
+					taskId: job.taskId ?? undefined,
+					at: job.startedAt,
+					estimate: estimate ? estimate / 1e6 : null,
+					ttlMs: 86400000,
+				});
+				if (!quote.allowed) {
+					const reason = `预算阻塞：${quote.reason}`;
+					if (item.reason !== reason) store.update(type, item, { reason });
+					return null;
+				}
+				store.db
+					.prepare("INSERT INTO dispatches VALUES(?,?)")
+					.run(job.id, encode({ ...job, attachments: [], grantVersion: project?.grantVersion ?? 0 }));
+			}
+			return store.update(type, item, { state: kind === "review" ? "reviewing" : "running", reason: null });
+		});
+		if (!next) return;
+		const controller = new AbortController();
+		const run = { job, controller, type, item: next };
+		this.running.set(job.id, run);
+		service.track(this.perform(run, recover));
+	}
+	async perform(run, recover) {
+		const { job, controller, item, type } = run;
+		const { service, store } = this;
+		const ctx = { signal: controller.signal, emit: (event) => apply(service, run, event) };
+		try {
+			const reply = await service.runtime[recover ? "recover" : "run"](job, ctx);
+			if (controller.signal.aborted) return;
+			check(reply, "原请求结果尚不可核实");
+			validate(replySchema, reply);
+			store.transaction(() => {
+				const current = store.get(type, item.id, item.projectId);
+				check(current.jobId === job.id && activeStates.includes(current.state), "原请求状态变化", "CONFLICT");
+				const session = store.get("session", job.sessionId, job.projectId);
+				check(session.nativeSessionId, "缺少原生会话绑定");
+				if (type === "task") finishTask(store, current, job, reply);
+				else {
+					store.update("message", current, { state: "completed", reason: null });
+					append(store, session, "assistant", reply.text, { jobId: job.id });
+					notify(store, item.projectId, "message", session.id, "收到回复");
+				}
+				store.db.prepare("DELETE FROM fragments WHERE id=?").run(job.id);
+				if (!store.db.prepare("SELECT 1 FROM usage_calls WHERE call_id LIKE ?").get(`${job.id}#%`))
+					recordUsage(service, job, {
+						id: "missing",
+						basis: "unknown",
+						provider: job.model?.provider,
+						model: job.model?.model,
+					});
+				service.usage.cancel(job.id);
+			});
+		} catch (_e) {
+			if (!controller.signal.aborted)
+				store.transaction(() => {
+					const current = store.get(type, item.id, item.projectId);
+					if (activeStates.includes(current.state))
+						store.update(type, current, { state: "uncertain", reason: "运行结果待核实，请查询原请求" });
+				});
+		} finally {
+			this.running.delete(job.id);
+			service.publish();
+			this.wake();
+		}
+	}
+	stop(id) {
+		const run = this.running.get(id);
+		if (!run) return;
+		const { job, controller, type, item } = run;
+		if (controller.signal.aborted) return;
+		controller.abort();
+		const stop = async () => {
+			try {
+				await this.service.runtime.stop(job, { signal: AbortSignal.timeout(10000), emit: () => {} });
+				this.store.transaction(() => {
+					const current = this.store.get(type, item.id, item.projectId);
+					if (current.state !== "uncertain" || current.jobId !== id) return;
+					this.service.usage.cancel(id);
+					if (type === "message") this.store.update(type, current, { state: "stopped", reason: null });
+					else
+						this.store.update(type, current, {
+							state: job.kind === "review" ? "reviewQueued" : "queued",
+							jobId: randomUUID(),
+							paused: true,
+							reason: "已停止，需确认恢复",
+						});
+				});
+				this.service.publish();
+			} catch {}
+		};
+		this.service.track(stop());
+	}
+	revoke(pid) {
+		for (const run of this.running.values()) {
+			if (run.job.projectId !== pid) continue;
+			const { type, item, job } = run;
+			this.store.transaction(() => {
+				const current = this.store.get(type, item.id, pid);
+				if (activeStates.includes(current.state))
+					this.store.update(type, current, { state: "uncertain", reason: "项目授权已变化" });
+			});
+			this.stop(job.id);
+		}
+	}
+	async close() {
+		this.closed = true;
+		for (const run of this.running.values()) run.controller.abort();
+		await this.service.runtime?.close();
+	}
+}

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rootsFor, trustedRoots } from "./projects.mjs";
+import { Runner } from "./runner.mjs";
 import {
 	arr,
 	check,
@@ -16,7 +17,6 @@ import {
 	validate,
 } from "./schema.mjs";
 import { Store } from "./store.mjs";
-import "./chat.mjs";
 
 export const request = obj({ method: str(128), projectId: id, params: { type: "object" } }, [
 	"method",
@@ -68,6 +68,7 @@ export class Gateway {
 		this.pending = new Set();
 		this.revoking = new Map();
 		try {
+			this.runner = new Runner(this);
 			if (workspace) {
 				for (const [name, spec] of Object.entries(workspace.contract.methods)) {
 					check(
@@ -114,6 +115,7 @@ export class Gateway {
 		return promise;
 	}
 	revoke(pid) {
+		this.runner.revoke(pid);
 		for (const connection of this.connections) if (connection.projectId === pid) connection.cancel();
 		if (this.workspace) {
 			const release = Promise.resolve(this.revoking.get(pid)).then(() => this.workspace.revoke(pid));
@@ -210,6 +212,7 @@ export class Gateway {
 	}
 	async close() {
 		for (const connection of this.connections) connection.cancel();
+		await this.runner.close();
 		await Promise.allSettled([...this.pending]);
 		try {
 			await this.workspace?.close();
@@ -217,6 +220,10 @@ export class Gateway {
 			this.store.close();
 		}
 	}
-	wake() {}
-	stop() {}
+	wake() {
+		this.runner.wake();
+	}
+	stop(id) {
+		this.runner.stop(id);
+	}
 }
