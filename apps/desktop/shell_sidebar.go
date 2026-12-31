@@ -366,14 +366,27 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 			shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 		})
 		shellGroupTitle(th.p, "项目 Bots")
-		// RoamBlocks 工程 Bot: contact row with the running task count.
-		shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { a.GoTo(5) }, func() {
-			shellIconSlot(18, func() { avatar(false, 18) })
+		// RoamBlocks 工程 Bot: contact row with the running task count. Its
+		// avatar follows Demo.Contact.Avatar (#81) and a secondary press opens
+		// the page 12 Bot menu overlay in the design's position.
+		botRow := shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { a.GoTo(5) }, func() {
+			shellIconSlot(18, func() {
+				ui.Dynamic(func() {
+					_ = a.DemoVersion().Get()
+					p12ContactAvatar(a, ContactBotID, 18)
+				})
+			})
 			shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
 				ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
 					kitCount(th.light, demoRunningText(a))
 				})
 			})
+		})
+		botRow.Label(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"))
+		botRow.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 1 {
+				p12OpenBotMenu(a)
+			}
 		})
 		// Nested sessions: 统筹 → 开发 · 侧栏重构 / 独立审查 · #14.
 		tree := ui.Column().Style(s.Of(
