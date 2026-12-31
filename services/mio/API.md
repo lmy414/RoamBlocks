@@ -2,7 +2,7 @@
 
 [机器契约](api.v1.json)给出每个方法的入参、结果、响应包装与错误。[接线说明](README.md)包含启动配置、示例和重连流程。
 
-以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。Agent 调用使用受控运行时，版本交接使用独立临时目录。
+以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。逐方法测试使用受控运行时和独立临时目录。原生 Pi 另见[联测记录](acceptance/README.md)。
 
 ## 入口
 
@@ -25,6 +25,10 @@
 | `budget.get` | 读取项目预算和当前月消费 | 项目 | 读 | 站长 | 联测 |
 | `budget.release` | 解除预算暂停并重新核验额度 | 项目 | 写 | 站长 | 联测 |
 | `budget.set` | 配置月度或单项预算和提醒阈值 | 项目 | 写 | 站长 | 联测 |
+| `delivery.followup` | 仅为有回访授权的来源准备本机回执请求 | 项目 | 写 | 站长 | 联测 |
+| `delivery.list` | 查询同一任务的交付、核验及各来源回访回执 | 项目 | 读 | 站长 | 联测 |
+| `delivery.request` | 为已通过审查的任务准备交付或发布核验 | 项目 | 写 | 站长 | 联测 |
+| `delivery.verify` | 核实本机回执与任务、审查轮次和来源绑定 | 项目 | 写 | 站长 | 联测 |
 | `draft.get` | 读取当前会话的草稿 | 私人或项目 | 读 | 站长 | 联测 |
 | `draft.save` | 按版本保存草稿，首次版本为 0 | 私人或项目 | 写 | 站长 | 联测 |
 | `events.read` | 按全局递增序号补读事件 | 全局 | 读 | 站长 | 联测 |
@@ -83,6 +87,7 @@
 | `task.get` | 按项目读取任务和当前轮次 | 项目 | 读 | 站长 | 联测 |
 | `task.list` | 从主聊或看板查询同一账本 | 项目 | 读 | 站长 | 联测 |
 | `task.pause` | 暂停任务，保留原执行身份 | 项目 | 写 | 站长 | 联测 |
+| `task.progress` | 从原对话或工程 Bot 读取任务进度及证据索引 | 私人或项目 | 读 | 站长 | 联测 |
 | `task.reopen` | 重新打开已验收的委托，沿用原会话 | 项目 | 写 | 站长 | 联测 |
 | `task.resume` | 确认授权后恢复排队或核对原请求 | 项目 | 写 | 站长 | 联测 |
 | `task.review` | 交给独立审查角色复核本轮依据 | 项目 | 写 | 站长 | 联测 |
@@ -92,6 +97,7 @@
 | `usage.summary` | 汇总项目月度或单项任务用量、审查轮次及返工次数 | 项目 | 读 | 站长 | 联测 |
 | `watch.ingest` | 接收项目反馈，按来源去重、按问题合单 | 项目 | 写 | 站长 | 联测 |
 | `watch.list` | 查看监听证据、来源和关联委托 | 项目 | 读 | 站长 | 联测 |
+| `watch.sources` | 按节点、来源或任务查询独立反馈及回访状态 | 项目 | 读 | 站长 | 联测 |
 | `workspace.browser.close` | 关闭标签 | 项目 | 写 | workspace.browser | 联测 |
 | `workspace.browser.frames` | 订阅 JPEG 帧 | 项目 | 订阅 | workspace.browser | 联测 |
 | `workspace.browser.input` | 提交鼠标、键盘或输入法事件 | 项目 | 写 | workspace.browser | 联测 |
@@ -139,6 +145,8 @@
 | planRun | `planRun.created` | `planRun.changed` |
 | approval | `approval.created` | `approval.changed` |
 | signal | `signal.created` | `signal.changed` |
+| source | `source.created` | `source.changed` |
+| delivery | `delivery.created` | `delivery.changed` |
 | node | `node.created` | `node.changed` |
 
 其他事件的载荷字段如下。
