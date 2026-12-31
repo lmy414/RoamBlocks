@@ -28,7 +28,7 @@ node cli.mjs "$data"
 
 ### 服务配置
 
-第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
+[独立启动入口](https://github.com/lmy414/RoamBlocks/blob/5e2a8d4/services/mio/cli.mjs#L9-L65) 的配置解析移入 `configured.mjs`。CLI 和托管入口共用 `startConfigured(dir, configFile)`。第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
 
 ```json
 {"port":0,"workspace":true,"trustedRoots":[]}
@@ -46,6 +46,16 @@ node cli.mjs "$data"
 客户端再按项目分别授予 `workspace.terminal` 或 `workspace.browser`。文件读写权限为 `workspace.files.read` 和 `workspace.files.write`。移除授权或暂停项目时，服务关闭相关订阅，释放工具进程。
 
 Pi 适配器由 #173 提供。联测时，配置文件的 `runtime` 对象传给固定入口 `runtime/index.mjs` 的 `createRuntime`。按适配器自己的锁文件准备依赖。连接暂时失败时，独立服务仍可启动，并重试初始化。查询 `service.status` 获取运行状态。恢复后自动处理合法的排队项，投递结果未知的请求需单独查证。
+
+### 附件与投递状态
+
+`service.status` 返回 `attachments.storage` 和 `attachments.runtime`。存储层按会话保留普通附件，单件和同一草稿合计上限为 4 MiB，最多 20 件。运行时限制未声明时，`runtime` 为 `null`。客户端按当前适配器返回的能力提示用户。
+
+[原生附件校验](https://github.com/lmy414/RoamBlocks/blob/b10333f/services/mio/runtime/pi.mjs#L27-L65) 提供 `attachmentLimits` 和 `validateAttachments`。CLI 直接传递适配器的限制和验证函数，离线时也能预检。原生提及支持非空 UTF-8 文本、Markdown、CSV 和 JSON。每件最多 2,000 行，文件名最多 128 个字符。文件数为 `n` 时，单件字节上限为 `min(maxBytesPerItem, floor(maxBytesTotal / n))`。当前单件上限为 51,200 字节，总量上限为 204,800 字节。
+
+发送前校验失败时，HTTP 返回错误，草稿和附件保留。发送已排队后，若适配器确认提交前拒绝，消息变为 `failed`，客户端读取 `failureCode` 和 `reason`。服务仅在空草稿仍是本次发送产生的版本时恢复原内容。用户已修改或清空草稿时，可从原消息找回附件。调整后由用户重新发送。结果未知时保留 `uncertain`，只允许 `message.recover` 核对原请求。
+
+运行 `node --test cli.test.mjs` 核对共享工厂与授权边界。运行 `node --test preflight.test.mjs` 验证离线预检、草稿版本、模型不可用、拒绝和重启。主服务独立测试使用受控适配器，隔离 Pi 联测验证了 PDF 拒绝和文本投递。
 
 ## 接口入口
 

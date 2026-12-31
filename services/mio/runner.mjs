@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
+import { files, validateForSend } from "./attachments.mjs";
 import { append } from "./chat.mjs";
 import { memories } from "./memory.mjs";
 import { initUsage, recordUsage, selectModel } from "./models.mjs";
@@ -51,13 +52,6 @@ const workStates = ["queued", "reviewQueued", "uncertain"];
 function roleSession(store, t, kind) {
 	if (kind === "execute") return store.get("session", t.sessionId, t.projectId);
 	return store.get("session", t.reviewSessionId, t.projectId);
-}
-function files(store, m) {
-	return (m.attachments ?? []).map((id) => {
-		const f = store.get("attachment", id, m.projectId);
-		const bytes = store.db.prepare("SELECT bytes FROM attachments WHERE id=?").get(id).bytes;
-		return { id, name: f.name, mime: f.mime, data: Buffer.from(bytes).toString("base64") };
-	});
 }
 function build(service, kind, item, session, project, model) {
 	const { store } = service;
@@ -245,6 +239,40 @@ register(
 	},
 	scopedChange,
 );
+const rejectionMessages = {
+	INVALID_ARGUMENT: "运行时拒绝消息参数，请检查附件或内容",
+	LIMIT: "超出运行时限制，请调整附件或请求",
+	FORBIDDEN: "缺少原生授权，请核对项目和会话",
+	UNAVAILABLE: "运行时或模型不可用，请检查配置",
+	CONFLICT: "原生绑定或请求冲突，请核对会话",
+	NOT_FOUND: "找不到原生会话或项目",
+	CANCELLED: "投递前已取消",
+	INTERNAL: "投递前校验失败",
+};
+function rejected(service, type, item, error) {
+	const { store } = service;
+	const code = Object.hasOwn(rejectionMessages, error.code) ? error.code : "INTERNAL";
+	const reason = error instanceof Fault ? error.message : rejectionMessages[code];
+	service.usage.cancel(item.jobId);
+	if (type === "task") {
+		const review = item.state === "reviewing" || item.state === "reviewQueued";
+		updateState(store, type, item, {
+			state: review ? "reviewQueued" : "queued",
+			paused: true,
+			reason,
+			jobId: randomUUID(),
+		});
+		return;
+	}
+	store.update("message", item, { state: "failed", failureCode: code, reason });
+	resultForPlan(store, item, "failed", reason);
+	if (item.draftRevision && store.has("draft", item.sessionId)) {
+		const draft = store.get("draft", item.sessionId, item.projectId);
+		if (draft.revision === item.draftRevision && !draft.text && !draft.attachments.length)
+			store.update("draft", draft, { text: item.text, attachments: item.attachments });
+	}
+	notify(store, item.projectId, "message", item.id, "投递前失败，请检查原消息");
+}
 function updateState(store, type, item, patch) {
 	if (type === "task") {
 		const stage = patch.reason ?? (patch.state === "reviewing" ? "独立审查已启动" : "执行已启动");
@@ -295,6 +323,15 @@ export class Runner {
 			}
 		});
 	}
+	checkSend(session, attachments) {
+		const { service, store } = this;
+		if (attachments.length)
+			validateForSend(
+				service.runtime,
+				files(store, { sessionId: session.id, projectId: session.projectId, attachments }),
+			);
+		if (service.status().available) selectModel(service, session);
+	}
 	wake() {
 		if (this.closed || this.scheduled) return;
 		this.scheduled = true;
@@ -312,6 +349,10 @@ export class Runner {
 					try {
 						this.launch(kind, item);
 					} catch (e) {
+						if (e?.beforeSubmit === true) {
+							this.store.transaction(() => rejected(this.service, kind, item, e));
+							continue;
+						}
 						const reason = e instanceof Fault ? e.message : "无法核实运行条件";
 						if (item.reason !== reason)
 							this.store.transaction(() => updateState(this.store, kind, item, { reason }));
@@ -368,7 +409,16 @@ export class Runner {
 			kind === "review"
 				? store.all("session", item.projectId, (s) => s.role === "reviewer" && !s.taskId)[0]
 				: session;
-		const { model, estimate } = recover ? { model: saved.model } : selectModel(service, modelSession);
+		let model, estimate;
+		if (recover) model = saved.model;
+		else {
+			try {
+				({ model, estimate } = selectModel(service, modelSession));
+			} catch (error) {
+				if (error instanceof Fault) error.beforeSubmit = true;
+				throw error;
+			}
+		}
 		const job = saved ?? build(service, kind, item, session, project, model);
 		if (saved) {
 			check(saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
@@ -379,6 +429,14 @@ export class Runner {
 			job.grant = { roots: project ? rootsFor(service, project.id) : [], permissions: [], write: false };
 		}
 		job.attachments = recover ? [] : files(store, item);
+		if (!recover && type === "message") {
+			try {
+				validateForSend(service.runtime, job.attachments);
+			} catch (error) {
+				error.beforeSubmit = true;
+				throw error;
+			}
+		}
 		const next = store.transaction(() => {
 			if (!recover) {
 				const quote = service.usage.quote({
@@ -458,11 +516,15 @@ export class Runner {
 					});
 				service.usage.cancel(job.id);
 			});
-		} catch (_e) {
+		} catch (error) {
 			if (!controller.signal.aborted)
 				store.transaction(() => {
 					const current = store.get(type, item.id, item.projectId);
-					if (activeStates.includes(current.state)) {
+					if (activeStates.includes(current.state) && current.jobId === job.id) {
+						if (!recover && error?.beforeSubmit === true && !run.invalid) {
+							rejected(service, type, current, error);
+							return;
+						}
 						updateState(store, type, current, { state: "uncertain", reason: "运行结果待核实，请查询原请求" });
 						if (type === "message") resultForPlan(store, current, "uncertain");
 					}
