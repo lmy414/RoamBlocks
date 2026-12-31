@@ -917,21 +917,9 @@ func p01PanelBody(a *App, d *Demo, t *Task, descOpen, eventsAll bool, light bool
 	})
 }
 
-// p01TaskStatus 返回任务状态的文案与语义色。
+// p01TaskStatus 返回任务状态的文案与语义色，与看板、详情共用同一映射。
 func p01TaskStatus(t *Task) (string, kitTone) {
-	switch t.Status {
-	case TaskDoing:
-		return FilterDoing, kitToneLive
-	case TaskReviewing:
-		return FilterReviewing, kitToneWarn
-	case TaskDone:
-		return FilterDone, kitToneOK
-	default:
-		if t.Status != "" {
-			return t.Status, kitToneNeutral
-		}
-		return FilterDoing, kitToneNeutral
-	}
+	return taskStatusLabel(t)
 }
 
 // p01TaskStatusRow 是标题下的状态行：进行中为旋转环 + 扫光文字，待审查为
@@ -942,18 +930,36 @@ func p01TaskStatusRow(t *Task, light bool, p Colors) {
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
 		s.Gap(8), s.MarginTop(6),
 	).Children(func() {
-		switch tone {
-		case kitToneLive:
+		switch {
+		case t.Status == TaskDoing:
 			kitSpinRing()
 			p01Shimmer(label, p, true)
-		case kitToneWarn:
+		case t.Status == TaskReviewing:
 			kitBeacon(light, kitToneWarn)
 			ui.Text(label).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
-		case kitToneOK:
+		case t.Status == TaskQueued:
+			taskQueuedMark(p)
+			ui.Text(label).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(p.Muted), s.FontFeatures("tnum"),
+			)
+		case tone == kitToneOK:
 			kitDot(light, kitToneOK)
+			ui.Text(label).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(p.Muted), s.FontFeatures("tnum"),
+			)
+		case tone == kitToneLive:
+			kitDot(light, kitToneLive)
+			ui.Text(label).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(p.Muted), s.FontFeatures("tnum"),
+			)
+		case tone == kitToneWarn:
+			kitDot(light, kitToneWarn)
 			ui.Text(label).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
