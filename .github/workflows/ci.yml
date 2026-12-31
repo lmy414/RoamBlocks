@@ -138,7 +138,7 @@ jobs:
           npm ci --prefix ../../plugins/roamblocks-starter --ignore-scripts
           tools=../../plugins/roamblocks-starter/node_modules/.bin
           "$tools/tsc" --noEmit --strict --target esnext --module nodenext runtime.ts
-          "$tools/biome" check --error-on-warnings .
+          "$tools/biome" check --config-path=biome.json --error-on-warnings ./*.mjs ./*.ts
 
   mygo:
     needs: guard
