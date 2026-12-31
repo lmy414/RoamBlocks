@@ -146,7 +146,7 @@ func TestP10InitialDesign(t *testing.T) {
 		"+ transition: background-color 140ms ease;",
 		".bot-row:hover { background: var(--bg-hover); }",
 		"展开完整文件（剩余 48 行）",
-		"owner/RoamBlocks · 独立工作树", "切至内置浏览器 ⌘B",
+		"owner/RoamBlocks · 独立工作树", "切至内置浏览器 Ctrl+B",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("首屏缺少文字 %q；texts=%q", want, tt.Texts())
@@ -201,7 +201,7 @@ func TestP10InitialDesign(t *testing.T) {
 	p10Near(t, "折叠条 y", fold.Bounds.Y, 826)
 	p10Near(t, "折叠条宽", fold.Bounds.W, 328)
 	p10Near(t, "折叠条高", fold.Bounds.H, 34)
-	chip := p10Access(t, tt, ui.RoleButton, "切至内置浏览器 ⌘B")
+	chip := p10Access(t, tt, ui.RoleButton, "切至内置浏览器 Ctrl+B")
 	p10Near(t, "浏览器入口 y", chip.Bounds.Y, 860)
 	p10Near(t, "浏览器入口高", chip.Bounds.H, 32)
 	p10Near(t, "浏览器入口右边缘", chip.Bounds.X+chip.Bounds.W, 1420)
@@ -243,7 +243,7 @@ func TestP10PanelGeometryAndSegments(t *testing.T) {
 	p10Near(t, "折叠条 y", fold.Bounds.Y, 766)
 	p10Near(t, "折叠条宽", fold.Bounds.W, 328)
 	p10Near(t, "折叠条高", fold.Bounds.H, 34)
-	chip := p10Access(t, tt, ui.RoleButton, "切至内置浏览器 ⌘B")
+	chip := p10Access(t, tt, ui.RoleButton, "切至内置浏览器 Ctrl+B")
 	p10Near(t, "浏览器入口 y", chip.Bounds.Y, 800)
 	p10Near(t, "浏览器入口高", chip.Bounds.H, 32)
 	body, ok := tt.AccessNamed("代码差异")
@@ -550,7 +550,7 @@ func TestP10OpenLinkedTaskAndBrowser(t *testing.T) {
 	})
 	t.Run("状态条切至内置浏览器只换当前会话右栏工具", func(t *testing.T) {
 		a, d, tt := p10NewPanelTester(t, 328, 832)
-		p10Click(t, tt, "切至内置浏览器 ⌘B")
+		p10Click(t, tt, "切至内置浏览器 Ctrl+B")
 		if a.Page() != 10 {
 			t.Errorf("page = %d，期望 10", a.Page())
 		}

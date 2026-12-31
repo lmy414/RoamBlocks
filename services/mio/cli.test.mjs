@@ -147,3 +147,54 @@ test("启动拒绝时不创建原生绑定，合法配置在监听后初始化",
 		await server.close();
 	}
 });
+
+test("完整启动工厂复用工作现场和回执配置，拒绝重叠与未声明字段", async (t) => {
+	const { startConfigured } = await import("./configured.mjs");
+	const { existsSync, realpathSync } = await import("node:fs");
+	const { createHash } = await import("node:crypto");
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "mio-configured-")));
+	const previous = process.env.MIO_TOKEN;
+	const token = randomBytes(32).toString("hex");
+	process.env.MIO_TOKEN = token;
+	const config = join(dir, "config.json");
+	const data = join(dir, "data");
+	const root = join(dir, "root");
+	const release = join(dir, "release");
+	const delivery = join(dir, "delivery");
+	for (const path of [data, root, release, delivery]) mkdirSync(path);
+	let service;
+	t.after(async () => {
+		await service?.close();
+		if (previous === undefined) delete process.env.MIO_TOKEN;
+		else process.env.MIO_TOKEN = previous;
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const write = (options) => writeFileSync(config, JSON.stringify(options));
+	const manifest = JSON.stringify({ version: "v1" });
+	writeFileSync(join(release, "v1.manifest.json"), manifest);
+	writeFileSync(join(release, "state.json"), JSON.stringify({ current: "v1", previous: null, next: null }));
+	const options = {
+		workspace: true,
+		trustedRoots: [root],
+		release: { directory: release, manifests: { v1: createHash("sha256").update(manifest).digest("hex") } },
+		delivery: { directory: delivery, projects: [] },
+	};
+	write({ ...options, trustedRoots: [delivery] });
+	await assert.rejects(startConfigured(data, config), { code: "FORBIDDEN" });
+	write({ ...options, customModule: "ignored" });
+	await assert.rejects(startConfigured(data, config), { code: "INVALID_ARGUMENT" });
+	assert.equal(existsSync(join(data, "mio.sqlite")), false);
+	write(options);
+	service = await startConfigured(data, config);
+	const rpc = async (method) => {
+		const res = await fetch(`http://127.0.0.1:${service.port}/v1/rpc`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ method, params: {} }),
+		});
+		assert.equal(res.status, 200);
+		return (await res.json()).result;
+	};
+	assert.equal((await rpc("service.status")).workspace, true);
+	assert.equal((await rpc("release.status")).current, "v1");
+});
