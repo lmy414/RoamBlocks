@@ -19,7 +19,9 @@ const target = { rootId: id, path };
 const chunk = string(1398104, 0);
 const size = integer(0, 8 * 1024 * 1024);
 const file = object({ version, size });
-const entry = object({ name: string(255), kind: enumeration("file", "directory"), size: seq, version },["version"]);
+const entry = object({ name: string(255), kind: enumeration("file", "directory"), size: seq, version }, [
+	"version",
+]);
 const done = object({ ok: bool });
 const read = "workspace.files.read";
 const write = "workspace.files.write";
@@ -90,8 +92,8 @@ export const contract = {
 			union(object({ uploadId: id, offset: size, final: bool }), object({ version, size, final: bool })),
 		),
 		"workspace.files.mkdir": change(object(target)),
-		"workspace.files.rename": change(object({ ...target, to: path, expected:version })),
-		"workspace.files.remove": change(object({...target,expected:version})),
+		"workspace.files.rename": change(object({ ...target, to: path, expected: version })),
+		"workspace.files.remove": change(object({ ...target, expected: version })),
 		"workspace.files.diff": method(
 			read,
 			object({ ...target, text: string(1048576, 0) }),

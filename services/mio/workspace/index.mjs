@@ -2,13 +2,15 @@ import { contract } from "./contract.mjs";
 import { check, fail, grants, safe, select } from "./access.mjs";
 import { createFiles } from "./files.mjs";
 
+import { createBrowsers } from "./browser.mjs";
 import { createTerminals } from "./terminal.mjs";
 
 export { contract };
 
-export function createWorkspace({ roots, emit, terminal }) {
+export function createWorkspace({ roots, emit, terminal, browser }) {
 	const files = createFiles();
 	const terminals = createTerminals(terminal, roots);
+	const browsers = createBrowsers(browser);
 	let closed = false;
 	function authorize(method, params, context, table) {
 		if (closed) fail("UNAVAILABLE");
@@ -23,8 +25,9 @@ export function createWorkspace({ roots, emit, terminal }) {
 				return grants(roots, context).map(({ rootId, name }) => ({ rootId, name }));
 			}
 			const [, kind, action] = method.split(".");
-			if (kind === "terminal") {
-				const result = await terminals.call(action, params, context);
+			if (kind === "terminal" || kind === "browser") {
+				const runtime = kind === "terminal" ? terminals : browsers;
+				const result = await runtime.call(action, params, context);
 				if (contract.methods[method].write && action !== "input") {
 					await emit(projectId, "workspace.changed", { kind, action, id: params.id ?? result.id });
 				}
@@ -45,6 +48,7 @@ export function createWorkspace({ roots, emit, terminal }) {
 		try {
 			authorize(method, params, context, contract.streams);
 			if (method === "workspace.terminal.output") return terminals.subscribe(params, context, send);
+			if (method === "workspace.browser.frames") return browsers.subscribe(params, context, send).catch(safe);
 			fail("UNAVAILABLE");
 		} catch (error) {
 			safe(error);
@@ -52,7 +56,7 @@ export function createWorkspace({ roots, emit, terminal }) {
 	}
 	function revoke(projectId) {
 		files.revoke(projectId);
-		return terminals.revoke(projectId);
+		return Promise.all([terminals.revoke(projectId), browsers.revoke(projectId)]);
 	}
 	function close() {
 		closed = true;

@@ -66,13 +66,15 @@ function encode(value) {
 	return bytes;
 }
 function directoryVersion(stat) {
-  return digest(JSON.stringify([identity(stat),String(stat.mtimeNs),String(stat.ctimeNs)]))
+	return digest(JSON.stringify([identity(stat), String(stat.mtimeNs), String(stat.ctimeNs)]));
 }
-function checked(root,params) {
-  const item=locate(root,params.path)
-  const actual=item.stat.isDirectory()?directoryVersion(item.stat):read(root,params.path,maxFile).version
-  if (actual!==params.expected) fail("CONFLICT")
-  return item
+function checked(root, params) {
+	const item = locate(root, params.path);
+	const actual = item.stat.isDirectory()
+		? directoryVersion(item.stat)
+		: read(root, params.path, maxFile).version;
+	if (actual !== params.expected) fail("CONFLICT");
+	return item;
 }
 function list(root, relative) {
 	const { path, stat } = locate(root, relative);
@@ -88,7 +90,7 @@ function list(root, relative) {
 				name,
 				kind: stat.isDirectory() ? "directory" : "file",
 				size: stat.isDirectory() ? 0 : Number(stat.size),
-        ...(stat.isDirectory()?{version:directoryVersion(stat)}:{}),
+				...(stat.isDirectory() ? { version: directoryVersion(stat) } : {}),
 			});
 		} catch (error) {
 			if (!["FORBIDDEN", "ENOENT"].includes(error.code)) throw error;
