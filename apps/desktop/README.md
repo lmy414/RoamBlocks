@@ -43,9 +43,9 @@ mio-desktop.exe [-page 1..18] [-width N] [-height N] [-capture out.png]
 
 ## 模拟数据与边界
 
-- `demo.go` 只依赖 Go 标准库，提供合成联系人、会话、21 项任务、历史记录、待批事项、18 条记忆和版本快照。默认值来自 v12 定稿，固定标识包括 `ContactMioID`、`ContactBotID`、`SessionMioMain`、`SessionBotMain`、`SessionCoord`、`SessionDev` 和 `SessionReview`。
+- `demo.go` 只依赖 Go 标准库，提供合成联系人、会话、21 项任务、历史记录、待批事项和版本快照。默认值来自 v12 定稿，固定标识包括 `ContactMioID`、`ContactBotID`、`SessionMioMain`、`SessionBotMain`、`SessionCoord`、`SessionDev` 和 `SessionReview`。
 - `demo_app.go` 把唯一的 `Demo` 挂在 `App.Local("demo")`，通过 `DemoVersion` 信号通知重绘。页面自己的信号、弹层和临时状态放在各自的 `App.Local("pageNN")` 等键下，每次 `NewApp` 和每个测试实例互不影响。
-- 06 页与 13 页共用 `page06_memory.go` 的 `MemoryStore`，通过 `App.Local("memory.store")` 共享同一份模拟记忆和版本历史。
+- 18 条模拟记忆及其版本历史由 `page06_memory.go` 的 `MemoryStore` 单独提供，挂在 `App.Local("memory.store")`，06 页与 13 页共用。
 - 发送消息、模拟回复、停止生成、附件、模型菜单、审批、任务勾选、结案、看板筛选、历史分页、版本升级与回退都只修改内存状态。`composer.go` 的附件和模型列表是固定示例。重启应用恢复演示默认值。
 - 不读写 `.local/`、Pi Roam 数据、协调服务数据库、GitHub、模型接口、SSH、PTY、文件工作树或正式插件，不安装、不热更新。更新、回退、审批、热更新确认和终端内容只作为演示状态，不执行命令或安装包。
 - 界面全部原生绘制，不嵌入 WebView，不使用静态截图充当界面。公开截图只使用合成或脱敏数据。
@@ -103,7 +103,7 @@ go mod verify
 | `demo.go`、`demo_app.go`：`Demo`、`(*App).Demo`、`(*App).DemoVersion`、`(*App).DemoChanged` | 合成数据、跨页一致标识和内存状态通知 | #60 |
 | `composer.go`：`composer`、`chatTurns` | 共用聊天输入器、草稿与本地发送、模拟回复与停止、模型菜单和模拟附件 | #63 |
 | `page06_memory.go`：`MemoryStore`、`Memory`、`MemoryVersion`、`memoryStoreFor` | 06 页和 13 页共用的模拟记忆存储 | #79 |
-| `pageNN*.go`、`pageNN_test.go`、`docs/NN.md` | 各页界面、页面测试和说明，当前主线已有 06、07、15、16 页文件 | #65 至 #82 |
+| `pageNN*.go`、`pageNN_test.go`、`docs/NN.md` | 各页界面、页面测试和说明，逐页合并状态见[验收清单](../../docs/Mio桌面端18页原生前端验收清单.md) | #65 至 #82 |
 | `go.mod`、`go.sum`、`docs/` | 模块声明、同仓 MyGo 替换和页面说明 | #57 至 #82 |
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
