@@ -29,15 +29,19 @@ type pageDef struct {
 // draws. NewApp snapshots the package registry, so an App sees every page
 // registered before it was made.
 type routeTable struct {
-	pages  map[int]pageDef
-	panels map[int]func(*App)
-	shell  func(*App, func())
+	pages      map[int]pageDef
+	panels     map[int]func(*App)
+	livePages  map[int]func(*App)
+	livePanels map[string]func(*App)
+	shell      func(*App, func())
 }
 
 func newRouteTable() routeTable {
 	return routeTable{
-		pages:  map[int]pageDef{},
-		panels: map[int]func(*App){},
+		pages:      map[int]pageDef{},
+		panels:     map[int]func(*App){},
+		livePages:  map[int]func(*App){},
+		livePanels: map[string]func(*App){},
 	}
 }
 
@@ -48,6 +52,12 @@ func (r routeTable) clone() routeTable {
 	}
 	for id, draw := range r.panels {
 		out.panels[id] = draw
+	}
+	for id, draw := range r.livePages {
+		out.livePages[id] = draw
+	}
+	for tab, draw := range r.livePanels {
+		out.livePanels[tab] = draw
 	}
 	out.shell = r.shell
 	return out
@@ -96,6 +106,61 @@ func registerPanel(id int, draw func(*App)) {
 		panic(fmt.Sprintf("desktop: panel %d is already registered", id))
 	}
 	desktopRegistry.panels[id] = draw
+}
+
+// livePanelKey normalizes a right-panel tab identifier (either a Pane* constant
+// or its Chinese display label) to the canonical Pane* key.
+func livePanelKey(tab string) string {
+	switch tab {
+	case PaneBoard, "看板":
+		return PaneBoard
+	case PaneHistory, "历史":
+		return PaneHistory
+	case PaneBrowser, "浏览器":
+		return PaneBrowser
+	case PaneTerminal, "终端":
+		return PaneTerminal
+	case PaneFiles, "文件":
+		return PaneFiles
+	default:
+		return tab
+	}
+}
+
+// registerLivePage registers the live-mode draw function for page id. Sibling
+// wiring issues call it from init; live mode never falls back to Demo pages.
+func registerLivePage(page int, draw func(*App)) {
+	if page <= 0 {
+		panic(fmt.Sprintf("desktop: live page id %d must be positive", page))
+	}
+	if draw == nil {
+		panic(fmt.Sprintf("desktop: live page %d draw is nil", page))
+	}
+	desktopRegistryMu.Lock()
+	defer desktopRegistryMu.Unlock()
+	if _, exists := desktopRegistry.livePages[page]; exists {
+		panic(fmt.Sprintf("desktop: live page %d is already registered", page))
+	}
+	desktopRegistry.livePages[page] = draw
+}
+
+// registerLivePanel registers the live-mode right-panel draw function for tab
+// (e.g. PaneBoard/PaneHistory/PaneBrowser/PaneTerminal/PaneFiles or Chinese
+// label). Live mode never falls back to Demo panels.
+func registerLivePanel(tab string, draw func(*App)) {
+	key := livePanelKey(tab)
+	if key == "" {
+		panic("desktop: live panel tab is empty")
+	}
+	if draw == nil {
+		panic(fmt.Sprintf("desktop: live panel %q draw is nil", key))
+	}
+	desktopRegistryMu.Lock()
+	defer desktopRegistryMu.Unlock()
+	if _, exists := desktopRegistry.livePanels[key]; exists {
+		panic(fmt.Sprintf("desktop: live panel %q is already registered", key))
+	}
+	desktopRegistry.livePanels[key] = draw
 }
 
 // registerShell registers the optional app shell that wraps every page: shell
@@ -229,7 +294,7 @@ func (a *App) goToPage(page int, sample bool) {
 	if page == cur {
 		return
 	}
-	if sample {
+	if sample && liveFor(a) == nil {
 		workspaceSyncSample(a, page)
 	}
 	a.history = append(a.history, cur)
@@ -251,7 +316,9 @@ func (a *App) Back() {
 	// Back restores the previous page's conversation without reapplying
 	// single-page sample defaults (#127), so returning from the palette or
 	// another page keeps that session's remembered tool and draft.
-	workspaceSyncSessionForPage(a, prev)
+	if liveFor(a) == nil {
+		workspaceSyncSessionForPage(a, prev)
+	}
 	a.page.Set(prev)
 }
 
@@ -277,7 +344,11 @@ func (a *App) Local(key string, init func() any) any {
 // HasPanel reports whether the current page registered a panel. Called inside
 // a binding (for example ui.Show) it follows the page signal.
 func (a *App) HasPanel() bool {
-	_, ok := a.routes.panels[a.page.Get()]
+	page := a.page.Get()
+	if liveFor(a) != nil {
+		return shellPageHasTools(page)
+	}
+	_, ok := a.routes.panels[page]
 	return ok
 }
 
@@ -288,6 +359,15 @@ func (a *App) HasPanel() bool {
 // page has no right pane.
 func (a *App) DrawPanel() {
 	page := a.page.Peek()
+	if lc := liveFor(a); lc != nil {
+		tab := livePanelKey(lc.ActivePanelTab())
+		if draw, ok := a.routes.livePanels[tab]; ok {
+			draw(a)
+			return
+		}
+		a.drawLiveUnwiredPanel(tab)
+		return
+	}
 	if panelPage := workspacePanelPageNow(a, page); panelPage != 0 {
 		if draw, ok := a.routes.panels[panelPage]; ok {
 			draw(a)
@@ -312,6 +392,14 @@ func (a *App) drawPageContent(page int) {
 	if a != nil {
 		if st := appearanceFor(a); st != nil {
 			appearanceSetActive(st)
+		}
+		if liveFor(a) != nil {
+			if draw, ok := a.routes.livePages[page]; ok {
+				draw(a)
+				return
+			}
+			a.drawLiveUnwiredPage(page)
+			return
 		}
 	}
 	if p, ok := a.routes.pages[page]; ok {
