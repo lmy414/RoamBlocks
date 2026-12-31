@@ -230,10 +230,15 @@ type shellUnfoldKey struct {
 // shellState is the shell's per-App state, stored once in App.Local so every
 // App (and every test) gets its own signals.
 type shellState struct {
-	folded     *ui.Signal[bool] // hand-folded preference, persisted
-	drawerOpen *ui.Signal[bool] // narrow-window drawer
-	closedPage *ui.Signal[int]  // page whose right card the user closed (0 none)
-	unfoldKey  *ui.Signal[shellUnfoldKey]
+	folded       *ui.Signal[bool] // hand-folded preference, persisted
+	drawerOpen   *ui.Signal[bool] // narrow-window drawer
+	toolViewOpen *ui.Signal[bool] // narrow-window current-page tools/details sheet
+	closedPage   *ui.Signal[int]  // page whose right card the user closed (0 none)
+	unfoldKey    *ui.Signal[shellUnfoldKey]
+
+	// pendingTool is the page whose narrow tools/details sheet opens once the
+	// drawer has closed (so the sheet captures the page's focus to restore).
+	pendingTool int
 
 	prefsPath string
 	prefsMu   sync.Mutex
@@ -250,11 +255,12 @@ func shellStateFor(a *App) *shellState {
 func newShellState() *shellState {
 	path := shellPrefsPath()
 	return &shellState{
-		folded:     ui.NewSignal(readShellFolded(path)),
-		drawerOpen: ui.NewSignal(false),
-		closedPage: ui.NewSignal(0),
-		unfoldKey:  ui.NewSignal(shellUnfoldKey{}),
-		prefsPath:  path,
+		folded:       ui.NewSignal(readShellFolded(path)),
+		drawerOpen:   ui.NewSignal(false),
+		toolViewOpen: ui.NewSignal(false),
+		closedPage:   ui.NewSignal(0),
+		unfoldKey:    ui.NewSignal(shellUnfoldKey{}),
+		prefsPath:    path,
 	}
 }
 
@@ -439,10 +445,20 @@ func (a *App) PanelOpen() bool {
 // restores the width of the main card; changing page resets the panel to open
 // (see shellView).
 func (a *App) TogglePanel() {
+	st := shellStateFor(a)
+	if st.lastWidth > 0 && st.lastWidth <= shellNarrowMax {
+		// The right card is hidden on narrow windows; the tools/details
+		// sheet closes through this toggle and never changes the desktop
+		// panel state, so widening restores the original layout.
+		st.pendingTool = 0
+		if st.toolViewOpen.Peek() {
+			st.toolViewOpen.Set(false)
+		}
+		return
+	}
 	if !a.HasPanel() {
 		return
 	}
-	st := shellStateFor(a)
 	page := a.Page()
 	if st.closedPage.Peek() == page {
 		st.closedPage.Set(0)
@@ -517,13 +533,23 @@ func shellView(a *App, next func()) {
 	ui.Watch(func() int { return a.Page() }, func(page, prev int) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
+			// A page switch closes the narrow tools/details sheet and returns
+			// to the page's original layout.
+			st.pendingTool = 0
+			if st.toolViewOpen.Peek() {
+				st.toolViewOpen.Set(false)
+				st.drawerOpen.Set(false)
+			}
 		}
 	})
-	// Leaving the narrow layout closes the drawer so it does not reopen by
-	// itself on the way back.
+	// Leaving the narrow layout closes the drawer and the tools/details
+	// sheet so neither reopens by itself on the way back, and widening
+	// restores the desktop right card.
 	ui.Watch(func() bool { return size.Get().Width <= shellNarrowMax }, func(narrow, prev bool) {
 		if !narrow {
 			st.drawerOpen.Set(false)
+			st.pendingTool = 0
+			st.toolViewOpen.Set(false)
 		}
 	})
 
@@ -830,4 +856,7 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 		})
 	})
 	drawMobileDrawer(a, st, page, th, size, safe)
+	if shellNarrowToolAvailable(a, page) {
+		drawMobileToolSheet(a, st, page, th, size, safe)
+	}
 }

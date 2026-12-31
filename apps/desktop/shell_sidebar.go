@@ -669,6 +669,10 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				closeBtn.Children(func() { icon("x", 18, p.Muted) })
 			})
 
+			if spec, ok := shellNarrowToolEntry(a, page); ok {
+				drawMobileDrawerToolEntry(a, st, page, th, spec)
+			}
+
 			if isSettingsPage(page) {
 				drawBackToWorkspaceRow(a, th, kitTouchHeight, nav)
 				shellGroupTitle(p, "设置")
