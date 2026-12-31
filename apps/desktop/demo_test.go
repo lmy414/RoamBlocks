@@ -575,9 +575,9 @@ func TestBoardTasksPaginationFiltersAndActions(t *testing.T) {
 		t.Fatal("AcceptTask unknown should fail")
 	}
 
-	// 新建任务：追加 #22，进行中，负责人 Mio，看板与运行中计数同步。
+	// 新建任务：追加 #22，默认排队，负责人 Mio；开始执行前不计入运行中。
 	created := d.CreateTask("整理演示数据")
-	if created == nil || created.ID != "#22" || created.Title != "整理演示数据" || created.Status != TaskDoing || created.Owner != "Mio" || created.Round != 1 {
+	if created == nil || created.ID != "#22" || created.Title != "整理演示数据" || created.Status != TaskQueued || created.Owner != "Mio" || created.Round != 1 {
 		t.Fatalf("unexpected created task: %+v", created)
 	}
 	if d.CreateTask("   ") != nil {
@@ -586,8 +586,8 @@ func TestBoardTasksPaginationFiltersAndActions(t *testing.T) {
 	if len(d.Tasks) != 22 || d.BoardView().AllTotal != 22 || d.BoardView().Total != 22 || d.BoardView().To != 10 {
 		t.Fatalf("board after create: %+v", d.BoardView())
 	}
-	if d.RunningCount(ContactMioID) != 2 {
-		t.Fatalf("mio running count after create = %d, want 2", d.RunningCount(ContactMioID))
+	if d.RunningCount(ContactMioID) != 1 {
+		t.Fatalf("mio running count after create = %d, want 1（排队中不算运行中）", d.RunningCount(ContactMioID))
 	}
 	found := false
 	for _, task := range d.BoardView().Groups[0].Tasks {
