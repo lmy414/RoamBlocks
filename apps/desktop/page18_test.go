@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -403,6 +404,9 @@ func TestP18Narrow390x796(t *testing.T) {
 	if got := p18StateOf(a).narrow.draft.Peek(); got != "" {
 		t.Errorf("发送后草稿 = %q，期望清空", got)
 	}
+	// 等共享流式模拟回复完成后再发第二条。
+	tt.Advance(3 * time.Second)
+	tt.Frame()
 	// 再输入并用发送按钮。
 	if err := tt.Focus("发消息"); err != nil {
 		t.Fatal(err)

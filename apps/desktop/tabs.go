@@ -442,8 +442,11 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 		connectionToggle(a, light)
 
 		// #143 80% / 超限用量提醒：达到阈值时在顶栏轻提示，不中断当前任务。
+		// 窄窗显示紧凑提醒，保持与宽窗相同的无障碍名称和点击进入预算页。
 		ui.Show(func() bool { return !narrow() }, func() {
 			usageTopReminder(a, p)
+		}, func() {
+			usageTopReminderCompact(a, p)
 		})
 
 		// Right-panel toggle: the shell hides the panel on narrow windows,
