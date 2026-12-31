@@ -589,9 +589,13 @@ func composerStop(a *App, conv *composerConv) {
 	a.Demo().StopGeneration(conv.session)
 }
 
-// composerRetry starts another simulated reply for the conversation.
+// composerRetry starts another simulated reply for the conversation; an
+// offline page keeps it from sending, as it does for the composer.
 func composerRetry(a *App, conv *composerConv) {
-	if conv.sending.Peek() || a.Demo().Session(conv.session) == nil {
+	if conv.sending.Peek() || composerOfflineFor(a, a.Page()).Peek() {
+		return
+	}
+	if a.Demo().Session(conv.session) == nil {
 		return
 	}
 	conv.cancelStream()
