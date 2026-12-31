@@ -964,6 +964,9 @@ func normalizeWorkspaceDemo(d *Demo) {
 	// #129 fills missing profiles, roles, parent links and stable number
 	// cursors for data saved before the project model existed.
 	d.NormalizeProjectState()
+	// #131 fills missing update flow state and turns interrupted simulations into
+	// clearly retryable failures after reload.
+	d.NormalizeUpdateFlow()
 	if !validNav(d.Nav) {
 		d.Nav = NavChat
 	}

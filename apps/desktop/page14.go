@@ -96,6 +96,7 @@ func (st *p14State) confirmFor(version string) *ui.Signal[bool] {
 // p14DrawPage 画页面 14 在主卡片里的主体。它读演示版本号，所以演示状态的每次
 // 写入都会让本页重画；路由切页时由外层 Dynamic 重画整页。
 func p14DrawPage(a *App) {
+	updateFlowBind(a)
 	ui.Dynamic(func() {
 		_ = a.DemoVersion().Get()
 		p14Main(a)
@@ -105,6 +106,7 @@ func p14DrawPage(a *App) {
 // p14DrawPanel 画页面 14 的右栏卡片：待批事项标题与队列。右栏内容自己订阅
 // 演示版本号，演示状态变化时不必等整个窗口重画。
 func p14DrawPanel(a *App) {
+	updateFlowBind(a)
 	ui.Dynamic(func() {
 		_ = a.DemoVersion().Get()
 		p14Panel(a)
@@ -121,16 +123,17 @@ func p14Main(a *App) {
 	st := p14StateFor(a)
 	narrow := ui.Current().Size().Get().Width <= p14NarrowMax
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		p14PageHead(light, d, narrow)
+		p14PageHead(a, light, d, narrow)
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(
 				s.Width(s.Fill), s.Padding(p14ScrollPadTop, p14HeadPadH, p14ScrollPadBot, p14HeadPadH),
 				s.Direction(s.Vertical), s.Align(s.Center), s.Gap(p14DocGap),
 			).Children(func() {
 				p14Changelog(light, d, p)
+				p14FlowStatus(d, light, p)
 				p14Snapshots(a, d, st, light, p, narrow)
 				if narrow {
-					p14ApprovalsSection(light, p, d, st)
+					p14ApprovalsSection(a, light, p, d, st)
 				}
 			})
 		})
@@ -140,7 +143,7 @@ func p14Main(a *App) {
 // p14PageHead 画 .page-head：左边版本标题与副标题，右边唯一的主操作。
 // 没有可用版本时不画升级按钮，标题改成已是最新（由 Demo.UpdateHeadline 给出）。
 // 窄窗下一行只放标题与按钮（放不下就折行），副标题单独占一行，不再被按钮遮住。
-func p14PageHead(light bool, d *Demo, narrow bool) {
+func p14PageHead(a *App, light bool, d *Demo, narrow bool) {
 	p := palette(light)
 	title, sub := d.UpdateHeadline()
 	if narrow {
@@ -154,7 +157,7 @@ func p14PageHead(light bool, d *Demo, narrow bool) {
 				s.Gap(12), s.Wrap(true),
 			).Children(func() {
 				p14HeadTitle(light, p, title)
-				p14UpgradeAction(light, p, d)
+				p14UpgradeAction(a, light, p, d)
 			})
 			ui.Text(sub).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 		})
@@ -170,7 +173,7 @@ func p14PageHead(light bool, d *Demo, narrow bool) {
 			p14HeadTitle(light, p, title)
 			ui.Text(sub).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 		})
-		p14UpgradeAction(light, p, d)
+		p14UpgradeAction(a, light, p, d)
 	})
 }
 
@@ -182,16 +185,77 @@ func p14HeadTitle(light bool, p Colors, title string) ui.Element {
 	)
 }
 
-// p14UpgradeAction 是页头唯一的主操作「升级并热更新」；没有可用版本时不画。
-func p14UpgradeAction(light bool, p Colors, d *Demo) {
+// p14UpgradeAction 是页头唯一的主操作；没有可用版本时不画。点击统一进入
+// 审批后的模拟执行：执行中禁用防重复，失败后可重试。
+func p14UpgradeAction(a *App, light bool, p Colors, d *Demo) {
 	if d.Update.AvailableVersion == "" {
 		return
 	}
-	const label = "升级并热更新"
-	kitButtonWith(light, kitBtnPrimary, label, func() { d.Upgrade() }, func() {
-		icon("download", 13, p.OnAccent())
+	flow := d.UpdateFlowState()
+	if flow.Phase == UpdateFlowRejected {
+		return
+	}
+	label := "升级并热更新"
+	iconName := "download"
+	onClick := func() { updateFlowApprove(a, UpdateApprovalID) }
+	disabled := false
+	switch flow.Phase {
+	case UpdateFlowRunning:
+		label = "模拟执行中…"
+		iconName = "rotate-ccw"
+		onClick = nil
+		disabled = true
+	case UpdateFlowFailed, UpdateFlowStale:
+		label = "重试模拟执行"
+		iconName = "rotate-ccw"
+		onClick = func() { updateFlowRetry(a) }
+	}
+	el := kitButtonWith(light, kitBtnPrimary, label, onClick, func() {
+		icon(iconName, 13, p.OnAccent())
 		ui.Text(label)
 	}).Style(s.Height(32), s.Padding(0, 14))
+	if disabled {
+		el.Disabled(true)
+	}
+}
+
+// p14FlowStatus 在版本变更摘要后显示审批后的模拟执行结果；初始待批准不显示，
+// 保持定稿首屏。
+func p14FlowStatus(d *Demo, light bool, p Colors) {
+	flow := d.UpdateFlowState()
+	if flow.Phase == UpdateFlowIdle {
+		return
+	}
+	text, tone := updateFlowStatus(d)
+	if text == "" {
+		return
+	}
+	ui.Column().Style(
+		kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth),
+		s.Padding(p14WellPadV, p14WellPadH), s.Direction(s.Vertical), s.Gap(p14WellGap),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+		).Children(func() {
+			if flow.Phase == UpdateFlowRunning {
+				kitSpinRing()
+			} else {
+				kitDot(light, tone)
+			}
+			ui.Text(text).Style(
+				p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)), s.Grow(1), s.MinWidth(0),
+			)
+		})
+		if flow.Phase == UpdateFlowSucceeded {
+			ui.Text("可在下方历史快照回退到 " + flow.BaseVersion + "，会话、任务与草稿保留。").Style(
+				p14Type(kitSizeCaption, s.Regular, p.Subtle),
+			)
+		} else if flow.Phase == UpdateFlowRolledBack && flow.RolledBackVersion != "" {
+			ui.Text("当前运行 " + flow.RolledBackVersion + "，会话、任务与草稿保留。").Style(
+				p14Type(kitSizeCaption, s.Regular, p.Subtle),
+			)
+		}
+	})
 }
 
 // p14Changelog 画「本版变更」：可用版本（升级后为当前版本）的变更摘要。
@@ -350,7 +414,7 @@ func p14Panel(a *App) {
 				s.Width(s.Fill), s.Padding(p14PaneBodyPadV, p14PaneBodyPadH), s.Direction(s.Vertical), s.Gap(p14PaneGap),
 			).Children(func() {
 				for _, ap := range d.Approvals {
-					p14ApprovalItem(light, p, d, st, ap)
+					p14ApprovalItem(a, light, p, d, st, ap)
 				}
 				if len(d.Approvals) == 0 {
 					ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(8, 0))
@@ -392,7 +456,7 @@ func p14PanelHead(light bool, p Colors, pending int) {
 // p14ApprovalsSection 是窄窗（≤ 768，外壳隐藏右栏）时放在版本列表后的「待批事项」。
 // 它和桌面右栏读同一份 Demo 审批记录、用同一套事项行，窗口拉宽后随外壳回到右栏，
 // 桌面布局不变。
-func p14ApprovalsSection(light bool, p Colors, d *Demo, st *p14State) {
+func p14ApprovalsSection(a *App, light bool, p Colors, d *Demo, st *p14State) {
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -406,7 +470,7 @@ func p14ApprovalsSection(light bool, p Colors, d *Demo, st *p14State) {
 		})
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			for _, ap := range d.Approvals {
-				p14ApprovalItem(light, p, d, st, ap)
+				p14ApprovalItem(a, light, p, d, st, ap)
 			}
 			if len(d.Approvals) == 0 {
 				ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(14, 0))
@@ -417,7 +481,7 @@ func p14ApprovalsSection(light bool, p Colors, d *Demo, st *p14State) {
 
 // p14ApprovalItem 画一条待批事项：标题与时间、说明、左侧依据与右侧决定按钮。
 // 已决定的事项保留在列表里，按钮换成结果标签，方便对照 03、18 的同一份记录。
-func p14ApprovalItem(light bool, p Colors, d *Demo, st *p14State, ap *Approval) {
+func p14ApprovalItem(a *App, light bool, p Colors, d *Demo, st *p14State, ap *Approval) {
 	title := ap.Title
 	if ap.TaskID != "" {
 		title = ap.TaskID + " " + ap.Title
@@ -435,15 +499,72 @@ func p14ApprovalItem(light bool, p Colors, d *Demo, st *p14State, ap *Approval) 
 		if ap.Summary != "" {
 			ui.Text(ap.Summary).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 		}
+		if ap.Kind == p14HotUpdateKind {
+			p14HotUpdateFlowRow(a, light, p, d, ap)
+		}
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 			s.Gap(8), s.MarginTop(2),
 		).Children(func() {
 			p14ApprovalLead(light, p, st, ap)
-			p14ApprovalActions(light, p, d, ap)
+			p14ApprovalActions(a, light, p, d, ap)
 		})
 		if p14ApprovalHasDetail(ap) && st.detail.Get() == ap.ID {
 			p14ApprovalDetail(light, p, ap)
+		}
+	})
+}
+
+// p14HotUpdateFlowRow 在热更新事项里显示受控模拟结果、稍后提醒和模拟执行
+// 状态；与 03、08、18 页共用同一份 Demo 流程。
+func p14HotUpdateFlowRow(a *App, light bool, p Colors, d *Demo, ap *Approval) {
+	flow := d.UpdateFlowState()
+	if ap.Status == ApprovalPending {
+		if flow.Snoozed {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			).Children(func() {
+				ui.Text("已稍后提醒").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+				kitButtonWith(light, kitBtnGhost, "恢复提醒", func() { d.SetUpdateSnoozed(false) }, func() {
+					ui.Text("恢复提醒")
+				}).Style(s.Height(24), s.Padding(0, 6))
+			})
+		}
+		if d.Update.AvailableVersion != "" {
+			updateOutcomeRow(light, d)
+		}
+		return
+	}
+	if ap.Status != ApprovalApproved {
+		return
+	}
+	text, tone := updateFlowStatus(d)
+	if text == "" {
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		).Children(func() {
+			if flow.Phase == UpdateFlowRunning {
+				kitSpinRing()
+			} else {
+				kitDot(light, tone)
+			}
+			ui.Text(text).Style(
+				p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)), s.Grow(1), s.MinWidth(0),
+			)
+		})
+		if flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
+			if d.Update.AvailableVersion != "" {
+				updateOutcomeRow(light, d)
+			}
+			kitButtonWith(light, kitBtnSecondary, "重试 #14 模拟热更新", func() {
+				updateFlowRetry(a)
+			}, func() {
+				icon("rotate-ccw", 12, p.Muted)
+				ui.Text("重试")
+			}).Style(s.Height(24), s.Padding(0, 8))
 		}
 	})
 }
@@ -481,7 +602,7 @@ func p14ApprovalLead(light bool, p Colors, st *p14State, ap *Approval) {
 
 // p14ApprovalActions 画待批事项底部右侧：待确认时是「拒绝」与「批准」，决定后
 // 换成结果标签。两个按钮的辅助名称带上事项名，读屏与测试都能分清是哪一条。
-func p14ApprovalActions(light bool, p Colors, d *Demo, ap *Approval) {
+func p14ApprovalActions(a *App, light bool, p Colors, d *Demo, ap *Approval) {
 	if ap.Status != ApprovalPending {
 		col := p.Muted
 		switch ap.Status {
@@ -506,10 +627,10 @@ func p14ApprovalActions(light bool, p Colors, d *Demo, ap *Approval) {
 	}
 	id := ap.ID
 	ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-		kitButtonWith(light, kitBtnSecondary, reject+" "+name, func() { d.ResolveApproval(id, false) }, func() {
+		kitButtonWith(light, kitBtnSecondary, reject+" "+name, func() { updateFlowReject(a, id) }, func() {
 			ui.Text(reject)
 		})
-		kitButtonWith(light, kitBtnPrimary, approve+" "+name, func() { d.ResolveApproval(id, true) }, func() {
+		kitButtonWith(light, kitBtnPrimary, approve+" "+name, func() { updateFlowApprove(a, id) }, func() {
 			ui.Text(approve)
 		})
 	})

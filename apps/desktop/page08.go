@@ -857,6 +857,7 @@ func p08Overlay(a *App) {
 		return
 	}
 	// Each visit starts with an empty query and the first row selected.
+	updateFlowBind(a)
 	st.query = ui.NewSignal("")
 	st.sel = ui.NewSignal(0)
 	st.items = map[string]ui.Element{}
@@ -968,17 +969,24 @@ func p08SearchRow(a *App, st *p08State, p Colors) {
 }
 
 // p08ToastShown reports whether the update toast is shown for this App.
-// Call it in a binding: it reads the demo version and the 稍后 dismissal.
+// Call it in a binding: it reads the demo version and the shared snooze state.
 func p08ToastShown(a *App, st *p08State) bool {
-	if a == nil {
+	if a == nil || st == nil {
 		return false
 	}
 	_ = a.DemoVersion().Get()
-	if st == nil || st.dismissed.Get() {
+	d := a.Demo()
+	if d == nil {
 		return false
 	}
-	d := a.Demo()
-	return d != nil && d.Update.AvailableVersion != ""
+	flow := d.UpdateFlowState()
+	if flow.Snoozed || flow.Phase == UpdateFlowRejected {
+		return false
+	}
+	if ap := d.Approval(UpdateApprovalID); ap != nil && ap.Status == ApprovalRejected {
+		return false
+	}
+	return d.Update.AvailableVersion != ""
 }
 
 // p08ResultsMaxHeight bounds the result list so the palette fits the window.
@@ -1149,16 +1157,8 @@ func p08Footer(n int, p Colors) {
 }
 
 // p08UpdateToast draws the bottom-right update reminder above the scrim:
-// download icon, v0.3.17 可用 · 修复终端缩放 and the 稍后 / 查看更新 buttons.
+// download icon, the pending/running/failed update state and its actions.
 func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
-	title := func() string {
-		_ = a.DemoVersion().Get()
-		d := a.Demo()
-		if d != nil && d.Update.AvailableVersion != "" {
-			return d.Update.AvailableVersion + " 可用"
-		}
-		return ""
-	}
 	ui.Row().Style(s.Of(
 		s.Position(s.Absolute), s.Right(p08ToastInset), s.Bottom(p08ToastInset), s.ZIndex(30),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
@@ -1170,24 +1170,57 @@ func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 		s.When(motionOn, s.Enter(s.Opacity(0), s.Y(8))),
 	)).Role(ui.RoleStatus).OnClick(func() {}).Children(func() {
 		icon("download", 14, p.Ink)
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center))).Children(func() {
-			ui.Text(title).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Bold),
-				s.TextColor(p.Ink), s.NoWrap(true),
-			))
-			ui.Text(" · " + p08UpdateNote).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.NoWrap(true),
-			))
-		})
-		kitButton(false, kitBtnSecondary, "稍后", func() {
-			st.dismissed.Set(true)
-			p08FocusSearch(st)
-		}).Style(s.Height(24), s.Padding(0, 8))
-		kitButton(false, kitBtnPrimary, "查看更新", func() {
-			if d := a.Demo(); d != nil {
-				d.SelectNav(NavUpdate)
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			d := a.Demo()
+			if d == nil {
+				return
 			}
-			p08Navigate(a, 14)
-		}).Style(s.Height(24), s.Padding(0, 8))
+			flow := d.UpdateFlowState()
+			title := d.Update.AvailableVersion + " 可用"
+			note := p08UpdateNote
+			switch flow.Phase {
+			case UpdateFlowRunning:
+				title = "正在模拟执行 " + d.Update.AvailableVersion
+				note = "本地模拟"
+			case UpdateFlowFailed, UpdateFlowStale:
+				title = d.Update.AvailableVersion + " 更新失败"
+				note = "版本保持 " + d.Update.CurrentVersion
+			}
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center))).Children(func() {
+				ui.Text(title).Style(s.Of(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Bold),
+					s.TextColor(p.Ink), s.NoWrap(true),
+				))
+				ui.Text(" · " + note).Style(s.Of(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.NoWrap(true),
+				))
+			})
+			switch flow.Phase {
+			case UpdateFlowFailed, UpdateFlowStale:
+				kitButton(false, kitBtnSecondary, "重试", func() {
+					updateFlowRetry(a)
+					p08FocusSearch(st)
+				}).Style(s.Height(24), s.Padding(0, 8))
+				kitButton(false, kitBtnPrimary, "查看更新", func() {
+					d.SelectNav(NavUpdate)
+					p08Navigate(a, 14)
+				}).Style(s.Height(24), s.Padding(0, 8))
+			case UpdateFlowRunning:
+				kitButton(false, kitBtnPrimary, "查看更新", func() {
+					d.SelectNav(NavUpdate)
+					p08Navigate(a, 14)
+				}).Style(s.Height(24), s.Padding(0, 8))
+			default:
+				kitButton(false, kitBtnSecondary, "稍后", func() {
+					d.SetUpdateSnoozed(true)
+					p08FocusSearch(st)
+				}).Style(s.Height(24), s.Padding(0, 8))
+				kitButton(false, kitBtnPrimary, "查看更新", func() {
+					d.SelectNav(NavUpdate)
+					p08Navigate(a, 14)
+				}).Style(s.Height(24), s.Padding(0, 8))
+			}
+		})
 	})
 }

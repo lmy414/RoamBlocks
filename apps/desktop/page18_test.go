@@ -186,7 +186,7 @@ func TestP18ApprovalAndFold(t *testing.T) {
 	}
 	for _, want := range []string{
 		"热更新已批准",
-		"已批准并热更新（本地模拟，未执行任何命令）",
+		"模拟执行中（本地演示：未执行任何命令）",
 	} {
 		if !tt.HasExactText(want) {
 			t.Errorf("批准后缺少文字 %q", want)
