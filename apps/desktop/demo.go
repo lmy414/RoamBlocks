@@ -1277,9 +1277,15 @@ func (d *Demo) HistoryView() HistoryView {
 	if scope != HistoryScopeCurrentBot && scope != HistoryScopeAll {
 		scope = HistoryScopeCurrentBot
 	}
-	// 「当前 Bot」在演示中固定为唯一的项目 Bot（RoamBlocks 工程 Bot）；
-	// Mio 不是项目 Bot，只在「全部」范围出现，保证 02 与 17 的 128 条计数一致。
+	// 「当前 Bot」按活动会话所属项目 Bot 过滤；Mio 不是项目 Bot，只在
+	// 「全部」范围出现，保持 02 与 17 的 128 条计数。动态项目 Bot 只看到
+	// 自己的历史（#133）。
 	contactID := ContactBotID
+	if s := d.Session(d.SessionID); s != nil {
+		if c := d.Contact(s.ContactID); c != nil && c.Kind == ContactKindBot {
+			contactID = c.ID
+		}
+	}
 	query := strings.TrimSpace(d.HistoryQuery)
 	lowerQuery := strings.ToLower(query)
 	matches := make([]HistoryEntry, 0, len(d.History))
@@ -1613,9 +1619,24 @@ func (d *Demo) nextMessageID() string {
 	return fmt.Sprintf("msg-%d", d.nextMsg)
 }
 
+// authorForSession keeps the #60 global helper for other modules (#135) that
+// only carry a session. Dynamic project Bot sessions call the Demo method
+// d.authorForSession(s) so replies follow the owning Bot's name.
 func authorForSession(s *Session) string {
 	if s != nil && s.Kind == SessionKindMio {
 		return "Mio"
+	}
+	return "RoamBlocks 工程 Bot"
+}
+
+func (d *Demo) authorForSession(s *Session) string {
+	if s != nil && s.Kind == SessionKindMio {
+		return "Mio"
+	}
+	if d != nil && s != nil {
+		if c := d.Contact(s.ContactID); c != nil && c.Name != "" {
+			return c.Name
+		}
 	}
 	return "RoamBlocks 工程 Bot"
 }
@@ -1685,7 +1706,7 @@ func (d *Demo) AppendMessage(sessionID string, msg *Message) bool {
 		if msg.FromUser {
 			msg.Author = "站长"
 		} else {
-			msg.Author = authorForSession(s)
+			msg.Author = d.authorForSession(s)
 		}
 	}
 	if msg.Time == "" {
@@ -1710,7 +1731,7 @@ func (d *Demo) AppendMockReply(sessionID, text string) *Message {
 	msg := &Message{
 		ID:     d.nextMessageID(),
 		Origin: OriginMock,
-		Author: authorForSession(s),
+		Author: d.authorForSession(s),
 		Time:   "刚刚",
 		Blocks: []Block{prose(text)},
 	}
@@ -1734,7 +1755,7 @@ func (d *Demo) StartMockReply(sessionID string) *Message {
 	msg := &Message{
 		ID:        d.nextMessageID(),
 		Origin:    OriginMock,
-		Author:    authorForSession(s),
+		Author:    d.authorForSession(s),
 		Time:      "刚刚",
 		Blocks:    []Block{prose("")},
 		Streaming: true,

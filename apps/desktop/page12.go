@@ -1,19 +1,21 @@
 package main
 
-// 第 12 页「Bot 右键菜单与设置」：RoamBlocks 工程 Bot 的本地配置页。
+// 第 12 页「Bot 设置」与「新建项目 Bot」。
 //
 // 定稿：design/mio-ui v12 的 12-Bot-Create-Edit.html 与 12.webp（1440×900，
-// 深色）。页面入口是左侧栏项目 Bots 右键「RoamBlocks 工程 Bot」→ Bot 设置，
-// 也可以从设置侧栏「Bot 与权限」进入。主卡片顶栏 52px 由 #62 绘制（#61 在
-// 没有 #62 时画回退顶栏），本页只画主体，不注册右栏。
+// 深色）。新建与编辑分开：侧栏「新建项目 Bot」打开创建表单，右键某个项目
+// Bot 的「Bot 设置」打开该 Bot 的编辑表单。页面只写本地演示模型（#129/#132）：
+// 名称、头像、多个模拟目录、独立工作树、源码修改权限、PR 强制独立审查、
+// 默认模型与推理、项目监听状态都保存在 Demo 的 Contact.Profile 与共享
+// ModelConfig 上；不读写真实目录、配置、权限或模型接口。
 //
-// 页面只编辑现有演示 Bot（Demo.Contact("roamblocks")）：头像、名称、示例
-// 项目目录、独立 Git 工作树、源码修改权限、PR 强制独立审查、默认模型与推理
-// 档位。全部是本地内存状态：不读写真实目录、配置、权限或模型接口；取消只
-// 丢弃草稿，保存只更新演示联系人和本页本地字段。头像与名称保存后通过
-// DemoVersion 同步到侧栏和会话标签（见 shell_sidebar.go、tabs.go）。
+// 保存新 Bot 后立即通过统一会话入口进入它的独立主聊；编辑保存后留在本页
+// 并同步侧栏、抽屉、标签、输入器与历史。移除使用本地归档（Demo.ArchiveProject），
+// 不删除 Bot、会话或模拟数据，可随时从空态或侧栏恢复行还原。
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -25,7 +27,6 @@ func init() {
 }
 
 const (
-	// p12InnerWidth 是定稿 .settings-inner 的内联 max-width:680px。
 	p12InnerWidth = 680
 
 	p12DefaultDir    = "owner/RoamBlocks"
@@ -35,20 +36,19 @@ const (
 	p12PermWrite     = 1
 )
 
-// p12SampleDirs 是「选择目录」弹层里的合成示例目录，不访问文件系统。
+// p12SampleDirs 是「选择目录」与「添加目录」弹层里的合成示例目录，不访问文件系统。
 var p12SampleDirs = []string{
 	"owner/RoamBlocks",
 	"owner/RoamBlocks-web",
 	"owner/mio-docs",
 }
 
-// p12Choice 是模型或推理档位的一个选项。
 type p12Choice struct {
 	Value string
 	Label string
 }
 
-// p12ModelOptions 与 07 页模型候选一致，全部为演示数据。
+// p12ModelOptions 仅作为模型目录不可用时的兜底，正常读取 Demo.ModelConfig。
 var p12ModelOptions = []p12Choice{
 	{"Claude Opus 4", "Claude Opus 4"},
 	{"Claude Sonnet 4", "Claude Sonnet 4"},
@@ -56,7 +56,7 @@ var p12ModelOptions = []p12Choice{
 	{"GPT-5", "GPT-5"},
 }
 
-// p12EffortOptions 是推理档位，默认「高」。
+// p12EffortOptions 是 Pi 七档推理档位，值使用稳定键，界面显示中文标签。
 var p12EffortOptions = []p12Choice{
 	{"off", "关闭"},
 	{"minimal", "极低"},
@@ -67,7 +67,8 @@ var p12EffortOptions = []p12Choice{
 	{"max", "最大"},
 }
 
-// p12Saved 是联系人结构之外的本地保存值；名称与头像存在 Demo.Contact 上。
+// p12Saved 是最近一次保存/加载的镜像，界面测试与旧字段兼容使用；真实来源
+// 是 Demo.Contact.Profile 与 ModelConfig。
 type p12Saved struct {
 	dir      string
 	worktree bool
@@ -75,85 +76,202 @@ type p12Saved struct {
 	review   bool
 	model    string
 	effort   string
+	paused   bool
 }
 
-// p12State 是本页的本地状态，保存在 App.Local("page12") 里，切页后保留。
-// 带信号的字段是正在编辑的草稿；saved 是最近一次保存的值；菜单字段由
-// page12_menu.go 的整窗浮层使用。
 type p12State struct {
-	avatar   *ui.Signal[string]
-	name     *ui.Signal[string]
-	dir      *ui.Signal[string]
-	worktree *ui.Signal[bool]
-	perm     *ui.Signal[int]
-	review   *ui.Signal[bool]
-	model    *ui.Signal[string]
-	effort   *ui.Signal[string]
+	// 表单模式：creating=true 为新建，否则编辑 editingID。
+	creating  *ui.Signal[bool]
+	editingID *ui.Signal[string]
+
+	avatar    *ui.Signal[string]
+	name      *ui.Signal[string]
+	dir       *ui.Signal[string]
+	extraDirs *ui.Signal[[]string]
+	worktree  *ui.Signal[bool]
+	perm      *ui.Signal[int]
+	review    *ui.Signal[bool]
+	model     *ui.Signal[string]
+	effort    *ui.Signal[string]
+	listening *ui.Signal[bool]
 
 	saved  p12Saved
 	notice *ui.Signal[string]
 	err    *ui.Signal[string]
 
-	dirOpen *ui.Signal[bool]
+	dirOpen    *ui.Signal[bool]
+	addDirOpen *ui.Signal[bool]
+	addDirText *ui.Signal[string]
 
-	// 右键菜单状态（page12_menu.go）与本地「移除 / 恢复」开关。
-	menuOpen *ui.Signal[bool]
-	menuX    *ui.Signal[float32]
-	menuY    *ui.Signal[float32]
-	menuHi   *ui.Signal[int]
-	paused   *ui.Signal[bool]
-	removed  *ui.Signal[bool]
+	// 右键菜单状态（page12_menu.go）。
+	menuOpen   *ui.Signal[bool]
+	menuX      *ui.Signal[float32]
+	menuY      *ui.Signal[float32]
+	menuHi     *ui.Signal[int]
+	menuBotID  *ui.Signal[string]
+	menuPaused *ui.Signal[bool]
 
 	// 「打开项目目录」的本地示例目录弹层（不读真实文件系统）。
 	dirViewOpen *ui.Signal[bool]
 	dirViewPath *ui.Signal[string]
 }
 
-func newP12State(a *App) *p12State {
-	name := "RoamBlocks 工程 Bot"
-	avatarID := p12AvatarEng
+type p12DraftValues struct {
+	avatar    string
+	name      string
+	dir       string
+	extraDirs []string
+	worktree  bool
+	perm      int
+	review    bool
+	model     string
+	effort    string
+	listening bool
+	saved     p12Saved
+}
+
+func p12DraftFrom(a *App, creating bool, editingID string) p12DraftValues {
+	var d *Demo
 	if a != nil {
-		if d := a.Demo(); d != nil {
-			if c := d.Contact(ContactBotID); c != nil {
-				if c.Name != "" {
-					name = c.Name
-				}
-				if c.Avatar != "" {
-					avatarID = p12NormalizeAvatar(c.Avatar)
-				}
+		d = a.Demo()
+	}
+	if creating {
+		avatar := ProjectDefaultAvatar
+		model := p12DefaultModel
+		effort := p12DefaultEffort
+		if d != nil {
+			if cfg := DefaultProjectConfig("", ""); cfg.Avatar != "" {
+				avatar = cfg.Avatar
+			}
+			global := d.GlobalDefaultModel()
+			if global.Model != "" {
+				model = global.Model
+			}
+			if global.Effort != "" {
+				effort = global.Effort
+			}
+		}
+		saved := p12Saved{
+			dir:      "",
+			worktree: true,
+			perm:     p12PermWrite,
+			review:   true,
+			model:    model,
+			effort:   effort,
+		}
+		return p12DraftValues{
+			avatar:    p12NormalizeAvatar(avatar),
+			name:      "",
+			dir:       "",
+			extraDirs: nil,
+			worktree:  true,
+			perm:      p12PermWrite,
+			review:    true,
+			model:     model,
+			effort:    effort,
+			listening: true,
+			saved:     saved,
+		}
+	}
+	if editingID == "" {
+		editingID = ContactBotID
+	}
+	name := "RoamBlocks 工程 Bot"
+	avatar := p12AvatarEng
+	profile := (*ProjectProfile)(nil)
+	var dirs []string
+	if d != nil {
+		if c := d.Contact(editingID); c != nil {
+			if c.Name != "" {
+				name = c.Name
+			}
+			if c.Avatar != "" {
+				avatar = c.Avatar
+			}
+		}
+		profile = d.ProjectProfile(editingID)
+		dirs = d.ProjectDirs(editingID)
+	}
+	dir := p12DefaultDir
+	if len(dirs) > 0 {
+		dir = dirs[0]
+	}
+	var extras []string
+	if len(dirs) > 1 {
+		extras = append(extras, dirs[1:]...)
+	}
+	worktree := true
+	perm := p12PermWrite
+	review := true
+	model := p12DefaultModel
+	effort := p12DefaultEffort
+	paused := false
+	if profile != nil {
+		worktree = profile.Worktree
+		perm = p12PermFromProfile(profile.Permission)
+		review = profile.RequireReview
+		if profile.DefaultModel != "" {
+			model = profile.DefaultModel
+		}
+		if profile.DefaultEffort != "" {
+			effort = profile.DefaultEffort
+		}
+		paused = profile.ListenerPaused
+	} else if d != nil {
+		if g := d.GlobalDefaultModel(); g.Model != "" {
+			model = g.Model
+			if g.Effort != "" {
+				effort = g.Effort
 			}
 		}
 	}
-	saved := p12Saved{
-		dir:      p12DefaultDir,
-		worktree: true,
-		perm:     p12PermWrite,
-		review:   true,
-		model:    p12DefaultModel,
-		effort:   p12DefaultEffort,
+	saved := p12Saved{dir: dir, worktree: worktree, perm: perm, review: review, model: model, effort: effort, paused: paused}
+	return p12DraftValues{
+		avatar:    p12NormalizeAvatar(avatar),
+		name:      name,
+		dir:       dir,
+		extraDirs: extras,
+		worktree:  worktree,
+		perm:      perm,
+		review:    review,
+		model:     model,
+		effort:    effort,
+		listening: !paused,
+		saved:     saved,
 	}
-	return &p12State{
-		avatar:      ui.NewSignal(avatarID),
-		name:        ui.NewSignal(name),
-		dir:         ui.NewSignal(saved.dir),
-		worktree:    ui.NewSignal(saved.worktree),
-		perm:        ui.NewSignal(saved.perm),
-		review:      ui.NewSignal(saved.review),
-		model:       ui.NewSignal(saved.model),
-		effort:      ui.NewSignal(saved.effort),
-		saved:       saved,
+}
+
+func newP12State(a *App) *p12State {
+	v := p12DraftFrom(a, false, ContactBotID)
+	st := &p12State{
+		creating:    ui.NewSignal(false),
+		editingID:   ui.NewSignal(ContactBotID),
+		avatar:      ui.NewSignal(v.avatar),
+		name:        ui.NewSignal(v.name),
+		dir:         ui.NewSignal(v.dir),
+		extraDirs:   ui.NewSignalFunc[[]string](v.extraDirs, slices.Equal[[]string]),
+		worktree:    ui.NewSignal(v.worktree),
+		perm:        ui.NewSignal(v.perm),
+		review:      ui.NewSignal(v.review),
+		model:       ui.NewSignal(v.model),
+		effort:      ui.NewSignal(v.effort),
+		listening:   ui.NewSignal(v.listening),
+		saved:       v.saved,
 		notice:      ui.NewSignal(""),
 		err:         ui.NewSignal(""),
 		dirOpen:     ui.NewSignal(false),
+		addDirOpen:  ui.NewSignal(false),
+		addDirText:  ui.NewSignal(""),
 		menuOpen:    ui.NewSignal(false),
 		menuX:       ui.NewSignal(float32(p12MenuLeft)),
 		menuY:       ui.NewSignal(float32(p12MenuTop)),
 		menuHi:      ui.NewSignal(0),
-		paused:      ui.NewSignal(false),
-		removed:     ui.NewSignal(false),
+		menuBotID:   ui.NewSignal(ContactBotID),
+		menuPaused:  ui.NewSignal(false),
 		dirViewOpen: ui.NewSignal(false),
 		dirViewPath: ui.NewSignal(p12DefaultDir),
 	}
+	return st
 }
 
 func p12StateOf(a *App) *p12State {
@@ -163,108 +281,322 @@ func p12StateOf(a *App) *p12State {
 	return newP12State(a)
 }
 
-// p12ResetDraft 把草稿还原成最近一次保存的值（联系人名称/头像取当前演示
-// 状态），并清掉提示。取消与重新从右键进入设置都走这里，不写任何状态。
-func p12ResetDraft(a *App, st *p12State) {
-	name := "RoamBlocks 工程 Bot"
-	avatarID := p12AvatarEng
-	if d := a.Demo(); d != nil {
-		if c := d.Contact(ContactBotID); c != nil {
-			if c.Name != "" {
-				name = c.Name
-			}
-			if c.Avatar != "" {
-				avatarID = p12NormalizeAvatar(c.Avatar)
-			}
+// p12EditingIDNow returns the Bot shown/edited by page 12 without subscribing.
+func p12EditingIDNow(a *App) string {
+	if a == nil || a.Demo() == nil {
+		return ContactBotID
+	}
+	if st, ok := a.locals["page12"].(*p12State); ok && st != nil {
+		if st.creating != nil && st.creating.Peek() {
+			return ""
+		}
+		if id := st.editingID.Peek(); id != "" {
+			return id
 		}
 	}
-	st.name.Set(name)
-	st.avatar.Set(avatarID)
-	st.dir.Set(st.saved.dir)
-	st.worktree.Set(st.saved.worktree)
-	st.perm.Set(st.saved.perm)
-	st.review.Set(st.saved.review)
-	st.model.Set(st.saved.model)
-	st.effort.Set(st.saved.effort)
-	st.notice.Set("")
-	st.err.Set("")
-	st.dirOpen.Set(false)
+	return ContactBotID
 }
 
-// p12Save 把草稿写入本地演示状态。名称为空时拒绝保存；名称为首尾空白时
-// 去掉空白。保存只改 Demo.Contact("roamblocks") 与本页 saved，不落盘。
+func p12PermFromProfile(permission string) int {
+	if permission == ProjectPermissionReadOnly {
+		return p12PermReadOnly
+	}
+	return p12PermWrite
+}
+
+func p12PermissionString(perm int) string {
+	if perm == p12PermReadOnly {
+		return ProjectPermissionReadOnly
+	}
+	return ProjectPermissionWrite
+}
+
+// p12LoadDraft fills the form signals from the shared Demo model or from the
+// #129/#132 defaults for a new Bot. preserveNotice keeps a save/restore note.
+func p12LoadDraft(a *App, st *p12State, preserveNotice bool) {
+	notice := ""
+	errMsg := ""
+	if preserveNotice {
+		notice = st.notice.Peek()
+		errMsg = st.err.Peek()
+	}
+	if st.creating.Peek() {
+		st.editingID.Set("")
+	} else if st.editingID.Peek() == "" {
+		st.editingID.Set(ContactBotID)
+	}
+	id := ContactBotID
+	if !st.creating.Peek() {
+		id = st.editingID.Peek()
+	}
+	v := p12DraftFrom(a, st.creating.Peek(), id)
+	st.avatar.Set(v.avatar)
+	st.name.Set(v.name)
+	st.dir.Set(v.dir)
+	st.extraDirs.Set(v.extraDirs)
+	st.worktree.Set(v.worktree)
+	st.perm.Set(v.perm)
+	st.review.Set(v.review)
+	st.model.Set(v.model)
+	st.effort.Set(v.effort)
+	st.listening.Set(v.listening)
+	st.saved = v.saved
+	st.notice.Set(notice)
+	st.err.Set(errMsg)
+	st.dirOpen.Set(false)
+	st.addDirOpen.Set(false)
+	st.addDirText.Set("")
+}
+
+// p12ResetDraft 把草稿还原成最近一次保存的值，并清掉提示。
+func p12ResetDraft(a *App, st *p12State) {
+	p12LoadDraft(a, st, false)
+}
+
+func p12CollectDirs(st *p12State) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		dir := strings.TrimSpace(raw)
+		if dir == "" {
+			return
+		}
+		key := strings.ToLower(dir)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		dirs = append(dirs, dir)
+	}
+	add(st.dir.Peek())
+	for _, extra := range st.extraDirs.Peek() {
+		add(extra)
+	}
+	return dirs
+}
+
+// p12Save writes the draft into the shared Demo project model and model
+// config. New Bots open their independent main chat immediately; editing
+// stays on page 12 and syncs sidebar, tabs and history.
 func p12Save(a *App, st *p12State) {
+	d := a.Demo()
+	if d == nil {
+		return
+	}
 	name := strings.TrimSpace(st.name.Peek())
 	if name == "" {
 		st.err.Set("Bot 名称不能为空，未保存。")
 		st.notice.Set("")
 		return
 	}
-	dir := strings.TrimSpace(st.dir.Peek())
-	if dir == "" {
-		dir = p12DefaultDir
+	dirs := p12CollectDirs(st)
+	if len(dirs) == 0 {
+		st.err.Set("至少需要填写一个获准项目目录，未保存。")
+		st.notice.Set("")
+		return
 	}
-	avatarID := p12NormalizeAvatar(st.avatar.Peek())
-	st.name.Set(name)
-	st.dir.Set(dir)
-
-	st.saved = p12Saved{
-		dir:      dir,
-		worktree: st.worktree.Peek(),
-		perm:     st.perm.Peek(),
-		review:   st.review.Peek(),
-		model:    st.model.Peek(),
-		effort:   st.effort.Peek(),
+	creating := st.creating.Peek()
+	model := strings.TrimSpace(st.model.Peek())
+	if model == "" {
+		model = p12DefaultModel
 	}
-	if d := a.Demo(); d != nil {
-		if c := d.Contact(ContactBotID); c != nil {
-			c.Name = name
-			c.Avatar = avatarID
+	effort := strings.TrimSpace(st.effort.Peek())
+	if effort == "" {
+		effort = p12DefaultEffort
+	}
+	cfg := ProjectConfig{
+		Name:          name,
+		Avatar:        p12NormalizeAvatar(st.avatar.Peek()),
+		Dir:           dirs[0],
+		Dirs:          dirs,
+		Worktree:      st.worktree.Peek(),
+		Permission:    p12PermissionString(st.perm.Peek()),
+		RequireReview: st.review.Peek(),
+	}
+	if creating {
+		global := d.GlobalDefaultModel()
+		if model != global.Model {
+			cfg.DefaultModel = model
 		}
-		a.DemoChanged()
+		if effort != global.Effort {
+			cfg.DefaultEffort = effort
+		}
+		modelChanged := model != st.saved.model || effort != st.saved.effort
+		contact, err := d.CreateProject(cfg)
+		if err != nil {
+			st.err.Set("创建失败：" + err.Error())
+			st.notice.Set("")
+			return
+		}
+		if modelChanged {
+			// The form's "默认模型与推理" also covers the new Bot's direct
+			// chat and coordinator roles; only pin them when the owner
+			// explicitly picked a different model or effort (#133).
+			_ = d.SetProjectRole(contact.ID, RoleMain, model, effort)
+			_ = d.SetProjectRole(contact.ID, RolePlanner, model, effort)
+		}
+		if !st.listening.Peek() {
+			_ = d.SetProjectListenerPaused(contact.ID, true)
+		}
+		st.creating.Set(false)
+		st.editingID.Set(contact.ID)
+		p12LoadDraft(a, st, false)
+		st.notice.Set("已创建 " + contact.Name + "（仅本地示例）。")
+		if main := d.PrimarySession(contact.ID); main != nil {
+			workspaceOpenSession(a, main.ID)
+		} else {
+			a.DemoChanged()
+		}
+		return
 	}
+	id := st.editingID.Peek()
+	if id == "" {
+		id = ContactBotID
+	}
+	modelChanged := model != st.saved.model || effort != st.saved.effort
+	if modelChanged {
+		cfg.DefaultModel = model
+		cfg.DefaultEffort = effort
+	}
+	if err := d.UpdateProject(id, cfg); err != nil {
+		st.err.Set("保存失败：" + err.Error())
+		st.notice.Set("")
+		return
+	}
+	if modelChanged {
+		// Keep editing consistent with creation: an explicit default model
+		// choice also updates this project's direct chat and coordinator
+		// roles; session-level explicit overrides stay untouched (#132/#133).
+		_ = d.SetProjectRole(id, RoleMain, model, effort)
+		_ = d.SetProjectRole(id, RolePlanner, model, effort)
+	}
+	if err := d.SetProjectListenerPaused(id, !st.listening.Peek()); err != nil {
+		st.err.Set("保存监听状态失败：" + err.Error())
+		st.notice.Set("")
+		return
+	}
+	st.name.Set(name)
+	st.dir.Set(dirs[0])
+	p12LoadDraft(a, st, false)
 	st.err.Set("")
 	st.notice.Set("已保存到本地示例：侧栏与标签已同步。")
+	a.DemoChanged()
 }
 
 func p12Cancel(a *App, st *p12State) {
+	if st.creating.Peek() {
+		st.creating.Set(false)
+		st.editingID.Set(ContactBotID)
+		p12LoadDraft(a, st, false)
+		if a.canBack.Peek() {
+			a.Back()
+		} else {
+			a.GoTo(1)
+		}
+		return
+	}
 	p12ResetDraft(a, st)
 }
 
-// p12BotRemoved 报告本地示例是否已「移除」项目 Bot。只能在读取信号的
-// 绑定里调用（侧栏 Show、标签 Dynamic 等）；事件处理用 p12BotRemovedNow。
-func p12BotRemoved(a *App) bool {
-	return p12StateOf(a).removed.Get()
-}
-
-// p12BotRemovedNow 是事件处理里读取移除状态的无订阅版本。
-func p12BotRemovedNow(a *App) bool {
-	return p12StateOf(a).removed.Peek()
-}
-
-// p12RestoreBot 撤销本地「移除此 Bot」：只清本页 removed 标记，不重建或
-// 修改 Demo 联系人/会话，默认模拟集始终留在 Demo 中。
-func p12RestoreBot(a *App) {
+// p12OpenCreate switches page 12 into the separate new-Bot form.
+func p12OpenCreate(a *App) {
 	st := p12StateOf(a)
-	st.removed.Set(false)
-	st.err.Set("")
-	st.notice.Set("已恢复 RoamBlocks 工程 Bot（仅本地示例）。")
+	st.creating.Set(true)
+	st.editingID.Set("")
+	p12LoadDraft(a, st, false)
+	st.menuOpen.Set(false)
+	if a.Page() != 12 {
+		a.GoTo(12)
+	}
 }
 
-// p12Draw 画主卡片里第 12 页的主体（顶栏 52px 由外壳/顶栏绘制）。
+// p12OpenEdit switches page 12 into editing botID. When already editing the
+// same Bot on page 12, the current draft is preserved.
+func p12OpenEdit(a *App, botID string) {
+	if botID == "" {
+		return
+	}
+	st := p12StateOf(a)
+	same := a.Page() == 12 && !st.creating.Peek() && st.editingID.Peek() == botID
+	if !same {
+		st.creating.Set(false)
+		st.editingID.Set(botID)
+		p12LoadDraft(a, st, false)
+	}
+	st.menuOpen.Set(false)
+	if a.Page() != 12 {
+		a.GoTo(12)
+	}
+}
+
+// p12BotRemoved reports whether the currently edited Bot is archived (kept
+// for older callers; sidebar and tabs use Demo.ProjectArchived directly).
+func p12BotRemoved(a *App) bool {
+	id := p12EditingIDNow(a)
+	if id == "" || a == nil || a.Demo() == nil {
+		return false
+	}
+	return a.Demo().ProjectArchived(id)
+}
+
+func p12BotRemovedNow(a *App) bool { return p12BotRemoved(a) }
+
+// p12RestoreProject restores a locally removed (archived) Bot without
+// deleting or rebuilding its sessions, drafts or profile.
+func p12RestoreProject(a *App, botID string) {
+	if a == nil || a.Demo() == nil || botID == "" {
+		return
+	}
+	d := a.Demo()
+	c := d.Contact(botID)
+	if c == nil {
+		return
+	}
+	if err := d.RestoreProject(botID); err != nil {
+		st := p12StateOf(a)
+		st.err.Set("恢复失败：" + err.Error())
+		return
+	}
+	st := p12StateOf(a)
+	st.creating.Set(false)
+	st.editingID.Set(botID)
+	p12LoadDraft(a, st, false)
+	st.notice.Set(fmt.Sprintf("已恢复 %s（仅本地示例）。", c.Name))
+	a.DemoChanged()
+}
+
+// p12RestoreBot restores the default demo Bot (legacy helper).
+func p12RestoreBot(a *App) {
+	p12RestoreProject(a, ContactBotID)
+}
+
+// p12Draw draws the main card body under the shell's 52px header.
 func p12Draw(a *App) {
 	st := p12StateOf(a)
-	c := palette(false)
-	ui.Show(func() bool { return !st.removed.Get() }, func() {
-		p12SettingsView(a, st, c)
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		id := st.editingID.Peek()
+		archived := false
+		if id != "" && a.Demo() != nil {
+			archived = a.Demo().ProjectArchived(id)
+		}
+		return fmt.Sprintf("%t|%s|%t", st.creating.Get(), st.editingID.Get(), archived)
+	}, func(string) {
+		c := palette(false)
+		creating := st.creating.Peek()
+		id := st.editingID.Peek()
+		archived := !creating && id != "" && a.Demo() != nil && a.Demo().ProjectArchived(id)
+		st.dirViewOpen.Peek()
+		ui.Show(func() bool { return !archived }, func() {
+			p12SettingsView(a, st, c)
+		})
+		ui.Show(func() bool { return archived }, func() {
+			p12RemovedView(a, st, c)
+		})
+		p12DirViewDialog(a, st, c)
 	})
-	ui.Show(func() bool { return st.removed.Get() }, func() {
-		p12RemovedView(a, st, c)
-	})
-	p12DirViewDialog(a, st, c)
 }
 
-// p12SettingsView 是 Bot 设置表单主体。
 func p12SettingsView(a *App, st *p12State, c Colors) {
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -276,15 +608,24 @@ func p12SettingsView(a *App, st *p12State, c Colors) {
 			s.Direction(s.Vertical), s.Gap(24),
 		).Children(func() {
 			p12Head(a, st, c)
-			p12Rows(st, c)
+			p12Rows(a, st, c)
 			p12Foot(a, st, c)
 		})
 	})
 }
 
-// p12RemovedView 是本地模拟移除后的空态：说明未删真实数据，并提供恢复
-// 示例 Bot 的入口（侧栏同时显示恢复行，标签暂时隐藏 Bot 标签）。
 func p12RemovedView(a *App, st *p12State, c Colors) {
+	name := "RoamBlocks 工程 Bot"
+	id := st.editingID.Peek()
+	if a.Demo() != nil {
+		if ct := a.Demo().Contact(id); ct != nil && ct.Name != "" {
+			name = ct.Name
+		}
+	}
+	restoreLabel := "恢复此 Bot"
+	if id == ContactBotID {
+		restoreLabel = "恢复示例 Bot"
+	}
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Card),
 		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
@@ -297,17 +638,21 @@ func p12RemovedView(a *App, st *p12State, c Colors) {
 		).Children(func() {
 			icon("x", 22, c.Subtle)
 		})
-		ui.Text("已移除 RoamBlocks 工程 Bot").Style(kitTitleStyle(false), s.LineHeight(1.5))
+		removedTitle := "已移除 " + name
+		if id == ContactBotID {
+			removedTitle = "已移除 RoamBlocks 工程 Bot"
+		}
+		ui.Text(removedTitle).Style(kitTitleStyle(false), s.LineHeight(1.5))
 		ui.Text("仅本地模拟移除，未删除真实 Bot、会话或配置。默认示例数据仍保留，可随时恢复。").Style(
 			kitSubStyle(false), s.MaxWidth(440), s.TextAlign(s.Center),
 		)
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(4)).Children(func() {
-			kitButton(false, kitBtnPrimary, "恢复示例 Bot", func() { p12RestoreBot(a) })
+			botID := id
+			kitButton(false, kitBtnPrimary, restoreLabel, func() { p12RestoreProject(a, botID) })
 		})
 	})
 }
 
-// p12DirEntries 是「项目目录」示例弹层里展示的合成条目，不来自真实文件系统。
 var p12DirEntries = []struct {
 	Icon string
 	Name string
@@ -320,9 +665,6 @@ var p12DirEntries = []struct {
 	{"file-code", "TASKS.md", "示例文件"},
 }
 
-// p12DirViewDialog 是菜单「打开项目目录」的本地示例目录弹层：展示当前配置
-// 目录与合成条目，并可直接定位到 10 页（工作区文件与 Diff，示例）；不调用
-// 文件系统、不打开系统文件管理器。
 func p12DirViewDialog(a *App, st *p12State, c Colors) {
 	ui.Dialog(st.dirViewOpen, func(panel ui.Element) {
 		panel.Label("示例项目目录").Style(
@@ -387,6 +729,13 @@ func p12DirViewDialog(a *App, st *p12State, c Colors) {
 	})
 }
 
+func p12PrimaryLabel(st *p12State) string {
+	if st.creating.Peek() {
+		return "创建 Bot"
+	}
+	return "保存配置"
+}
+
 func p12Head(a *App, st *p12State, c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(16),
@@ -394,16 +743,39 @@ func p12Head(a *App, st *p12State, c Colors) {
 	).Children(func() {
 		ui.Column().Style(s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
 			ui.Text(func() string {
-				return st.name.Get() + " · Bot 设置"
+				if st.creating.Get() {
+					return "新建项目 Bot · Bot 设置"
+				}
+				name := strings.TrimSpace(st.name.Get())
+				if name == "" {
+					name = "Bot"
+				}
+				return name + " · Bot 设置"
 			}).Style(kitTitleStyle(false), s.LineHeight(1.5))
-			ui.Text("右键任意项目 Bot 可直接打开此配置页。").Style(kitSubStyle(false), s.MarginTop(4))
+			ui.Dynamic(func() {
+				if msg := st.err.Get(); msg != "" {
+					ui.Text(msg).Style(
+						kitSubStyle(false), s.MarginTop(4),
+						s.TextColor(kitToneText(false, kitToneErr)),
+					)
+					return
+				}
+				if msg := st.notice.Get(); msg != "" {
+					ui.Text(msg).Style(kitSubStyle(false), s.MarginTop(4), s.TextColor(c.Subtle))
+					return
+				}
+				if st.creating.Get() {
+					ui.Text("填写名称与授权目录，创建后立即进入独立主聊。").Style(kitSubStyle(false), s.MarginTop(4))
+					return
+				}
+				ui.Text("右键任意项目 Bot 可直接打开此配置页。").Style(kitSubStyle(false), s.MarginTop(4))
+			})
 		})
-		kitButton(false, kitBtnPrimary, "保存配置", func() { p12Save(a, st) }).
+		kitButton(false, kitBtnPrimary, p12PrimaryLabel(st), func() { p12Save(a, st) }).
 			Style(s.Height(30), s.Padding(0, 14))
 	})
 }
 
-// p12Row 是定稿 .st-row：左侧标题与说明，右侧控件，上下 15、底部分隔线。
 func p12Row(c Colors, title, desc string, control func()) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
@@ -423,7 +795,7 @@ func p12Row(c Colors, title, desc string, control func()) {
 	})
 }
 
-func p12Rows(st *p12State, c Colors) {
+func p12Rows(a *App, st *p12State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 		p12Row(c, "头像", "在侧栏与会话顶栏保持一致", func() {
 			p12AvatarPicker(st, c)
@@ -436,6 +808,11 @@ func p12Rows(st *p12State, c Colors) {
 		})
 		p12Row(c, "获准项目目录", "仅可见并操作所选仓库目录", func() {
 			p12DirControls(st, c)
+		})
+		ui.Show(func() bool { return len(st.extraDirs.Get()) > 0 }, func() {
+			p12Row(c, "已添加的目录", "同一 Bot 可管理多个本地模拟目录", func() {
+				p12ExtraDirsControl(st, c)
+			})
 		})
 		p12Row(c, "独立 Git 工作树", "同一任务续派沿用原目录，不污染主分支", func() {
 			sw := kitSwitch(false, st.worktree)
@@ -450,16 +827,106 @@ func p12Rows(st *p12State, c Colors) {
 			sw.Label("PR 强制独立审查")
 			sw.OnChange(func() { st.err.Set("") })
 		})
+		p12Row(c, "项目监听", "仅本地模拟开关，不连接真实渠道或网络", func() {
+			sw := kitSwitch(false, st.listening)
+			sw.Label("项目监听")
+			sw.OnChange(func() { st.err.Set("") })
+		})
 		p12Row(c, "默认模型与推理", "直聊与统筹会话的初始档位", func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				p12Select(st.model, "默认模型", p12ModelOptions, 136, c)
-				p12Select(st.effort, "默认推理档位", p12EffortOptions, 78, c)
+			ui.Column().Style(s.Align(s.End), s.Gap(4), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+					modelValue := st.model.Peek()
+					p12Select(st.model, "默认模型", p12ModelChoices(a, modelValue), 136, c)
+					p12Select(st.effort, "默认推理档位", p12EffortOptions, 78, c)
+				})
+				ui.Dynamic(func() {
+					_ = a.DemoVersion().Get()
+					d := a.Demo()
+					if d == nil {
+						return
+					}
+					cur := st.model.Get()
+					if cur != "" && !d.ModelAvailable(cur) {
+						ui.Text("当前模型已停用；保存时会明确保留该选择，不会静默切换。").Style(
+							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(kitToneText(false, kitToneWarn)),
+						)
+					}
+				})
+			})
+		})
+		ui.Show(func() bool { return !st.creating.Get() }, func() {
+			p12Row(c, "会话与角色", "新建统筹、执行或独立审查会话并立即进入", func() {
+				botID := st.editingID.Peek()
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+					p12SessionButton(a, "新建统筹会话", botID, RolePlanner)
+					p12SessionButton(a, "新建执行会话", botID, RoleExecutor)
+					p12SessionButton(a, "新建独立审查", botID, RoleReviewer)
+				})
 			})
 		})
 	})
 }
 
-// p12AvatarPicker 是 .av-picker：四个 40×40 圆形选项，选中项有 1.5px 墨色描边。
+func p12SessionButton(a *App, label, botID, role string) {
+	kitButton(false, kitBtnSecondary, label, func() {
+		if a == nil || a.Demo() == nil || botID == "" {
+			return
+		}
+		if a.Demo().ProjectArchived(botID) {
+			return
+		}
+		sess, err := createProjectRoleSession(a, botID, role)
+		if err != nil {
+			p12StateOf(a).err.Set("新建会话失败：" + err.Error())
+			return
+		}
+		st := p12StateOf(a)
+		st.err.Set("")
+		st.notice.Set("已新建会话：" + sess.Title)
+		workspaceOpenSession(a, sess.ID)
+	}).Style(s.Height(28), s.Padding(0, 10))
+}
+
+func p12ModelChoices(a *App, current string) []p12Choice {
+	options := []p12Choice{}
+	seen := map[string]bool{}
+	if a != nil && a.Demo() != nil {
+		d := a.Demo()
+		names := d.ModelCatalog()
+		for _, name := range names {
+			if name == "" || seen[strings.ToLower(name)] {
+				continue
+			}
+			seen[strings.ToLower(name)] = true
+			label := name
+			if !d.ModelAvailable(name) {
+				label = name + "（已停用）"
+			}
+			options = append(options, p12Choice{Value: name, Label: label})
+		}
+		if len(options) == 0 {
+			options = append(options, p12ModelOptions...)
+			for _, o := range options {
+				seen[strings.ToLower(o.Value)] = true
+			}
+		}
+	} else {
+		options = append(options, p12ModelOptions...)
+		for _, o := range options {
+			seen[strings.ToLower(o.Value)] = true
+		}
+	}
+	cur := strings.TrimSpace(current)
+	if cur != "" && !seen[strings.ToLower(cur)] {
+		label := cur
+		if a != nil && a.Demo() != nil && !a.Demo().ModelAvailable(cur) {
+			label = cur + "（已停用）"
+		}
+		options = append(options, p12Choice{Value: cur, Label: label})
+	}
+	return options
+}
+
 func p12AvatarPicker(st *p12State, c Colors) {
 	ui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.NoShrink(true),
@@ -488,14 +955,12 @@ func p12AvatarPicker(st *p12State, c Colors) {
 	})
 }
 
-// p12DirControls 是「获准项目目录」右侧：可本地编辑的示例路径 +
-// 「选择目录」按钮与合成路径弹层。不打开系统目录选择器，不访问真实目录。
 func p12DirControls(st *p12State, c Colors) {
 	ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 		path := ui.TextInput(st.dir).Placeholder("owner/RoamBlocks")
 		path.Label("示例项目目录")
 		path.Style(
-			s.Width(124), s.Height(28), s.Padding(0),
+			s.Width(108), s.Height(28), s.Padding(0),
 			s.Background(s.Transparent), s.BorderWidth(0),
 			s.Font(kitFontMono), s.FontSize(12), s.TextColor(c.Muted),
 			s.PlaceholderColor(c.Subtle), s.CaretColor(c.Ink),
@@ -506,16 +971,24 @@ func p12DirControls(st *p12State, c Colors) {
 			st.dirOpen.Set(false)
 		})
 		pick := kitButtonWith(false, kitBtnSecondary, "选择目录", func() {
+			st.addDirOpen.Set(false)
 			st.dirOpen.Set(!st.dirOpen.Peek())
 		}, func() {
 			icon("folder", 13, c.Muted)
 			ui.Text("选择目录")
 		})
 		p12DirPopover(st, pick, c)
+		add := kitButtonWith(false, kitBtnSecondary, "添加目录", func() {
+			st.dirOpen.Set(false)
+			st.addDirOpen.Set(!st.addDirOpen.Peek())
+		}, func() {
+			icon("plus", 13, c.Muted)
+			ui.Text("添加目录")
+		})
+		p12AddDirPopover(st, add, c)
 	})
 }
 
-// p12DirPopover 是「选择目录」的本地示例路径列表。
 func p12DirPopover(st *p12State, anchor ui.Element, c Colors) {
 	ui.Popover(anchor, st.dirOpen, func(panel ui.Element) {
 		panel.Label("选择示例项目目录").Style(
@@ -556,7 +1029,97 @@ func p12DirPopover(st *p12State, anchor ui.Element, c Colors) {
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 }
 
-// p12OptionLabel 返回选项显示文字，找不到时原样返回。
+// p12AddExtraDir adds a unique simulated directory to the extra directory list.
+func p12AddExtraDir(st *p12State, dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	primary := strings.TrimSpace(st.dir.Peek())
+	if strings.EqualFold(primary, dir) || dirListHas(st.extraDirs.Peek(), dir) {
+		st.err.Set("目录已在获准列表中：" + dir)
+		return
+	}
+	next := append(append([]string(nil), st.extraDirs.Peek()...), dir)
+	st.extraDirs.Set(next)
+	st.err.Set("")
+}
+
+func p12RemoveExtraDir(st *p12State, dir string) {
+	cur := st.extraDirs.Peek()
+	out := make([]string, 0, len(cur))
+	for _, d := range cur {
+		if strings.EqualFold(strings.TrimSpace(d), strings.TrimSpace(dir)) {
+			continue
+		}
+		out = append(out, d)
+	}
+	st.extraDirs.Set(out)
+	st.err.Set("")
+}
+
+func p12AddDirPopover(st *p12State, anchor ui.Element, c Colors) {
+	ui.Popover(anchor, st.addDirOpen, func(panel ui.Element) {
+		panel.Label("添加获准目录").Style(
+			s.Width(236), s.Padding(6), s.Direction(s.Vertical), s.Gap(2), s.Radius(10),
+			s.Background(c.Elevated), s.Font(kitFontSans),
+			s.BorderWidth(1), s.BorderColor(c.Strong),
+			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}),
+		)
+		for _, dir := range p12SampleDirs {
+			dir := dir
+			item := ui.Button("").Label(dir).Style(
+				s.Width(s.Fill), s.Height(28), s.Direction(s.Horizontal),
+				s.Align(s.Center), s.Gap(6), s.Padding(0, 8), s.Radius(6),
+				s.BorderWidth(0), s.Background(s.Transparent),
+				s.TextColor(c.Ink), s.Font(kitFontMono), s.FontSize(12), s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.Background(c.Veil(0.08))),
+			).OnClick(func() {
+				p12AddExtraDir(st, dir)
+				if st.err.Peek() == "" {
+					st.addDirOpen.Set(false)
+				}
+			})
+			item.Children(func() {
+				icon("folder", 12, c.Muted)
+				ui.Text(dir).Style(s.SingleLine(true))
+			})
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4), s.Padding(0, 4), s.MarginTop(4)).Children(func() {
+			in := kitInput(false, st.addDirText, "自定义目录")
+			in.Label("自定义目录")
+			in.Style(s.Grow(1), s.Height(28))
+			kitButton(false, kitBtnSecondary, "添加到列表", func() {
+				p12AddExtraDir(st, st.addDirText.Peek())
+				if st.err.Peek() == "" {
+					st.addDirText.Set("")
+					st.addDirOpen.Set(false)
+				}
+			}).Style(s.Height(28), s.Padding(0, 8))
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
+}
+
+func p12ExtraDirsControl(st *p12State, c Colors) {
+	ui.Column().Style(s.Align(s.End), s.Gap(4), s.MaxWidth(260)).Children(func() {
+		ui.For(func() []string { return st.extraDirs.Get() },
+			func(dir string) string { return dir },
+			func(dir string) {
+				d := dir
+				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text(d).Style(
+						s.Font(kitFontMono), s.FontSize(12), s.TextColor(c.Muted), s.NoWrap(true), s.MaxLines(1),
+					)
+					remove := kitIconButton(false, false, "移除目录 "+d, func() { p12RemoveExtraDir(st, d) }, func() {
+						icon("x", 12, c.Muted)
+					})
+					remove.Style(s.Width(24), s.Height(24), s.Radius(kitRadiusSmall))
+				})
+			})
+	})
+}
+
 func p12OptionLabel(options []p12Choice, value string) string {
 	for _, o := range options {
 		if o.Value == value {
@@ -566,7 +1129,6 @@ func p12OptionLabel(options []p12Choice, value string) string {
 	return value
 }
 
-// p12Select 画一个 .st-select 下拉；方向键、Esc 与首字母由 SelectBase 处理。
 func p12Select(sig *ui.Signal[string], label string, options []p12Choice, width float32, c Colors) {
 	sel := ui.SelectBase(sig)
 	sel.Trigger.Label(label).Style(
@@ -614,7 +1176,6 @@ func p12Select(sig *ui.Signal[string], label string, options []p12Choice, width 
 	})
 }
 
-// p12Foot 是底部说明、取消与保存按钮组，以及最近一次操作提示。
 func p12Foot(a *App, st *p12State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
 		ui.Row().Style(
@@ -627,7 +1188,7 @@ func p12Foot(a *App, st *p12State, c Colors) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 				kitButton(false, kitBtnSecondary, "取消", func() { p12Cancel(a, st) }).
 					Style(s.Height(32), s.Padding(0, 14))
-				kitButton(false, kitBtnPrimary, "保存配置", func() { p12Save(a, st) }).
+				kitButton(false, kitBtnPrimary, p12PrimaryLabel(st), func() { p12Save(a, st) }).
 					Style(s.Height(32), s.Padding(0, 14))
 			})
 		})

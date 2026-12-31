@@ -270,18 +270,27 @@ func init() {
 // p05Draw 画第 5 页主卡片顶栏以下的内容：可滚动的工程 Bot 会话和 #63 的底部
 // 输入器。定稿示例消息由本页负责，本地新消息与模拟回复由 chatTurns 画在末尾。
 func p05Draw(a *App) {
-	c := palette(false)
-	sess := a.Demo().Session(p05SessionID)
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		p05Chat(a, c, sess)
-		placeholder := "发消息，@ 或 /"
-		if sess != nil && sess.Placeholder != "" {
-			placeholder = sess.Placeholder
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != p05SessionID {
+			drawDynamicSession(a, sess)
+			return
 		}
-		composer(a, placeholder)
+		c := palette(false)
+		sess := a.Demo().Session(p05SessionID)
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+			s.Background(c.Card), s.Font(kitFontSans),
+		).Children(func() {
+			p05Chat(a, c, sess)
+			placeholder := "发消息，@ 或 /"
+			if sess != nil && sess.Placeholder != "" {
+				placeholder = sess.Placeholder
+			}
+			composer(a, placeholder)
+		})
 	})
 }
 
