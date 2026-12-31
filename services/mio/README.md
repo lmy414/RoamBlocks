@@ -1,6 +1,6 @@
 # Mio 独立服务
 
-本机客户端通过 HTTP 读写业务数据，通过 WebSocket 接收变更。服务独立保存项目、会话、草稿、附件、任务、记忆和计划。运行时离线时，发送的消息保留在原会话中等待执行。站长可继续查看历史、管理项目或取消排队。
+本机客户端通过 HTTP 读写业务数据，通过 WebSocket 接收变更。服务独立保存项目、会话、草稿、附件、任务、记忆和计划。默认启动只提供本地数据服务。未配置原生运行时或连接暂时中断时，消息以 `queued` 状态留在原会话，等待运行时可用。站长可继续查看历史、管理项目或取消排队。
 
 [前端接线与八条流程](acceptance/README.md)给出调用顺序和隔离实测范围。[中文接口清单](API.md)按方法列出验证状态。
 
@@ -24,11 +24,30 @@ export MIO_TOKEN=$(node -p "require('node:crypto').randomBytes(32).toString('hex
 node cli.mjs "$data"
 ```
 
-客户端连接控制台打印的本机端口。每个请求和 WebSocket 握手都携带 `Authorization: Bearer <凭据>`。服务拒绝带浏览器来源的请求。停止服务后，同一目录可再次启动。客户端按游标补读，不能用另一个库的游标。
+Windows 原生客户端连接控制台打印的端口。HTTP 和 WebSocket 握手使用 `Host: 127.0.0.1:<端口>` 和 `Authorization: Bearer <MIO_TOKEN 的值>`。使用本机直连，省略 `Origin` 和转发头。服务会拒绝 `localhost`、带 `Origin` 或 `X-Forwarded-For` 的请求。凭据只交给本机服务和客户端。Windows 启动步骤见[接线说明](acceptance/README.md)。
+
+客户端先读 `GET /v1/contract`，再调用 `service.status`。以 `available` 判断运行时连接，以 `workspace` 判断工作现场是否加载。运行时可用后调用 `model.catalog` 查看可选模型，再用 `model.effective` 核对会话配置。服务能响应请求时，模型仍可能离线。
+
+新建数据目录且未启用运行时和工具时，`service.status` 的成功响应如下。后续操作会改变游标。
+
+```json
+{
+  "result": {
+    "available": false,
+    "reason": "运行时未连接",
+    "workspace": false,
+    "cursor": 1,
+    "attachments": {
+      "storage": {"maxFiles":20,"maxFileBytes":4194304,"maxTotalBytes":4194304},
+      "runtime": null
+    }
+  }
+}
+```
 
 ### 服务配置
 
-第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
+[独立启动入口](https://github.com/lmy414/RoamBlocks/blob/5e2a8d4/services/mio/cli.mjs#L9-L65) 的配置解析移入 `configured.mjs`。CLI 和托管入口共用 `startConfigured(dir, configFile)`。第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
 
 ```json
 {"port":0,"workspace":true,"trustedRoots":[]}
@@ -45,7 +64,23 @@ node cli.mjs "$data"
 
 客户端再按项目分别授予 `workspace.terminal` 或 `workspace.browser`。文件读写权限为 `workspace.files.read` 和 `workspace.files.write`。移除授权或暂停项目时，服务关闭相关订阅，释放工具进程。
 
-Pi 适配器由 #173 提供。联测时，配置文件的 `runtime` 对象传给固定入口 `runtime/index.mjs` 的 `createRuntime`。按适配器自己的锁文件准备依赖。连接暂时失败时，独立服务仍可启动，并重试初始化。查询 `service.status` 获取运行状态。恢复后自动处理合法的排队项，投递结果未知的请求需单独查证。
+### 原生会话与模型
+
+按[原生运行时说明](runtime/README.md)准备适配器锁文件依赖，在隔离 Pi Roam 1.11.0 实例加载桥接插件。服务通过 `MIO_PI_TOKEN` 连接 Pi，Pi 和服务共享 `MIO_BRIDGE_KEY`。由本机管理员配置身份，客户端只需要服务身份 `MIO_TOKEN`。
+
+在服务配置中加入 `runtime`，指定 `piRoot`、`dataDir`、`dir`、`origin` 和 `owner`。项目任务还需在 `runtime.projects` 中按项目编号限定仓库和文件。原生权限取服务授权与运行时配置的交集。可选托管入口由 `MIO_BRIDGE_START` 显式启用，使用固定端口。模型范围由 Pi 配置和 `MIO_NATIVE_MODELS` 控制。
+
+连接暂时失败时，独立服务继续运行并重试连接。恢复后自动处理合法的排队项。投递结果未知时只核对原请求。
+
+### 附件与投递状态
+
+`service.status` 返回 `attachments.storage` 和 `attachments.runtime`。存储层按会话保留普通附件，单件和同一草稿合计上限为 4 MiB，最多 20 件。运行时限制未声明时，`runtime` 为 `null`。客户端按当前适配器返回的能力提示用户。
+
+[原生附件校验](https://github.com/lmy414/RoamBlocks/blob/470c06669569770acd7d7a25f7d5e91ddbe3d211/services/mio/runtime/pi.mjs#L27-L65) 提供 `attachmentLimits` 和 `validateAttachments`。CLI 直接传递适配器的限制和验证函数，离线时也能预检。原生提及支持非空 UTF-8 文本、Markdown、CSV 和 JSON。每件最多 2,000 行，文件名最多 128 个字符。文件数为 `n` 时，单件字节上限为 `min(maxBytesPerItem, floor(maxBytesTotal / n))`。当前单件上限为 51,200 字节，总量上限为 204,800 字节。
+
+发送前校验失败时，HTTP 返回错误，草稿和附件保留。发送已排队后，若适配器确认提交前拒绝，消息变为 `failed`，客户端读取 `failureCode` 和 `reason`。服务仅在空草稿仍是本次发送产生的版本时恢复原内容。用户已修改或清空草稿时，可从原消息找回附件。调整后由用户重新发送。结果未知时保留 `uncertain`，只允许 `message.recover` 核对原请求。
+
+运行 `node --test cli.test.mjs` 核对共享工厂与授权边界。运行 `node --test preflight.test.mjs` 验证离线预检、草稿版本、模型不可用、拒绝和重启。主服务独立测试使用受控适配器，隔离 Pi 联测验证了 PDF 拒绝和文本投递。
 
 ## 接口入口
 
@@ -58,11 +93,19 @@ Pi 适配器由 #173 提供。联测时，配置文件的 `runtime` 对象传给
 {"method":"message.list","params":{"sessionId":"main","limit":20}}
 ```
 
-项目方法额外传顶层 `projectId`。分页把上页的 `next` 传给 `after`。连接 `/v1/events` 后先发 `{"after":0}`，收到 `ready` 后按 `event.seq` 处理。每次应用事件后保存序号。重连时先用 `events.read` 补读，按原序号继续订阅。
+项目方法额外传顶层 `projectId`。列表分页把上页的 `next` 传给 `after`。
+
+完整契约有 102 个 RPC、2 个工作现场订阅和 44 种业务事件。调用证据覆盖前两项共 104 个入口。业务事件类型见 `websocket.events.event.properties.type.enum`，按类型查阅[接口清单](API.md)。
+
+以下是私人主聊的发送请求。写操作同时携带 `Idempotency-Key`。
+
+```json
+{"method":"message.send","params":{"sessionId":"main","text":"你好"}}
+```
 
 ### 最短接线示例
 
-在第二个终端配置同一凭据和服务打印的端口。以下示例用 Node 原生 HTTP 客户端，首次发送和断线重试复用同一个编号。
+在第二个终端用 `MIO_TOKEN` 和 `MIO_PORT` 分别设置同一凭据和服务打印的端口。以下示例用 Node 原生 HTTP 客户端，首次发送和断线重试复用同一个编号。
 
 ```js
 const url = "http://127.0.0.1:" + process.env.MIO_PORT
@@ -77,16 +120,47 @@ async function rpc(method, params, key, projectId) {
   if (data.error) throw new Error(data.error.code)
   return data.result
 }
-const params = {sessionId:"main", text:"你好"}
+const contract = await (await fetch(url + "/v1/contract", {headers:auth})).json()
+if (contract.result?.version !== 1) throw new Error("请检查服务身份和接口版本")
+const status = await rpc("service.status", {})
+const sessions = await rpc("session.list", {})
+const sessionId = sessions.items.find(s => s.id === "main").id
+const params = {sessionId, text:"你好"}
 const requestId = crypto.randomUUID()
 const message = await rpc("message.send", params, requestId)
-const current = await rpc("message.get", {sessionId:"main",id:message.id})
-console.log(current.state)
+const current = await rpc("message.get", {sessionId,id:message.id})
+console.log(status.available, current.state)
 ```
 
-成功响应为 `{"result":...}`，失败为 `{"error":{"code":"...","message":"..."}}`。HTTP 请求体上限 8 MiB，WebSocket 单帧上限 4 MiB。读取请求不传幂等编号。写请求同号改参返回 `CONFLICT`。临时工具操作只保存摘要，重放时先核对现场，不自动再执行。调用 `message.recover` 或 `task.resume` 只核对原请求，未知结果继续显示待核实。
+成功响应为 `{"result":...}`，失败为 `{"error":{"code":"...","message":"..."}}`。HTTP 请求体上限 8 MiB，WebSocket 单帧上限 4 MiB。读取请求不传幂等编号。写请求同号改参返回 `CONFLICT`。临时工具操作只保存摘要，重放时先核对现场，不自动再执行。
 
-WebSocket 也须在升级请求携带相同身份。业务事件首帧 `{"after":0}`，服务先发 `{"ready":true,"cursor":0}`，再按序发 `{"event":...}`。消费完成后保存最新 `seq`。订阅工作现场时使用 `/v1/stream`，每个连接只订阅一个资源。终端按原序号续读，浏览器收到新帧即替换画面。
+消息或任务处于 `uncertain` 时，分别调用 `message.recover` 或 `task.resume` 核对原请求。结果仍未知时继续显示待核实。任务处于 `queued` 或 `reviewQueued` 时，`task.resume` 会恢复排队，可能启动执行或审查。只想查看状态时调用 `task.get`。
+
+### WebSocket 订阅与重连
+
+客户端在每条连接握手后 10 秒内发送唯一一条 JSON 文本首帧。订阅新资源时另开连接。仅 `/v1/events` 先返回 `{"ready":true,"cursor":0}`，随后按全局序号推送 `{"event":...}`。首次连接发送 `{"after":0}`。每次应用事件后保存 `event.seq`，按服务和数据库分别记录游标。
+
+断线后先读取当前业务状态，再调用 `events.read` 补读。以下请求从已应用的第 25 条之后开始。
+
+```json
+{"method":"events.read","params":{"after":25,"limit":50}}
+```
+
+按序应用 `result.items`。若 `result.more` 为真，用 `result.cursor` 继续补读。重新连接 `/v1/events` 时，将最后已应用的序号作为 `after`。例如已处理到第 30 条时发送 `{"after":30}`。
+
+`/v1/stream` 直接推送 `{"event":...}`。每条连接只订阅一个项目资源。以下示例将 `projectId` 和 `params.id` 换成实际编号。
+
+终端首帧使用 `workspace.terminal.open` 返回的终端编号。首次订阅从 0 开始，重连时传上一条已处理的终端输出序号。收到 `gap` 时重置终端视图。
+
+```json
+{"method":"workspace.terminal.output","projectId":"project-1","params":{"id":"terminal-1","after":0}}
+```
+
+浏览器首帧使用 `workspace.browser.open` 返回的标签编号。重连时重新订阅原标签，每张完整 JPEG 替换上一张画面。
+
+```json
+{"method":"workspace.browser.frames","projectId":"project-1","params":{"id":"tab-1"}}
+```
 
 ### 退出与回退
 
@@ -174,10 +248,10 @@ node receipt.mjs "$config" "$approvalId" success
 | 场景 | 隔离结果 |
 | --- | --- |
 | 两个项目、不同授权、独立主聊与专题 | 真实 HTTP 读写，重启可恢复。断线重连可按同一游标接续。 |
-| 交办、原会话返工和复审 | 独立客户端和 #173 隔离 Pi 联测通过，使用本机受控模型。 |
+| 交办、原会话返工和复审 | 独立客户端和隔离 Pi 联测通过，使用本机受控模型。 |
 | 多会话草稿、文件、终端和浏览器 | 独立数据库和临时目录，真实 ConPTY 和无头 Chromium。 |
 | 记忆、计划、预算、审批、重连 | 可控时钟、受控模型和本机文件回执，未连接实际供应商。 |
 
-#187 在本机隔离环境联测原生 Pi、交付核验和回访回执。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布和原渠道实际发送另行接入。桌面和手机接线、跨设备连接、正式安装及站长验收仍待后续。
+在[整合提交](https://github.com/lmy414/RoamBlocks/commit/470c06669569770acd7d7a25f7d5e91ddbe3d211) 验证主服务 41 组、工作现场 8 组、独立客户端八条流程和原生运行时 9 组。原生 Pi 联测与受控回执的验证范围见[验收记录](acceptance/README.md)。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布和原渠道实际发送另行接入。桌面和手机接线、跨设备连接、正式安装及站长验收仍待后续。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

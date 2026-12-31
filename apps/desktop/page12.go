@@ -669,15 +669,18 @@ func p12DirViewDialog(a *App, st *p12State, c Colors) {
 	ui.Dialog(st.dirViewOpen, func(panel ui.Element) {
 		panel.Label("示例项目目录").Style(
 			s.Width(s.Fill), s.MaxWidth(440), s.MaxHeight(s.Percent(92)),
-			s.Direction(s.Vertical), s.Padding(18), s.Gap(12),
-			s.Radius(16), s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
+			s.Direction(s.Vertical), s.Radius(16),
+			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Font(kitFontSans),
 		)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Gap(8), s.Padding(18, 18, 12, 18),
+		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
 				icon("folder", 16, c.Ink)
 				ui.Text("项目目录（本地示例）").Style(
-					s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+					s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 					s.LineHeight(1.5), s.TextColor(c.Ink),
 				)
 			})
@@ -686,45 +689,50 @@ func p12DirViewDialog(a *App, st *p12State, c Colors) {
 			})
 			closeBtn.Style(s.Width(28), s.Height(28), s.Radius(kitRadiusSmall))
 		})
-		ui.Text(func() string { return "示例路径：" + st.dirViewPath.Get() }).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
-		)
-		ui.Text("仅展示合成的示例目录内容，不读取真实文件系统，也不会打开系统文件管理器。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
-		)
 		ui.Column().Style(
-			s.Width(s.Fill), s.Direction(s.Vertical), s.Padding(4), s.Gap(1),
-			s.Radius(10), s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+			s.Padding(0, 18, 8, 18), s.Gap(12),
 		).Children(func() {
-			for _, entry := range p12DirEntries {
-				e := entry
-				ui.Row().Style(
-					s.Width(s.Fill), s.Height(28), s.Direction(s.Horizontal), s.Align(s.Center),
-					s.Gap(8), s.Padding(0, 8), s.Radius(6),
-				).Children(func() {
-					icon(e.Icon, 14, c.Muted)
-					ui.Text(e.Name).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-						s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.TextColor(c.Ink),
-					)
-					ui.Text(e.Meta).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-						s.TextColor(c.Subtle), s.NoWrap(true),
-					)
-				})
-			}
+			ui.Text(func() string { return "示例路径：" + st.dirViewPath.Get() }).Style(
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
+			)
+			ui.Text("仅展示合成的示例目录内容，不读取真实文件系统，也不会打开系统文件管理器。").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			)
+			ui.Column().Style(
+				s.Width(s.Fill), s.Direction(s.Vertical), s.Padding(4), s.Gap(1),
+				s.Radius(10), s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
+			).Children(func() {
+				for _, entry := range p12DirEntries {
+					e := entry
+					ui.Row().Style(
+						s.Width(s.Fill), s.MinHeight(28), s.Direction(s.Horizontal), s.Align(s.Center),
+						s.Gap(8), s.Padding(0, 8), s.Radius(6),
+					).Children(func() {
+						icon(e.Icon, 14, c.Muted)
+						ui.Text(e.Name).Style(
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+							s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.TextColor(c.Ink),
+						)
+						ui.Text(e.Meta).Style(
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+							s.TextColor(c.Subtle), s.NoWrap(true),
+						)
+					})
+				}
+			})
 		})
 		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.MarginTop(2),
+			s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End),
+			s.Gap(8), s.Wrap(true), s.Padding(0, 18, 18, 18),
 		).Children(func() {
-			files := kitButtonWith(false, kitBtnSecondary, "在文件页查看（示例）", func() {
+			kitButtonWith(false, kitBtnSecondary, "在文件页查看（示例）", func() {
 				st.dirViewOpen.Set(false)
 				a.GoTo(10)
 			}, func() {
 				icon("folder", 13, c.Muted)
 				ui.Text("在文件页查看（示例）")
 			})
-			_ = files
 			kitButton(false, kitBtnPrimary, "关闭", func() { st.dirViewOpen.Set(false) })
 		})
 	})
@@ -784,11 +792,11 @@ func p12Row(c Colors, title, desc string, control func()) {
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
 			ui.Text(title).Style(
-				s.Font(kitFontSans), s.FontSize(13), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(desc).Style(
-				s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(3),
 			)
 		})
@@ -849,7 +857,7 @@ func p12Rows(a *App, st *p12State, c Colors) {
 					cur := st.model.Get()
 					if cur != "" && !d.ModelAvailable(cur) {
 						ui.Text("当前模型已停用；保存时会明确保留该选择，不会静默切换。").Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(kitToneText(false, kitToneWarn)),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)),
 						)
 					}
 				})
@@ -963,7 +971,7 @@ func p12DirControls(st *p12State, c Colors) {
 		path.Style(
 			s.Width(108), s.Height(28), s.Padding(0),
 			s.Background(s.Transparent), s.BorderWidth(0),
-			s.Font(kitFontMono), s.FontSize(12), s.TextColor(c.Muted),
+			s.Font(kitFontMono), s.FontSize(kitFont(12)), s.TextColor(c.Muted),
 			s.PlaceholderColor(c.Subtle), s.CaretColor(c.Ink),
 			s.SelectionColor(c.Ink.Alpha(0.2)),
 		)
@@ -1004,7 +1012,7 @@ func p12DirPopover(st *p12State, anchor ui.Element, c Colors) {
 				s.Width(s.Fill), s.Height(28), s.Direction(s.Horizontal),
 				s.Align(s.Center), s.Gap(6), s.Padding(0, 8), s.Radius(6),
 				s.BorderWidth(0), s.BorderColor(s.Transparent), s.Background(s.Transparent),
-				s.TextColor(c.Ink), s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5),
+				s.TextColor(c.Ink), s.Font(kitFontSans), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(c.Veil(0.08))),
 				s.Focused(s.Background(c.Veil(0.08))),
@@ -1073,7 +1081,7 @@ func p12AddDirPopover(st *p12State, anchor ui.Element, c Colors) {
 				s.Width(s.Fill), s.Height(28), s.Direction(s.Horizontal),
 				s.Align(s.Center), s.Gap(6), s.Padding(0, 8), s.Radius(6),
 				s.BorderWidth(0), s.Background(s.Transparent),
-				s.TextColor(c.Ink), s.Font(kitFontMono), s.FontSize(12), s.LineHeight(1.5),
+				s.TextColor(c.Ink), s.Font(kitFontMono), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(c.Veil(0.08))),
 			).OnClick(func() {
@@ -1110,7 +1118,7 @@ func p12ExtraDirsControl(st *p12State, c Colors) {
 				d := dir
 				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(d).Style(
-						s.Font(kitFontMono), s.FontSize(12), s.TextColor(c.Muted), s.NoWrap(true), s.MaxLines(1),
+						s.Font(kitFontMono), s.FontSize(kitFont(12)), s.TextColor(c.Muted), s.NoWrap(true), s.MaxLines(1),
 					)
 					remove := kitIconButton(false, false, "移除目录 "+d, func() { p12RemoveExtraDir(st, d) }, func() {
 						icon("x", 12, c.Muted)
@@ -1137,7 +1145,7 @@ func p12Select(sig *ui.Signal[string], label string, options []p12Choice, width 
 		s.Height(32), s.MinWidth(width), s.Padding(0, 10), s.NoShrink(true),
 		s.Radius(kitRadiusField), s.Background(c.Elevated),
 		s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(12), s.TextColor(c.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(12)), s.TextColor(c.Ink),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
 		s.Pressed(s.Scale(0.99)),
@@ -1157,7 +1165,7 @@ func p12Select(sig *ui.Signal[string], label string, options []p12Choice, width 
 			sel.Item(opt.Value).Label(opt.Label).Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Padding(0, 8), s.MinHeight(28), s.Radius(6),
-				s.Cursor(s.CursorPointer), s.FontSize(12), s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 				s.TextColor(c.Ink), kitButtonMotion,
 				s.Focused(s.Background(c.Veil(0.08))),
 			).Children(func() {
@@ -1184,7 +1192,7 @@ func p12Foot(a *App, st *p12State, c Colors) {
 			s.Gap(16), s.PaddingTop(6),
 		).Children(func() {
 			ui.Text("仅监听 127.0.0.1，不自动开启外部渠道").Style(
-				s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			)
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 				kitButton(false, kitBtnSecondary, "取消", func() { p12Cancel(a, st) }).
@@ -1196,14 +1204,14 @@ func p12Foot(a *App, st *p12State, c Colors) {
 		ui.Dynamic(func() {
 			if msg := st.err.Get(); msg != "" {
 				ui.Text(msg).Style(
-					s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneErr)),
 				)
 				return
 			}
 			if msg := st.notice.Get(); msg != "" {
 				ui.Text(msg).Style(
-					s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				)
 			}

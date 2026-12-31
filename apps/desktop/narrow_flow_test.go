@@ -655,7 +655,7 @@ func TestNarrowBudgetReminderTopbar(t *testing.T) {
 }
 
 // TestNarrowComposerWidthBoundaries 核对 390×480、312×384、561×480 与桌面
-// 主卡 560 时，输入器控件都在卡片内、互不重叠且可点击。
+// 主卡 560 时，输入器保留 #145 的分档自适应：可见控件在卡片内、互不重叠且可点击。
 func TestNarrowComposerWidthBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -679,9 +679,6 @@ func TestNarrowComposerWidthBoundaries(t *testing.T) {
 			if err := d.SaveModelProvider(ModelProvider{Name: "长模型", URL: "http://127.0.0.1:9000/v1", Models: modelName}); err != nil {
 				t.Fatalf("%s: save provider: %v", tc.name, err)
 			}
-			cfg := d.GlobalRole(RoleMain)
-			cfg.Model = modelName
-			cfg.Effort = "max"
 			if err := d.SetGlobalRole(RoleMain, modelName, "max"); err != nil {
 				t.Fatalf("%s: set global role: %v", tc.name, err)
 			}
@@ -694,27 +691,27 @@ func TestNarrowComposerWidthBoundaries(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 		names := []string{"添加附件", "交办任务", "发送"}
-		modelLabel := "模型：" + modelName
-		effortLabel := "推理档位：高"
-		for _, node := range tt.AccessAll() {
-			if strings.HasPrefix(node.Name, "推理档位：") {
-				effortLabel = node.Name
-				break
-			}
-		}
-		names = append(names, modelLabel, effortLabel)
 		if tc.dis {
-			if tc.w <= 360 {
-				names = append(names, "停用")
-			} else {
-				names = append(names, "模型已停用")
+			names = append(names, "模型已停用")
+		}
+		modelExpected := tc.w > 600 || (tc.w > 430) || (tc.w > 360 && !tc.dis)
+		if modelExpected {
+			names = append(names, "模型："+modelName)
+		}
+		if tc.w > 600 {
+			effortLabel := "推理档位：高"
+			for _, node := range tt.AccessAll() {
+				if strings.HasPrefix(node.Name, "推理档位：") {
+					effortLabel = node.Name
+					break
+				}
 			}
+			names = append(names, effortLabel)
 		}
 		rects := make(map[string]ui.Rect, len(names))
 		for _, name := range names {
 			info, ok := tt.AccessNamed(name)
 			if !ok {
-				// 模型标签可能因角色是按钮/组合框不同；按名字扫描后备。
 				for _, node := range tt.AccessAll() {
 					if node.Name == name {
 						info, ok = node, true
@@ -751,14 +748,12 @@ func TestNarrowComposerWidthBoundaries(t *testing.T) {
 				}
 			}
 		}
-		// 561 宽保留「交办任务」文字按钮；390 及以下为图标按钮。
 		if tc.w == 561 && rects["交办任务"].W <= 32 {
 			t.Errorf("561 宽交办按钮应为文字按钮：%+v", rects["交办任务"])
 		}
 		if tc.w == 390 && rects["交办任务"].W > 32 {
 			t.Errorf("390 宽交办按钮应为图标按钮：%+v", rects["交办任务"])
 		}
-		// 真实输入并发送/或打开模型菜单，确认控件可操作。
 		if err := tt.Focus("消息"); err != nil {
 			t.Fatalf("%s: 输入框无法聚焦：%v", tc.name, err)
 		}
@@ -1021,6 +1016,443 @@ func TestNarrowSmallDialogs312(t *testing.T) {
 	nfCheckClean(t, t12)
 	t12.Close()
 	_ = a12
+}
+
+// nfMaxNew 建立 390×480 窗口并选择特大字号 125% 与界面缩放 125%：
+// 实际内容区等效 312×384，用于联测窄窗弹层与操作。Tester 坐标保持窗口 DIPs。
+func nfMaxNew(t *testing.T, page int) (*App, *ui.Tester) {
+	t.Helper()
+	t.Cleanup(appearanceResetActive)
+	a := NewApp()
+	st := appearanceFor(a)
+	st.SetFontPercent(125)
+	st.SetZoomPercent(125)
+	a.startAt(page)
+	tt := ui.NewTesterWith(a.View, 390, 480, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+	return a, tt
+}
+
+func nfScrollUntilStep(t *testing.T, tt *ui.Tester, name string, center ui.Point, w, h, dy float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 80; i++ {
+		if info, ok := tt.AccessNamed(name); ok && info.Bounds.W > 0 && info.Bounds.H > 0 {
+			nfInside(t, name, info.Bounds, w, h)
+			return info
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后找不到 %q：%q", name, tt.Texts())
+	return ui.AccessInfo{}
+}
+
+func nfScrollClickStep(t *testing.T, tt *ui.Tester, name string, center ui.Point, w, h, dy float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 80; i++ {
+		if info, ok := tt.AccessNamed(name); ok && info.Bounds.W > 0 && info.Bounds.H > 0 {
+			nfInside(t, name, info.Bounds, w, h)
+			if err := tt.Click(name); err == nil {
+				tt.Frame()
+				tt.Frame()
+				return info
+			}
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后无法真实点击 %q：%q", name, tt.Texts())
+	return ui.AccessInfo{}
+}
+
+func nfFieldVisible(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string, center ui.Point, w, h, dy float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 80; i++ {
+		if info, ok := tt.AccessByRole(role, name); ok && info.Bounds.W > 0 && info.Bounds.H >= 24 {
+			nfInside(t, name, info.Bounds, w, h)
+			return info
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后字段 %q 不可见", name)
+	return ui.AccessInfo{}
+}
+
+// TestNarrowMaxFontZoom312DialogsAndForms 联测特大字与 125% 缩放后的
+// 312×384 等效内容区：各设置、计划、记忆、节点、任务和 Bot 弹层完整在边界内
+// 并完成真实保存、选择、取消或关闭操作。
+func TestNarrowMaxFontZoom312DialogsAndForms(t *testing.T) {
+	const w, h = 390, 480
+	// 01 页：缩放后有效宽度 312，输入器按 #145 分档只保留必要控件，预算提醒与命令面板在窗口内。
+	a1, t1 := nfMaxNew(t, 1)
+	if err := a1.Demo().SetMonthlyBudgetTokens(10_000_000); err != nil {
+		t.Fatal(err)
+	}
+	t1.Frame()
+	t1.Frame()
+	if _, ok := t1.AccessNamed("模型：Claude Sonnet 4"); ok {
+		t.Error("125% 缩放后 312 宽输入器仍显示模型胶囊")
+	}
+	remFound := false
+	for _, node := range t1.AccessAll() {
+		if strings.HasPrefix(node.Name, "用量提醒：") {
+			nfInside(t, "312 预算提醒", node.Bounds, w, h)
+			remFound = true
+			break
+		}
+	}
+	if !remFound {
+		t.Fatal("312 等效预算提醒缺失")
+	}
+	for _, name := range []string{"添加附件", "交办任务", "发送"} {
+		info, ok := t1.AccessNamed(name)
+		if !ok {
+			t.Fatalf("312 输入器缺少 %q", name)
+		}
+		nfInside(t, "312 输入器 "+name, info.Bounds, w, h)
+	}
+	t1.MoveTo(ui.Point{X: 0, Y: 0})
+	t1.Key(ui.Cmd, ui.KeyK)
+	t1.Frame()
+	t1.Frame()
+	pal := nfByRole(t, t1, ui.RoleDialog, "命令面板", w, h)
+	nfInside(t, "命令面板", pal.Bounds, w, h)
+	t1.Key(0, ui.KeyEscape)
+	t1.Frame()
+	nfClick(t, t1, "交办任务", w, h)
+	dd := nfByRole(t, t1, ui.RoleDialog, "交办任务", w, h)
+	nfInside(t, "交办弹层", dd.Bounds, w, h)
+	t1.Key(0, ui.KeyEscape)
+	t1.Frame()
+	nfCheckClean(t, t1)
+	t1.Close()
+
+	// 04 页新建任务。
+	a4, t4 := nfMaxNew(t, 4)
+	beforeTasks := len(a4.Demo().Tasks)
+	nfClick(t, t4, "新建任务", w, h)
+	d4 := nfByRole(t, t4, ui.RoleDialog, "新建任务", w, h)
+	nfInside(t, "新建任务弹层", d4.Bounds, w, h)
+	title4 := nfByRole(t, t4, ui.RoleTextField, "任务标题", w, h)
+	t4.ClickAt(title4.Bounds.Center())
+	t4.Frame()
+	t4.Type("312 放大新任务")
+	nfClick(t, t4, "新建", w, h)
+	if len(a4.Demo().Tasks) != beforeTasks+1 {
+		t.Errorf("312 新建任务后数量 = %d，期望 %d", len(a4.Demo().Tasks), beforeTasks+1)
+	}
+	nfCheckClean(t, t4)
+	t4.Close()
+
+	// 06 页新建计划、回传会话选择与编辑。
+	a6, t6 := nfMaxNew(t, 6)
+	nfClick(t, t6, "新建计划", w, h)
+	d6 := nfByRole(t, t6, ui.RoleDialog, "新建计划", w, h)
+	nfInside(t, "新建计划弹层", d6.Bounds, w, h)
+	for _, name := range []string{"创建计划", "取消"} {
+		nfByRole(t, t6, ui.RoleButton, name, w, h)
+	}
+	nameField := nfFieldVisible(t, t6, ui.RoleTextField, "计划名称", ui.Point{X: w / 2, Y: h / 2}, w, h, 36)
+	t6.ClickAt(nameField.Bounds.Center())
+	t6.Frame()
+	t6.Type("312 放大新计划")
+	// 滚动到回传会话触发器并展开，核对选项完整边界后真实选择。
+	triggerFound := false
+	for i := 0; i < 60; i++ {
+		var trig ui.AccessInfo
+		for _, node := range t6.AccessAll() {
+			if node.Name == "回传会话" && node.Role != ui.RoleText && node.Bounds.H >= 20 {
+				if node.Bounds.Y > 35 && node.Bounds.Y+node.Bounds.H < 418 {
+					trig = node
+					triggerFound = true
+					break
+				}
+			}
+		}
+		if triggerFound {
+			nfInside(t, "回传会话", trig.Bounds, w, h)
+			t6.ClickAt(trig.Bounds.Center())
+			t6.Frame()
+			t6.Frame()
+			break
+		}
+		t6.Scroll(ui.Point{X: w / 2, Y: h / 2}, 0, 24)
+		t6.Frame()
+	}
+	if !triggerFound {
+		t.Fatal("312 计划弹层滚动后仍找不到回传会话")
+	}
+	opt, ok := t6.AccessNamed("RoamBlocks 工程 Bot · 统筹")
+	if !ok {
+		t.Fatalf("312 回传会话缺少统筹选项：%q", t6.Texts())
+	}
+	nfInside(t, "回传会话选项", opt.Bounds, w, h)
+	t6.ClickAt(opt.Bounds.Center())
+	t6.Frame()
+	t6.Frame()
+	nfClick(t, t6, "创建计划", w, h)
+	var createdPlan *SchedulePlan
+	for _, p := range scheduleStoreFor(a6).Plans {
+		if p != nil && p.Title == "312 放大新计划" {
+			createdPlan = p
+			break
+		}
+	}
+	if createdPlan == nil || createdPlan.SessionID != SessionCoord {
+		t.Fatalf("312 创建计划或回传会话错误：%+v", createdPlan)
+	}
+	// 编辑弹层：底栏保存与取消在窗口内，真实保存关闭。
+	nfScrollClickStep(t, t6, "编辑：312 放大新计划", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	d6e := nfByRole(t, t6, ui.RoleDialog, "编辑计划", w, h)
+	nfInside(t, "编辑计划弹层", d6e.Bounds, w, h)
+	nfByRole(t, t6, ui.RoleButton, "保存修改", w, h)
+	nfClick(t, t6, "保存修改", w, h)
+	if _, ok := t6.AccessByRole(ui.RoleDialog, "编辑计划"); ok {
+		t.Error("312 保存修改后编辑计划弹层未关闭")
+	}
+	nfCheckClean(t, t6)
+	t6.Close()
+
+	// 13 页新增记忆与 01 页聊天生成记忆候选。
+	a13, t13 := nfMaxNew(t, 13)
+	beforeMem := memoryStoreFor(a13).Count()
+	nfClick(t, t13, "新增记忆", w, h)
+	d13 := nfByRole(t, t13, ui.RoleDialog, "新增记忆", w, h)
+	nfInside(t, "新增记忆弹层", d13.Bounds, w, h)
+	nfByRole(t, t13, ui.RoleButton, "保存记忆", w, h)
+	f13 := nfFieldVisible(t, t13, ui.RoleTextField, "记忆标题", ui.Point{X: w / 2, Y: h / 2}, w, h, 36)
+	t13.ClickAt(f13.Bounds.Center())
+	t13.Frame()
+	t13.Type("312 放大记忆")
+	// 记忆内容是多行文本框，按名称点击并输入。
+	contentField := nfFieldVisible(t, t13, ui.RoleTextField, "记忆内容", ui.Point{X: w / 2, Y: h / 2}, w, h, 36)
+	t13.ClickAt(contentField.Bounds.Center())
+	t13.Frame()
+	t13.Type("特大字与 125% 缩放下保存的本地记忆。")
+	nfClick(t, t13, "保存记忆", w, h)
+	if memoryStoreFor(a13).Count() != beforeMem+1 {
+		t.Errorf("312 新增记忆后数量 = %d，期望 %d", memoryStoreFor(a13).Count(), beforeMem+1)
+	}
+	nfCheckClean(t, t13)
+	t13.Close()
+
+	aC, tC := nfMaxNew(t, 1)
+	nfScrollClickStep(t, tC, "记入记忆：m01-1", ui.Point{X: w / 2, Y: 110}, w, h, 36)
+	candDlg := nfByRole(t, tC, ui.RoleDialog, "生成记忆候选", w, h)
+	nfInside(t, "生成记忆候选弹层", candDlg.Bounds, w, h)
+	candBefore := len(memoryStoreFor(aC).Candidates())
+	nfByRole(t, tC, ui.RoleButton, "生成候选", w, h)
+	nfScrollClickStep(t, tC, "个人", candDlg.Bounds.Center(), w, h, 36)
+	nfClick(t, tC, "生成候选", w, h)
+	if _, ok := tC.AccessByRole(ui.RoleDialog, "生成记忆候选"); ok {
+		t.Error("312 生成候选后弹层未关闭")
+	}
+	if len(memoryStoreFor(aC).Candidates()) != candBefore+1 {
+		t.Errorf("312 生成候选后数量 = %d，期望 %d", len(memoryStoreFor(aC).Candidates()), candBefore+1)
+	}
+	nfCheckClean(t, tC)
+	tC.Close()
+
+	// 15 页供应商添加与编辑弹层。
+	a15, t15 := nfMaxNew(t, 15)
+	beforeProviders := len(a15.Demo().ModelProviders())
+	nfScrollClickStep(t, t15, "添加供应商", ui.Point{X: w / 2, Y: 240}, w, h, 48)
+	d15 := nfByRole(t, t15, ui.RoleDialog, "添加供应商", w, h)
+	nfInside(t, "添加供应商弹层", d15.Bounds, w, h)
+	for _, name := range []string{"取消", "校验", "添加"} {
+		nfByRole(t, t15, ui.RoleButton, name, w, h)
+	}
+	for _, pair := range [][2]string{{"供应商名称", "312 放大供应商"}, {"接入地址", "http://127.0.0.1:9999/v1"}, {"默认模型", "Demo Model X"}} {
+		f := nfFieldVisible(t, t15, ui.RoleTextField, pair[0], ui.Point{X: w / 2, Y: h / 2}, w, h, 36)
+		t15.ClickAt(f.Bounds.Center())
+		t15.Frame()
+		t15.Type(pair[1])
+	}
+	nfClick(t, t15, "添加", w, h)
+	if len(a15.Demo().ModelProviders()) != beforeProviders+1 {
+		t.Errorf("312 添加供应商后数量 = %d，期望 %d", len(a15.Demo().ModelProviders()), beforeProviders+1)
+	}
+	nfScrollClickStep(t, t15, "配置 Anthropic", ui.Point{X: w / 2, Y: 240}, w, h, 48)
+	d15e := nfByRole(t, t15, ui.RoleDialog, "配置供应商", w, h)
+	nfInside(t, "配置供应商弹层", d15e.Bounds, w, h)
+	nfClick(t, t15, "取消", w, h)
+	nfCheckClean(t, t15)
+	t15.Close()
+
+	// 16 页节点添加、云端配置取消与监听操作。
+	a16, t16 := nfMaxNew(t, 16)
+	beforeHosts := len(p16StateOf(a16).hosts)
+	nfScrollClickStep(t, t16, "添加节点", ui.Point{X: w / 2, Y: 110}, w, h, 48)
+	d16 := nfByRole(t, t16, ui.RoleDialog, "添加节点", w, h)
+	nfInside(t, "添加节点弹层", d16.Bounds, w, h)
+	for _, name := range []string{"取消", "添加"} {
+		nfByRole(t, t16, ui.RoleButton, name, w, h)
+	}
+	for _, pair := range [][2]string{{"节点名称", "mf-node"}, {"连接说明", "SSH 直连 · 放大测试"}} {
+		f := nfFieldVisible(t, t16, ui.RoleTextField, pair[0], ui.Point{X: w / 2, Y: h / 2}, w, h, 36)
+		t16.ClickAt(f.Bounds.Center())
+		t16.Frame()
+		t16.Type(pair[1])
+	}
+	nfClick(t, t16, "添加", w, h)
+	if len(p16StateOf(a16).hosts) != beforeHosts+1 {
+		t.Errorf("312 添加节点后主机数量 = %d，期望 %d", len(p16StateOf(a16).hosts), beforeHosts+1)
+	}
+	nfScrollClickStep(t, t16, "配置", ui.Point{X: w / 2, Y: h / 2}, w, h, 48)
+	d16c := nfByRole(t, t16, ui.RoleDialog, "配置云端常驻节点", w, h)
+	nfInside(t, "云端常驻节点弹层", d16c.Bounds, w, h)
+	nfClick(t, t16, "取消", w, h)
+	nfScrollClickStep(t, t16, "暂停监听", ui.Point{X: w / 2, Y: h / 2}, w, h, 48)
+	proj := p16StateOf(a16).selectedEventProject()
+	if proj == nil || !a16.Demo().ProjectListenerPaused(proj.ID) {
+		t.Error("312 暂停监听未生效")
+	}
+	nfClick(t, t16, "恢复监听", w, h)
+	nfScrollClickStep(t, t16, "模拟 GitHub 事件", ui.Point{X: w / 2, Y: h / 2}, w, h, 48)
+	if len(p16StateOf(a16).events) == 0 {
+		t.Error("312 模拟事件未生成")
+	}
+	nfCheckClean(t, t16)
+	t16.Close()
+
+	// 12 页示例目录弹层完整边界与真实关闭。
+	a12, t12 := nfMaxNew(t, 12)
+	st12 := p12StateOf(a12)
+	st12.dirViewPath.Set("owner/RoamBlocks")
+	st12.dirViewOpen.Set(true)
+	t12.Frame()
+	t12.Frame()
+	d12 := nfByRole(t, t12, ui.RoleDialog, "示例项目目录", w, h)
+	nfInside(t, "示例项目目录弹层", d12.Bounds, w, h)
+	for _, name := range []string{"关闭目录弹层", "在文件页查看（示例）", "关闭"} {
+		nfByRole(t, t12, ui.RoleButton, name, w, h)
+	}
+	nfClick(t, t12, "关闭", w, h)
+	if st12.dirViewOpen.Peek() {
+		t.Error("312 关闭示例项目目录弹层未生效")
+	}
+	nfCheckClean(t, t12)
+	t12.Close()
+}
+
+// TestNarrowMaxFontZoom312WorkbenchAndTaskOps 联测特大字与 125% 缩放后
+// 312×384 等效内容区的任务操作、主聊天预算提醒、第 18 页三态与真实点击。
+func TestNarrowMaxFontZoom312WorkbenchAndTaskOps(t *testing.T) {
+	const w, h = 390, 480
+	// 11 页新流程任务操作、编辑与取消弹层。
+	t.Cleanup(appearanceResetActive)
+	a := NewApp()
+	task := usageTask(t, a.Demo(), "312 放大任务操作", ContactBotID, SessionDev)
+	a.Demo().OpenTask(task.ID)
+	st := appearanceFor(a)
+	st.SetFontPercent(125)
+	st.SetZoomPercent(125)
+	a.startAt(11)
+	tt := ui.NewTesterWith(a.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	for _, name := range []string{"退回修改", "验收结案"} {
+		nfByRole(t, tt, ui.RoleButton, name, w, h)
+	}
+	nfScrollClickStep(t, tt, "编辑任务", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	editDlg := nfByRole(t, tt, ui.RoleDialog, "编辑任务 "+task.ID, w, h)
+	nfInside(t, "编辑任务弹层", editDlg.Bounds, w, h)
+	nfByRole(t, tt, ui.RoleButton, "保存任务", w, h)
+	nfByRole(t, tt, ui.RoleButton, "取消编辑", w, h)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Frame()
+	nfScrollClickStep(t, tt, "开始执行", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	if task.Status != TaskDoing {
+		t.Errorf("312 开始执行状态 = %q", task.Status)
+	}
+	nfScrollClickStep(t, tt, "暂停任务", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	if task.Status != TaskPaused {
+		t.Errorf("312 暂停状态 = %q", task.Status)
+	}
+	nfScrollClickStep(t, tt, "恢复任务", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	if task.Status != TaskDoing {
+		t.Errorf("312 恢复状态 = %q", task.Status)
+	}
+	nfScrollClickStep(t, tt, "取消任务", ui.Point{X: w / 2, Y: 200}, w, h, 48)
+	nfByRole(t, tt, ui.RoleButton, "确认取消任务", w, h)
+	nfByRole(t, tt, ui.RoleButton, "取消", w, h)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Scroll(ui.Point{X: w / 2, Y: 200}, 0, -3000)
+	tt.Frame()
+	nfClick(t, tt, "退回修改", w, h)
+	nfByRole(t, tt, ui.RoleButton, "确认退回", w, h)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	nfCheckClean(t, tt)
+
+	// 01 页预算提醒真实点击进入第 15 页。
+	a1, t1 := nfMaxNew(t, 1)
+	if err := a1.Demo().SetMonthlyBudgetTokens(10_000_000); err != nil {
+		t.Fatal(err)
+	}
+	t1.Frame()
+	t1.Frame()
+	var rem ui.AccessInfo
+	foundRem := false
+	for _, node := range t1.AccessAll() {
+		if strings.HasPrefix(node.Name, "用量提醒：") {
+			rem, foundRem = node, true
+			break
+		}
+	}
+	if !foundRem {
+		t.Fatal("312 预算提醒缺失")
+	}
+	nfInside(t, "312 预算提醒", rem.Bounds, w, h)
+	if rem.Bounds.Y+rem.Bounds.H > 65 {
+		t.Errorf("312 预算提醒不在顶栏：%+v", rem.Bounds)
+	}
+	t1.ClickAt(rem.Bounds.Center())
+	t1.Frame()
+	t1.Frame()
+	if a1.Page() != 15 {
+		t.Errorf("312 点击预算提醒后 page=%d，期望 15", a1.Page())
+	}
+	t1.Close()
+
+	// 18 页窄窗对话、抽屉与详情在放大偏好下完整可达并真实操作。
+	a18, t18 := nfMaxNew(t, 18)
+	for _, name := range []string{"打开侧栏", "打开看板", "发送"} {
+		nfByRole(t, t18, ui.RoleButton, name, w, h)
+	}
+	nfClickRole(t, t18, ui.RoleButton, "切换状态：抽屉", w, h)
+	if drawer, ok := t18.Find("会话抽屉"); ok {
+		nfInside(t, "第18页会话抽屉", drawer, w, h)
+	}
+	search18 := nfByRole(t, t18, ui.RoleTextField, "搜索会话或任务", w, h)
+	t18.ClickAt(search18.Bounds.Center())
+	t18.Frame()
+	t18.Type("审查")
+	t18.Frame()
+	if !t18.HasExactText("独立审查 · #14") || t18.HasExactText("统筹") {
+		t.Errorf("312 第18页抽屉搜索过滤不符：%q", t18.Texts())
+	}
+	nfClickRole(t, t18, ui.RoleButton, "切换状态：详情", w, h)
+	for _, name := range []string{"返回看板", "更多", "退回修改", "验收结案"} {
+		info, ok := t18.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("312 第18页详情缺少 %q", name)
+		}
+		nfInside(t, "第18页详情 "+name, info.Bounds, w, h)
+	}
+	beforeRound := a18.Demo().Task(p18TaskID).Round
+	nfScrollClickStep(t, t18, "退回修改", ui.Point{X: w / 2, Y: 300}, w, h, 36)
+	if got := a18.Demo().Task(p18TaskID).Round; got != beforeRound+1 {
+		t.Errorf("312 第18页退回修改轮次 = %d，期望 %d", got, beforeRound+1)
+	}
+	nfCheckClean(t, t18)
+	t18.Close()
 }
 
 // TestNarrowCapture149 在 MIO_CAPTURE_149 指定路径时输出原生脱敏实图：

@@ -17,6 +17,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -65,6 +66,13 @@ type p14State struct {
 	manifest *ui.Signal[string]
 	// detail 是当前展开「查看详情」的审批 id，空表示都收起。
 	detail *ui.Signal[string]
+
+	// focusApprovalID 与 revealApprovalSeq 供通知中心等入口按稳定审批 ID
+	// 高亮并滚动到对应待批事项，同一次定位只滚动一次。
+	focusApprovalID   *ui.Signal[string]
+	revealApprovalSeq *ui.Signal[uint64]
+	revealApprovalID  string
+	revealedApproval  uint64
 }
 
 func init() {
@@ -76,9 +84,11 @@ func init() {
 func p14StateFor(a *App) *p14State {
 	return a.Local("page14", func() any {
 		return &p14State{
-			confirm:  map[string]*ui.Signal[bool]{},
-			manifest: ui.NewSignal(""),
-			detail:   ui.NewSignal(""),
+			confirm:           map[string]*ui.Signal[bool]{},
+			manifest:          ui.NewSignal(""),
+			detail:            ui.NewSignal(""),
+			focusApprovalID:   ui.NewSignal(""),
+			revealApprovalSeq: ui.NewSignal(uint64(0)),
 		}
 	}).(*p14State)
 }
@@ -93,12 +103,62 @@ func (st *p14State) confirmFor(version string) *ui.Signal[bool] {
 	return sig
 }
 
+// p14FocusApproval 按稳定审批 ID 选中一条待批事项并请求滚动到可见处；
+// 审批不存在时返回 false，不改变页面。
+func p14FocusApproval(a *App, approvalID string) bool {
+	if a == nil || strings.TrimSpace(approvalID) == "" {
+		return false
+	}
+	d := a.Demo()
+	if d == nil || d.Approval(approvalID) == nil {
+		return false
+	}
+	st := p14StateFor(a)
+	if st.focusApprovalID == nil {
+		st.focusApprovalID = ui.NewSignal("")
+	}
+	st.focusApprovalID.Set(approvalID)
+	if st.revealApprovalSeq == nil {
+		st.revealApprovalSeq = ui.NewSignal(uint64(0))
+	}
+	st.revealApprovalID = approvalID
+	st.revealApprovalSeq.Set(st.revealApprovalSeq.Peek() + 1)
+	return true
+}
+
+// p14ApprovalRevealPending reports whether this approval row should scroll into
+// view once for the latest locate request.
+func p14ApprovalRevealPending(st *p14State, approvalID string) bool {
+	if st == nil || st.revealApprovalSeq == nil || st.revealApprovalID == "" || st.revealApprovalID != approvalID {
+		return false
+	}
+	seq := st.revealApprovalSeq.Peek()
+	if seq == 0 || seq == st.revealedApproval {
+		return false
+	}
+	st.revealedApproval = seq
+	return true
+}
+
+func p14WatchFocus(st *p14State) {
+	if st == nil {
+		return
+	}
+	if st.focusApprovalID != nil {
+		_ = st.focusApprovalID.Get()
+	}
+	if st.revealApprovalSeq != nil {
+		_ = st.revealApprovalSeq.Get()
+	}
+}
+
 // p14DrawPage 画页面 14 在主卡片里的主体。它读演示版本号，所以演示状态的每次
 // 写入都会让本页重画；路由切页时由外层 Dynamic 重画整页。
 func p14DrawPage(a *App) {
 	updateFlowBind(a)
 	ui.Dynamic(func() {
 		_ = a.DemoVersion().Get()
+		p14WatchFocus(p14StateFor(a))
 		p14Main(a)
 	})
 }
@@ -109,6 +169,7 @@ func p14DrawPanel(a *App) {
 	updateFlowBind(a)
 	ui.Dynamic(func() {
 		_ = a.DemoVersion().Get()
+		p14WatchFocus(p14StateFor(a))
 		p14Panel(a)
 	})
 }
@@ -180,7 +241,7 @@ func p14PageHead(a *App, light bool, d *Demo, narrow bool) {
 // p14HeadTitle 是定稿的 .page-title：17px semibold、-0.02em 字距、墨色，等宽数字。
 func p14HeadTitle(light bool, p Colors, title string) ui.Element {
 	return ui.Text(title).Style(
-		s.Font(kitFontSans), s.FontSize(17), s.FontWeight(s.Semibold), s.LineHeight(p14LineHeight),
+		s.Font(kitFontSans), s.FontSize(kitFont(17)), s.FontWeight(s.Semibold), s.LineHeight(p14LineHeight),
 		s.LetterSpacing(-0.34), s.TextColor(p.Ink), s.FontFeatures("tnum"), s.NoWrap(true),
 	)
 }
@@ -371,7 +432,12 @@ func p14PopPlacement() ui.Placement {
 func p14ConfirmPanel(light bool, p Colors, panel ui.Element, version string, confirm, cancel func()) {
 	panel.Style(
 		s.Width(p14PopWidth), s.Padding(p14PopPad), s.Direction(s.Vertical), s.Gap(8),
-		s.Radius(p14PopRadius), s.Background(s.Hex(p14PopBackground)),
+		s.Radius(p14PopRadius), s.Background(func() s.Color {
+			if p.IsLight() {
+				return p.Card
+			}
+			return s.Hex(p14PopBackground)
+		}()),
 		s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.52)}),
 	)
@@ -481,15 +547,20 @@ func p14ApprovalsSection(a *App, light bool, p Colors, d *Demo, st *p14State) {
 
 // p14ApprovalItem 画一条待批事项：标题与时间、说明、左侧依据与右侧决定按钮。
 // 已决定的事项保留在列表里，按钮换成结果标签，方便对照 03、18 的同一份记录。
-func p14ApprovalItem(a *App, light bool, p Colors, d *Demo, st *p14State, ap *Approval) {
+func p14ApprovalItem(a *App, light bool, p Colors, d *Demo, st *p14State, ap *Approval) ui.Element {
 	title := ap.Title
 	if ap.TaskID != "" {
 		title = ap.TaskID + " " + ap.Title
 	}
-	ui.Column().Style(
+	focused := st != nil && st.focusApprovalID != nil && st.focusApprovalID.Peek() == ap.ID
+	rowStyle := []s.Attr{
 		s.Width(s.Fill), s.Padding(p14ListPadV, 0), s.Direction(s.Vertical), s.Gap(p14SnapItemGap),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
-	).Children(func() {
+	}
+	if focused {
+		rowStyle = append(rowStyle, s.Background(p.Active()))
+	}
+	row := ui.Column().Style(rowStyle...).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		).Children(func() {
@@ -513,6 +584,10 @@ func p14ApprovalItem(a *App, light bool, p Colors, d *Demo, st *p14State, ap *Ap
 			p14ApprovalDetail(light, p, ap)
 		}
 	})
+	if p14ApprovalRevealPending(st, ap.ID) {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
+	return row
 }
 
 // p14HotUpdateFlowRow 在热更新事项里显示受控模拟结果、稍后提醒和模拟执行
@@ -691,7 +766,7 @@ func p14Tag(light bool, p Colors, label string, col s.Color) {
 // 数字用等宽数字（.tnum）让版本号、时间和计数对齐。
 func p14Type(size float32, weight s.Weight, col s.Color) s.Attr {
 	return s.Of(
-		s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight), s.TextColor(col),
+		s.Font(kitFontSans), s.FontSize(kitFont(size)), s.FontWeight(weight), s.TextColor(col),
 		s.LineHeight(p14LineHeight), s.FontFeatures("tnum"),
 	)
 }

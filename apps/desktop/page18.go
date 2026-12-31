@@ -232,12 +232,12 @@ func p18Header(c Colors, narrow bool) {
 		).Children(func() {
 			icon("smartphone", 15, c.Ink)
 			ui.Text("移动端 390px 响应式套页").Style(
-				s.FontSize(13), s.FontWeight(s.Semibold), s.LineHeight(1.5),
+				s.FontSize(kitFont(13)), s.FontWeight(s.Semibold), s.LineHeight(1.5),
 				s.TextColor(c.Ink), s.NoWrap(true), s.MaxLines(1), s.NoShrink(true),
 			)
 			if !narrow {
 				ui.Text("桌面会话实时同步 · 触控目标 ≥ 44px · 输入字号 16px").Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.NoWrap(true), s.MaxLines(1), s.MinWidth(0),
 				)
 			}
@@ -248,7 +248,7 @@ func p18Header(c Colors, narrow bool) {
 				s.Background(c.Veil(0.05)), s.Direction(s.Horizontal), s.Align(s.Center),
 			).Children(func() {
 				ui.Text("390 × 796").Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 					s.FontFeatures("tnum"), s.NoWrap(true),
 				)
 			})
@@ -311,7 +311,7 @@ func p18PhoneLabel(mode int, c Colors) {
 	).Children(func() {
 		icon(iconName, 13, c.Subtle)
 		ui.Text(text).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true),
 		)
 	})
 }
@@ -371,7 +371,7 @@ func p18NarrowControls(st *p18State, c Colors) {
 					s.Height(28), s.Padding(0, 16), s.Radius(5), s.NoShrink(true),
 					s.BorderWidth(0), s.BorderColor(s.Transparent),
 					s.Background(s.Transparent), s.TextColor(p.Subtle),
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.Cursor(s.CursorPointer), kitButtonMotion,
 					s.Hover(s.Background(s.Transparent), s.TextColor(p.Muted)),
 					s.Pressed(s.Background(c.Veil(0.06))),
@@ -380,7 +380,7 @@ func p18NarrowControls(st *p18State, c Colors) {
 					Label("切换状态：" + opt.text).
 					OnClick(func() { sl.mode.Set(opt.mode) })
 				el.Children(func() {
-					ui.Text(opt.text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5))
+					ui.Text(opt.text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5))
 				})
 			}
 		})
@@ -480,7 +480,7 @@ func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
 					p12ContactAvatar(a, contactIDForSession(a, sid), 20)
 				}
 				ui.Text(name).Style(
-					s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink), s.NoWrap(true),
+					s.FontSize(kitFont(14)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink), s.NoWrap(true),
 				)
 			})
 		},
@@ -517,7 +517,7 @@ func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
 							s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
 						).Children(func() {
 							ui.Text("当前会话 · "+title).Style(
-								s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+								s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 								s.LineHeight(1.5), s.TextColor(p.Muted),
 							)
 						})
@@ -569,7 +569,7 @@ func p18SessionSeedPreview(a *App, sid string, c Colors) {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		ui.Text(text).Style(s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")))
+		ui.Text(text).Style(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")))
 		shown++
 		if shown >= 6 {
 			break
@@ -587,7 +587,7 @@ func p18UserBubble(text string, c Colors) {
 			s.Background(c.Elevated), s.Direction(s.Vertical),
 		).Children(func() {
 			ui.Text(text).Style(
-				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(c.Ink),
+				s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55), s.TextColor(c.Ink),
 			)
 		})
 	})
@@ -633,10 +633,10 @@ func p18BotMessage(a *App, c Colors) {
 		).Children(func() {
 			avatar(true, 22)
 			ui.Text("Mio").Style(
-				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
 			)
 			ui.Text("19:32").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"),
 			)
 		})
@@ -653,14 +653,14 @@ func p18BotMessage(a *App, c Colors) {
 			row.Children(func() {
 				icon("shield", 14, p.Muted)
 				ui.Text("独立审查 #14 · 通过").Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1),
 					s.TextAlign(s.Start),
 				)
 				icon("chevron-right", 14, p.Subtle)
 			})
 			ui.Text(p18ReviewReply(a.Demo())).Style(
-				s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")),
+				s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")),
 			)
 		})
 	})
@@ -727,11 +727,11 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 				}
 			}
 			ui.Text(title).Style(
-				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
 			)
 			ui.Spacer()
 			ui.Text(version).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"),
 			)
 		})
@@ -749,14 +749,14 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 				})
 				if flow.Snoozed {
 					ui.Text("已稍后提醒 · 仍待确认").Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					)
 				}
 				return
 			}
 			if status == ApprovalRejected {
 				ui.Text("已拒绝（本地模拟，未执行任何命令）").Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
 				)
 				return
 			}
@@ -774,7 +774,7 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 				col = p.Muted
 			}
 			ui.Text(note).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(col),
 			)
 			if flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
 				kitTouchButton(false, kitBtnSecondary, "重试模拟执行", func() {
@@ -818,7 +818,7 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 			).Children(func() {
 				ui.Text(model+" · "+effort).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted), s.NoWrap(true),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted), s.NoWrap(true),
 				)
 				icon("chevron-down", 13, p.Muted)
 			})
@@ -830,7 +830,7 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 					drawComposerRing(pt, r, pct, p.Veil(0.14), p.Subtle)
 				})
 				ui.Text(fmt.Sprintf("%d%%", pct)).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoWrap(true),
 				)
 			})
@@ -844,7 +844,7 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 			in.Style(
 				s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Font(kitFontSans), s.FontSize(16), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(16)), s.TextColor(p.Ink),
 				s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink),
 				s.SelectionColor(p.Ink.Alpha(0.2)),
 			)
@@ -937,7 +937,7 @@ func p18NavBar(a *App, c Colors) {
 			el.Children(func() {
 				icon(t.icon, 18, col)
 				ui.Text(t.label).Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(weight), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(weight), s.LineHeight(1.5),
 					s.TextColor(col), s.NoWrap(true),
 				)
 			})
@@ -956,7 +956,7 @@ func p18DrawerPhone(a *App, sl *p18Slot, c Colors) {
 			).Children(func() {
 				avatar(true, 20)
 				ui.Text("Mio").Style(
-					s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(palette(false).Ink), s.NoWrap(true),
+					s.FontSize(kitFont(14)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(palette(false).Ink), s.NoWrap(true),
 				)
 			})
 		},
@@ -1022,7 +1022,7 @@ func p18DrawerSearch(sl *p18Slot, c Colors) {
 		in.Style(
 			s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0),
 			s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 			s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink),
 			s.SelectionColor(p.Ink.Alpha(0.2)),
 		)
@@ -1125,7 +1125,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 
 	if !mioShown && len(groups) == 0 {
 		ui.Text("没有匹配的会话或任务").Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle), s.Padding(14, 14),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle), s.Padding(14, 14),
 		)
 		return
 	}
@@ -1156,16 +1156,16 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 						s.Justify(s.SpaceBetween), s.Gap(6),
 					).Children(func() {
 						ui.Text(mioName).Style(
-							s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+							s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 							s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.MinWidth(0),
 						)
 						ui.Text("刚刚").Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 							s.FontFeatures("tnum"), s.NoShrink(true),
 						)
 					})
 					ui.Text(sub).Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 						s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
 					)
 				})
@@ -1183,7 +1183,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 			).Children(func() {
 				ui.Text("项目 Bots").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
 				)
 				plus := ui.Button("").Style(
 					s.Width(28), s.Height(28), s.Radius(6), s.NoShrink(true),
@@ -1230,7 +1230,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 									s.Justify(s.SpaceBetween), s.Gap(6),
 								).Children(func() {
 									ui.Text(botName).Style(
-										s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+										s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 										s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
 									)
 									ui.Row().Style(
@@ -1238,13 +1238,13 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 									).Children(func() {
 										kitBeacon(false, kitToneLive)
 										ui.Text(fmt.Sprintf("%d", d.RunningCount(bot.ID))).Style(
-											s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+											s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 											s.FontFeatures("tnum"),
 										)
 									})
 								})
 								ui.Text(subtitle).Style(
-									s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+									s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 									s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
 								)
 							})
@@ -1343,14 +1343,14 @@ func p18SubRowActive(label string, active bool, leading, onClick func()) {
 		s.Width(s.Fill), s.Height(44), s.Padding(0, 8), s.Radius(6),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 		s.Background(bg), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(col),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(col),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 	).Label(label).OnClick(onClick)
 	row.Children(func() {
 		leading()
 		ui.Text(label).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(col),
 			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextAlign(s.Start),
 		)
 	})
@@ -1375,7 +1375,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 		},
 		func() {
 			ui.Text(t.ID+" 任务详情").Style(
-				s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.FontSize(kitFont(14)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
 				s.FontFeatures("tnum"), s.NoWrap(true),
 			)
 		},
@@ -1400,7 +1400,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 			// 标题、状态与负责人。
 			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 				ui.Text(t.Title).Style(
-					s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+					s.FontSize(kitFont(15)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
 				)
 				statusText, tone := p18TaskStatus(t)
 				ui.Row().Style(
@@ -1411,7 +1411,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 						kitSpinRing()
 						shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(func() s.Color {
 								k := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(shimmer.Get())))
 								return c.Muted.Mix(c.Ink, k)
@@ -1421,36 +1421,36 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 					case t.Status == TaskReviewing:
 						kitBeacon(false, kitToneWarn)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					case t.Status == TaskQueued:
 						taskQueuedMark(c)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					case tone == kitToneOK:
 						kitDot(false, kitToneOK)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					case tone == kitToneLive:
 						kitDot(false, kitToneLive)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					case tone == kitToneWarn:
 						kitDot(false, kitToneWarn)
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					default:
 						ui.Text(statusText).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
 					}
-					ui.Text("·").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
+					ui.Text("·").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted))
 					ui.Text(t.Owner).Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 						s.SingleLine(true), s.MinWidth(0),
 					)
 				})
@@ -1462,13 +1462,13 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
 			).Children(func() {
 				ui.Text("验收说明").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 					s.TextColor(p.Subtle), s.MarginBottom(6),
 				)
 				if sl.expanded.Get() {
 					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 						ui.Text(p18DetailText).Style(
-							s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
+							s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
 						)
 					})
 				} else {
@@ -1476,7 +1476,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 						s.Width(s.Fill), s.Direction(s.Vertical), s.MaxHeight(256), s.Overflow(s.Clip),
 					).Mask(ui.Mask{Image: p18FoldMask(p18DetailText)}).Children(func() {
 						ui.Text(p18DetailText).Style(
-							s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
+							s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
 						)
 					})
 				}
@@ -1495,7 +1495,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 				fold.Children(func() {
 					icon(chevron, 14, c.Muted)
 					ui.Text(label).Style(
-						s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+						s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 						s.TextColor(c.Muted), s.NoWrap(true),
 					)
 				})
@@ -1505,7 +1505,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 			author, tm, activity := p18Activity(t)
 			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 				ui.Text("活动记录").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 					s.TextColor(p.Subtle), s.MarginBottom(8),
 				)
 				ui.Row().Style(
@@ -1518,16 +1518,16 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 							s.Justify(s.SpaceBetween), s.Gap(8),
 						).Children(func() {
 							ui.Text(author).Style(
-								s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+								s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 								s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0),
 							)
 							ui.Text(tm).Style(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+								s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 								s.FontFeatures("tnum"), s.NoShrink(true),
 							)
 						})
 						ui.Text(activity).Style(
-							s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(p.Muted), s.MarginTop(2),
+							s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(p.Muted), s.MarginTop(2),
 						)
 					})
 				})
@@ -1551,7 +1551,7 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 		if !acceptReady {
 			blockers := a.Demo().TaskAcceptance(t.ID).Blockers
 			ui.Text("未满足验收条件："+strings.Join(blockers, "；")).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneWarn)),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneWarn)),
 				s.Padding(0, 14, 6, 14),
 			)
 		}
@@ -1614,7 +1614,7 @@ func p18MoreMenu(a *App, sl *p18Slot, c Colors, t *Task) {
 		row.Children(func() {
 			icon(iconName, 14, p.Muted)
 			ui.Text(label).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Ink),
 			)
 		})
 	}
@@ -1699,7 +1699,7 @@ func p18AuthorAvatar(authorID string, size float32, c Colors) {
 			s.Background(c.Ink),
 		).Children(func() {
 			ui.Text("M").Style(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold), s.TextColor(c.Ground),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ground),
 			)
 		})
 	}

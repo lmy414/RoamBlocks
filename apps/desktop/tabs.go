@@ -433,6 +433,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 			})
 		})
 
+		// Global notification entry (#148): visible on wide and narrow windows on
+		// every page with the top chrome.
+		notificationBellButton(a, light)
+
 		// Global simulated connection toggle (#138): visible on wide and narrow
 		// windows on every page with the top chrome.
 		connectionToggle(a, light)
@@ -490,7 +494,7 @@ func tabsTabPillStyle(p Colors, active, closable bool) s.Attr {
 		s.Height(tabsTabH), s.NoShrink(true), s.MaxWidth(200),
 		s.PaddingLeft(12), s.PaddingRight(padRight), s.Radius(kitRadiusInner),
 		s.Background(bg), s.TextColor(fg),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), tabsHoverMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
 	)
@@ -811,7 +815,7 @@ func tabsToolTab(a *App, p Colors, spec tabsToolSpec, active bool) {
 		s.Height(tabsToolH), s.NoShrink(true),
 		s.PaddingLeft(5), s.PaddingRight(5), s.Radius(9),
 		s.Background(bg), s.TextColor(fg),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), tabsHoverMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
 	)).Role(ui.RoleTab).Label(spec.label).Checked(active).Focusable().

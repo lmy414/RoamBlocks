@@ -231,7 +231,7 @@ func composer(a *App, placeholder string) {
 				ph = connectionOfflinePlaceholder
 			}
 			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.MinHeight(composerHeight), s.NoShrink(true),
+				s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
 				s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
 				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
 			)).Children(func() {
@@ -287,7 +287,7 @@ func composerField(a *App, conv *composerConv, light bool, placeholder string) {
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Hover(s.BorderColor(s.Transparent)),
 		s.Focused(s.BorderColor(s.Transparent)),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 	))
 	field.OnChange(func() {
@@ -314,114 +314,84 @@ func (conv *composerConv) focusDraft() {
 	}
 }
 
-// composerCompactBar 报告输入器是否用两行布局：390×480 及更窄窗口把
-// 左侧附件/交办与右侧模型/档位/用量/发送分成两行，避免挤出卡片。
-func composerCompactBar(windowW float32) bool {
-	return windowW > 0 && windowW <= 480
-}
-
-// composerTinyBar 报告更窄窗口（例如 125% 缩放后的 312 宽）：隐藏上下文
-// 百分比文字、缩短停用提示，保留完整无障碍名称与全部操作。
-func composerTinyBar(windowW float32) bool {
-	return windowW > 0 && windowW <= 360
-}
-
-// composerModelMaxText 按窗口宽度估算输入器可用宽度并给出模型名的最大
-// 文本宽度。下游卡片固定 680、主卡最小 560；这里按最窄情形预留，确保
-// 561 边界和桌面主卡 560 时模型、档位、用量与发送都在卡片内。
-func composerModelMaxText(windowW float32, disabled bool) float32 {
-	if windowW <= 0 {
-		return 150
-	}
-	inner := float32(656)
-	switch {
-	case windowW <= 768:
-		inner = windowW - 80
-		if inner < 120 {
-			inner = 120
-		}
-	case windowW < 1300:
-		inner = 480
-	}
-	left := float32(36 + 4 + 28)
-	if windowW > 560 {
-		left = 36 + 4 + 82
-	}
-	right := float32(16) // 行内间距
-	if disabled {
-		if composerTinyBar(windowW) {
-			right += 24
-		} else {
-			right += 60
-		}
-	}
-	right += 60 // 推理档位最长值
-	if composerTinyBar(windowW) {
-		right += 20 // 只留圆环
-	} else {
-		right += 51
-	}
-	right += 28 // 发送/停止
-	avail := inner - right
-	if !composerCompactBar(windowW) {
-		avail -= left + 8
-	}
-	maxText := avail - 37
-	if maxText < 24 {
-		maxText = 24
-	}
-	if maxText > 150 {
-		maxText = 150
-	}
-	return maxText
-}
-
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
 func composerBar(a *App, conv *composerConv, page int, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
-	win := ui.Current().Size()
-	modelMax := func() float32 {
-		return composerModelMaxText(win.Get().Width, modelDisabled.Get())
+	size := ui.Current().Size()
+	mode := func() int {
+		w := size.Get().Width
+		switch {
+		case w > 600:
+			return 0
+		case w > 430:
+			return 1
+		case w > 360:
+			return 2
+		default:
+			return 3
+		}
 	}
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.MinHeight(composerBarH), s.NoShrink(true),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Gap(8), s.Wrap(func() bool { return composerCompactBar(win.Get().Width) }),
-	)).Children(func() {
+	ui.DynamicOn(mode, func(m int) {
 		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true),
+			s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
-			composerAttachButton(light, conv)
-			delegateComposerButton(a, conv, page, light)
-		})
-		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Justify(s.End),
-			s.When(func() bool { return composerCompactBar(win.Get().Width) }, s.AlignSelf(s.End)),
-		)).Children(func() {
-			ui.Show(func() bool { return modelDisabled.Get() }, func() {
-				ui.Text(func() string {
-					if composerTinyBar(win.Get().Width) {
-						return "停用"
-					}
-					return "模型已停用"
-				}).Style(s.Of(
-					s.FontSize(kitSizeCaption), s.TextColor(kitToneText(light, kitToneWarn)), s.NoWrap(true),
-				))
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true))).Children(func() {
+				composerAttachButton(light, conv)
+				delegateComposerButton(a, conv, page, light)
 			})
-			composerSelectPill(light, a, conv, "模型", model, true, modelMax, func() []string {
-				return a.Demo().ModelCatalog()
-			}, func(name string) {
-				composerSetField(a, conv, true, name)
-				conv.focusDraft()
+			ui.Row().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+				s.Grow(1), s.MinWidth(0), s.Justify(s.End),
+			)).Children(func() {
+				ui.Show(func() bool { return modelDisabled.Get() }, func() {
+					ui.Text("模型已停用").Style(s.Of(
+						s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(light, kitToneWarn)),
+						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
+					))
+				})
+				if m == 0 {
+					composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+						return a.Demo().ModelCatalog()
+					}, func(name string) {
+						composerSetField(a, conv, true, name)
+						conv.focusDraft()
+					}, false, 150)
+					composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
+						return composerEfforts
+					}, func(name string) {
+						composerSetField(a, conv, false, name)
+						conv.focusDraft()
+					}, false, 150)
+					composerContextRing(light, usage)
+				} else if m == 1 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 108)
+					}, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 72)
+					})
+				} else if m == 2 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 100)
+					}, func() {})
+				}
+				composerSendButton(a, conv, light)
 			})
-			composerSelectPill(light, a, conv, "推理档位", effort, false, func() float32 { return 150 }, func() []string {
-				return composerEfforts
-			}, func(name string) {
-				composerSetField(a, conv, false, name)
-				conv.focusDraft()
-			})
-			composerContextRing(light, usage, func() bool { return composerTinyBar(win.Get().Width) })
-			composerSendButton(a, conv, light)
 		})
 	})
 }
@@ -455,16 +425,20 @@ func composerAttachButton(light bool, conv *composerConv) {
 // and a chevron, opening a menu of options with the current one checked.
 // A disabled model keeps its name and shows an explicit note; every menu
 // offers "恢复继承" to clear only this session's override.
-func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, maxText func() float32, options func() []string, choose func(string)) {
+func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string), compact bool, maxText float32) {
 	p := palette(light)
-	ui.Box().Style(s.Of(
+	style := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
 		s.PaddingLeft(8), s.PaddingRight(8), s.Radius(kitRadiusSmall),
 		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Muted),
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
 		s.Focused(s.Background(p.Active()), s.TextColor(p.Ink)),
-	)).Role(ui.RoleButton).Focusable().
+	)
+	if compact {
+		style = s.Of(style, s.MinWidth(0), s.Shrink(1))
+	}
+	ui.Box().Style(style).Role(ui.RoleButton).Focusable().
 		Label(func() string { return label + "：" + value.Get() }).
 		PopoverMenuButton(func(m *ui.Menu) {
 			names := options()
@@ -503,7 +477,7 @@ func composerSelectPill(light bool, a *App, conv *composerConv, label string, va
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
 		ui.Text(value).Style(s.Of(
-			s.FontSize(kitSizeCaption), s.MaxWidth(maxText), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+			s.FontSize(kitFont(kitSizeCaption)), s.MaxWidth(maxText), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 		))
 		icon("chevron-down", 13, p.Muted)
 	})
@@ -523,36 +497,24 @@ func composerSetField(a *App, conv *composerConv, model bool, name string) {
 
 // composerContextRing is the 16px usage ring and its percentage, from the
 // design's .ctx-ring.
-func composerContextRing(light bool, usage int, compact func() bool) {
+func composerContextRing(light bool, usage int) {
 	p := palette(light)
 	track := p.Veil(0.14)
-	if light {
+	if p.IsLight() {
 		track = p.Veil(0.16)
 	}
 	ui.Row().Style(s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-		s.PaddingLeft(func() float32 {
-			if compact() {
-				return 0
-			}
-			return 6
-		}), s.PaddingRight(func() float32 {
-			if compact() {
-				return 0
-			}
-			return 6
-		}), s.NoShrink(true),
+		s.PaddingLeft(6), s.PaddingRight(6), s.NoShrink(true),
 	)).Children(func() {
 		ui.Box().Style(s.Of(s.Width(16), s.Height(16), s.NoShrink(true))).
 			Label(fmt.Sprintf("上下文用量 %d%%", usage)).
 			Draw(func(painter *ui.Painter, r ui.Rect) {
 				drawComposerRing(painter, r, usage, track, p.Subtle)
 			})
-		ui.Show(func() bool { return !compact() }, func() {
-			ui.Text(fmt.Sprintf("%d%%", usage)).Style(s.Of(
-				s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
-			))
-		})
+		ui.Text(fmt.Sprintf("%d%%", usage)).Style(s.Of(
+			s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
+		))
 	})
 }
 
@@ -642,8 +604,8 @@ func composerAttachmentChip(light bool, at composerAttachment, remove func()) {
 		s.Radius(kitRadiusSmall), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
 	)).Children(func() {
 		icon("paperclip", 12, p.Muted)
-		ui.Text(at.Name).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Ink)))
-		ui.Text(at.Meta).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+		ui.Text(at.Name).Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink)))
+		ui.Text(at.Meta).Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
 		ui.Box().Style(s.Of(
 			s.Width(22), s.Height(22), s.Radius(kitRadiusSmall), s.Align(s.Center), s.Justify(s.Center),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
@@ -1101,7 +1063,7 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 		row := ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End))).Children(func() {
 			ui.Text(text).Selectable().Style(s.Of(
 				s.MaxWidth(composerBubbleMax), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
-				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
+				s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55), s.TextColor(p.Ink),
 			))
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 				if focused {
@@ -1121,8 +1083,8 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			composerAuthorAvatar(a, conv.session, m, 24)
-			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
-			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+			ui.Text(m.Author).Style(s.Of(s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
+			ui.Text(m.Time).Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
 			if focused {
 				memorySourceBadge(light)
 			}
@@ -1130,19 +1092,19 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
 			switch {
 			case m.Streaming && text == "":
-				ui.Text("正在生成…").Style(s.Of(s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Subtle)))
+				ui.Text("正在生成…").Style(s.Of(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(p.Subtle)))
 			case m.Streaming:
 				ui.Text(text + " ▍").Selectable().Style(s.Of(
-					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
+					s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(p.Ink),
 				))
 			default:
 				ui.Text(text).Selectable().Style(s.Of(
-					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
+					s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(p.Ink),
 				))
 				if m.Interrupted {
-					ui.Text("连接中断，已保留已输出内容").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
+					ui.Text("连接中断，已保留已输出内容").Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle)))
 				} else if m.Stopped {
-					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
+					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle)))
 				}
 			}
 			if len(m.Citations) > 0 {

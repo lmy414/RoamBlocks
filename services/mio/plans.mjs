@@ -41,7 +41,7 @@ const run = obj({
 	scheduledAt: time,
 	messageId: id,
 	action: rule.action,
-	state: enumeration("queued", "completed", "stopped", "uncertain"),
+	state: enumeration("queued", "completed", "stopped", "uncertain", "failed"),
 	result: nullable(str(64000)),
 });
 function future(store, at) {

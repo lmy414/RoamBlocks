@@ -547,9 +547,6 @@ func p09Draw(a *App) {
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= shellNarrowMax }
 
-	// ⌘B / Ctrl+B switches to the built-in browser (page 05).
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() { p09OpenBrowser(a, st) })
-
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p.Card),
@@ -617,7 +614,7 @@ func p09SeedTurn(m *Message, narrow func() bool) {
 			ui.Text(text).Style(s.Of(
 				s.MaxWidth(p09BubbleMax), s.Background(p.Elevated), s.TextColor(p.Ink),
 				s.Padding(10, 14), s.Radius(12),
-				s.Font(kitFontSans), s.FontSize(13), s.LineHeight(1.55),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.55),
 			))
 		})
 		return
@@ -626,10 +623,10 @@ func p09SeedTurn(m *Message, narrow func() bool) {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.FontWeight(s.Medium), s.TextColor(p.Ink),
 			))
 			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(12), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
+				s.Font(kitFontSans), s.FontSize(kitFont(12)), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			))
 		})
 		ui.Column().Style(s.Of(
@@ -674,7 +671,12 @@ func p09Prose(text string) {
 				ui.Text(before)
 			}
 			ui.Text(mark).Style(s.Of(
-				s.Font(p09FontMono), s.FontSize(12), s.Background(p09CodeBG),
+				s.Font(p09FontMono), s.FontSize(kitFont(12)), s.Background(func() s.Color {
+					if p.IsLight() {
+						return p.Veil(0.06)
+					}
+					return p09CodeBG
+				}()),
 				s.Padding(1, 5), s.Radius(4), s.TextColor(p.Ink),
 			))
 			if after := text[i+len(mark):]; after != "" {
@@ -685,7 +687,7 @@ func p09Prose(text string) {
 		ui.Text(text)
 	})
 	el.Style(s.Of(
-		s.Font(kitFontSans), s.FontSize(13), s.LineHeight(1.65), s.TextColor(p09ProseColor),
+		s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.65), s.TextColor(proseInkFor(p)),
 	))
 }
 
@@ -773,13 +775,13 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 			)).Children(func() {
 				p09TermStatusMark(host, linked)
 				ui.Text(t.label).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(12), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(12)), s.FontWeight(s.Medium),
 					s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 					s.MinWidth(0), s.Shrink(1),
 				))
 				if linked {
 					ui.Text(nodeConnLabel(host.ConnState)).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoShrink(true),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.NoShrink(true),
 						s.TextColor(p.Subtle), s.NoWrap(true),
 					))
 				}
@@ -801,6 +803,7 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 							activeEl = chip
 						}
 					}
+
 				})
 			})
 			if activeEl.Valid() {
@@ -842,7 +845,7 @@ func p09TermChip(a *App, st *p09State, p Colors, t *p09Term, idx int, full bool)
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 		s.Height(26), s.Padding(0, 7), s.Radius(6), s.NoShrink(true), s.MaxWidth(maxW),
 		s.Background(bg), s.TextColor(fg),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
 	)).Role(ui.RoleTab).Label(t.label).Checked(active).Focusable().
@@ -881,7 +884,7 @@ func p09TermNotice(p Colors) {
 	)).Children(func() {
 		icon("shield", 13, p.Muted)
 		ui.Text("独立 PTY · 密码与按键不写入模型上下文").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.TextColor(p.Muted), s.NoWrap(true), s.MaxLines(1),
 		))
 	})
@@ -894,7 +897,7 @@ func p09TermScreen(a *App, st *p09State, blink *ui.Animated, full bool) {
 		// 定稿 .term-screen padding:16px 14px + overflow:auto 在右缘按
 		// padding box 裁剪（卡片右缘），溢出的行尾进入右侧留白至卡片边。
 		s.PaddingTop(16), s.PaddingBottom(16), s.PaddingLeft(14),
-		s.Font(p09FontMono), s.FontSize(12), s.TextColor(p09PlainColor),
+		s.Font(p09FontMono), s.FontSize(kitFont(12)), s.TextColor(p09PlainColor),
 	)).Label("安全终端输出").TextClient(p09TextClient{st: st}).OnKey(func(k ui.KeyEvent) bool {
 		return p09ScreenKey(st, k)
 	})
@@ -957,13 +960,13 @@ func p09LineRow(line p09Line, cursor bool, blink *ui.Animated) {
 		spans = append(spans, ui.Span{
 			Text: sp.Text,
 			Style: s.Of(
-				s.Font(p09FontMono), s.FontSize(12), s.FontWeight(weight),
+				s.Font(p09FontMono), s.FontSize(kitFont(12)), s.FontWeight(weight),
 				s.TextColor(p09ToneColor(sp.Tone)),
 			),
 		})
 	}
 	base := s.Of(
-		s.Font(p09FontMono), s.FontSize(12), s.LineHeight(1.72), s.TextColor(p09PlainColor),
+		s.Font(p09FontMono), s.FontSize(kitFont(12)), s.LineHeight(1.72), s.TextColor(p09PlainColor),
 	)
 	var layout *ui.TextLayout
 	if len(spans) > 0 {
@@ -1020,6 +1023,8 @@ func p09Cursor(blink *ui.Animated, left, top float32) {
 }
 
 func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
+	browserLabel := shortcutChipLabelFunc(a, shortcutActionToggleBrowser, "切至内置浏览器")
+	browserTip := shortcutToolLabelFunc(a, shortcutActionToggleBrowser, "切至内置浏览器")
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(32), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -1035,25 +1040,26 @@ func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 				statusText = "SSH · " + nodeConnLabel(host.ConnState) + " · 24×80（本地模拟）"
 			}
 			ui.Text(statusText).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
 			))
 		})
+
 		chip := ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(24), s.Padding(0, 4), s.Radius(5), s.NoShrink(true),
 			s.Background(s.Transparent), s.TextColor(p.Muted),
 			s.Cursor(s.CursorPointer), kitButtonMotion,
 			s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-		)).Label("切至内置浏览器 ⌘B").
+		)).Label(browserLabel).
 			Role(ui.RoleButton).Focusable().OnClick(func() { p09OpenBrowser(a, st) })
 		if !full {
-			chip = chip.Tooltip("切至内置浏览器（Ctrl+B）")
+			chip = chip.Tooltip(browserTip)
 		}
 		chip.Children(func() {
 			icon("globe", 12, p.Muted)
-			ui.Text("切至内置浏览器 ⌘B").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoWrap(true),
+			ui.Text(browserLabel).Style(s.Of(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.NoWrap(true),
 			))
 		})
 	})
@@ -1077,6 +1083,12 @@ func p09DrawOverlay(a *App) {
 	st := p09StateOf(a)
 	ui.Show(st.expanded.Get, func() {
 		ui.Overlay(func() {
+			// #147 弹层内按当前快捷键登记：自定义后仍能先收起全宽终端、打开命令面板或切到浏览器。
+			shortcutBind(a, shortcutActionOpenPalette, func() {
+				st.setExpanded(false)
+				a.openPalette()
+			})
+			shortcutBind(a, shortcutActionToggleBrowser, func() { p09OpenBrowser(a, st) })
 			p := palette(false)
 			root := ui.Box().Style(s.Of(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
@@ -1085,11 +1097,6 @@ func p09DrawOverlay(a *App) {
 				s.Overflow(s.Clip),
 			)).Modal().Role(ui.RoleDialog).Label("独立安全终端 · 本地演示").
 				OverlayShortcut(0, ui.KeyEscape, func() { st.setExpanded(false) }).
-				OverlayShortcut(ui.Cmd, ui.KeyK, func() {
-					st.setExpanded(false)
-					a.openPalette()
-				}).
-				OverlayShortcut(ui.Cmd, ui.KeyB, func() { p09OpenBrowser(a, st) }).
 				OnClick(func() {})
 			root.Children(func() {
 				ui.Column().Style(s.Of(
@@ -1120,11 +1127,11 @@ func p09OverlayHeader(p Colors) {
 			)).Children(func() {
 				icon("terminal", 12, p.Ink)
 				ui.Text("终端").Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				))
 			})
 			ui.Text("独立安全终端 · 本地演示").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.NoWrap(true), s.MaxLines(1),
 			))
 		})
@@ -1133,7 +1140,7 @@ func p09OverlayHeader(p Colors) {
 		)).Children(func() {
 			kitKbd(false, "Esc")
 			ui.Text("返回对话").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			))
 		})
 	})

@@ -337,11 +337,11 @@ func p07Head(a *App, st *p07State, c Colors) {
 	).Children(func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
 			ui.Text("角色与推理").Style(
-				s.FontSize(20), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
+				s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text("按会话角色分配默认模型与推理档位。").Style(
-				s.FontSize(13), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
+				s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
 		p07ScopeTabs(a, st, c)
@@ -362,7 +362,7 @@ func p07ScopeTabs(a *App, st *p07State, c Colors) {
 				name := name
 				tabs.Tab().Label(name).Style(
 					s.Height(24), s.Padding(0, 10), s.Radius(5),
-					s.Cursor(s.CursorPointer), s.FontSize(12), s.FontWeight(s.Medium),
+					s.Cursor(s.CursorPointer), s.FontSize(kitFont(12)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Subtle), p07Motion,
 					s.Hover(s.TextColor(c.Muted)),
 					s.Pressed(s.Background(p07Wash(0.06))),
@@ -402,10 +402,10 @@ func p07RowStyle(c Colors) s.Attr {
 func p07RowText(title, desc string, c Colors) {
 	ui.Column().Style(s.MinWidth(0)).Children(func() {
 		ui.Text(title).Style(
-			s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(14)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(desc).Style(
-			s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
+			s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
 		)
 	})
 }
@@ -443,14 +443,14 @@ func p07RoleRow(a *App, st *p07State, scope, i int, c Colors) {
 	ui.Row().Style(p07RowStyle(c)).Children(func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
 			ui.Text(role.Title).Style(
-				s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+				s.FontSize(kitFont(14)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(role.Desc).Style(
-				s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
+				s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
 			)
 			ui.Show(func() bool { return !a.Demo().ModelAvailable(v.model.Get()) }, func() {
 				ui.Text("模型已停用，请重新选择").Style(
-					s.FontSize(12), s.LineHeight(1.5),
+					s.FontSize(kitFont(12)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneWarn)), s.MarginTop(3),
 				)
 			})
@@ -472,7 +472,7 @@ func p07Select(sig *ui.Signal[string], label string, options []p07Choice, width 
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 		s.Height(32), s.MinWidth(width), s.Padding(0, 10), s.NoShrink(true),
 		s.Radius(7), s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(p07FontSans), s.FontSize(12), s.TextColor(c.Ink), s.Cursor(s.CursorPointer),
+		s.Font(p07FontSans), s.FontSize(kitFont(12)), s.TextColor(c.Ink), s.Cursor(s.CursorPointer),
 		p07Motion,
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
 		s.Pressed(s.Scale(0.99)),
@@ -492,7 +492,7 @@ func p07Select(sig *ui.Signal[string], label string, options []p07Choice, width 
 			sel.Item(opt.Value).Label(opt.Label).Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Padding(0, 8), s.MinHeight(28), s.Radius(6),
-				s.Cursor(s.CursorPointer), s.FontSize(12), s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 				s.TextColor(c.Ink), p07Motion,
 				s.Focused(s.Background(p07Wash(0.08))),
 			).Children(func() {
@@ -549,7 +549,7 @@ func p07Foot(a *App, st *p07State, c Colors) {
 		budget := ui.ButtonBase().Label("用量与预算请前往左侧独立页管理")
 		budget.Style(
 			s.Height(32), s.Padding(0), s.Cursor(s.CursorPointer),
-			s.Background(s.Transparent), s.FontSize(12), s.LineHeight(1.5),
+			s.Background(s.Transparent), s.FontSize(kitFont(12)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle), p07Motion,
 			s.Hover(s.TextColor(c.Muted), s.Underline(true)),
 		).OnClick(func() { a.GoTo(15) })
@@ -575,7 +575,7 @@ func p07ResetPopover(a *App, st *p07State, anchor ui.Element, c Colors) {
 			s.Gap(10),
 		)
 		ui.Text("重置 4 项角色配置？").Style(
-			s.FontSize(13), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(13)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(func() string {
 			name := ""
@@ -583,7 +583,7 @@ func p07ResetPopover(a *App, st *p07State, anchor ui.Element, c Colors) {
 				name = st.scopeNames[idx]
 			}
 			return "仅影响当前「" + name + "」作用域。"
-		}).Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle))
+		}).Style(s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Subtle))
 		ui.Row().Style(s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
 			kitButton(false, kitBtnSecondary, "取消", func() {
 				st.resetOpen.Set(false)
