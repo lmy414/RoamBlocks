@@ -41,6 +41,20 @@ func session139HasTab(tt *ui.Tester, title string) bool {
 	return ok
 }
 
+func session139SwitchViaMenu(t *testing.T, tt *ui.Tester, title string) {
+	t.Helper()
+	if err := tt.Click("新建工作会话"); err != nil {
+		t.Fatalf("open plus menu: %v", err)
+	}
+	tt.Frame()
+	item, ok := tt.AccessByRole(ui.RoleMenuItemCheckBox, title)
+	if !ok {
+		t.Fatalf("menu session %q missing", title)
+	}
+	tt.ClickAt(item.Bounds.Center())
+	tt.Frame()
+}
+
 func session139RevealHistoryRow(t *testing.T, tt *ui.Tester, label string) ui.AccessInfo {
 	t.Helper()
 	for i := 0; i < 12; i++ {
@@ -138,12 +152,7 @@ func TestHistoryLastEntryUIAttachmentsOfflineArchiveAndRestart(t *testing.T) {
 	if d.SessionID != SessionMioMain {
 		t.Fatalf("switch to Mio: %q", d.SessionID)
 	}
-	tabInfo, ok := tt.AccessByRole(ui.RoleTab, last.Title)
-	if !ok {
-		t.Fatalf("history session tab %q missing", last.Title)
-	}
-	tt.ClickAt(tabInfo.Bounds.Center())
-	tt.Frame()
+	session139SwitchViaMenu(t, tt, last.Title)
 	if d.SessionID != sid {
 		t.Fatalf("switch back: %q want %q", d.SessionID, sid)
 	}
@@ -153,7 +162,10 @@ func TestHistoryLastEntryUIAttachmentsOfflineArchiveAndRestart(t *testing.T) {
 
 	// Right-click the tab -> archive keeps draft and attachment; the archived
 	// session is then restored from the plus menu's archived section.
-	tabInfo, _ = tt.AccessByRole(ui.RoleTab, last.Title)
+	tabInfo, ok := tt.AccessByRole(ui.RoleTab, last.Title)
+	if !ok {
+		t.Fatalf("history session tab %q missing", last.Title)
+	}
 	tt.RightClickAt(tabInfo.Bounds.Center())
 	if got := tt.Menu(); len(got) == 0 {
 		t.Fatal("tab context menu did not open")
@@ -296,12 +308,7 @@ func TestTabsNewManageAndDraftIsolation(t *testing.T) {
 	if d.Draft(SessionCoord) != "" || len(w.Attachments(SessionCoord)) != 0 {
 		t.Fatal("new tab draft/attachment leaked to coord")
 	}
-	createdTab, ok := tt.AccessByRole(ui.RoleTab, created.Title)
-	if !ok {
-		t.Fatalf("new tab %q missing", created.Title)
-	}
-	tt.ClickAt(createdTab.Bounds.Center())
-	tt.Frame()
+	session139SwitchViaMenu(t, tt, created.Title)
 	if !tt.HasText("新标签草稿") || !tt.HasText("移除附件 sidebar.diff") {
 		t.Fatalf("new tab state lost after switch: %q", tt.Texts())
 	}
@@ -585,5 +592,109 @@ func TestSessionCapture139(t *testing.T) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOfflineAttachmentAndPendingRequestPersistRestart verifies that after
+// merging #138 a blocked offline send keeps its synthetic attachment, draft
+// and pending request id across a restart, survives a failed reconnect, and
+// delivers exactly one user message and one reply after reconnecting.
+func TestOfflineAttachmentAndPendingRequestPersistRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "issue139-offline-request.json")
+	a, st := sessionWorkspaceAttach(t, path)
+	w := sessionWorkspaceFor(a)
+	sess, err := w.NewSession(ContactBotID, RoleExecutor, "离线待重试会话")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.OpenSession(sess.ID) {
+		t.Fatal("open offline session failed")
+	}
+	tt := session139Tester(t, a, 1440, 900)
+	session139AttachInput(t, tt, "guard.log")
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("离线待重试正文")
+	composerSetOffline(a, true)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(a.Demo().Session(sess.ID).Messages) != 0 {
+		t.Fatal("offline send appended a message")
+	}
+	conn := connectionStoreFor(a)
+	if !conn.Offline() || len(conn.Requests) != 1 || conn.Requests[0].SessionID != sess.ID {
+		t.Fatalf("offline request not recorded: offline=%v requests=%+v", conn.Offline(), conn.Requests)
+	}
+	reqID := conn.Requests[0].ID
+	if a.Demo().Draft(sess.ID) != "离线待重试正文" || len(w.Attachments(sess.ID)) != 1 {
+		t.Fatal("offline send did not keep draft/attachment")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	// Restart directly into the restored session while still offline.
+	a2, st2 := sessionWorkspaceAttach(t, path)
+	if st2.Status().ReadOnly || !st2.Status().Loaded {
+		t.Fatalf("restart status = %+v", st2.Status())
+	}
+	openRestoredWorkspacePage(a2)
+	tt2 := session139Tester(t, a2, 1440, 900)
+	d2 := a2.Demo()
+	w2 := sessionWorkspaceFor(a2)
+	conn2 := connectionStoreFor(a2)
+	if !conn2.Offline() {
+		t.Fatal("restart lost offline state")
+	}
+	if len(conn2.Requests) != 1 || conn2.Requests[0].ID != reqID || conn2.Requests[0].SessionID != sess.ID {
+		t.Fatalf("restart lost pending request: %+v", conn2.Requests)
+	}
+	if d2.Draft(sess.ID) != "离线待重试正文" || len(w2.Attachments(sess.ID)) != 1 {
+		t.Fatalf("restart lost offline draft/attachment: draft=%q atts=%+v", d2.Draft(sess.ID), w2.Attachments(sess.ID))
+	}
+	if !tt2.HasText("离线待重试正文") || !tt2.HasText("移除附件 guard.log") {
+		t.Fatalf("restarted composer missing draft/attachment: %q", tt2.Texts())
+	}
+
+	// Failed reconnect keeps everything and asks for retry.
+	connectionSetFailNext(a2, true)
+	if connectionReconnect(a2) {
+		t.Fatal("simulated reconnect failure did not fail")
+	}
+	tt2.Frame()
+	if conn2.Online() || d2.Draft(sess.ID) != "离线待重试正文" || len(w2.Attachments(sess.ID)) != 1 {
+		t.Fatal("failed reconnect dropped draft or attachment")
+	}
+	if !connectionReconnect(a2) {
+		t.Fatal("second reconnect did not recover")
+	}
+	tt2.Frame()
+	if err := tt2.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Frame()
+	got := d2.Session(sess.ID)
+	if got == nil || len(got.Messages) != 2 {
+		t.Fatalf("reconnected send produced %d messages, want user+reply: %+v", len(got.Messages), got)
+	}
+	if user := got.Messages[0]; user.Origin != OriginUser || !strings.Contains(composerMessageText(user), "离线待重试正文") || !strings.Contains(composerMessageText(user), "附件：guard.log") {
+		t.Fatalf("sent user message = %+v", got.Messages[0])
+	}
+	if reply := got.Messages[1]; reply.Origin != OriginMock {
+		t.Fatalf("missing simulated reply: %+v", got.Messages[1])
+	}
+	if len(w2.Attachments(sess.ID)) != 0 || d2.Draft(sess.ID) != "" {
+		t.Fatal("successful resend did not clear draft/attachment")
+	}
+	if len(conn2.Requests) != 1 {
+		t.Fatalf("pending request was duplicated: %+v", conn2.Requests)
+	}
+	tt2.Advance(3 * time.Second)
+	tt2.Frame()
+	if got2 := d2.Session(sess.ID); len(got2.Messages) != 2 {
+		t.Fatalf("reconnect retry duplicated reply: %d messages", len(got2.Messages))
 	}
 }
