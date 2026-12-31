@@ -14,6 +14,13 @@
 
 下列待验收项独立保留，文档核对不能代替业务验收。
 
+## 待验收 · 统一 Mio 署名与徽标（#49）
+
+仅适用于以后 Mio 管理并提交的授权交付。规则和来源见[决策记录](docs/决策记录.md)与[体验记录](docs/体验记录.md)。
+
+- [x] 徽标图片 `docs/images/powered-by-mio.png` 已换新。39 份带旧 Alma 徽标的 Markdown 换成唯一 Mio 底部署名，正文内 4 行重复徽标已移除。
+- [ ] 站长验收 Mio 提交尾注、PR、Issue 和评论的底部署名、文档徽标，以及旧 Alma 徽标替换后的显示。自动入口范围和历史保留按[决策记录](docs/决策记录.md)核对。
+
 ## 本轮决定 · 项目自主维护的三个循环（2026-12-31，#45）
 
 站长于 2026-12-31 确认[项目自主维护的三个循环](docs/项目自主维护的三个循环.md)：每个接入 Mio 的项目通过三个并行循环持续维护，四个长期角色共用一份任务账本。目标已确认，尚未整体验收。本轮只整理文档，不启用循环，不改变运行权限和发布、安装权限。现行版本、安装来源和加载项见[版本与安装来源](docs/工程资产清单.md#版本与安装来源)。
@@ -159,4 +166,4 @@
 
 早期总管入口 L1、窗口外壳 U1 和编辑器 T1 至 T4 的[原计划与验收记录](https://github.com/lmy414/RoamBlocks/blob/36218a10d84726e90f35be73dbc0945f00451c04/TASKS.md#L64-L169)保留供回查。站长已撤销编辑器方向。历史排期、选版和发布做法不再指导新任务。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

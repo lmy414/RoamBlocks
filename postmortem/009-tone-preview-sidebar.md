@@ -37,4 +37,4 @@
 
 - 预览获准进入产品后，把可见性和切换用例移到正式页面测试中。当前本机检查未覆盖 Pi 宿主。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

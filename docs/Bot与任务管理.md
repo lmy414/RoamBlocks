@@ -20,8 +20,6 @@
 
 旧工作区 `63891f7` 的 `plugins/roamblocks-bunny/people.tsx` 和 `state.ts` 分别提供 `People` 和 `Workspaces.spaceCreate`。沿用请求编号识别重试的做法，当前实现额外核对 Pi 会话和项目授权，防止误认同名联系人。[register.test.ts](../plugins/roamblocks-home/register.test.ts) 覆盖重试分支，[core.test.ts](../coordinator/core.test.ts) 覆盖查询和暂存回报隔离，另有 [test-home-contacts.mjs](../scripts/test-home-contacts.mjs)。以上入口需要在隔离环境运行，正式旧单补证和断电场景尚未实测。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
-
 ---
 
 ## 本地 main 分叉版本（合并前原文保留）
@@ -73,4 +71,4 @@ node coordinator/node_modules/typescript/bin/tsc -p coordinator
 node plugins/roamblocks-home/node_modules/typescript/bin/tsc -p plugins/roamblocks-home
 ```
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

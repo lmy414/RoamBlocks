@@ -84,4 +84,4 @@ const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.
 
 - `scripts/isolated-runs.test.mjs`
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

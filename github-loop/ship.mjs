@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { mioBadge } from "../coordinator/attribution.ts";
 
 // All I/O belongs to the local operator. Neither the task agent nor this module gets credentials.
 const repo = "lmy414/RoamBlocks";
@@ -423,7 +424,8 @@ async function updateImage(job, pr, git, api) {
 	);
 	return { state: "waiting", pr: job.pr, reason: "已更新截图，等待 GitHub 重新检查" };
 }
-function body(job) {
+// Pre-#49 PRs have no badge footer. Keep this exact template for lost creation receipt recovery.
+function template(job) {
 	return `## 关联 Issue
 
 Closes #${job.issue}
@@ -452,6 +454,9 @@ ${job.uiImage ? `\n## 改动后的界面截图\n\n打开项目直聊，查看隔
 ## 收尾
 
 - [ ] 复核任务进展、体验记录和适用的决策记录`;
+}
+function body(job) {
+	return `${template(job)}\n\n${mioBadge}`;
 }
 
 async function verify(job, pr, git, api, expected) {
@@ -624,8 +629,11 @@ export async function deliver(input, ops) {
 			// establish that an otherwise unknown PR is a lost creation receipt.
 			if (!pr && job.opening !== job.head) return { state: "opening" };
 			if (pr) {
+				const text = pr.body.replaceAll("\r\n", "\n");
 				check(
-					job.opening === job.head && pr.title === job.title && pr.body.replaceAll("\r\n", "\n") === body(job),
+					job.opening === job.head &&
+						pr.title === job.title &&
+						(text === body(job) || text === template(job)),
 					"无法确认未登记 PR 的创建记录",
 				);
 			}

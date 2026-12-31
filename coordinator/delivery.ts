@@ -6,6 +6,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { promisify } from "node:util";
 import { git, TaskTrees } from "../plugins/roamblocks-bunny/worktree.ts";
+import { mioTrailer } from "./attribution.ts";
 import { bindingReason, ExecutionBlocked, type Ledger, type Task, taskTreeId } from "./ledger.ts";
 import { stamp } from "./stamp.ts";
 
@@ -120,7 +121,6 @@ export class Deliveries {
 		let expected = state.head;
 		const paths = (state.changes ?? []).map((row) => row.slice(3));
 		const message = "feat(task): 交付 " + d.issues.map((i) => "#" + i).join(" ") + " 第 " + task.round + " 轮改动";
-		const trailer = "Powered-by: Alma <https://alma.now>";
 		if (state.head !== prior) {
 			// Restart after commit but before updating the task book.
 			if (
@@ -174,7 +174,7 @@ export class Deliveries {
 			this.ledger.updateDelivery(task, { pendingTree: tree }, "暂存差异与提交门禁通过");
 			// Advance only our reserved ref, even if somebody switches HEAD during this operation.
 			const commit = (
-				await git(folder, ...actor, "commit-tree", tree, "-p", prior, "-m", message, "-m", trailer)
+				await git(folder, ...actor, "commit-tree", tree, "-p", prior, "-m", message, "-m", mioTrailer)
 			).trim();
 			if (!oid.test(commit)) throw Error("commit");
 			expected = commit;

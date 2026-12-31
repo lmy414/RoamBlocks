@@ -34,4 +34,4 @@
 - [x] [工程规范](../docs/工程规范.md#门禁)列出 Windows 后台入口。复测前确认实际命令和工作树版本。旧脚本和外层命令行工具仍可能创建窗口。
 - [ ] 正式工作台的后台任务和其他工作树仍需各自采用该入口。需在实际使用时核对启动进程和前台窗口，确认站长的输入是否保持连续。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

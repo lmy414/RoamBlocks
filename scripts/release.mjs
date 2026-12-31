@@ -334,6 +334,7 @@ function prepare() {
 			"tsconfig.json",
 			"MiniMax.LICENSE",
 			"agent.ts",
+			"attribution.ts",
 			"audit.ts",
 			"stamp.ts",
 			"host.ts",

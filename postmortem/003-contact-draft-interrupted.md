@@ -43,4 +43,4 @@
 - [x] `plugins/roamblocks-shell/contacts.test.tsx` 覆盖原生行标记、改名、动态插入、置顶、归档和链接保留。测试数据不依赖 BOT 标记。
 - [ ] 如重复输出再次出现，在不记录私人内容的前提下核对工具调用次数和实际执行结果，区分重复显示与重复执行。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

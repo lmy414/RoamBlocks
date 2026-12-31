@@ -57,4 +57,4 @@ assert.equal(Boolean(document.querySelector("[data-rb-single-row]")), false);
 
 - [ ] 预检只识别直接查询的常见写法。经变量传递的节点、断言别名和其他封装仍需代码审查。后续接入其他插件测试时，先复核其断言写法和误报情况。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

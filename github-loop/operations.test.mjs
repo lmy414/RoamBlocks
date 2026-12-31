@@ -38,6 +38,7 @@ import {
 import { createRequire, registerHooks } from "node:module";
 import { join, relative } from "node:path";
 import test from "node:test";
+import { withMioBadge } from "../coordinator/attribution.ts";
 import {
 	Ledger,
 	QueueBusy,
@@ -878,7 +879,7 @@ test("双路重试只登记一个执行者，重启后补唤醒并从独立工�
 		);
 		assert.equal(
 			readFileSync(join(tree.folder, "docs/event.md"), "utf8"),
-			"second\n",
+			withMioBadge("second\n"),
 		);
 		await progress(restarted, recovered);
 		assert.equal(restarted.job(25).phase, "audit");
@@ -1210,7 +1211,7 @@ async function modelLab(t, exercise) {
 	);
 	const { folder } = service.deliveries.trees.get(taskTreeId(first.task));
 	assert(roomCalls.every((c) => c.folder === folder));
-	assert.equal(readFileSync(join(folder, "docs/event.md"), "utf8"), "third\n");
+	assert.equal(readFileSync(join(folder, "docs/event.md"), "utf8"), withMioBadge("third\n"));
 	assert.equal(readFileSync(join(project, "docs/event.md"), "utf8"), "first\n");
 	const secondId = `audit-${second.task}-${second.head}-r2`;
 	const chosen = await loadSource({

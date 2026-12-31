@@ -65,3 +65,40 @@ test("private Pi targets survive restart, syntax failure and foreign paths canno
 	assert.throws(() => projectAction(ledger, job, repo, "change", { path, before: after, after: before }));
 	assert.equal(ledger.view().tasks[0].state, "review");
 });
+
+test("non-delivery markdown writes do not add the Mio badge and no-op changes are refused", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "rb-engineering-"));
+	const repo = join(dir, "RoamBlocks");
+	mkdirSync(join(repo, "docs"), { recursive: true });
+	const path = "docs/note.md";
+	const legacy = "[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)";
+	const original = "# 笔记\n\n正文\n\n" + legacy + "\n";
+	writeFileSync(join(repo, path), original);
+	const ledger = new Ledger(join(dir, "tasks.sqlite"), "owner", repo);
+	t.after(() => {
+		ledger.db.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const target = {
+		id: randomUUID(),
+		name: "RoamBlocks",
+		bot: { id: randomUUID(), name: "工程 Bot", note: "核对文档" },
+	};
+	ledger.accept("owner", ledger.root, {
+		kind: "assign",
+		request: randomUUID(),
+		text: "修改文档",
+		write: true,
+		target,
+	});
+	const job = ledger.claim();
+	assert.ok(job);
+	projectAction(ledger, job, repo, "change", { path, before: "正文", after: "新正文" });
+	const edited = "# 笔记\n\n新正文\n\n" + legacy + "\n";
+	assert.equal(readFileSync(join(repo, path), "utf8"), edited);
+	assert.throws(
+		() => projectAction(ledger, job, repo, "change", { path, before: "新正文", after: "新正文" }),
+		/没有差异或文件过大/,
+	);
+	assert.equal(readFileSync(join(repo, path), "utf8"), edited);
+});

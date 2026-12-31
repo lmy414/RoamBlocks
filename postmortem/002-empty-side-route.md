@@ -10,4 +10,4 @@
 
 首次修复后仍报错。旧逻辑只检查启动地址，遗漏从项目首页进入的会话。补充登录后的布局检查，四项模拟测试通过，尚未验证桌面端原会话。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

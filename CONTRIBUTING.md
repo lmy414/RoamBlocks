@@ -44,4 +44,4 @@ node scripts/guard.mjs install-hooks   # 装提交前和推送前的门禁
 
 MIT，见 `LICENSE`。提交 PR 即表示你同意你的贡献按 MIT 授权。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

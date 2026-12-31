@@ -59,6 +59,13 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 - 门禁失败先修复，禁止绕过。
 - 改代码前搜索 `postmortem/`。遇到数据丢失、Agent 改坏、泄露、门禁失效或同类问题再次发生时，按 `postmortem/README.md` 写复盘。
 
+## 署名与徽标（#49）
+
+Mio 在获授权交付中新建的提交、PR、Issue、评论，以及新建或修改的文档，统一署名为 Mio。仅适用于 Mio 管理并提交的内容，不要求站长手工操作或他人提交加署名。历史提交、评论和旧版本文档不改写。
+
+- 提交在信息末尾加文字尾注。PR、Issue、评论和新建或修改的文档在底部放唯一徽标行。尾注、徽标行和写入规则以 `coordinator/attribution.ts` 导出的 `mioTrailer`、`mioBadge` 和 `withMioBadge(text)` 为准，定稿见[决策记录](docs/决策记录.md)。
+- 自动入口只在代码实际支持时处理提交、经授权的 Markdown 和 PR。其他仓库的发布和自动评论不因本条新增权限。
+
 ## 新版工作台
 
 - 功能开发、界面开发和工程 Bot 自迭代都先读[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。先和站长确认产品范围、业务语义和操作流程，再做界面设计和迁移。当前先明确需求，未启动界面接线。旧选版只作历史参考。
@@ -106,4 +113,4 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 
 Use the changed UI paths under `plugins/` and `ui/tone/` for `<ui-path>`. The standalone React preview entry `ui/tone/browser` and its browser stylesheet are in this repository. Keep global CSS out of the Pi host.
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

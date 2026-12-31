@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mioBadge } from "../coordinator/attribution.ts";
 import { deliver } from "./ship.mjs";
 
 const repo = "lmy414/RoamBlocks";
@@ -208,6 +209,8 @@ test("one write per step, canonical HTTPS destination, exact title, template, CI
 		assert.ok(s.pr.body.includes(`## ${section}`));
 	}
 	assert.ok(s.pr.body.includes(`https://raw.githubusercontent.com/${repo}/${head}/${screenshot}`));
+	assert.equal(s.pr.body.split(mioBadge).length - 1, 1);
+	assert.ok(s.pr.body.endsWith(`\n\n${mioBadge}`));
 	assert.ok(s.calls.some((args) => args.join(" ") === `ls-tree -z ${head} -- ${screenshot}`));
 	s.job.pr = 8;
 	assert.deepEqual(await s.deliver(), { state: "merged", pr: 8, merge });
@@ -734,6 +737,82 @@ test("lost push, create and merge acknowledgments are recovered without repeatin
 		s.writes.map(([method]) => method),
 		["push", "POST", "PUT"],
 	);
+});
+
+test("lost creation receipt recovers only the exact new or pre-badge template with matching identity", async () => {
+	const legacyBody = `## 关联 Issue
+
+Closes #7
+
+## 这次改了什么
+
+交付任务 #7
+
+## 验收怎么判
+
+按 [Issue #7](${web}/issues/7) 的验收条件逐项复核。
+
+## 实现依据与风险
+
+任务基于 [main 的这一提交](${web}/commit/${base})。如需回退，另开 PR 撤销合并提交。
+
+## 测了什么
+
+- [x] 当前提交已通过独立审查和本机隔离测试
+- [x] 已通过全量门禁 \`node scripts/guard.mjs all\`
+
+## 没测到什么
+
+本机结果不包含 GitHub Actions 和站长验收，合并前另查 GitHub 检查结果。
+
+## 收尾
+
+- [ ] 复核任务进展、体验记录和适用的决策记录`;
+	const created = setup("pushed");
+	created.job.task = "task-1";
+	created.job.opening = head;
+	assert.deepEqual(await created.deliver(), { state: "opened", pr: 8 });
+	const newBody = created.pr.body;
+	assert.equal(newBody.endsWith(`\n\n${mioBadge}`), true);
+	for (const body of [legacyBody, legacyBody.replaceAll("\n", "\r\n"), newBody]) {
+		const s = setup("pushed");
+		s.job.task = "task-1";
+		s.job.opening = head;
+		s.r.pullRequests.nodes.push(s.pr);
+		s.pr.title = s.job.title;
+		s.pr.body = body;
+		assert.deepEqual(await s.deliver(), { state: "opened", pr: 8 });
+		assert.deepEqual(s.writes, []);
+	}
+	for (const change of [
+		(s) => {
+			s.job.opening = other;
+		},
+		(s) => {
+			delete s.job.opening;
+		},
+		(s) => {
+			s.pr.title = "另一个标题";
+		},
+		(s) => {
+			s.pr.body = legacyBody.replace("复核任务进展", "复核任务");
+		},
+		(s) => {
+			s.pr.body = `${newBody}\n${mioBadge}`;
+		},
+		(s) => {
+			s.pr.body = `${newBody}\n\n人工补充`;
+		},
+	]) {
+		const s = setup("pushed");
+		s.job.task = "task-1";
+		s.job.opening = head;
+		s.r.pullRequests.nodes.push(s.pr);
+		s.pr.title = s.job.title;
+		s.pr.body = newBody;
+		change(s);
+		await stopped(s, "blocked");
+	}
 });
 
 test("mismatched PR and merge receipts never prove delivery", async () => {

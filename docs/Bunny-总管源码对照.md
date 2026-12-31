@@ -223,4 +223,4 @@ MiniMax 的 [createAssignmentFacts](https://github.com/MiniMax-AI/minimax-code/b
 
 **待站长决定的是运行时由谁负责到哪一步。** 建议先尽量复用 Pi 的受限会话、任务和结算信号，由 RoamBlocks 掌握授权、任务归属、收报恢复和明确验收。若无法证明隔离或恢复可靠，再由 RoamBlocks 接管相应会话的创建与调度。另一条路线是从第一步就由 RoamBlocks 自管协调和执行调度，Pi 仅作运行适配器。后一条路线需要自行承担更多会话恢复、停止和兼容测试。路线确定前保持暂停。
 
-[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
