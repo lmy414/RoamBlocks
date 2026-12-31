@@ -35,7 +35,7 @@ func ownerClickScrolled(t *testing.T, tt *ui.Tester, label string, width, height
 func ownerWorkspaceApp(t *testing.T, path string) (*App, *WorkspaceStore) {
 	t.Helper()
 	a := NewApp()
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	if ws == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}
@@ -609,7 +609,7 @@ func TestOwnerCorruptWorkspaceShowsFriendlyReasonAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewApp()
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	if ws == nil || !ws.Status().ReadOnly {
 		t.Fatalf("corrupt workspace should start read-only: %+v", ws.Status())
 	}

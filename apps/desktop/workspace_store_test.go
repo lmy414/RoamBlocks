@@ -15,10 +15,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// wsTestAttachOn 挂载真实文件存储，并在测试收尾时取消未完成的去抖定时器。
+// t.TempDir 的清理在挂载前登记，按 t.Cleanup 的 LIFO 顺序先执行 stopTimer，
+// 避免临时目录回收后延迟回调又写盘重建目录（#204）。测试断言仍可自己 Flush。
+func wsTestAttachOn(t *testing.T, a *App, path string) *WorkspaceStore {
+	t.Helper()
+	st := attachWorkspaceStore(a, path)
+	if st != nil {
+		t.Cleanup(st.stopTimer)
+	}
+	return st
+}
+
 func wsTestAttach(t *testing.T, path string) (*App, *WorkspaceStore) {
 	t.Helper()
 	a := NewApp()
-	st := attachWorkspaceStore(a, path)
+	st := wsTestAttachOn(t, a, path)
 	if st == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}
@@ -1005,6 +1017,71 @@ func TestWorkspaceCoalescesWritesAndFlushesOnClose(t *testing.T) {
 		if got := fresh2.Draft(SessionMioMain); got != "批次-"+strings.Repeat("y", 14) {
 			t.Errorf("debounced file draft = %q", got)
 		}
+	})
+}
+
+// TestWorkspaceStopTimerCancelsPendingDebouncedWrite 覆盖 #204 测试资源回收：
+// 挂载存储并修改后，测试收尾用 stopTimer 取消去抖定时器，再移除临时目录；
+// 无窗口写盘路径和已投递主线程的回调都不能在窗口结束后重建目录或写盘。
+func TestWorkspaceStopTimerCancelsPendingDebouncedWrite(t *testing.T) {
+	t.Run("no-window", func(t *testing.T) {
+		root := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			dir := filepath.Join(root, "store")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "desktop-demo.json")
+			a, st := wsTestAttach(t, path)
+			st.debounce = 40 * time.Millisecond
+			a.Demo().SetDraft(SessionMioMain, "未落盘草稿")
+			st.stopTimer()
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stopped debounce timer recreated removed directory: %v", err)
+			}
+			if got := st.Status().Writes; got != 0 {
+				t.Fatalf("writes after stopTimer = %d, want 0", got)
+			}
+		})
+	})
+
+	t.Run("posted-callback", func(t *testing.T) {
+		root := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			dir := filepath.Join(root, "posted-store")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "desktop-demo.json")
+			a, st := wsTestAttach(t, path)
+			st.debounce = 40 * time.Millisecond
+			callbacks := make(chan func(), 2)
+			st.setMainPost(func(fn func()) { callbacks <- fn })
+			a.Demo().SetDraft(SessionMioMain, "主线程未落盘草稿")
+			time.Sleep(50 * time.Millisecond)
+			var stale func()
+			select {
+			case stale = <-callbacks:
+			default:
+				t.Fatal("debounced callback was not posted")
+			}
+			st.stopTimer()
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			stale()
+			time.Sleep(200 * time.Millisecond)
+			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale posted callback recreated removed directory: %v", err)
+			}
+			if got := st.Status().Writes; got != 0 {
+				t.Fatalf("writes after stopTimer = %d, want 0", got)
+			}
+		})
 	})
 }
 
