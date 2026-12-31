@@ -144,8 +144,9 @@ func botSidebarKey(a *App, page int) string {
 	return b.String()
 }
 
-// shellBotRow draws one project Bot row with its expand/collapse chevron in
-// the trailing area, preserving the original full-width row geometry (#133).
+// shellBotRow draws one project Bot row with its expand/collapse chevron as a
+// separate accessible overlay button, preserving the full-width row geometry
+// while keeping the name, running count and chevron from overlapping (#133).
 func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, open func(string), openMenu func(string, float32, float32)) ui.Element {
 	name := bot.Name
 	if name == "" {
@@ -164,62 +165,78 @@ func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, o
 		mainID = s.ID
 	}
 	botID := bot.ID
-	row := shellRow(th, rowH, active, name, func() {
-		if mainID != "" {
-			open(mainID)
-		}
-	}, func() {
-		shellIconSlot(18, func() {
-			ui.Dynamic(func() {
-				_ = a.DemoVersion().Get()
-				p12ContactAvatar(a, botID, 18)
-			})
-		})
-		shellRowLabelDynamic(demoContactName(a, botID, name), func() {
-			ui.Dynamic(func() {
-				_ = a.DemoVersion().Get()
-				d := a.Demo()
-				if d != nil && d.ProjectListenerPaused(botID) {
-					ui.Text("已暂停").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(th.p.Subtle), s.NoWrap(true),
-					)
-				}
-				if d != nil && d.RunningCount(botID) > 0 {
-					kitCount(th.light, func() string {
-						_ = a.DemoVersion().Get()
-						return strconv.Itoa(a.Demo().RunningCount(botID))
-					})
-				}
-				expanded := botExpandedNow(a, botID)
-				iconName := "chevron-down"
-				tip := "收起 " + name
-				if !expanded {
-					iconName = "chevron-right"
-					tip = "展开 " + name
-				}
-				size := float32(28)
-				if rowH >= kitTouchHeight {
-					size = 36
-				}
-				toggle := ui.Box().Style(s.Of(
-					s.Width(size), s.Height(size), s.Radius(kitRadiusInner), s.NoShrink(true),
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Transparent), s.Cursor(s.CursorPointer), shellHoverMotion,
-					s.Hover(s.Background(th.p.Hover())),
-				)).Role(ui.RoleButton).Focusable().Label(tip).Tooltip(tip).OnClick(func() {
-					botToggleExpanded(a, botID)
+	toggleW := float32(22)
+	if rowH >= kitTouchHeight {
+		toggleW = 36
+	}
+	spacerW := toggleW - 6
+	if spacerW < 8 {
+		spacerW = 8
+	}
+	stack := ui.ZStack().Style(s.Of(
+		s.Width(s.Fill), s.Height(rowH), s.NoShrink(true),
+	)).Children(func() {
+		row := shellRow(th, rowH, active, name, func() {
+			if mainID != "" {
+				open(mainID)
+			}
+		}, func() {
+			shellIconSlot(18, func() {
+				ui.Dynamic(func() {
+					_ = a.DemoVersion().Get()
+					p12ContactAvatar(a, botID, 18)
 				})
-				toggle.Children(func() { icon(iconName, 13, th.p.Muted) })
+			})
+			shellRowLabelDynamic(demoContactName(a, botID, name), func() {
+				ui.Row().Style(s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
+				)).Children(func() {
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						d := a.Demo()
+						if d != nil && d.ProjectListenerPaused(botID) {
+							ui.Text("已暂停").Style(
+								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(th.p.Subtle), s.NoWrap(true),
+							)
+						}
+						if d != nil && d.RunningCount(botID) > 0 {
+							kitCount(th.light, func() string {
+								_ = a.DemoVersion().Get()
+								return strconv.Itoa(a.Demo().RunningCount(botID))
+							})
+						}
+						// Spacer reserves the overlay toggle's footprint inside
+						// the row padding so the count never sits under it.
+						ui.Box().Style(s.Width(spacerW), s.Height(1), s.NoShrink(true))
+					})
+				})
 			})
 		})
-	})
-	row.Label(demoContactName(a, botID, name))
-	row.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 1 {
-			openMenu(botID, ev.Window.X, ev.Window.Y)
+		row.Label(demoContactName(a, botID, name))
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 1 {
+				openMenu(botID, ev.Window.X, ev.Window.Y)
+			}
+		})
+		expanded := botExpandedNow(a, botID)
+		iconName := "chevron-down"
+		tip := "收起 " + name
+		if !expanded {
+			iconName = "chevron-right"
+			tip = "展开 " + name
 		}
+		toggle := ui.Box().Style(s.Of(
+			s.Position(s.Absolute), s.Right(2), s.Top(0),
+			s.Width(toggleW), s.Height(rowH), s.Radius(kitRadiusInner), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(s.Transparent), s.Cursor(s.CursorPointer), shellHoverMotion,
+			s.Hover(s.Background(th.p.Hover())),
+		)).Role(ui.RoleButton).Focusable().Label(tip).Tooltip(tip).OnClick(func() {
+			botToggleExpanded(a, botID)
+		})
+		toggle.Children(func() { icon(iconName, 13, th.p.Muted) })
 	})
-	return row
+	return stack
 }
 
 // shellBotTree draws the indented active sessions of one project Bot:
@@ -452,9 +469,11 @@ func shellRowLabel(label string, draw func()) ui.Element {
 func shellRowLabelDynamic(text func() string, trailing func()) ui.Element {
 	return ui.Row().Style(s.Of(
 		s.MarginLeft(10), s.Grow(1), s.MinWidth(0),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4),
 	)).Children(func() {
-		ui.Text(text).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
+		ui.Text(text).Style(
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true), s.Ellipsis("…"),
+		)
 		if trailing != nil {
 			trailing()
 		}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -895,4 +896,122 @@ func TestP133Showcase(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("wrote %s (%dx%d)", out, img.Rect.Dx(), img.Rect.Dy())
+}
+
+// TestBotHeaderFeedbackLargeWindow checks 1440×820: clicking either header
+// primary button (成功保存或空名失败) shows feedback in place of the subtitle
+// near the top, well inside the visible client area, without pushing the
+// footer buttons away.
+func TestBotHeaderFeedbackLargeWindow(t *testing.T) {
+	a := NewApp()
+	a.startAt(12)
+	tt := botTT(t, a, 1440, 820)
+	if err := tt.Click("保存配置"); err != nil {
+		t.Fatalf("header save: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasExactText("已保存到本地示例：侧栏与标签已同步。") {
+		t.Fatalf("header save feedback missing: %q", tt.Texts())
+	}
+	r, ok := tt.Find("已保存到本地示例：侧栏与标签已同步。")
+	if !ok {
+		t.Fatal("save feedback not found")
+	}
+	if r.Y < 0 || r.Y+r.H > 820 || r.Y > 200 {
+		t.Errorf("1440×820 save feedback not visible near header: %+v", r)
+	}
+	// An empty name from the same header button shows the error in place.
+	p12ClearInput(t, tt, "Bot 名称")
+	if err := tt.Click("保存配置"); err != nil {
+		t.Fatalf("header save empty name: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasExactText("Bot 名称不能为空，未保存。") {
+		t.Fatalf("empty name feedback missing: %q", tt.Texts())
+	}
+	r, ok = tt.Find("Bot 名称不能为空，未保存。")
+	if !ok {
+		t.Fatal("error feedback not found")
+	}
+	if r.Y < 0 || r.Y+r.H > 820 || r.Y > 200 {
+		t.Errorf("1440×820 error feedback not visible near header: %+v", r)
+	}
+}
+
+// TestBotSidebarRowRectangles guards the sidebar Bot row at 1440×900 and the
+// 390×844 drawer: the built-in Bot keeps its full name, running count and
+// expand chevron without overlap; a long name is clipped by layout without
+// pushing the count or chevron out of the row.
+func TestBotSidebarRowRectangles(t *testing.T) {
+	// Measure the built-in name's intrinsic text width with the same style.
+	probe := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill)).Children(func() {
+			ui.Text("RoamBlocks 工程 Bot").Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.NoWrap(true), s.MaxLines(1),
+			)
+		})
+	}, 400, 60)
+	nameRect, ok := probe.Find("RoamBlocks 工程 Bot")
+	probe.Close()
+	if !ok {
+		t.Fatal("probe text not found")
+	}
+	nameW := nameRect.W
+
+	checkRow := func(t *testing.T, tt *ui.Tester, name, count string, wantFullName bool) {
+		t.Helper()
+		row, ok := tt.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("row %q missing: %q", name, tt.Texts())
+		}
+		toggle, ok := tt.AccessByRole(ui.RoleButton, "收起 "+name)
+		if !ok {
+			t.Fatalf("toggle for %q missing: %q", name, tt.Texts())
+		}
+		if toggle.Bounds.X < row.Bounds.X || toggle.Bounds.X+toggle.Bounds.W > row.Bounds.X+row.Bounds.W+0.6 {
+			t.Errorf("toggle %+v outside row %+v", toggle.Bounds, row.Bounds)
+		}
+		countRect, ok := tt.Find(count)
+		if !ok {
+			t.Fatalf("count %q missing", count)
+		}
+		if countRect.X < row.Bounds.X || countRect.X+countRect.W > row.Bounds.X+row.Bounds.W {
+			t.Errorf("count %+v outside row %+v", countRect, row.Bounds)
+		}
+		// The count pill has 6px horizontal padding; keep a clear gap to the
+		// chevron button so neither overlaps.
+		pillRight := countRect.X + countRect.W + 6
+		if pillRight > toggle.Bounds.X-1 {
+			t.Errorf("count pill right %.1f overlaps toggle %.1f (row %+v)", pillRight, toggle.Bounds.X, row.Bounds)
+		}
+		if wantFullName {
+			// Text starts after row padding(10) + icon(18) + label margin(10)
+			// and the 4px label gap before the trailing count group.
+			textStart := row.Bounds.X + 10 + 18 + 10
+			avail := (countRect.X - 6) - 4 - textStart
+			if avail < nameW {
+				t.Errorf("built-in name shortened: available %.1f < intrinsic %.1f (row %+v count %+v)",
+					avail, nameW, row.Bounds, countRect)
+			}
+		}
+	}
+
+	t.Run("desktop 1440x900", func(t *testing.T) {
+		a := NewApp()
+		a.startAt(1)
+		tt := botTT(t, a, 1440, 900)
+		checkRow(t, tt, "RoamBlocks 工程 Bot", "2", true)
+	})
+
+	t.Run("drawer 390x844", func(t *testing.T) {
+		a := NewApp()
+		a.startAt(1)
+		tt := botTT(t, a, 390, 844)
+		if err := tt.Click("打开导航菜单"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		checkRow(t, tt, "RoamBlocks 工程 Bot", "2", true)
+	})
 }

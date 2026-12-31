@@ -752,30 +752,23 @@ func p12Head(a *App, st *p12State, c Colors) {
 				}
 				return name + " · Bot 设置"
 			}).Style(kitTitleStyle(false), s.LineHeight(1.5))
-			ui.Text(func() string {
-				if st.creating.Get() {
-					return "填写名称与授权目录，创建后立即进入独立主聊。"
-				}
-				return "右键任意项目 Bot 可直接打开此配置页。"
-			}).Style(kitSubStyle(false), s.MarginTop(4))
 			ui.Dynamic(func() {
-				size := ui.Current().Size()
-				if size.Get().Width > shellNarrowMax && size.Get().Height >= 720 {
-					return
-				}
 				if msg := st.err.Get(); msg != "" {
 					ui.Text(msg).Style(
-						s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5), s.MarginTop(4),
+						kitSubStyle(false), s.MarginTop(4),
 						s.TextColor(kitToneText(false, kitToneErr)),
 					)
 					return
 				}
 				if msg := st.notice.Get(); msg != "" {
-					ui.Text(msg).Style(
-						s.Font(kitFontSans), s.FontSize(12), s.LineHeight(1.5), s.MarginTop(4),
-						s.TextColor(c.Subtle),
-					)
+					ui.Text(msg).Style(kitSubStyle(false), s.MarginTop(4), s.TextColor(c.Subtle))
+					return
 				}
+				if st.creating.Get() {
+					ui.Text("填写名称与授权目录，创建后立即进入独立主聊。").Style(kitSubStyle(false), s.MarginTop(4))
+					return
+				}
+				ui.Text("右键任意项目 Bot 可直接打开此配置页。").Style(kitSubStyle(false), s.MarginTop(4))
 			})
 		})
 		kitButton(false, kitBtnPrimary, p12PrimaryLabel(st), func() { p12Save(a, st) }).
