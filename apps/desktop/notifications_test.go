@@ -533,3 +533,226 @@ func TestNotificationPanelEntryAndInteractions(t *testing.T) {
 	}
 	checkViewClean(t, ts)
 }
+
+func TestNotificationWiredSessionUnread(t *testing.T) {
+	a := NewApp()
+	w := sessionWorkspaceFor(a)
+	c := notificationCenterFor(a)
+	if err := w.SwitchTab(SessionMioMain); err != nil {
+		t.Fatalf("切换到 Mio 主会话失败：%v", err)
+	}
+	if _, err := w.AppendIncomingReply(SessionBotMain, "后台模拟回复一"); err != nil {
+		t.Fatalf("后台模拟回复失败：%v", err)
+	}
+	if w.Unread(SessionBotMain) != 1 {
+		t.Fatalf("会话未读 = %d，want 1", w.Unread(SessionBotMain))
+	}
+	item, ok := notifFind(c.List(), "unread:"+SessionBotMain)
+	if !ok {
+		t.Fatalf("未读会话未进入通知：%+v", c.List())
+	}
+	if item.Kind != NotificationKindUnread || !strings.Contains(item.Title, "1 条未读消息") {
+		t.Fatalf("会话未读通知不符：%+v", item)
+	}
+	if item.Read || item.Snoozed {
+		t.Fatalf("新未读通知不应预先已读或稍后：%+v", item)
+	}
+	if _, err := w.AppendIncomingReply(SessionBotMain, "后台模拟回复二"); err != nil {
+		t.Fatalf("第二条后台回复失败：%v", err)
+	}
+	item, _ = notifFind(c.List(), "unread:"+SessionBotMain)
+	if !strings.Contains(item.Title, "2 条未读消息") {
+		t.Fatalf("未读计数变化未聚合到同一通知：%+v", item)
+	}
+	if got := notifCountKind(c.List(), NotificationKindUnread); got != 1 {
+		t.Fatalf("同一会话应只保留一条未读汇总通知，got %d", got)
+	}
+
+	// 标记已读同步清除 #139 的会话未读，通知随之消失。
+	unreadBefore := c.UnreadCount()
+	if !c.MarkRead(item.ID) {
+		t.Fatal("标记未读通知已读失败")
+	}
+	if w.Unread(SessionBotMain) != 0 {
+		t.Fatalf("已读后会话未读 = %d，want 0", w.Unread(SessionBotMain))
+	}
+	if c.Has("unread:" + SessionBotMain) {
+		t.Error("未读清零后通知仍存在")
+	}
+	if c.UnreadCount() != unreadBefore-1 {
+		t.Errorf("未读角标 = %d，want %d", c.UnreadCount(), unreadBefore-1)
+	}
+
+	// 新回复再次到来时重新成为未读通知，而不是沿用旧的已读标记。
+	if _, err := w.AppendIncomingReply(SessionBotMain, "新一轮模拟回复"); err != nil {
+		t.Fatalf("再次后台回复失败：%v", err)
+	}
+	again, ok := notifFind(c.List(), "unread:"+SessionBotMain)
+	if !ok || again.Read {
+		t.Fatalf("新回复未产生新的未读通知：%+v ok=%v", again, ok)
+	}
+
+	// 批量已读覆盖多个会话未读。
+	if _, err := w.AppendIncomingReply(SessionCoord, "统筹后台回复"); err != nil {
+		t.Fatalf("统筹后台回复失败：%v", err)
+	}
+	if err := w.SwitchTab(SessionDev); err != nil {
+		t.Fatalf("切到开发会话失败：%v", err)
+	}
+	if _, err := w.AppendIncomingReply(SessionBotMain, "第三轮"); err != nil {
+		t.Fatalf("追加回复失败：%v", err)
+	}
+	if w.Unread(SessionCoord) == 0 || w.Unread(SessionBotMain) == 0 {
+		t.Fatalf("准备批量未读失败：coord=%d bot=%d", w.Unread(SessionCoord), w.Unread(SessionBotMain))
+	}
+	if marked := c.MarkAllRead(); marked < 2 {
+		t.Fatalf("批量已读条数 = %d，want >=2", marked)
+	}
+	if w.Unread(SessionCoord) != 0 || w.Unread(SessionBotMain) != 0 {
+		t.Fatalf("批量已读后仍残留未读：coord=%d bot=%d", w.Unread(SessionCoord), w.Unread(SessionBotMain))
+	}
+
+	// 打开会话入口清除未读时，通知列表与角标同步。
+	if err := w.SwitchTab(SessionMioMain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendIncomingReply(SessionDev, "开发后台回复"); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Has("unread:" + SessionDev) {
+		t.Fatal("开发会话未读未进入通知")
+	}
+	if !a.OpenSession(SessionDev) {
+		t.Fatal("打开开发会话失败")
+	}
+	if w.Unread(SessionDev) != 0 || c.Has("unread:"+SessionDev) {
+		t.Fatalf("打开会话后未读未同步：unread=%d has=%v", w.Unread(SessionDev), c.Has("unread:"+SessionDev))
+	}
+}
+
+func TestNotificationWiredTaskReports(t *testing.T) {
+	a := NewApp()
+	d := a.Demo()
+	s := delegateSceneFor(a)
+	c := notificationCenterFor(a)
+	res, err := s.DelegateChat(DelegateChatRequest{
+		SessionID:  SessionMioMain,
+		ProjectID:  ContactBotID,
+		Text:       "交办：通知联动检查\n- 通过通知测试",
+		RequestKey: "notif-task-1",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("显式交办失败：%v res=%+v", err, res)
+	}
+	taskID := res.Task.ID
+	// 只有派单回报时不生成结果通知。
+	for _, item := range c.List() {
+		if strings.HasPrefix(item.ID, "task-report:") {
+			t.Fatalf("派单阶段不应生成任务结果通知：%+v", item)
+		}
+	}
+	if !s.StartDelegatedTask(taskID) || !s.AdvanceDelegatedTask(taskID) {
+		t.Fatal("推进交办任务到提交审查失败")
+	}
+	submitted, ok := notifFind(c.List(), "task-report:"+delegateReportByKind(t, s, taskID, DelegateReportSubmitted, 1).ID)
+	if !ok || submitted.Kind != NotificationKindResult || !strings.Contains(submitted.Title, "已提交审查") {
+		t.Fatalf("缺少已提交审查通知：%+v ok=%v", submitted, ok)
+	}
+	if !strings.Contains(submitted.Body, taskID) {
+		t.Errorf("任务结果通知正文缺少任务编号：%q", submitted.Body)
+	}
+	if submitted.Source.TaskID != taskID || submitted.Source.Page != 11 {
+		t.Errorf("任务结果通知来源 = %+v", submitted.Source)
+	}
+
+	if !s.ReviewDelegatedTaskRound(taskID, 1, true, "检查通过") {
+		t.Fatal("审查通过失败")
+	}
+	awaitReport := delegateReportByKind(t, s, taskID, DelegateReportAwaitingAcceptance, 1)
+	awaiting, ok := notifFind(c.List(), "task-report:"+awaitReport.ID)
+	if !ok || !strings.Contains(awaiting.Title, "待验收") || awaiting.Severity != NotificationSeverityWarn {
+		t.Fatalf("缺少待验收通知：%+v ok=%v", awaiting, ok)
+	}
+	if d.Task(taskID).Status != TaskAwaitingAcceptance {
+		t.Fatalf("任务状态 = %s", d.Task(taskID).Status)
+	}
+
+	for i := range d.Task(taskID).Criteria {
+		if !d.SetCriterion(taskID, i, true) {
+			t.Fatalf("勾选验收标准 %d 失败", i)
+		}
+	}
+	if !s.AcceptDelegatedTask(taskID, "验收通过") {
+		t.Fatal("验收结案失败")
+	}
+	acceptReport := delegateReportByKind(t, s, taskID, DelegateReportAccepted, 1)
+	accepted, ok := notifFind(c.List(), "task-report:"+acceptReport.ID)
+	if !ok || !strings.Contains(accepted.Title, "已验收结案") || accepted.Severity != NotificationSeverityOK {
+		t.Fatalf("缺少验收结案通知：%+v ok=%v", accepted, ok)
+	}
+	all := c.List()
+	if !notifUnique(all) {
+		t.Fatalf("任务结果通知存在重复编号：%+v", all)
+	}
+	if got := notifCountKind(all, NotificationKindResult); got != 3 {
+		t.Fatalf("任务结果通知数量 = %d，want 3（提交、待验收、结案）", got)
+	}
+
+	// 定位任务结果进入对应任务详情。
+	if !c.Locate(accepted.ID) {
+		t.Fatal("定位任务结果失败")
+	}
+	if a.Page() != 11 || d.TaskID != taskID {
+		t.Fatalf("定位任务结果 = page %d task %q，want 11/%s", a.Page(), d.TaskID, taskID)
+	}
+}
+
+func TestNotificationPanelShowsLiveUnreadAndTaskResult(t *testing.T) {
+	a := NewApp()
+	w := sessionWorkspaceFor(a)
+	s := delegateSceneFor(a)
+	if err := w.SwitchTab(SessionMioMain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendIncomingReply(SessionBotMain, "后台到达的新回复"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Text: "交办：面板任务通知\n- 通过面板检查", RequestKey: "notif-panel-task",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("交办失败：%v", err)
+	}
+	taskID := res.Task.ID
+	if !s.StartDelegatedTask(taskID) || !s.AdvanceDelegatedTask(taskID) || !s.ReviewDelegatedTaskRound(taskID, 1, true, "通过") {
+		t.Fatal("推进任务到待验收失败")
+	}
+	tt := testerFor(t, a, 1440, 900)
+	tt.Frame()
+	if err := tt.Click("通知"); err != nil {
+		t.Fatalf("打开通知面板失败：%v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("待验收") || !tt.HasText("有 1 条未读消息") {
+		t.Fatalf("面板缺少实时未读或任务结果：%q", tt.Texts())
+	}
+	if err := tt.Click("标为已读：RoamBlocks 工程 Bot 有 1 条未读消息"); err != nil {
+		t.Fatalf("面板标记会话未读失败：%v", err)
+	}
+	tt.Frame()
+	if w.Unread(SessionBotMain) != 0 {
+		t.Errorf("面板已读未清除来源未读：%d", w.Unread(SessionBotMain))
+	}
+	if tt.HasText("有 1 条未读消息") {
+		t.Errorf("已读后未读通知仍在面板：%q", tt.Texts())
+	}
+	if err := tt.Click("定位来源：" + "任务 " + taskID + "「面板任务通知」待验收"); err != nil {
+		t.Fatalf("定位待验收通知失败：%v", err)
+	}
+	tt.Frame()
+	if a.Page() != 11 || a.Demo().TaskID != taskID {
+		t.Fatalf("定位后页面 = %d task %q，want 11/%s", a.Page(), a.Demo().TaskID, taskID)
+	}
+	checkViewClean(t, tt)
+}

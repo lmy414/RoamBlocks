@@ -5,8 +5,10 @@ package main
 // 本文件只处理本地模拟通知，不发送真实系统通知，不连接模型、终端、文件、
 // 网络或后端。通知有两个来源：
 //   - 实时派生：从当前 Demo 的待批审批、更新模拟执行结果、定时计划结果、
-//     共享模拟连接与本地存储状态读取，不复制业务数据；
+//     会话未读（#139）、聊天交办任务回报（#140）、共享模拟连接与本地存储
+//     状态读取，不复制业务数据；
 //   - 显式事件：后续模块或本单测试用 Ingest 写入带稳定去重键的本地模拟事件。
+//     用量与预算超额来源等待 #143 合入后正式接线。
 //
 // 所有通知用稳定编号去重，单条已读、全部已读、稍后提醒与恢复只改本机演示
 // 扩展状态（Key "notifications"）。审批通知直接取自待批队列，站长在任意页
@@ -365,6 +367,9 @@ func (c *NotificationCenter) rawLiveItems() []Notification {
 		}
 	}
 
+	items = append(items, notificationUnreadItems(a, d)...)
+	items = append(items, notificationTaskResultItems(a, d)...)
+
 	flow := d.UpdateFlowState()
 	if n, ok := notificationUpdateFlowItem(d, flow); ok {
 		items = append(items, n)
@@ -411,6 +416,124 @@ func (c *NotificationCenter) rawLiveItems() []Notification {
 				Detail: "本地演示存储",
 			},
 		})
+	}
+	return items
+}
+
+// notificationUnreadItems 从 #139 的共享会话工作区读取未读计数，每个会话聚合
+// 为一条通知，使用稳定会话编号去重。
+func notificationUnreadItems(a *App, d *Demo) []Notification {
+	if a == nil || d == nil {
+		return nil
+	}
+	w := sessionWorkspaceFor(a)
+	if w == nil {
+		return nil
+	}
+	var items []Notification
+	for _, sess := range d.Sessions {
+		if sess == nil || sess.ID == "" {
+			continue
+		}
+		if sess.Archived || sessionProjectArchived(d, sess) {
+			continue
+		}
+		count := w.Unread(sess.ID)
+		if count <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(sess.Title)
+		if name == "" {
+			if c := d.Contact(sess.ContactID); c != nil {
+				name = strings.TrimSpace(c.Name)
+			}
+		}
+		if name == "" {
+			name = "会话"
+		}
+		timeText := "刚刚"
+		if n := len(sess.Messages); n > 0 {
+			if last := sess.Messages[n-1]; last != nil && strings.TrimSpace(last.Time) != "" {
+				timeText = strings.TrimSpace(last.Time)
+			}
+		}
+		items = append(items, Notification{
+			ID:       "unread:" + sess.ID,
+			Kind:     NotificationKindUnread,
+			Severity: NotificationSeverityInfo,
+			Title:    fmt.Sprintf("%s 有 %d 条未读消息", name, count),
+			Body:     "打开该会话查看未读回复，标记已读后未读计数同步清零。",
+			Time:     timeText,
+			Source: NotificationSource{
+				SessionID: sess.ID,
+				Detail:    "会话未读",
+			},
+		})
+	}
+	return items
+}
+
+// notificationTaskResultItems 读取 #140 去重后的任务进度回报，把提交审查、
+// 待验收、退回返工、验收结案、取消与重新打开转换成任务结果通知。同一条回报
+// 使用回报编号去重，即使它投递到多个会话也只通知一次。
+func notificationTaskResultItems(a *App, d *Demo) []Notification {
+	if a == nil || d == nil {
+		return nil
+	}
+	var items []Notification
+	seen := map[string]bool{}
+	for _, task := range d.Tasks {
+		if task == nil || task.ID == "" {
+			continue
+		}
+		for _, report := range a.TaskReports(task.ID) {
+			if report == nil || report.ID == "" || report.TaskID == "" || seen[report.ID] {
+				continue
+			}
+			var kindLabel, severity string
+			switch report.Kind {
+			case DelegateReportSubmitted:
+				kindLabel, severity = "已提交审查", NotificationSeverityInfo
+			case DelegateReportAwaitingAcceptance:
+				kindLabel, severity = "待验收", NotificationSeverityWarn
+			case DelegateReportReturned:
+				kindLabel, severity = "被退回返工", NotificationSeverityError
+			case DelegateReportAccepted:
+				kindLabel, severity = "已验收结案", NotificationSeverityOK
+			case DelegateReportCancelled:
+				kindLabel, severity = "已取消", NotificationSeverityWarn
+			case DelegateReportReopened:
+				kindLabel, severity = "已重新打开", NotificationSeverityInfo
+			default:
+				continue
+			}
+			seen[report.ID] = true
+			title := "任务 " + report.TaskID
+			body := strings.TrimSpace(report.Text)
+			if progress, ok := a.TaskProgress(report.TaskID); ok {
+				if strings.TrimSpace(progress.Title) != "" {
+					title += "「" + strings.TrimSpace(progress.Title) + "」"
+				}
+				if summary := strings.TrimSpace(progress.SummaryText()); summary != "" {
+					body = summary
+				}
+			} else if task.Title != "" {
+				title += "「" + strings.TrimSpace(task.Title) + "」"
+			}
+			items = append(items, Notification{
+				ID:       "task-report:" + report.ID,
+				Kind:     NotificationKindResult,
+				Severity: severity,
+				Title:    title + kindLabel,
+				Body:     body,
+				Time:     report.Time,
+				Source: NotificationSource{
+					Page:   11,
+					TaskID: report.TaskID,
+					Detail: "任务进度",
+				},
+			})
+		}
 	}
 	return items
 }
@@ -823,10 +946,33 @@ func (c *NotificationCenter) Restore(id string) bool {
 	return true
 }
 
-// notifySourceRead 在来源模块接线后同步清理来源计数。当前只处理本单已有
-// 来源，后续 #139 的会话未读在正式接线时在此调用清除。
+// hasStoredEvent 报告指定编号是否属于显式写入的事件。
+func (c *NotificationCenter) hasStoredEvent(id string) bool {
+	if c == nil {
+		return false
+	}
+	for _, ev := range c.events {
+		if ev != nil && ev.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// notifySourceRead 把已读同步回来源模块：会话未读通知按 #139 的共享工作区
+// 清除对应会话未读计数，后续新回复再次到达时重新成为未读通知。
 func (c *NotificationCenter) notifySourceRead(n Notification) {
-	_ = n
+	if c == nil || c.app == nil {
+		return
+	}
+	if n.Kind == NotificationKindUnread && n.Source.SessionID != "" {
+		if w := sessionWorkspaceFor(c.app); w != nil {
+			_ = w.ClearUnread(n.Source.SessionID)
+		}
+		if !c.hasStoredEvent(n.ID) {
+			delete(c.marks, n.ID)
+		}
+	}
 }
 
 // Locate 定位通知来源并关闭面板。返回是否成功跳转。

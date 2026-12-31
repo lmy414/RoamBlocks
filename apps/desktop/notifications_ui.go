@@ -77,6 +77,10 @@ func notificationBellCount(a *App) int {
 	_ = a.DemoVersion().Get()
 	_ = connectionStoreFor(a).Version().Get()
 	_ = scheduleStoreFor(a).Version().Get()
+	_ = sessionWorkspaceFor(a).Version().Get()
+	if scene := delegateSceneFor(a); scene != nil {
+		_ = scene.Version().Get()
+	}
 	return c.UnreadCount()
 }
 
@@ -174,6 +178,10 @@ func notificationDialog(a *App, light bool) {
 			_ = a.DemoVersion().Get()
 			_ = connectionStoreFor(a).Version().Get()
 			_ = scheduleStoreFor(a).Version().Get()
+			_ = sessionWorkspaceFor(a).Version().Get()
+			if scene := delegateSceneFor(a); scene != nil {
+				_ = scene.Version().Get()
+			}
 			notificationPanelContent(a, c, light, p)
 		})
 	})
