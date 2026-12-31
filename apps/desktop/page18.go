@@ -1307,7 +1307,9 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 				return
 			}
 			if flow {
-				a.Demo().ReturnTaskRound(t.ID, t.Round, "")
+				if a.Demo().ReturnTaskRound(t.ID, t.Round, "") {
+					delegateSyncAfterTask(a, t.ID)
+				}
 				return
 			}
 			a.Demo().ReturnTask(t.ID, "")
@@ -1324,7 +1326,9 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 				if !a.Demo().TaskAcceptance(t.ID).Ready {
 					return
 				}
-				a.Demo().AcceptTaskRound(t.ID, t.Round, "")
+				if a.Demo().AcceptTaskRound(t.ID, t.Round, "") {
+					delegateSyncAfterTask(a, t.ID)
+				}
 				return
 			}
 			a.Demo().AcceptTask(t.ID, "")

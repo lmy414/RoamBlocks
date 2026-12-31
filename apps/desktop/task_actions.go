@@ -71,37 +71,47 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 					st.opNotice.Set("")
 					if !d.StartTask(t.ID) {
 						st.opNotice.Set("当前状态不能开始执行")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
 				kitButton(false, kitBtnSecondary, "暂停任务", func() {
 					st.opNotice.Set("")
 					if !d.PauseTask(t.ID, "") {
 						st.opNotice.Set("当前状态不能暂停")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
-				p11CancelButton(d, t, st, c)
+				p11CancelButton(a, d, t, st, c)
 			case TaskDoing:
 				kitButton(false, kitBtnPrimary, "模拟提交", func() {
 					st.opNotice.Set("")
 					if !d.SimulateTaskExecution(t.ID) {
 						st.opNotice.Set("当前状态不能模拟提交")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
 				kitButton(false, kitBtnSecondary, "暂停任务", func() {
 					st.opNotice.Set("")
 					if !d.PauseTask(t.ID, "") {
 						st.opNotice.Set("当前状态不能暂停")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
-				p11CancelButton(d, t, st, c)
+				p11CancelButton(a, d, t, st, c)
 			case TaskPaused:
 				kitButton(false, kitBtnPrimary, "恢复任务", func() {
 					st.opNotice.Set("")
 					if !d.ResumeTask(t.ID) {
 						st.opNotice.Set("当前状态不能恢复")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
-				p11CancelButton(d, t, st, c)
+				p11CancelButton(a, d, t, st, c)
 			case TaskReviewing:
 				passLabel, rejectLabel, confirmLabel := "审查通过", "审查退回", "确认审查退回"
 				if round > 1 {
@@ -111,32 +121,38 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 					st.opNotice.Set("")
 					if !d.ReviewTask(t.ID, round, true, "") {
 						st.opNotice.Set("当前状态不能审查通过")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
 				rejectBtn := kitButton(false, kitBtnSecondary, rejectLabel, func() {
 					p11ToggleActionPopover(st, st.reviewRejectOpen)
 				})
-				p11ReviewRejectPopover(d, t, st, rejectBtn, round, rejectLabel, confirmLabel, c)
+				p11ReviewRejectPopover(a, d, t, st, rejectBtn, round, rejectLabel, confirmLabel, c)
 				kitButton(false, kitBtnSecondary, "暂停任务", func() {
 					st.opNotice.Set("")
 					if !d.PauseTask(t.ID, "") {
 						st.opNotice.Set("当前状态不能暂停")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
-				p11CancelButton(d, t, st, c)
+				p11CancelButton(a, d, t, st, c)
 			case TaskAwaitingAcceptance:
 				kitButton(false, kitBtnSecondary, "暂停任务", func() {
 					st.opNotice.Set("")
 					if !d.PauseTask(t.ID, "") {
 						st.opNotice.Set("当前状态不能暂停")
+					} else {
+						delegateSyncAfterTask(a, t.ID)
 					}
 				})
-				p11CancelButton(d, t, st, c)
+				p11CancelButton(a, d, t, st, c)
 			case TaskDone:
 				reopenBtn := kitButton(false, kitBtnPrimary, "重新打开", func() {
 					p11ToggleActionPopover(st, st.reopenOpen)
 				})
-				p11ReopenPopover(d, t, st, reopenBtn, round, c)
+				p11ReopenPopover(a, d, t, st, reopenBtn, round, c)
 			case TaskCancelled:
 				ui.Text("任务已取消，保留当前轮执行现场与证据，不能编辑、退回或重新打开。").Style(
 					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
@@ -154,7 +170,7 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 	})
 }
 
-func p11CancelButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+func p11CancelButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	btn := kitButton(false, kitBtnSecondary, "取消任务", func() {
 		p11ToggleActionPopover(st, st.cancelOpen)
 	})
@@ -173,6 +189,8 @@ func p11CancelButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 			st.opNotice.Set("")
 			if !d.CancelTask(t.ID, note) {
 				st.opNotice.Set("当前状态不能取消任务")
+			} else {
+				delegateSyncAfterTask(a, t.ID)
 			}
 		}
 		p11OpInput(st, "取消原因（可选）", "取消原因", c).OnSubmit(confirm)
@@ -184,7 +202,7 @@ func p11CancelButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	return btn
 }
 
-func p11ReopenPopover(d *Demo, t *Task, st *p11State, btn ui.Element, round int, c Colors) {
+func p11ReopenPopover(a *App, d *Demo, t *Task, st *p11State, btn ui.Element, round int, c Colors) {
 	ui.Popover(btn, st.reopenOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("重新打开任务？").Style(
@@ -200,6 +218,8 @@ func p11ReopenPopover(d *Demo, t *Task, st *p11State, btn ui.Element, round int,
 			st.opNotice.Set("")
 			if !d.ReopenTask(t.ID, note) {
 				st.opNotice.Set("当前状态不能重新打开")
+			} else {
+				delegateSyncAfterTask(a, t.ID)
 			}
 		}
 		p11OpInput(st, "重新打开原因（可选）", "重新打开原因", c).OnSubmit(confirm)
@@ -210,7 +230,7 @@ func p11ReopenPopover(d *Demo, t *Task, st *p11State, btn ui.Element, round int,
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 }
 
-func p11ReviewRejectPopover(d *Demo, t *Task, st *p11State, btn ui.Element, round int, rejectLabel, confirmLabel string, c Colors) {
+func p11ReviewRejectPopover(a *App, d *Demo, t *Task, st *p11State, btn ui.Element, round int, rejectLabel, confirmLabel string, c Colors) {
 	ui.Popover(btn, st.reviewRejectOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		title := "审查退回？"
@@ -230,6 +250,8 @@ func p11ReviewRejectPopover(d *Demo, t *Task, st *p11State, btn ui.Element, roun
 			st.opNotice.Set("")
 			if !d.ReviewTask(t.ID, round, false, note) {
 				st.opNotice.Set("当前状态不能" + rejectLabel)
+			} else {
+				delegateSyncAfterTask(a, t.ID)
 			}
 		}
 		p11OpInput(st, "审查意见（可选）", "审查意见", c).OnSubmit(confirm)

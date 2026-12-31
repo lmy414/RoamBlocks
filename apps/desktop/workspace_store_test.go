@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -40,6 +41,17 @@ func wsTestReadDoc(t *testing.T, path string) workspaceDocument {
 		t.Fatalf("decode workspace file: %v", err)
 	}
 	return doc
+}
+
+// wsTestFileDraft reads the real workspace file and returns the mio-main draft.
+func wsTestFileDraft(t *testing.T, path string) string {
+	t.Helper()
+	doc := wsTestReadDoc(t, path)
+	fresh := newDemo()
+	if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
+		t.Fatalf("decode demo state: %v", err)
+	}
+	return fresh.Draft(SessionMioMain)
 }
 
 func wsTestWriteDoc(t *testing.T, path string, mutate func(*Demo)) []byte {
@@ -926,69 +938,74 @@ func TestWorkspaceResetFailureIsReported(t *testing.T) {
 }
 
 func TestWorkspaceCoalescesWritesAndFlushesOnClose(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "debounce.json")
-	a, st := wsTestAttach(t, path)
-	st.debounce = 60 * time.Millisecond
+	// Use a deterministic virtual clock so slow host scheduling cannot
+	// split the rapid typing batch into extra writes.
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(dir, "debounce.json")
+		a, st := wsTestAttach(t, path)
+		st.debounce = 60 * time.Millisecond
 
-	// Rapid typing coalesces into one debounced write with the latest draft.
-	for i := 0; i < 20; i++ {
-		a.Demo().SetDraft(SessionMioMain, "草稿-"+strings.Repeat("x", i))
-	}
-	if err := flushWorkspaceOnExit(a); err != nil {
-		t.Fatal(err)
-	}
-	if got := wsTestReadDoc(t, path); got.Demo == nil {
-		t.Fatal("missing demo after flush")
-	}
-	var restored Demo
-	doc := wsTestReadDoc(t, path)
-	fresh := newDemo()
-	if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
-		t.Fatal(err)
-	}
-	restored = *fresh
-	if got := restored.Draft(SessionMioMain); got != "草稿-"+strings.Repeat("x", 19) {
-		t.Errorf("immediate flush draft = %q", got)
-	}
-	firstWrites := st.Status().Writes
-	if firstWrites != 1 {
-		t.Errorf("writes after rapid touch + flush = %d, want 1", firstWrites)
-	}
-	// The stopped timer must not write a stale second copy after close.
-	time.Sleep(110 * time.Millisecond)
-	if got := st.Status().Writes; got != firstWrites {
-		t.Errorf("writes after timer window = %d, want %d", got, firstWrites)
-	}
+		// Rapid typing coalesces into one debounced write with the latest draft.
+		for i := 0; i < 20; i++ {
+			a.Demo().SetDraft(SessionMioMain, "草稿-"+strings.Repeat("x", i))
+		}
+		if err := flushWorkspaceOnExit(a); err != nil {
+			t.Fatal(err)
+		}
+		if got := wsTestReadDoc(t, path); got.Demo == nil {
+			t.Fatal("missing demo after flush")
+		}
+		var restored Demo
+		doc := wsTestReadDoc(t, path)
+		fresh := newDemo()
+		if err := json.Unmarshal(doc.Demo.State, fresh); err != nil {
+			t.Fatal(err)
+		}
+		restored = *fresh
+		if got := restored.Draft(SessionMioMain); got != "草稿-"+strings.Repeat("x", 19) {
+			t.Errorf("immediate flush draft = %q", got)
+		}
+		firstWrites := st.Status().Writes
+		if firstWrites != 1 {
+			t.Errorf("writes after rapid touch + flush = %d, want 1", firstWrites)
+		}
+		// The stopped timer must not write a stale second copy after close.
+		time.Sleep(110 * time.Millisecond)
+		if got := st.Status().Writes; got != firstWrites {
+			t.Errorf("writes after timer window = %d, want %d", got, firstWrites)
+		}
 
-	// Debounced write without an explicit flush writes once with latest state.
-	p2 := filepath.Join(t.TempDir(), "debounced.json")
-	a2, st2 := wsTestAttach(t, p2)
-	st2.debounce = 40 * time.Millisecond
-	for i := 0; i < 15; i++ {
-		a2.Demo().SetDraft(SessionMioMain, "批次-"+strings.Repeat("y", i))
-	}
-	deadline := time.Now().Add(time.Second)
-	for st2.Status().Writes == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if st2.Status().Writes != 1 {
-		t.Fatalf("debounced writes = %d, want 1", st2.Status().Writes)
-	}
-	time.Sleep(90 * time.Millisecond)
-	if st2.Status().Writes != 1 {
-		t.Errorf("debounced writes after wait = %d, want 1", st2.Status().Writes)
-	}
-	var payload workspaceDocument
-	if err := json.Unmarshal(wsTestReadBytes(t, p2), &payload); err != nil {
-		t.Fatal(err)
-	}
-	fresh2 := newDemo()
-	if err := json.Unmarshal(payload.Demo.State, fresh2); err != nil {
-		t.Fatal(err)
-	}
-	if got := fresh2.Draft(SessionMioMain); got != "批次-"+strings.Repeat("y", 14) {
-		t.Errorf("debounced file draft = %q", got)
-	}
+		// Debounced write without an explicit flush writes once with latest state.
+		p2 := filepath.Join(dir, "debounced.json")
+		a2, st2 := wsTestAttach(t, p2)
+		st2.debounce = 40 * time.Millisecond
+		for i := 0; i < 15; i++ {
+			a2.Demo().SetDraft(SessionMioMain, "批次-"+strings.Repeat("y", i))
+		}
+		deadline := time.Now().Add(time.Second)
+		for st2.Status().Writes == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if st2.Status().Writes != 1 {
+			t.Fatalf("debounced writes = %d, want 1", st2.Status().Writes)
+		}
+		time.Sleep(90 * time.Millisecond)
+		if st2.Status().Writes != 1 {
+			t.Errorf("debounced writes after wait = %d, want 1", st2.Status().Writes)
+		}
+		var payload workspaceDocument
+		if err := json.Unmarshal(wsTestReadBytes(t, p2), &payload); err != nil {
+			t.Fatal(err)
+		}
+		fresh2 := newDemo()
+		if err := json.Unmarshal(payload.Demo.State, fresh2); err != nil {
+			t.Fatal(err)
+		}
+		if got := fresh2.Draft(SessionMioMain); got != "批次-"+strings.Repeat("y", 14) {
+			t.Errorf("debounced file draft = %q", got)
+		}
+	})
 }
 
 func TestWorkspaceMainThreadPosterSkipsKeystrokeEncoding(t *testing.T) {
@@ -1048,6 +1065,564 @@ func TestWorkspaceMainThreadPosterSkipsKeystrokeEncoding(t *testing.T) {
 	if got := fresh.Draft(SessionMioMain); got != "退出前最后一笔" {
 		t.Errorf("draft after immediate close flush = %q", got)
 	}
+}
+
+func TestWorkspaceDebounceResetsFromLastEditRealFile(t *testing.T) {
+	for _, posted := range []bool{false, true} {
+		name := "headless"
+		if posted {
+			name = "main-post"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "debounce-reset.json")
+			synctest.Test(t, func(t *testing.T) {
+				a, st := wsTestAttach(t, path)
+				if st.debounce != workspaceDefaultDebounce {
+					t.Fatalf("default debounce = %v, want %v", st.debounce, workspaceDefaultDebounce)
+				}
+				var saves atomic.Int64
+				if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+					Key: "counter",
+					Save: func() (any, error) {
+						saves.Add(1)
+						return map[string]any{"n": saves.Load()}, nil
+					},
+					Load:  func(json.RawMessage) error { return nil },
+					Reset: func() {},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var callbacks chan func()
+				if posted {
+					callbacks = make(chan func(), 8)
+					st.setMainPost(func(fn func()) { callbacks <- fn })
+				}
+				expectNoCallback := func() {
+					t.Helper()
+					if !posted {
+						return
+					}
+					select {
+					case <-callbacks:
+						t.Fatal("debounced callback posted before silence elapsed")
+					default:
+					}
+				}
+				runPosted := func(label string) {
+					t.Helper()
+					if !posted {
+						return
+					}
+					select {
+					case fn := <-callbacks:
+						fn()
+					default:
+						t.Fatalf("%s: debounced callback was not posted", label)
+					}
+				}
+
+				// A batch of edits each 100ms apart (< 250ms) spans past the
+				// original first window and must still coalesce into one save.
+				edits := []string{"第1笔", "第2笔", "第3笔", "第4笔", "第5笔"}
+				for i, text := range edits {
+					a.Demo().SetDraft(SessionMioMain, text)
+					if posted && saves.Load() != 0 {
+						t.Fatalf("serialized during typing after %q: %d saves", text, saves.Load())
+					}
+					if st.Status().Writes != 0 {
+						t.Fatalf("wrote during active typing after %q: %d", text, st.Status().Writes)
+					}
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("file appeared during active typing after %q: %v", text, err)
+					}
+					if i < len(edits)-1 {
+						time.Sleep(100 * time.Millisecond)
+					}
+				}
+				// Last edit is at t=400ms; the first edit's window ended at
+				// 250ms, yet nothing may be written before 250ms of silence.
+				expectNoCallback()
+				time.Sleep(240 * time.Millisecond)
+				expectNoCallback()
+				if got := st.Status().Writes; got != 0 {
+					t.Fatalf("writes after 240ms of silence = %d, want 0", got)
+				}
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("file written before silence elapsed: %v", err)
+				}
+				time.Sleep(30 * time.Millisecond)
+				runPosted("same batch")
+				if got := st.Status().Writes; got != 1 {
+					t.Fatalf("writes after same batch = %d, want 1", got)
+				}
+				if posted && saves.Load() != 1 {
+					t.Fatalf("save calls after same batch = %d, want 1", saves.Load())
+				}
+				if got := wsTestFileDraft(t, path); got != "第5笔" {
+					t.Fatalf("file draft after same batch = %q, want 第5笔", got)
+				}
+
+				// A gap longer than the silence window starts a second batch.
+				a.Demo().SetDraft(SessionMioMain, "第二批")
+				expectNoCallback()
+				time.Sleep(240 * time.Millisecond)
+				expectNoCallback()
+				if got := st.Status().Writes; got != 1 {
+					t.Fatalf("writes after second batch 240ms = %d, want 1", got)
+				}
+				time.Sleep(30 * time.Millisecond)
+				runPosted("second batch")
+				if got := st.Status().Writes; got != 2 {
+					t.Fatalf("writes after second batch = %d, want 2", got)
+				}
+				if posted && saves.Load() != 2 {
+					t.Fatalf("save calls after second batch = %d, want 2", saves.Load())
+				}
+				if got := wsTestFileDraft(t, path); got != "第二批" {
+					t.Fatalf("file draft after second batch = %q, want 第二批", got)
+				}
+
+				// Waiting with no further edits must not write again.
+				expectNoCallback()
+				time.Sleep(2 * time.Second)
+				expectNoCallback()
+				if got := st.Status().Writes; got != 2 {
+					t.Fatalf("writes after idle wait = %d, want 2", got)
+				}
+				if got := wsTestFileDraft(t, path); got != "第二批" {
+					t.Fatalf("final file draft = %q, want 第二批", got)
+				}
+			})
+		})
+	}
+}
+
+func TestWorkspacePostedCallbackDiscardedAfterEditFlushReset(t *testing.T) {
+	t.Run("new-edit", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "posted-new-edit.json")
+		synctest.Test(t, func(t *testing.T) {
+			a, st := wsTestAttach(t, path)
+			var saves atomic.Int64
+			if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+				Key: "counter",
+				Save: func() (any, error) {
+					saves.Add(1)
+					return map[string]any{"n": saves.Load()}, nil
+				},
+				Load:  func(json.RawMessage) error { return nil },
+				Reset: func() {},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			callbacks := make(chan func(), 4)
+			st.setMainPost(func(fn func()) { callbacks <- fn })
+
+			a.Demo().SetDraft(SessionMioMain, "旧稿")
+			time.Sleep(270 * time.Millisecond)
+			var stale func()
+			select {
+			case stale = <-callbacks:
+			default:
+				t.Fatal("old debounced callback was not delivered")
+			}
+			if saves.Load() != 0 {
+				t.Fatalf("old callback serialized before running: %d", saves.Load())
+			}
+			a.Demo().SetDraft(SessionMioMain, "新稿")
+			stale()
+			if got := st.Status().Writes; got != 0 {
+				t.Fatalf("stale callback wrote after new edit: %d", got)
+			}
+			if got := saves.Load(); got != 0 {
+				t.Fatalf("stale callback encoded after new edit: %d", got)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale callback created the file: %v", err)
+			}
+			time.Sleep(240 * time.Millisecond)
+			select {
+			case <-callbacks:
+				t.Fatal("new callback posted before silence elapsed")
+			default:
+			}
+			time.Sleep(30 * time.Millisecond)
+			var fresh func()
+			select {
+			case fresh = <-callbacks:
+			default:
+				t.Fatal("callback for new edit was not delivered")
+			}
+			fresh()
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("writes after fresh callback = %d, want 1", got)
+			}
+			if got := saves.Load(); got != 1 {
+				t.Fatalf("save calls after fresh callback = %d, want 1", got)
+			}
+			if got := wsTestFileDraft(t, path); got != "新稿" {
+				t.Fatalf("file draft = %q, want 新稿", got)
+			}
+		})
+	})
+
+	t.Run("flush", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "posted-flush.json")
+		synctest.Test(t, func(t *testing.T) {
+			a, st := wsTestAttach(t, path)
+			var saves atomic.Int64
+			if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+				Key: "counter",
+				Save: func() (any, error) {
+					saves.Add(1)
+					return map[string]any{"n": saves.Load()}, nil
+				},
+				Load:  func(json.RawMessage) error { return nil },
+				Reset: func() {},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			callbacks := make(chan func(), 4)
+			st.setMainPost(func(fn func()) { callbacks <- fn })
+
+			a.Demo().SetDraft(SessionMioMain, "退出前最新稿")
+			time.Sleep(270 * time.Millisecond)
+			var stale func()
+			select {
+			case stale = <-callbacks:
+			default:
+				t.Fatal("debounced callback was not delivered")
+			}
+			if err := flushWorkspaceOnExit(a); err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("writes after exit flush = %d, want 1", got)
+			}
+			if got := saves.Load(); got != 1 {
+				t.Fatalf("save calls after exit flush = %d, want 1", got)
+			}
+			before := wsTestReadBytes(t, path)
+			stale()
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("stale callback wrote after Flush: %d", got)
+			}
+			if got := saves.Load(); got != 1 {
+				t.Fatalf("stale callback encoded after Flush: %d", got)
+			}
+			if after := wsTestReadBytes(t, path); string(after) != string(before) {
+				t.Fatal("stale callback changed the file after Flush")
+			}
+			time.Sleep(time.Second)
+			select {
+			case <-callbacks:
+				t.Fatal("unexpected callback after Flush")
+			default:
+			}
+			if got := wsTestFileDraft(t, path); got != "退出前最新稿" {
+				t.Fatalf("file draft after exit flush = %q", got)
+			}
+		})
+	})
+
+	t.Run("reset", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "posted-reset.json")
+		synctest.Test(t, func(t *testing.T) {
+			a, st := wsTestAttach(t, path)
+			var saves atomic.Int64
+			if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+				Key: "counter",
+				Save: func() (any, error) {
+					saves.Add(1)
+					return map[string]any{"n": saves.Load()}, nil
+				},
+				Load:  func(json.RawMessage) error { return nil },
+				Reset: func() {},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			callbacks := make(chan func(), 4)
+			st.setMainPost(func(fn func()) { callbacks <- fn })
+
+			a.Demo().SetDraft(SessionMioMain, "重置前稿")
+			time.Sleep(270 * time.Millisecond)
+			var stale func()
+			select {
+			case stale = <-callbacks:
+			default:
+				t.Fatal("debounced callback was not delivered")
+			}
+			if err := st.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			status := st.Status()
+			if status.Writes != 1 {
+				t.Fatalf("writes after Reset = %d, want 1", status.Writes)
+			}
+			if status.BackupPath == "" {
+				t.Fatal("Reset did not preserve pending state in a backup")
+			}
+			backup := wsTestReadBytes(t, status.BackupPath)
+			if !strings.Contains(string(backup), "重置前稿") {
+				t.Fatalf("backup misses pending draft: %s", backup)
+			}
+			fresh := wsTestReadBytes(t, path)
+			if strings.Contains(string(fresh), "重置前稿") {
+				t.Fatal("reset file still contains old draft")
+			}
+			savesAfterReset := saves.Load()
+			stale()
+			if got := st.Status().Writes; got != status.Writes {
+				t.Fatalf("stale callback wrote after Reset: %d -> %d", status.Writes, got)
+			}
+			if got := saves.Load(); got != savesAfterReset {
+				t.Fatalf("stale callback encoded after Reset: %d -> %d", savesAfterReset, got)
+			}
+			if after := wsTestReadBytes(t, path); string(after) != string(fresh) {
+				t.Fatal("stale callback changed the reset file")
+			}
+			time.Sleep(time.Second)
+			if after := wsTestReadBytes(t, path); string(after) != string(fresh) {
+				t.Fatal("reset file changed after waiting")
+			}
+		})
+	})
+}
+
+func TestWorkspaceNoWindowSlowEncodeCancelsPreviousTimer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "slow-encode.json")
+	synctest.Test(t, func(t *testing.T) {
+		a, st := wsTestAttach(t, path)
+		var slow atomic.Bool
+		var saves atomic.Int64
+		if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "slow",
+			Save: func() (any, error) {
+				saves.Add(1)
+				if slow.Load() {
+					time.Sleep(300 * time.Millisecond)
+				}
+				return map[string]any{"ok": true}, nil
+			},
+			Load:  func(json.RawMessage) error { return nil },
+			Reset: func() {},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		a.Demo().SetDraft(SessionMioMain, "第一笔")
+		time.Sleep(100 * time.Millisecond)
+		if got := st.Status().Writes; got != 0 {
+			t.Fatalf("writes before second edit = %d, want 0", got)
+		}
+		slow.Store(true)
+		// The second Touch stops the first timer before encoding. Encoding
+		// sleeps 300ms and crosses the first deadline (t=250ms); the stopped
+		// timer must not write the earlier draft in the meantime.
+		a.Demo().SetDraft(SessionMioMain, "第二笔")
+		if got := st.Status().Writes; got != 0 {
+			t.Fatalf("previous timer wrote during slow encode: %d", got)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("file written during slow encode: %v", err)
+		}
+		time.Sleep(240 * time.Millisecond)
+		if got := st.Status().Writes; got != 0 {
+			t.Fatalf("writes after 240ms silence = %d, want 0", got)
+		}
+		time.Sleep(30 * time.Millisecond)
+		if got := st.Status().Writes; got != 1 {
+			t.Fatalf("writes after silence = %d, want 1", got)
+		}
+		if got := wsTestFileDraft(t, path); got != "第二笔" {
+			t.Fatalf("file draft = %q, want 第二笔", got)
+		}
+		if got := saves.Load(); got != 2 {
+			t.Fatalf("save calls = %d, want 2", got)
+		}
+		time.Sleep(time.Second)
+		if got := st.Status().Writes; got != 1 {
+			t.Fatalf("extra write after idle wait = %d, want 1", got)
+		}
+	})
+}
+
+func TestWorkspaceFlushAndResetDuringNoWindowEncode(t *testing.T) {
+	setup := func(t *testing.T, path string) (*App, *WorkspaceStore, *atomic.Bool, chan struct{}, chan struct{}, *atomic.Int64) {
+		t.Helper()
+		a, st := wsTestAttach(t, path)
+		var gate atomic.Bool
+		var used atomic.Bool
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var saves atomic.Int64
+		if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "gate",
+			Save: func() (any, error) {
+				saves.Add(1)
+				if gate.Load() && used.CompareAndSwap(false, true) {
+					entered <- struct{}{}
+					<-release
+				}
+				return map[string]any{"ok": true}, nil
+			},
+			Load:  func(json.RawMessage) error { return nil },
+			Reset: func() {},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return a, st, &gate, entered, release, &saves
+	}
+
+	t.Run("flush", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "flush-during-encode.json")
+		synctest.Test(t, func(t *testing.T) {
+			a, st, gate, entered, release, _ := setup(t, path)
+			a.Demo().SetDraft(SessionMioMain, "第一笔")
+			time.Sleep(100 * time.Millisecond)
+			gate.Store(true)
+			done := make(chan struct{})
+			go func() {
+				a.Demo().SetDraft(SessionMioMain, "第二笔")
+				close(done)
+			}()
+			<-entered
+			if err := st.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("Flush writes during encode = %d, want 1", got)
+			}
+			if got := wsTestFileDraft(t, path); got != "第二笔" {
+				t.Fatalf("file draft after Flush = %q, want 第二笔", got)
+			}
+			close(release)
+			<-done
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("Touch wrote again after Flush: %d", got)
+			}
+			time.Sleep(time.Second)
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("writes after waiting = %d, want 1", got)
+			}
+			if got := wsTestFileDraft(t, path); got != "第二笔" {
+				t.Fatalf("final file draft = %q, want 第二笔", got)
+			}
+		})
+	})
+
+	t.Run("reset", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reset-during-encode.json")
+		synctest.Test(t, func(t *testing.T) {
+			a, st, gate, entered, release, _ := setup(t, path)
+			a.Demo().SetDraft(SessionMioMain, "第一笔")
+			time.Sleep(100 * time.Millisecond)
+			gate.Store(true)
+			done := make(chan struct{})
+			go func() {
+				a.Demo().SetDraft(SessionMioMain, "第二笔")
+				close(done)
+			}()
+			<-entered
+			if err := st.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			status := st.Status()
+			if status.Writes != 1 {
+				t.Fatalf("Reset writes during encode = %d, want 1", status.Writes)
+			}
+			if status.BackupPath == "" {
+				t.Fatal("Reset did not back up pending state")
+			}
+			if backup := wsTestReadBytes(t, status.BackupPath); !strings.Contains(string(backup), "第二笔") {
+				t.Fatalf("backup misses in-flight draft: %s", backup)
+			}
+			fresh := wsTestReadBytes(t, path)
+			if strings.Contains(string(fresh), "第二笔") || strings.Contains(string(fresh), "第一笔") {
+				t.Fatalf("reset file contains old drafts: %s", fresh)
+			}
+			close(release)
+			<-done
+			if got := st.Status().Writes; got != 1 {
+				t.Fatalf("Touch wrote after Reset: %d", got)
+			}
+			time.Sleep(time.Second)
+			if after := wsTestReadBytes(t, path); string(after) != string(fresh) {
+				t.Fatal("reset file changed after in-flight Touch finished")
+			}
+		})
+	})
+}
+
+func TestWorkspaceResetDuringPostedFlushEncode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "posted-reset-encode.json")
+	synctest.Test(t, func(t *testing.T) {
+		a, st := wsTestAttach(t, path)
+		var gate atomic.Bool
+		var used atomic.Bool
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+			Key: "gate",
+			Save: func() (any, error) {
+				if gate.Load() && used.CompareAndSwap(false, true) {
+					entered <- struct{}{}
+					<-release
+				}
+				return map[string]any{"ok": true}, nil
+			},
+			Load:  func(json.RawMessage) error { return nil },
+			Reset: func() {},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		callbacks := make(chan func(), 4)
+		st.setMainPost(func(fn func()) { callbacks <- fn })
+
+		gate.Store(true)
+		a.Demo().SetDraft(SessionMioMain, "保存中重置稿")
+		time.Sleep(270 * time.Millisecond)
+		var flush func()
+		select {
+		case flush = <-callbacks:
+		default:
+			t.Fatal("debounced callback was not delivered")
+		}
+		done := make(chan struct{})
+		go func() {
+			flush()
+			close(done)
+		}()
+		<-entered
+		if err := st.Reset(); err != nil {
+			t.Fatal(err)
+		}
+		status := st.Status()
+		if status.Writes != 1 {
+			t.Fatalf("Reset writes during posted encode = %d, want 1", status.Writes)
+		}
+		if status.BackupPath == "" {
+			t.Fatal("Reset did not back up in-flight posted state")
+		}
+		if backup := wsTestReadBytes(t, status.BackupPath); !strings.Contains(string(backup), "保存中重置稿") {
+			t.Fatalf("backup misses in-flight posted draft: %s", backup)
+		}
+		fresh := wsTestReadBytes(t, path)
+		if strings.Contains(string(fresh), "保存中重置稿") {
+			t.Fatal("reset file contains old posted draft")
+		}
+		close(release)
+		<-done
+		if got := st.Status().Writes; got != 1 {
+			t.Fatalf("stale posted flush wrote after Reset: %d", got)
+		}
+		if after := wsTestReadBytes(t, path); string(after) != string(fresh) {
+			t.Fatal("stale posted flush changed the reset file")
+		}
+		time.Sleep(time.Second)
+		if after := wsTestReadBytes(t, path); string(after) != string(fresh) {
+			t.Fatal("reset file changed after waiting")
+		}
+	})
 }
 
 func TestWorkspaceDoesNotPersistTerminalSecrets(t *testing.T) {
