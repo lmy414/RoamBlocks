@@ -27,6 +27,8 @@ const (
 	shortcutActionFoldSidebar   = "fold-sidebar"
 	shortcutActionOpenPalette   = "open-palette"
 	shortcutActionToggleBrowser = "toggle-browser"
+	shortcutActionNewBot        = "new-bot"
+	shortcutActionOpenSettings  = "open-settings"
 	shortcutActionCloseOverlay  = "close-overlay"
 
 	shortcutLocalKey      = "shortcuts.store"
@@ -48,10 +50,9 @@ type shortcutAction struct {
 }
 
 var (
-	shortcutActionMu      sync.RWMutex
-	shortcutActionOrder   []string
-	shortcutActionByName  = map[string]shortcutAction{}
-	defaultShortcutsReady bool
+	shortcutActionMu     sync.RWMutex
+	shortcutActionOrder  []string
+	shortcutActionByName = map[string]shortcutAction{}
 )
 
 func normalizeShortcutAction(act shortcutAction) shortcutAction {
@@ -139,7 +140,6 @@ func shortcutActionLabel(id string) string {
 }
 
 func init() {
-	defaultShortcutsReady = true
 	registerShortcutActionDefault(shortcutAction{
 		ID:          shortcutActionFoldSidebar,
 		Label:       "折叠或展开侧栏",
@@ -158,6 +158,18 @@ func init() {
 		Label:       "切换内置浏览器",
 		Description: "把当前会话右栏切换到内置浏览器工具。",
 		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB},
+	})
+	registerShortcutActionDefault(shortcutAction{
+		ID:          shortcutActionNewBot,
+		Label:       "新建项目 Bot",
+		Description: "打开新建项目 Bot 表单。",
+		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyN},
+	})
+	registerShortcutActionDefault(shortcutAction{
+		ID:          shortcutActionOpenSettings,
+		Label:       "进入设置",
+		Description: "进入设置页的角色与推理。",
+		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma},
 	})
 	registerShortcutActionDefault(shortcutAction{
 		ID:          shortcutActionCloseOverlay,
@@ -581,8 +593,7 @@ func shortcutBind(a *App, actionID string, fn func()) {
 	if a == nil || fn == nil {
 		return
 	}
-	act, ok := shortcutActionByID(actionID)
-	if !ok {
+	if _, ok := shortcutActionByID(actionID); !ok {
 		return
 	}
 	st := shortcutStoreFor(a)
@@ -596,41 +607,18 @@ func shortcutBind(a *App, actionID string, fn func()) {
 			return
 		}
 		ui.Shortcut(k.Mods, k.Key, func() {
-			if act.SkipInText && ui.Current().FocusTakesText() {
+			act, ok := shortcutActionByID(actionID)
+			if ok && act.SkipInText && ui.Current().FocusTakesText() {
 				return
 			}
 			fn()
 		})
 	})
-	_ = act
 }
 
-// shortcutBindingLabelFunc 返回可用于绑定（文字、提示）的实时显示文本。
-func shortcutBindingLabelFunc(a *App, actionID string) func() string {
-	st := shortcutStoreFor(a)
-	return func() string {
-		if st == nil {
-			return ""
-		}
-		if st.version != nil {
-			_ = st.version.Get()
-		}
-		return shortcutBindingText(st.bindingNow(actionID))
-	}
-}
-
-// shortcutBindingLabelNow 返回动作当前绑定的显示文本，不订阅变化。
-func shortcutBindingLabelNow(a *App, actionID string) string {
-	st := shortcutStoreFor(a)
-	if st == nil {
-		return ""
-	}
-	return shortcutBindingText(st.bindingNow(actionID))
-}
-
-// shortcutBindingMetaFunc 返回供命令面板显示的实际绑定文本：已取消绑定时为空，
-// 避免把已取消的默认键继续标成可用。
-func shortcutBindingMetaFunc(a *App, actionID string) func() string {
+// shortcutBindingOptionalFunc 返回可用于绑定（文字、提示）的实际绑定文本，
+// 动作被取消绑定时返回空字符串，避免界面继续显示旧按键。
+func shortcutBindingOptionalFunc(a *App, actionID string) func() string {
 	st := shortcutStoreFor(a)
 	return func() string {
 		if st == nil {
@@ -643,6 +631,73 @@ func shortcutBindingMetaFunc(a *App, actionID string) func() string {
 		if k.IsZero() {
 			return ""
 		}
-		return k.String()
+		return shortcutBindingText(k)
 	}
+}
+
+// shortcutBindingOptionalNow 返回不订阅变化的实际绑定文本，未绑定时为空。
+func shortcutBindingOptionalNow(a *App, actionID string) string {
+	st := shortcutStoreFor(a)
+	if st == nil {
+		return ""
+	}
+	k := st.bindingNow(actionID)
+	if k.IsZero() {
+		return ""
+	}
+	return shortcutBindingText(k)
+}
+
+// shortcutBindingDisplayNow 返回不含未绑定语的实际显示文本；面板行需要
+// 明确告诉用户没有绑定，因此使用 BindingTextNow 的「未绑定」。
+func shortcutBindingDisplayNow(a *App, actionID string) string {
+	st := shortcutStoreFor(a)
+	if st == nil {
+		return ""
+	}
+	return shortcutBindingText(st.bindingNow(actionID))
+}
+
+// shortcutChipLabelFunc 返回带实际快捷键后缀的按钮/提示标签函数。
+func shortcutChipLabelFunc(a *App, actionID, label string) func() string {
+	binding := shortcutBindingOptionalFunc(a, actionID)
+	return func() string {
+		if k := binding(); k != "" {
+			return label + " " + k
+		}
+		return label
+	}
+}
+
+// shortcutToolLabelFunc 返回「动作（实际绑定）」形式的提示文本函数。
+func shortcutToolLabelFunc(a *App, actionID, label string) func() string {
+	binding := shortcutBindingOptionalFunc(a, actionID)
+	return func() string {
+		if k := binding(); k != "" {
+			return label + "（" + k + "）"
+		}
+		return label
+	}
+}
+
+// shortcutRunCommand 通过 #146 的全局命令注册表执行命令，命令缺失时忽略。
+func shortcutRunCommand(a *App, id string) {
+	if a == nil {
+		return
+	}
+	if cmd, ok := commandByID(id); ok && cmd.Run != nil {
+		cmd.Run(a)
+	}
+}
+
+// shortcutToggleBrowser 切换当前会话右栏到内置浏览器工具，保留页面、会话和
+// 草稿；若全宽安全终端正打开则先收起。
+func shortcutToggleBrowser(a *App) {
+	if a == nil {
+		return
+	}
+	if st := p09StateOf(a); st != nil && st.expanded != nil && st.expanded.Peek() {
+		st.setExpanded(false)
+	}
+	projectToolsSelectTool(a, PaneBrowser)
 }

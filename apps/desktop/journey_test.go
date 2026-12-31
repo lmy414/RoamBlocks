@@ -77,9 +77,13 @@ func jnyOpenPalette(t *testing.T, a *App, tt *ui.Tester) {
 	if a.Page() == 8 {
 		t.Fatalf("jnyOpenPalette called while already on page 08")
 	}
+	// Park the pointer away from the palette rows so the keyboard tour is not
+	// affected by a leftover click position hovering a result at another zoom.
+	tt.MoveTo(ui.Point{X: 0, Y: 0})
+	before := a.Page()
 	tt.Key(ui.Cmd, ui.KeyK)
-	if a.Page() != 8 {
-		t.Fatalf("Ctrl+K from page %d opened page %d, want 08", a.Page(), a.Page())
+	if a.Page() != before {
+		t.Fatalf("Ctrl+K from page %d changed page to %d, want in-place palette", before, a.Page())
 	}
 	if !tt.Focused(jnyPaletteSearch) {
 		t.Fatalf("Ctrl+K did not focus the command search")
@@ -257,8 +261,8 @@ func TestJourney18PagesSameWindow(t *testing.T) {
 	jnyOpenPalette(t, a, tt)
 	tt.Compose("ban", 3)
 	tt.Key(0, ui.KeyEnter)
-	if a.Page() != 8 {
-		t.Fatalf("Enter during palette IME composition navigated to page %d, want 08", a.Page())
+	if a.Page() != 1 {
+		t.Fatalf("Enter during palette IME composition navigated to page %d, want 01", a.Page())
 	}
 	if _, ok := tt.Find(jnyPaletteDialog); !ok {
 		t.Fatalf("palette closed by Enter during IME composition")

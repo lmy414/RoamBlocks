@@ -44,6 +44,12 @@ func TestShortcutRegistryConflictAndReset(t *testing.T) {
 	if got := st.BindingTextNow(shortcutActionCloseOverlay); got != "Esc" {
 		t.Errorf("close label = %q, want Esc", got)
 	}
+	if st.bindingNow(shortcutActionNewBot) != (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyN}) {
+		t.Errorf("new-bot default = %v", st.bindingNow(shortcutActionNewBot))
+	}
+	if st.bindingNow(shortcutActionOpenSettings) != (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}) {
+		t.Errorf("settings default = %v", st.bindingNow(shortcutActionOpenSettings))
+	}
 
 	// 修改为冲突绑定被拒绝并指出占用动作，现有绑定保持。
 	err := st.SetBinding(shortcutActionOpenPalette, shortcutDefaultFold())
@@ -292,7 +298,8 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 
 	for _, want := range []string{
 		"快捷键", "折叠或展开侧栏", "Ctrl+\\", "命令面板", "Ctrl+K",
-		"切换内置浏览器", "Ctrl+B", "关闭浮层", "Esc", "固定", "恢复默认快捷键",
+		"切换内置浏览器", "Ctrl+B", "新建项目 Bot", "Ctrl+N", "进入设置", "Ctrl+,",
+		"关闭浮层", "Esc", "固定", "恢复默认快捷键",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("shortcuts section missing %q; texts %q", want, tt.Texts())
@@ -312,6 +319,9 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("与「命令面板」冲突") {
 		t.Fatalf("conflict message missing; texts %q", tt.Texts())
+	}
+	if tt.HasText("搜索会话、任务或命令") || a.Page() != prefsPage {
+		t.Fatalf("recorder leaked Ctrl+K to the command palette: page=%d texts=%q", a.Page(), tt.Texts())
 	}
 	if !tt.CapturingKeys() || st.bindingNow(shortcutActionFoldSidebar) != shortcutDefaultFold() {
 		t.Fatalf("conflicting recording changed state: capturing=%v binding=%v", tt.CapturingKeys(), st.bindingNow(shortcutActionFoldSidebar))

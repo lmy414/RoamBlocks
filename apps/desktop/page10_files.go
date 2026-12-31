@@ -29,7 +29,7 @@ const (
 	p10DefaultTree   = "wt/sidebar-cleanup"
 	p10DefaultRepo   = "owner/RoamBlocks · 独立工作树"
 	p10UTF8          = "UTF-8"
-	p10BrowserChip   = "切至内置浏览器 ⌘B"
+	p10BrowserChip   = "切至内置浏览器"
 	p10FoldExpanded  = "收起完整文件"
 
 	// 右栏几何（10-Workspace-Files-Diff.html 的 CSS）。
@@ -765,19 +765,19 @@ func p10ToggleFold(st *p10State, path string) {
 // p10PanelDraw 是 registerPanel(10, …) 注册的右栏内容，画在 #62 的 52px 工具页签
 // 之下：工作树条、文件列表、Diff 视图与底部状态条。
 func p10PanelDraw(a *App) {
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() { p10OpenBrowser(a) })
 	projectID := projectToolsProjectID(a)
 	st := p10StateFor(a)
 	c := palette(false)
 	key := func() string {
 		a.DemoVersion().Get()
+		sc := shortcutStoreFor(a).Version().Get()
 		scope := st.scope.Get()
 		selected := st.selected.Get()
 		expanded := st.expanded.Get()
 		var b strings.Builder
-		fmt.Fprintf(&b, "project=%s|scope=%d|sel=%s|exp=%s|wt=%s|",
+		fmt.Fprintf(&b, "project=%s|scope=%d|sel=%s|exp=%s|wt=%s|sc=%d|",
 			projectID, scope, selected, expanded,
-			p10WorktreeForProject(a, projectID, p10TaskForProject(a, projectID, selected)))
+			p10WorktreeForProject(a, projectID, p10TaskForProject(a, projectID, selected)), sc)
 		for _, f := range p10ScopeFilesFor(a, projectID, scope) {
 			fmt.Fprintf(&b, "%s:%d:%d:%t;", f.Path, f.Add, f.Del, f.Changed)
 		}
@@ -1101,8 +1101,13 @@ func p10StatusBar(a *App, c Colors) {
 				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 			)
 		}
-		chip := ui.ButtonBase().Label(p10BrowserChip).OnClick(func() { p10OpenBrowser(a) })
-		chip.KeyShortcuts(ui.Cmd, ui.KeyB).Tooltip(p10BrowserChip)
+		browserLabel := shortcutChipLabelFunc(a, shortcutActionToggleBrowser, p10BrowserChip)
+		browserTip := shortcutToolLabelFunc(a, shortcutActionToggleBrowser, p10BrowserChip)
+		chip := ui.ButtonBase().Label(browserLabel).OnClick(func() { p10OpenBrowser(a) })
+		if k := shortcutStoreFor(a).bindingNow(shortcutActionToggleBrowser); !k.IsZero() {
+			chip = chip.KeyShortcuts(k.Mods, k.Key)
+		}
+		chip = chip.Tooltip(browserTip)
 		chip.Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true),
 			s.Height(p10StatusH), s.Padding(0), s.Background(s.Transparent),
@@ -1110,7 +1115,7 @@ func p10StatusBar(a *App, c Colors) {
 			s.Cursor(s.CursorPointer), p10Wash,
 		).Children(func() {
 			icon("globe", 12, c.Muted)
-			ui.Text(p10BrowserChip).Style(
+			ui.Text(browserLabel).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted), s.NoWrap(true),
 			)
 		})

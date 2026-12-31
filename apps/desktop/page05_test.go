@@ -142,7 +142,7 @@ func TestP05MatchesDesignCopyAndGeometry(t *testing.T) {
 		"Mio Preview", "v0.3.16", "侧栏与分页检查", "本地热更新预览 · 仅监听 127.0.0.1",
 		"侧栏嵌套边框", "分页条固定底边", "42 px", "长区块渐隐遮罩", "72 px",
 		"最小字号核对", "12 px", "CLS 布局偏移", "0.00",
-		"状态正常", "外部打开", "本地预览 · 1440×900", "切至安全终端 ⌘\\",
+		"状态正常", "外部打开", "本地预览 · 1440×900", "切至安全终端",
 		"模型：Claude Sonnet 4", "推理档位：中", "上下文用量 31%", "发送",
 	})
 
@@ -830,7 +830,7 @@ func TestP05FullOverlayCtrlKAndNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Key(ui.Cmd, ui.KeyK)
-	if a.Page() != 8 || p05StateFor(a).full {
+	if a.Page() != p05Page || p05StateFor(a).full {
 		t.Fatalf("Ctrl+K from full preview: page=%d full=%v", a.Page(), p05StateFor(a).full)
 	}
 	if !tr.HasText("命令面板") || !tr.Focused("搜索会话、任务或命令") {

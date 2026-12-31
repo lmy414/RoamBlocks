@@ -394,11 +394,15 @@ func p05Draw(a *App) {
 // p05Chat 画可滚动的会话区（.chat-scroll）：左右 28、上 20、下 12，内容列最大
 // 宽 680 居中，块间距 18。
 func p05Chat(a *App, c Colors, sess *Session) {
-	ui.ScrollView().Style(
+	sessionID := SessionBotMain
+	if sess != nil && sess.ID != "" {
+		sessionID = sess.ID
+	}
+	sessionChatScroll(a, sessionID, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(p05ChatPadTop), s.PaddingLeft(p05ChatPadH),
 		s.PaddingRight(p05ChatPadH), s.PaddingBottom(p05ChatPadBot),
-	).Label("RoamBlocks 工程 Bot 会话").Children(func() {
+	).Label("RoamBlocks 工程 Bot 会话")).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(p05ChatMaxWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(p05ChatGap),
@@ -895,7 +899,7 @@ func p05StatusBar(a *App, st *p05State, c Colors) {
 		})
 		chip.Children(func() {
 			icon("terminal", 12, c.Muted)
-			ui.Text("切至安全终端 ⌘\\").Style(
+			ui.Text("切至安全终端").Style(
 				p05Type(kitSizeCaption, s.Regular, c.Muted), s.NoWrap(true),
 			)
 		})
@@ -972,15 +976,16 @@ func p05DrawOverlay(a *App) {
 }
 
 func p05OverlayModal(a *App, st *p05State) {
+	// #147 全宽预览是模态层，按当前快捷键绑定先收起浮层再打开命令面板。
+	shortcutBind(a, shortcutActionOpenPalette, func() {
+		st.setFull(false)
+		a.openPalette()
+	})
 	c := palette(false)
 	root := ui.Box().Style(s.Of(
 		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 	)).Modal().Role(ui.RoleDialog).Label("Mio Preview · 全宽预览").
-		OverlayShortcut(0, ui.KeyEscape, func() { st.setFull(false) }).
-		OverlayShortcut(ui.Cmd, ui.KeyK, func() {
-			st.setFull(false)
-			a.openPalette()
-		})
+		OverlayShortcut(0, ui.KeyEscape, func() { st.setFull(false) })
 	root.Children(func() {
 		ui.Box().Style(s.Of(
 			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),

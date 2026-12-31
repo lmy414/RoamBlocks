@@ -168,7 +168,7 @@ func TestP09PanelDefaults(t *testing.T) {
 		"demo@local ~/app $ sudo systemctl restart pi-roam",
 		"[sudo] password for owner: ••••••••",
 		"SSH · 127.0.0.1 · 24×80",
-		"切至内置浏览器 ⌘B",
+		"切至内置浏览器 Ctrl+B",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("panel missing %q; texts %q", want, tt.Texts())
@@ -453,7 +453,7 @@ func TestP09FullWindowExpandAndBrowser(t *testing.T) {
 		"退出全宽",
 		"Memory: 186.4M",
 		"[sudo] password for owner: ••••••••",
-		"切至内置浏览器 ⌘B",
+		"切至内置浏览器 Ctrl+B",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("expanded overlay missing %q", want)
@@ -499,7 +499,7 @@ func TestP09FullWindowExpandAndBrowser(t *testing.T) {
 	if got := a.Page(); got != 9 {
 		t.Errorf("page after 终端 tool tab = %d, want 9", got)
 	}
-	if err := tt.Click("切至内置浏览器 ⌘B"); err != nil {
+	if err := tt.Click("切至内置浏览器 Ctrl+B"); err != nil {
 		t.Fatalf("click browser chip: %v", err)
 	}
 	if got := a.Page(); got != 9 {
@@ -556,13 +556,13 @@ func TestP09Narrow390Flow(t *testing.T) {
 		"prod-srv · zsh",
 		"Memory: 186.4M",
 		"[sudo] password for owner: ••••••••",
-		"切至内置浏览器 ⌘B",
+		"切至内置浏览器 Ctrl+B",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("390 overlay missing %q; texts %q", want, tt.Texts())
 		}
 	}
-	chip, ok := tt.Find("切至内置浏览器 ⌘B")
+	chip, ok := tt.Find("切至内置浏览器 Ctrl+B")
 	if !ok {
 		t.Fatal("browser chip not found at 390")
 	}
@@ -585,7 +585,7 @@ func TestP09Narrow390Flow(t *testing.T) {
 
 	// Switch to the built-in browser tool inside the overlay (#127): the
 	// page, session and page 09 chat stay unchanged and the overlay closes.
-	if err := tt.Click("切至内置浏览器 ⌘B"); err != nil {
+	if err := tt.Click("切至内置浏览器 Ctrl+B"); err != nil {
 		t.Fatalf("click browser chip in 390 overlay: %v", err)
 	}
 	if got := a.Page(); got != 9 {
@@ -657,7 +657,7 @@ func TestP09FullOverlayFocusIsolation(t *testing.T) {
 			t.Errorf("terminal overlay exposes underlying %q to accessibility", hidden)
 		}
 	}
-	for _, want := range []string{"安全终端输出", "退出全宽", "新建终端", "清屏", "切至内置浏览器 ⌘B", "[sudo] password for owner: ••••••••"} {
+	for _, want := range []string{"安全终端输出", "退出全宽", "新建终端", "清屏", "切至内置浏览器 Ctrl+B", "[sudo] password for owner: ••••••••"} {
 		if _, ok := tt.AccessNamed(want); !ok {
 			t.Errorf("terminal overlay missing accessible %q", want)
 		}
@@ -666,7 +666,7 @@ func TestP09FullOverlayFocusIsolation(t *testing.T) {
 		t.Errorf("terminal overlay initial focus = %q, want 安全终端输出", p09FocusedAccessName(tt))
 	}
 	allowed := map[string]bool{
-		"安全终端输出": true, "新建终端": true, "清屏": true, "退出全宽": true, "切至内置浏览器 ⌘B": true,
+		"安全终端输出": true, "新建终端": true, "清屏": true, "退出全宽": true, "切至内置浏览器 Ctrl+B": true,
 	}
 	seen := map[string]bool{}
 	for i := 0; i < 10; i++ {
@@ -810,7 +810,7 @@ func TestP09FullOverlayKeyboardNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt2.Key(ui.Cmd, ui.KeyK)
-	if a2.Page() != 8 || st2.expanded.Peek() {
+	if a2.Page() != 9 || st2.expanded.Peek() {
 		t.Fatalf("Ctrl+K from terminal overlay: page=%d expanded=%v", a2.Page(), st2.expanded.Peek())
 	}
 	if !tt2.HasText("命令面板") || !tt2.Focused("搜索会话、任务或命令") {

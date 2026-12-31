@@ -541,9 +541,6 @@ func p09Draw(a *App) {
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= shellNarrowMax }
 
-	// ⌘B / Ctrl+B switches to the built-in browser (page 05).
-	ui.Shortcut(ui.Cmd, ui.KeyB, func() { p09OpenBrowser(a, st) })
-
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p.Card),
@@ -949,6 +946,8 @@ func p09Cursor(blink *ui.Animated, left, top float32) {
 }
 
 func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
+	browserLabel := shortcutChipLabelFunc(a, shortcutActionToggleBrowser, "切至内置浏览器")
+	browserTip := shortcutToolLabelFunc(a, shortcutActionToggleBrowser, "切至内置浏览器")
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(32), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -964,14 +963,14 @@ func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 			s.Background(s.Transparent), s.TextColor(p.Muted),
 			s.Cursor(s.CursorPointer), kitButtonMotion,
 			s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-		)).Label("切至内置浏览器 ⌘B").
+		)).Label(browserLabel).
 			Role(ui.RoleButton).Focusable().OnClick(func() { p09OpenBrowser(a, st) })
 		if !full {
-			chip = chip.Tooltip("切至内置浏览器（Ctrl+B）")
+			chip = chip.Tooltip(browserTip)
 		}
 		chip.Children(func() {
 			icon("globe", 12, p.Muted)
-			ui.Text("切至内置浏览器 ⌘B").Style(s.Of(
+			ui.Text(browserLabel).Style(s.Of(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoWrap(true),
 			))
 		})
@@ -996,6 +995,12 @@ func p09DrawOverlay(a *App) {
 	st := p09StateOf(a)
 	ui.Show(st.expanded.Get, func() {
 		ui.Overlay(func() {
+			// #147 弹层内按当前快捷键登记：自定义后仍能先收起全宽终端、打开命令面板或切到浏览器。
+			shortcutBind(a, shortcutActionOpenPalette, func() {
+				st.setExpanded(false)
+				a.openPalette()
+			})
+			shortcutBind(a, shortcutActionToggleBrowser, func() { p09OpenBrowser(a, st) })
 			p := palette(false)
 			root := ui.Box().Style(s.Of(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
@@ -1004,11 +1009,6 @@ func p09DrawOverlay(a *App) {
 				s.Overflow(s.Clip),
 			)).Modal().Role(ui.RoleDialog).Label("独立安全终端 · 本地演示").
 				OverlayShortcut(0, ui.KeyEscape, func() { st.setExpanded(false) }).
-				OverlayShortcut(ui.Cmd, ui.KeyK, func() {
-					st.setExpanded(false)
-					a.openPalette()
-				}).
-				OverlayShortcut(ui.Cmd, ui.KeyB, func() { p09OpenBrowser(a, st) }).
 				OnClick(func() {})
 			root.Children(func() {
 				ui.Column().Style(s.Of(

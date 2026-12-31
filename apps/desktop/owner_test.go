@@ -84,9 +84,8 @@ func TestOwnerEntryAboutAndPrefs(t *testing.T) {
 	}
 	checkViewClean(t, tt)
 
-	if err := tt.Click("管理本地演示存储"); err != nil {
-		t.Fatalf("click 管理本地演示存储: %v", err)
-	}
+	ownerClickScrolled(t, tt, "管理本地演示存储", 1440, 900)
+	tt.Frame()
 	tt.Frame()
 	if a.Page() != ownerPage {
 		t.Fatalf("page after 管理本地演示存储 = %d, want %d", a.Page(), ownerPage)
@@ -450,8 +449,12 @@ func TestOwnerResetPendingBackupAndCacheCleanup(t *testing.T) {
 }
 
 func tabsClosed(a *App, sessionID string) bool {
-	st := tabsStateFor(a)
-	return st.closed[sessionID]
+	for _, id := range sessionWorkspaceFor(a).ClosedSessionIDs() {
+		if id == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func TestOwnerBackupFailureKeepsStateAndShowsVisibleFriendlyError(t *testing.T) {

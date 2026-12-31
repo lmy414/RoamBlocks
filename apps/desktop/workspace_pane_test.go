@@ -91,7 +91,7 @@ func wpToolCases() []wpToolCase {
 			return wpHasRole(tt, ui.RoleNavigation, "会话历史分页") && tt.HasText("1–25 / 128") && tt.HasText("128 条")
 		}},
 		{"浏览器", PaneBrowser, func(tt *ui.Tester) bool {
-			return tt.HasText("Mio Preview") && tt.HasText("侧栏与分页检查") && tt.HasText("切至安全终端 ⌘\\")
+			return tt.HasText("Mio Preview") && tt.HasText("侧栏与分页检查") && tt.HasText("切至安全终端")
 		}},
 		{"终端", PaneTerminal, func(tt *ui.Tester) bool {
 			_, out := tt.AccessNamed("安全终端输出")
@@ -423,11 +423,11 @@ func TestWorkspacePaneCtrlKBackAndBrowserOverlayFlow(t *testing.T) {
 		t.Errorf("Esc changed main page/draft: page=%d", a.Page())
 	}
 
-	// Ctrl+K open + Esc returns to 01 with the terminal tool and draft.
+	// Ctrl+K opens in place over 01; Esc keeps the terminal tool and draft.
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
-	if a.Page() != 8 {
-		t.Fatalf("Ctrl+K page = %d, want 8", a.Page())
+	if a.Page() != 1 || !tt.Focused(p08SearchLabel) {
+		t.Fatalf("Ctrl+K changed context: page=%d focused=%v", a.Page(), tt.Focused(p08SearchLabel))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -566,7 +566,7 @@ func TestWorkspacePaneNarrowSheetToolsOverlayAndScreenshot(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "本页工具 · 终端"); !ok || !tt.HasText("Memory: 186.4M") {
 		t.Errorf("narrow browser->terminal did not switch sheet body/title: %q", tt.Texts())
 	}
-	wpClick(t, tt, "切至内置浏览器 ⌘B")
+	wpClick(t, tt, "切至内置浏览器 Ctrl+B")
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "本页工具 · 浏览器"); !ok || !tt.HasText("Mio Preview") {
 		t.Errorf("narrow terminal->browser did not switch sheet body/title: %q", tt.Texts())
 	}

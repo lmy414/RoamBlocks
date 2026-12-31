@@ -135,6 +135,8 @@ func NewApp() *App {
 	a := newApp(routes)
 	// 共享连接模块在 App 创建时初始化一次，工作台扩展随 #130 存储挂载与读取。
 	_ = connectionStoreFor(a)
+	// #147 快捷键扩展在 App 创建时注册一次，重启恢复与退出 Flush 跟随工作台存储。
+	_ = shortcutStoreFor(a)
 	return a
 }
 
@@ -152,7 +154,14 @@ func newApp(routes routeTable) *App {
 // current page, the page itself (or its placeholder), and the built-in page
 // picker while it is open. Pass it to ui.View.
 func (a *App) View() {
-	ui.Shortcut(ui.Cmd, ui.KeyK, a.openPalette)
+	// #140: 先恢复交办场景扩展再绘制任何页面，重启后不打开交办弹层也能在
+	// 聊天右栏与任务操作里读取绑定并同步进度。恢复只读存档，不重放事件。
+	_ = delegateSceneFor(a)
+	// #147 统一快捷键：绑定可在工作台偏好中修改，跟随版本信号重新登记。
+	shortcutBind(a, shortcutActionOpenPalette, a.openPalette)
+	shortcutBind(a, shortcutActionToggleBrowser, func() { shortcutToggleBrowser(a) })
+	shortcutBind(a, shortcutActionNewBot, func() { shortcutRunCommand(a, "cmd:new-bot") })
+	shortcutBind(a, shortcutActionOpenSettings, func() { shortcutRunCommand(a, "cmd:settings") })
 	ui.Current().SetTheme(desktopTheme())
 
 	drawCurrent := func() {
@@ -283,17 +292,22 @@ func (a *App) drawPageContent(page int) {
 }
 
 // openPalette is the Ctrl+K action. Once page 08 is registered it owns the
-// command palette, so Ctrl+K goes there and, while already on 08, closes it by
-// returning to the page it came from (or to page 01 when there is no history,
-// as after -page 8). Before 08 is registered, Ctrl+K opens and closes the
-// built-in page picker.
+// in-place command palette (#146): Ctrl+K opens and closes the palette above
+// the current view without changing the page, history, focus context or narrow
+// drawer. On the page-08 design sample itself Ctrl+K keeps closing the overlay
+// by returning to the previous page. Before 08 is registered, Ctrl+K opens and
+// closes the built-in page picker.
 func (a *App) openPalette() {
 	if _, ok := a.routes.pages[overlaysPage]; ok {
 		if a.page.Peek() == overlaysPage {
 			a.closeOverlays()
 			return
 		}
-		a.GoTo(overlaysPage)
+		next := !a.palette.Peek()
+		if next {
+			p08WarmSources(a)
+		}
+		a.palette.Set(next)
 		return
 	}
 	a.palette.Set(!a.palette.Peek())
@@ -442,8 +456,12 @@ func (a *App) drawPlaceholder(page int) {
 					s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.MaxWidth(720),
 				)
 
+				pickerLabel := "打开页面选择"
+				if key := shortcutBindingOptionalNow(a, shortcutActionOpenPalette); key != "" {
+					pickerLabel += "  " + key
+				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					ui.PrimaryButton("打开页面选择  Ctrl+K").OnClick(a.openPalette)
+					ui.PrimaryButton(pickerLabel).OnClick(a.openPalette)
 					ui.Button("返回上一页").Disabled(func() bool { return !a.canBack.Get() }).OnClick(a.Back)
 					ui.Textf("已注册 %d / %d", registered, PageCount).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				})
@@ -471,16 +489,24 @@ func (a *App) drawPlaceholder(page int) {
 	})
 }
 
-// drawPalette draws the built-in page picker dialog while it is open. It is
-// only opened while page 08 is unregistered; once 08 exists Ctrl+K goes there.
+// drawPalette draws the in-place command palette when page 08 is registered
+// and otherwise the built-in page picker dialog while it is open.
 func (a *App) drawPalette() {
+	if _, ok := a.routes.pages[overlaysPage]; ok {
+		a.drawCommandPalette()
+		return
+	}
 	ui.Dialog(a.palette, func(panel ui.Element) {
-		panel.Label("页面选择").Style(s.Padding(20), s.Gap(12), s.Radius(16)).
-			OnShortcut(ui.Cmd, ui.KeyK, func() { a.palette.Set(false) })
+		panel.Label("页面选择").Style(s.Padding(20), s.Gap(12), s.Radius(16))
+		shortcutBind(a, shortcutActionOpenPalette, func() { a.palette.Set(false) })
 
 		ui.Text("前往页面").Style(s.FontSize(18), s.FontWeight(s.Bold))
 		current := a.page.Peek()
-		ui.Textf("共 %d 页，当前页 %02d · %s。按 Esc、Ctrl+K 或点击空白处关闭。", PageCount, current, a.pageTitle(current)).Style(
+		closeHint := "按 Esc 或点击空白处关闭。"
+		if key := shortcutBindingOptionalNow(a, shortcutActionOpenPalette); key != "" {
+			closeHint = "按 Esc、" + key + " 或点击空白处关闭。"
+		}
+		ui.Textf("共 %d 页，当前页 %02d · %s。%s", PageCount, current, a.pageTitle(current), closeHint).Style(
 			s.FontSize(12), s.TextColor(s.Palette.TextMuted),
 		)
 		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {

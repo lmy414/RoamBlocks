@@ -2,6 +2,10 @@ package main
 
 // 第 8 页「命令面板与系统入口 · ⌘K 与更新提示」（#78）。
 //
+// 第二阶段 #146 起，任意页面的 Ctrl+K 由 command_search.go 在当前页面之上
+// 原位打开命令面板，目录和命令注册见 command_search.go 与 command_registry.go。
+// 第 8 页继续作为定稿页与 -page 8 回归入口，保留简略背景、右栏和更新提示：
+//
 // 定稿：design/mio-ui v12 的 08-system-overlays/08-System-Overlays.html 与本机
 // 参考实图 8.webp（1440×900，深色）。页面结构：
 //
@@ -15,18 +19,17 @@ package main
 //     更新提示条（v0.3.17 可用 · 修复终端缩放 · 稍后 / 查看更新）。
 //
 // 命令面板空查询保持定稿 9 条（快速跳转 3、常用操作 4、最近任务 2）；输入任意
-// 内容后可按页码（1..18、01、p8、page 8、第8页）或别名搜索全部 18 页，也可搜
-// 会话与常用操作。Up/Down 选中、Enter 或点击执行、Esc / 点击遮罩 / Ctrl+K 取消
-// 并返回前页；面板是窗口级 Modal 层，焦点进入搜索框、Tab 限制在面板与提示条内，
-// 关闭后把焦点还给前页（前一页默认焦点如 #63 输入器）。「稍后」只隐藏本次 App
-// 的提示条并把焦点还给搜索框；「查看更新」进入第 14 页并同步 Demo 导航到更新。
+// 内容后搜索 Bot、会话、任务、文件、记忆、计划、设置、模型命令、全局命令和页码
+// （1..18、01、p8、page 8、第8页）。Up/Down 选中、Enter 或点击执行。原位面板
+// 用 Esc / 点击遮罩 / Ctrl+K 取消时保留当前页面、焦点和窄窗抽屉；第 8 页样例上
+// 取消仍返回前页。面板是窗口级 Modal 层，焦点进入搜索框、Tab 限制在面板与提示条
+// 内，关闭后把焦点还给打开前的控件。「稍后」只隐藏本次 App 的提示条并把焦点还给
+// 搜索框；「查看更新」进入第 14 页并同步 Demo 导航到更新。
 //
 // 数据全部来自 #60 的本地演示状态与设计定稿文案，不访问网络、文件或真实会话。
 
 import (
 	"fmt"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -164,6 +167,7 @@ type p08Entry struct {
 	page     int    // target page, 1..18
 	keywords []string
 	tokens   []string // page number forms, e.g. "14", "p14", "第14页"
+	detail   []string // lower-priority searchable body text
 }
 
 // p08State is the page's local state kept in App.Local so every App (and every
@@ -356,491 +360,6 @@ func p08StatusTone(status string) kitTone {
 }
 
 // ---------------------------------------------------------------------------
-// Entries, search and execution
-
-// p08Entries builds the searchable catalog: the nine design defaults (reading
-// live labels from the shared demo) followed by all 18 pages.
-func p08Entries(a *App) []p08Entry {
-	d := a.Demo()
-	mioName := "Mio"
-	botName := "RoamBlocks 工程 Bot"
-	coordMeta := "运行中"
-	if d != nil {
-		if c := d.Contact(ContactMioID); c != nil && c.Name != "" {
-			mioName = c.Name
-		}
-		if c := d.Contact(ContactBotID); c != nil && c.Name != "" {
-			botName = c.Name
-		}
-		if sess := d.Session(SessionCoord); sess != nil && !sess.Running {
-			coordMeta = "已停止"
-		}
-	}
-	id12, title12, status12 := "#12", "侧栏与看板去杂乱", TaskDoing
-	id14, title14, status14 := "#14", "导航焦点与热更新", TaskReviewing
-	if d != nil {
-		if t := d.Task("#12"); t != nil {
-			if t.Title != "" {
-				title12 = t.Title
-			}
-			if t.Status != "" {
-				status12 = t.Status
-			}
-		}
-		if t := d.Task("#14"); t != nil {
-			if t.Title != "" {
-				title14 = t.Title
-			}
-			if t.Status != "" {
-				status14 = t.Status
-			}
-		}
-	}
-	entries := []p08Entry{
-		{
-			id: "quick:mio", group: "快速跳转", label: mioName, meta: "常驻",
-			avatar: "mio", page: 1,
-			keywords: []string{"mio", "对话", "主聊天", "聊天", "chat", "mio-main"},
-		},
-		{
-			id: "quick:bot", group: "快速跳转", label: botName, meta: "项目 Bot",
-			avatar: "eng", page: 5,
-			keywords: []string{"roamblocks", "工程 bot", "工程bot", "项目 bot", "bot"},
-		},
-		{
-			id: "quick:coord", group: "快速跳转", label: "统筹 · 侧栏重构", meta: coordMeta,
-			icon: "git-branch", page: 2,
-			keywords: []string{"统筹", "侧栏重构", "coord", "会话"},
-		},
-		{
-			id: "op:new-bot", group: "常用操作", label: "新建项目 Bot", meta: "⌘N",
-			icon: "plus", page: 12,
-			keywords: []string{"新建", "创建", "项目 bot", "bot", "new"},
-		},
-		{
-			id: "op:terminal", group: "常用操作", label: "打开独立安全终端", meta: "⌘\\",
-			icon: "terminal", page: 9,
-			keywords: []string{"安全终端", "终端", "pty", "terminal"},
-		},
-		{
-			id: "op:browser", group: "常用操作", label: "打开内置浏览器", meta: "⌘B",
-			icon: "globe", page: 5,
-			keywords: []string{"浏览器", "内置浏览器", "browser", "预览"},
-		},
-		{
-			id: "op:settings", group: "常用操作", label: "进入设置", meta: "⌘,",
-			icon: "settings", page: 7,
-			keywords: []string{"设置", "settings", "偏好", "模型"},
-		},
-		{
-			id: "task:12", group: "最近任务", label: id12 + " " + title12, meta: status12,
-			icon: "kanban", page: 11,
-			keywords: []string{"任务", "看板", "侧栏", "去杂乱", "#12", "12"},
-		},
-		{
-			id: "task:14", group: "最近任务", label: id14 + " " + title14, meta: status14,
-			icon: "shield", page: 11,
-			keywords: []string{"任务", "审查", "热更新", "导航焦点", "#14", "14"},
-		},
-	}
-	for _, spec := range p08PageSpecs {
-		entries = append(entries, p08Entry{
-			id:       fmt.Sprintf("page:%02d", spec.page),
-			group:    "全部页面",
-			label:    fmt.Sprintf("%02d · %s", spec.page, p08PageTitle(a, spec.page)),
-			meta:     "页面",
-			icon:     spec.icon,
-			page:     spec.page,
-			keywords: spec.aliases,
-			tokens:   p08PageTokens(spec.page),
-		})
-	}
-	return entries
-}
-
-// p08PageTitle returns the registered or fallback title of a page.
-func p08PageTitle(a *App, page int) string {
-	if a != nil {
-		if title := a.pageTitle(page); title != "" {
-			return title
-		}
-	}
-	if page >= 1 && page <= PageCount {
-		if title := desktopPageTitles[page]; title != "" {
-			return title
-		}
-	}
-	return fmt.Sprintf("页面 %d", page)
-}
-
-// p08PageTokens lists the page-number spellings a search can use.
-func p08PageTokens(page int) []string {
-	return []string{
-		strconv.Itoa(page),
-		fmt.Sprintf("%02d", page),
-		fmt.Sprintf("p%d", page),
-		fmt.Sprintf("p%02d", page),
-		fmt.Sprintf("page %d", page),
-		fmt.Sprintf("page%d", page),
-		fmt.Sprintf("第%d页", page),
-		fmt.Sprintf("第%02d页", page),
-	}
-}
-
-// p08NormalizeQuery lowercases and trims a search query.
-func p08NormalizeQuery(q string) string {
-	return strings.ToLower(strings.TrimSpace(q))
-}
-
-// p08ParsePageNumber reads a query that names a page by number: 14, 08, p8,
-// p08, page 8, page8, 第8页 or 第 8 页. A leading # is a task id (#12), not a
-// page number.
-func p08ParsePageNumber(q string) (int, bool) {
-	s := strings.ToLower(strings.TrimSpace(q))
-	if s == "" {
-		return 0, false
-	}
-	switch {
-	case strings.HasPrefix(s, "page"):
-		s = strings.TrimSpace(s[len("page"):])
-	case strings.HasPrefix(s, "p"):
-		s = strings.TrimSpace(s[len("p"):])
-	case strings.HasPrefix(s, "第"):
-		s = strings.TrimSpace(s[len("第"):])
-	}
-	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "页"))
-	if s == "" {
-		return 0, false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 || n > PageCount {
-		return 0, false
-	}
-	return n, true
-}
-
-// p08QueryDigits returns the digits of a page-number query, or "".
-func p08QueryDigits(q string) string {
-	lower := strings.ToLower(strings.TrimSpace(q))
-	switch {
-	case strings.HasPrefix(lower, "page"):
-		lower = strings.TrimSpace(lower[len("page"):])
-	case strings.HasPrefix(lower, "p"):
-		lower = strings.TrimSpace(lower[len("p"):])
-	case strings.HasPrefix(lower, "第"):
-		lower = strings.TrimSpace(lower[len("第"):])
-	}
-	lower = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(lower), "页"))
-	for _, r := range lower {
-		if r < '0' || r > '9' {
-			return ""
-		}
-	}
-	return lower
-}
-
-// p08IsPageEntry reports whether e is one of the 18 page entries (rather than
-// a default command that happens to land on a page).
-func p08IsPageEntry(e p08Entry) bool {
-	return strings.HasPrefix(e.id, "page:")
-}
-
-// p08MatchScore scores one entry against a normalized, non-empty query. A
-// higher score is a better match; 0 means no match.
-func p08MatchScore(e p08Entry, q string, num int, hasNum bool, digits string) int {
-	best := 0
-	raise := func(v int) {
-		if v > best {
-			best = v
-		}
-	}
-	if p08IsPageEntry(e) && hasNum {
-		two := fmt.Sprintf("%02d", e.page)
-		switch {
-		case e.page == num:
-			raise(1000)
-		case digits != "" && strings.HasPrefix(two, digits):
-			// "1" also lists pages 10–18 after page 1.
-			raise(450)
-		}
-	}
-	match := func(text string, score int) {
-		if text == "" {
-			return
-		}
-		lower := strings.ToLower(text)
-		switch {
-		case lower == q:
-			raise(score + 80)
-		case strings.Contains(lower, q):
-			raise(score)
-		}
-	}
-	match(e.label, 400)
-	match(e.meta, 180)
-	match(e.group, 120)
-	for _, kw := range e.keywords {
-		match(kw, 320)
-	}
-	for _, tk := range e.tokens {
-		match(tk, 260)
-	}
-	return best
-}
-
-// p08Filter returns the entries shown for query. An empty query keeps the nine
-// design results in design order; any other query searches the defaults and
-// all 18 pages, sorted by match score (ties keep catalog order).
-func p08Filter(entries []p08Entry, query string) []p08Entry {
-	q := p08NormalizeQuery(query)
-	defaults := entries
-	if len(defaults) > len(p08PageSpecs) && len(entries) >= 9 {
-		defaults = entries[:9]
-	}
-	if q == "" {
-		return defaults
-	}
-	num, hasNum := p08ParsePageNumber(q)
-	digits := p08QueryDigits(q)
-	type scored struct {
-		entry p08Entry
-		score int
-		order int
-	}
-	var hits []scored
-	for i, e := range entries {
-		if sc := p08MatchScore(e, q, num, hasNum, digits); sc > 0 {
-			hits = append(hits, scored{entry: e, score: sc, order: i})
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].score != hits[j].score {
-			return hits[i].score > hits[j].score
-		}
-		return hits[i].order < hits[j].order
-	})
-	out := make([]p08Entry, len(hits))
-	for i, h := range hits {
-		out[i] = h.entry
-	}
-	return out
-}
-
-// p08Results lists the entries for a query against the app's catalog.
-func p08Results(a *App, query string) []p08Entry {
-	return p08Filter(p08Entries(a), query)
-}
-
-// p08ClampSel keeps the selected index inside 0..n-1, defaulting to the first
-// row when the query shrank the list.
-func p08ClampSel(sel, n int) int {
-	if n <= 0 {
-		return -1
-	}
-	if sel < 0 || sel >= n {
-		return 0
-	}
-	return sel
-}
-
-// p08MoveSelection moves the active row up or down, wrapping at both ends,
-// and scrolls it into view.
-func p08MoveSelection(a *App, st *p08State, delta int) {
-	if st == nil || st.query == nil || st.sel == nil {
-		return
-	}
-	res := p08Results(a, st.query.Peek())
-	n := len(res)
-	if n == 0 {
-		return
-	}
-	cur := p08ClampSel(st.sel.Peek(), n)
-	next := (cur + delta) % n
-	if next < 0 {
-		next += n
-	}
-	st.sel.Set(next)
-	if el, ok := st.items[res[next].id]; ok && el.Valid() {
-		el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-	}
-}
-
-// p08Activate runs the selected row of the current query.
-func p08Activate(a *App, st *p08State) {
-	if st == nil || st.query == nil || st.sel == nil {
-		return
-	}
-	res := p08Results(a, st.query.Peek())
-	idx := p08ClampSel(st.sel.Peek(), len(res))
-	if idx < 0 {
-		return
-	}
-	p08Execute(a, res[idx])
-}
-
-// p08Execute runs one palette entry. Demo session/panel/navigation state is
-// kept in step with the page shown; the route itself always goes through
-// App.GoTo.
-func p08Execute(a *App, e p08Entry) {
-	if a == nil {
-		return
-	}
-	d := a.Demo()
-	switch e.id {
-	case "quick:mio":
-		if d != nil {
-			d.OpenSession(SessionMioMain)
-			d.SelectPane(PaneBoard)
-		}
-		p08Navigate(a, 1)
-	case "quick:bot":
-		if d != nil {
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneBrowser)
-		}
-		p08Navigate(a, 5)
-	case "quick:coord":
-		if d != nil {
-			d.OpenSession(SessionCoord)
-			d.SelectPane(PaneHistory)
-		}
-		p08Navigate(a, 2)
-	case "op:new-bot":
-		p08Navigate(a, 12)
-	case "op:terminal":
-		if d != nil {
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneTerminal)
-		}
-		p08Navigate(a, 9)
-	case "op:browser":
-		if d != nil {
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneBrowser)
-		}
-		p08Navigate(a, 5)
-	case "op:settings":
-		if d != nil {
-			d.SelectNav(NavSettings)
-		}
-		p08Navigate(a, 7)
-	case "task:12":
-		if d != nil {
-			d.OpenTask("#12")
-		}
-		p08Navigate(a, 11)
-	case "task:14":
-		if d != nil {
-			d.OpenTask("#14")
-		}
-		p08Navigate(a, 11)
-	default:
-		if e.page > 0 {
-			p08GoPage(a, e.page)
-		}
-	}
-}
-
-// p08GoPage opens any of the 18 pages from the palette, syncing the shared demo
-// session, pane or nav the page shows.
-func p08GoPage(a *App, page int) {
-	if page < 1 || page > PageCount {
-		return
-	}
-	if page == p08Page {
-		// Choosing the overlay page itself keeps the palette open and clears
-		// the query, as a fresh open.
-		if st := p08StateFor(a); st != nil {
-			if st.query != nil {
-				st.query.Set("")
-			}
-			if st.sel != nil {
-				st.sel.Set(0)
-			}
-			p08FocusSearch(st)
-		}
-		return
-	}
-	d := a.Demo()
-	if d != nil {
-		switch page {
-		case 1:
-			d.OpenSession(SessionMioMain)
-			d.SelectPane(PaneBoard)
-		case 2:
-			d.OpenSession(SessionCoord)
-			d.SelectPane(PaneHistory)
-		case 3:
-			d.OpenSession(SessionReview)
-		case 4:
-			d.BackToBoard()
-		case 5:
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneBrowser)
-		case 6:
-			d.SelectNav(NavSchedule)
-		case 7, 15, 16:
-			d.SelectNav(NavSettings)
-		case 9:
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneTerminal)
-		case 10:
-			d.OpenSession(SessionDev)
-			d.SelectPane(PaneFiles)
-		case 11:
-			if d.TaskID == "" {
-				d.OpenTask("#12")
-			}
-		case 13:
-			d.SelectNav(NavMemory)
-		case 14:
-			d.SelectNav(NavUpdate)
-		case 17:
-			d.OpenSession(SessionBotMain)
-			d.SelectPane(PaneHistory)
-		}
-	}
-	p08Navigate(a, page)
-}
-
-// p08Navigate leaves the overlay page and lands on page without keeping page 08
-// in the back history: closeOverlays returns to the page that opened the
-// palette (or page 1 when the app started on 08) and GoTo pushes that page, so
-// Back from the target returns to where the user came from.
-func p08Navigate(a *App, page int) {
-	if a == nil || page == p08Page {
-		return
-	}
-	if a.Page() == p08Page {
-		a.closeOverlays()
-	}
-	if a.Page() != page {
-		a.GoTo(page)
-	}
-}
-
-// p08Close cancels the palette and returns to the previous page (route.go's
-// closeOverlays: Back, or page 1 with no history).
-func p08Close(a *App) {
-	if a == nil {
-		return
-	}
-	a.closeOverlays()
-}
-
-// p08FocusSearch gives the keyboard focus back to the mounted command search.
-func p08FocusSearch(st *p08State) {
-	if st != nil && st.search.Valid() {
-		st.search.Focus()
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Overlay: scrim, command palette, update toast
 
 // p08Overlay draws the full-window layer registered for page 08: a modal
@@ -850,18 +369,13 @@ func p08Overlay(a *App) {
 	if a == nil {
 		return
 	}
-	st := p08StateFor(a)
-	if !st.drawn {
+	if !p08StateFor(a).drawn {
 		// An isolated route table replaced page 08 with its own draw function:
 		// leave that page free of this overlay.
 		return
 	}
 	// Each visit starts with an empty query and the first row selected.
-	updateFlowBind(a)
-	st.query = ui.NewSignal("")
-	st.sel = ui.NewSignal(0)
-	st.items = map[string]ui.Element{}
-	st.search = ui.Element{}
+	st := p08ResetState(a)
 	ui.Overlay(func() {
 		p08Layer(a, st)
 	})
@@ -878,12 +392,13 @@ func p08Layer(a *App, st *p08State) {
 
 	// The scrim has no animation in the design and closes the palette when
 	// pressed. Modal gives the layer focus confinement and focus restore.
+	// #147 弹层内按当前命令面板快捷键关闭，改绑后行为同步。
+	shortcutBind(a, shortcutActionOpenPalette, func() { p08Close(a) })
 	ui.Box().Style(s.Of(
 		s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 		s.Background(p08Scrim),
 	)).Modal().
 		OverlayShortcut(0, ui.KeyEscape, func() { p08Close(a) }).
-		OverlayShortcut(ui.Cmd, ui.KeyK, func() { p08Close(a) }).
 		OnClick(func() { p08Close(a) })
 
 	p08Palette(a, st, p, c, motionOn)
@@ -914,6 +429,7 @@ func p08Palette(a *App, st *p08State, p Colors, c *ui.Context, motionOn func() b
 	panel.Children(func() {
 		p08SearchRow(a, st, p)
 		ui.Dynamic(func() {
+			p08WatchSources(a)
 			q := st.query.Get()
 			toast := p08ToastShown(a, st)
 			results := p08Filter(p08Entries(a), q)

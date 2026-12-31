@@ -101,7 +101,7 @@ func shortcutPrefsSection(a *App, c Colors) {
 					shortcutSetNotice(uiState, "当前已是默认快捷键。", kitToneNeutral)
 				}
 			}).Disabled(func() bool { return !st.HasCustomLive() })
-			ui.Text("默认：Ctrl+\\ 折叠侧栏 · Ctrl+K 命令面板 · Ctrl+B 浏览器").Style(s.Of(
+			ui.Text("恢复默认只重置本区块的快捷键。").Style(s.Of(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.NoWrap(true),
 			))
