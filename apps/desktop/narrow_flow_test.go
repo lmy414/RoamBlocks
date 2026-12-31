@@ -1455,6 +1455,301 @@ func TestNarrowMaxFontZoom312WorkbenchAndTaskOps(t *testing.T) {
 	t18.Close()
 }
 
+func nfScrollUntilRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string, center ui.Point, w, h, dy float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 80; i++ {
+		if info, ok := tt.AccessByRole(role, name); ok && info.Bounds.W > 0 && info.Bounds.H > 0 {
+			nfInside(t, name, info.Bounds, w, h)
+			return info
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后找不到角色 %v %q；当前文字 %q", role, name, tt.Texts())
+	return ui.AccessInfo{}
+}
+
+func nfAssertNoHorizontalOverflow(t *testing.T, tt *ui.Tester, what string, w, h float32) {
+	t.Helper()
+	for _, info := range tt.AccessAll() {
+		switch info.Role {
+		case ui.RoleButton, ui.RoleTextField, ui.RoleComboBox, ui.RolePopUpButton, ui.RoleSwitch, ui.RoleRadio:
+		default:
+			continue
+		}
+		r := info.Bounds
+		if r.W <= 0 || r.H <= 0 {
+			continue
+		}
+		if r.X < -0.6 || r.X+r.W > w+0.6 || r.Y < -0.6 || r.Y+r.H > h+0.6 {
+			t.Errorf("%s 控件越界：%v %q %+v", what, info.Role, info.Name, r)
+		}
+	}
+}
+
+// TestNarrowP12BotSettingsMaxFontZoomAnd390 回归第 12 页 Bot 设置在
+// 390×480 标准与特大字号 125% + 界面缩放 125% 两种配置下的窄窗真实矩形、
+// 鼠标点击、说明文字宽度、弹层完整边界、多目录、角色会话与保存区。
+func TestNarrowP12BotSettingsMaxFontZoomAnd390(t *testing.T) {
+	const w, h = 390, 480
+	for _, tc := range []struct {
+		name string
+		max  bool
+	}{
+		{"390标准", false},
+		{"特大125缩放125", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(appearanceResetActive)
+			a := NewApp()
+			if tc.max {
+				st := appearanceFor(a)
+				st.SetFontPercent(125)
+				st.SetZoomPercent(125)
+			}
+			a.startAt(1)
+			tt := ui.NewTesterWith(a.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+			t.Cleanup(tt.Close)
+			tt.Frame()
+			tt.Frame()
+			// 真实路径：抽屉右键 Bot → Bot 设置。
+			nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+			botRow := nfByRole(t, tt, ui.RoleButton, "RoamBlocks 工程 Bot", w, h)
+			tt.RightClickAt(botRow.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			menuItem, ok := tt.AccessNamed("Bot 设置")
+			if !ok {
+				t.Fatalf("右键菜单缺少 Bot 设置：%q", tt.Texts())
+			}
+			nfInside(t, "Bot 设置菜单项", menuItem.Bounds, w, h)
+			if err := tt.Click("Bot 设置"); err != nil {
+				t.Fatalf("点击 Bot 设置菜单项失败：%v", err)
+			}
+			tt.Frame()
+			tt.Frame()
+			if a.Page() != 12 {
+				t.Fatalf("Bot 设置未进入第 12 页：page=%d", a.Page())
+			}
+			if _, open := tt.AccessByRole(ui.RoleMenu, "Bot 右键菜单"); open {
+				t.Error("进入 Bot 设置后右键菜单未关闭")
+			}
+			// 顶部保存区。
+			topSave := nfByRole(t, tt, ui.RoleButton, "保存配置", w, h)
+			if topSave.Bounds.W < 100 {
+				t.Errorf("顶部保存按钮宽度异常：%+v", topSave.Bounds)
+			}
+			nfAssertNoHorizontalOverflow(t, tt, "初始", w, h)
+
+			center := ui.Point{X: w / 2, Y: 220}
+			// 行标题和说明不再被挤空。
+			titleName := nfScrollUntilRole(t, tt, ui.RoleText, "Bot 名称", center, w, h, 36)
+			if titleName.Bounds.W < 40 {
+				t.Errorf("Bot 名称标题宽度 = %g", titleName.Bounds.W)
+			}
+			descName := nfScrollUntilStep(t, tt, "用于直聊与任务归属标识", center, w, h, 36)
+			if descName.Bounds.W < 140 {
+				t.Errorf("Bot 名称说明被挤掉：%+v", descName.Bounds)
+			}
+			nameField := nfScrollUntilRole(t, tt, ui.RoleTextField, "Bot 名称", center, w, h, 36)
+			nfInside(t, "Bot 名称输入", nameField.Bounds, w, h)
+			descDir := nfScrollUntilStep(t, tt, "仅可见并操作所选仓库目录", center, w, h, 36)
+			if descDir.Bounds.W < 140 {
+				t.Errorf("目录说明被挤掉：%+v", descDir.Bounds)
+			}
+			// 选择目录弹层完整边界与真实选择。
+			pickDir := nfScrollUntilRole(t, tt, ui.RoleButton, "选择目录", center, w, h, 36)
+			tt.ClickAt(pickDir.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			dirPopup := nfByRole(t, tt, ui.RolePopup, "选择示例项目目录", w, h)
+			nfInside(t, "选择示例项目目录弹层", dirPopup.Bounds, w, h)
+			optDir := nfScrollUntilRole(t, tt, ui.RoleButton, "owner/mio-docs", center, w, h, 0)
+			tt.ClickAt(optDir.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if got := p12StateOf(a).dir.Peek(); got != "owner/mio-docs" {
+				t.Errorf("真实选择目录后草稿 = %q", got)
+			}
+			if got := p12AccessNamedField(t, tt, "示例项目目录").Value; got != "owner/mio-docs" {
+				t.Errorf("选择目录后输入框 = %q", got)
+			}
+
+			// 添加目录弹层：示例目录、移除、自定义目录与添加到列表。
+			addDir := nfScrollUntilRole(t, tt, ui.RoleButton, "添加目录", center, w, h, 36)
+			tt.ClickAt(addDir.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			addPopup := nfByRole(t, tt, ui.RolePopup, "添加获准目录", w, h)
+			nfInside(t, "添加获准目录弹层", addPopup.Bounds, w, h)
+			sampleOpt, ok := tt.AccessByRole(ui.RoleButton, "owner/RoamBlocks-web")
+			if !ok {
+				t.Fatalf("添加目录弹层缺少示例目录：%q", tt.Texts())
+			}
+			nfInside(t, "示例目录项", sampleOpt.Bounds, w, h)
+			tt.ClickAt(sampleOpt.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if !dirListHas(p12StateOf(a).extraDirs.Peek(), "owner/RoamBlocks-web") {
+				t.Errorf("添加示例目录失败：%v", p12StateOf(a).extraDirs.Peek())
+			}
+			descExtra := nfScrollUntilStep(t, tt, "同一 Bot 可管理多个本地模拟目录", center, w, h, 36)
+			if descExtra.Bounds.W < 140 {
+				t.Errorf("多目录说明被挤掉：%+v", descExtra.Bounds)
+			}
+			extraText := nfScrollUntilStep(t, tt, "owner/RoamBlocks-web", center, w, h, 36)
+			nfInside(t, "已添加目录文本", extraText.Bounds, w, h)
+			removeBtn := nfScrollUntilRole(t, tt, ui.RoleButton, "移除目录 owner/RoamBlocks-web", center, w, h, 36)
+			tt.ClickAt(removeBtn.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if dirListHas(p12StateOf(a).extraDirs.Peek(), "owner/RoamBlocks-web") {
+				t.Error("移除目录按钮未移除示例目录")
+			}
+			// 重新打开添加目录，滚动到自定义目录并真实输入添加。
+			addDir = nfScrollUntilRole(t, tt, ui.RoleButton, "添加目录", center, w, h, 36)
+			tt.ClickAt(addDir.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			addPopup = nfByRole(t, tt, ui.RolePopup, "添加获准目录", w, h)
+			nfInside(t, "添加获准目录弹层2", addPopup.Bounds, w, h)
+			customIn := nfByRole(t, tt, ui.RoleTextField, "自定义目录", w, h)
+			tt.ClickAt(customIn.Bounds.Center())
+			tt.Frame()
+			tt.Type("owner/custom-demo")
+			addCustom := nfByRole(t, tt, ui.RoleButton, "添加到列表", w, h)
+			tt.ClickAt(addCustom.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if !dirListHas(p12StateOf(a).extraDirs.Peek(), "owner/custom-demo") {
+				t.Errorf("自定义目录未添加：%v", p12StateOf(a).extraDirs.Peek())
+			}
+			extraCustom := nfScrollUntilStep(t, tt, "owner/custom-demo", center, w, h, 36)
+			nfInside(t, "自定义目录文本", extraCustom.Bounds, w, h)
+
+			// 默认模型与推理档位：完整矩形、弹层与真实选择。
+			modelBtn := nfScrollUntilRole(t, tt, ui.RolePopUpButton, "默认模型", center, w, h, 36)
+			if modelBtn.Bounds.W < 180 {
+				t.Errorf("窄窗默认模型选择器过窄：%+v", modelBtn.Bounds)
+			}
+			tt.ClickAt(modelBtn.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			modelOpt, ok := tt.AccessNamed("GPT-5")
+			if !ok {
+				t.Fatalf("默认模型下拉缺少 GPT-5：%q", tt.Texts())
+			}
+			nfInside(t, "模型选项 GPT-5", modelOpt.Bounds, w, h)
+			tt.ClickAt(modelOpt.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if got := p12StateOf(a).model.Peek(); got != "GPT-5" {
+				t.Errorf("选择模型后草稿 = %q", got)
+			}
+			effortBtn := nfScrollUntilRole(t, tt, ui.RolePopUpButton, "默认推理档位", center, w, h, 36)
+			tt.ClickAt(effortBtn.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			effortOpt, ok := tt.AccessNamed("最大")
+			if !ok {
+				t.Fatalf("推理档位下拉缺少最大：%q", tt.Texts())
+			}
+			nfInside(t, "推理档位 最大", effortOpt.Bounds, w, h)
+			tt.ClickAt(effortOpt.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if got := p12StateOf(a).effort.Peek(); got != "max" {
+				t.Errorf("选择推理档位后草稿 = %q", got)
+			}
+			nfAssertNoHorizontalOverflow(t, tt, "模型档位选择后", w, h)
+
+			// 保存区：顶部保存真实点击并核对保存值和提示。
+			tt.Scroll(center, 0, -3000)
+			tt.Frame()
+			topSave = nfByRole(t, tt, ui.RoleButton, "保存配置", w, h)
+			tt.ClickAt(topSave.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			notice := nfScrollUntilStep(t, tt, "已保存到本地示例：侧栏与标签已同步。", center, w, h, 0)
+			nfInside(t, "保存提示", notice.Bounds, w, h)
+			if dirs := a.Demo().ProjectDirs(ContactBotID); !dirListEqual(dirs, []string{"owner/mio-docs", "owner/custom-demo"}) {
+				t.Errorf("保存后的多目录 = %v", dirs)
+			}
+			rc, ok := a.Demo().ProjectRole(ContactBotID, RoleMain)
+			if !ok || rc.Model != "GPT-5" || rc.Effort != "max" {
+				t.Errorf("保存后的默认模型与档位 = %+v ok=%v", rc, ok)
+			}
+			// 底部保存区完整边界与真实点击。
+			cancelBtn := nfScrollUntilRole(t, tt, ui.RoleButton, "取消", center, w, h, 36)
+			nfInside(t, "底部取消按钮", cancelBtn.Bounds, w, h)
+			saveBtns := nfScrollUntilNamedRoleButton(t, tt, "保存配置", center, w, h, 36)
+			if saveBtns.Bounds.W < 100 {
+				t.Errorf("底部保存按钮宽度异常：%+v", saveBtns.Bounds)
+			}
+			tt.ClickAt(saveBtns.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if a.Page() != 12 {
+				t.Fatalf("点击底部保存配置后离开第 12 页：page=%d", a.Page())
+			}
+			nfAssertNoHorizontalOverflow(t, tt, "底部保存区", w, h)
+
+			// 会话与角色行：说明不被挤掉，三个按钮真实可点；点击新建独立审查。
+			descRole := nfScrollUntilStep(t, tt, "新建统筹、执行或独立审查会话并立即进入", center, w, h, 36)
+			if descRole.Bounds.W < 140 {
+				t.Errorf("角色会话说明被挤掉：%+v", descRole.Bounds)
+			}
+			for _, btnName := range []string{"新建统筹会话", "新建执行会话", "新建独立审查"} {
+				btn := nfScrollUntilRole(t, tt, ui.RoleButton, btnName, center, w, h, 36)
+				if btn.Bounds.H < 40 {
+					t.Errorf("角色按钮 %s 高度不足：%+v", btnName, btn.Bounds)
+				}
+			}
+			reviewBefore := len(a.Demo().Sessions)
+			reviewBtn := nfScrollUntilRole(t, tt, ui.RoleButton, "新建独立审查", center, w, h, 36)
+			tt.ClickAt(reviewBtn.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if a.Page() != 3 {
+				t.Errorf("点击新建独立审查后 page=%d，期望 3", a.Page())
+			}
+			if sess := a.Demo().Session(a.CurrentSessionID()); sess == nil || sess.Role != RoleReviewer {
+				t.Errorf("新建独立审查会话角色不符：%+v", sess)
+			}
+			if len(a.Demo().Sessions) <= reviewBefore {
+				t.Error("新建独立审查未创建会话")
+			}
+			nfCheckClean(t, tt)
+		})
+	}
+}
+
+func p12AccessNamedField(t *testing.T, tt *ui.Tester, name string) ui.AccessInfo {
+	t.Helper()
+	info, ok := tt.AccessByRole(ui.RoleTextField, name)
+	if !ok {
+		t.Fatalf("找不到输入框 %q：%q", name, tt.Texts())
+	}
+	return info
+}
+
+// nfScrollUntilNamedRoleButton 找到可见的指定名称按钮（如底部保存按钮）。
+func nfScrollUntilNamedRoleButton(t *testing.T, tt *ui.Tester, name string, center ui.Point, w, h, dy float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 80; i++ {
+		for _, info := range tt.AccessAll() {
+			if info.Role == ui.RoleButton && info.Name == name && info.Bounds.W > 0 && info.Bounds.H > 0 {
+				nfInside(t, name, info.Bounds, w, h)
+				return info
+			}
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后找不到可见按钮 %q", name)
+	return ui.AccessInfo{}
+}
+
 // TestNarrowCapture149 在 MIO_CAPTURE_149 指定路径时输出原生脱敏实图：
 // 390×480 第18页共享草稿与抽屉搜索（合成数据），用于 PR 说明。
 func TestNarrowCapture149(t *testing.T) {
