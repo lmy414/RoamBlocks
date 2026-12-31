@@ -460,14 +460,14 @@ func TestP04BoardCreate(t *testing.T) {
 		t.Fatalf("second typing was not appended; texts %q", tt.Texts())
 	}
 
-	// 回车提交：追加 #22，进行中，负责人 Mio，浮层关闭，标题清空。
+	// 回车提交：追加 #22，默认排队，负责人 Mio，浮层关闭，标题清空。
 	tt.Key(0, ui.KeyEnter)
 	if len(d.Tasks) != 22 {
 		t.Fatalf("enter submit left %d tasks, want 22", len(d.Tasks))
 	}
 	created := d.Task("#22")
-	if created == nil || created.Title != "核对 04 页看板实图并验收" || created.Status != TaskDoing || created.OwnerID != ContactMioID {
-		t.Fatalf("created task = %+v, want #22 进行中 / Mio", created)
+	if created == nil || created.Title != "核对 04 页看板实图并验收" || created.Status != TaskQueued || created.OwnerID != ContactMioID {
+		t.Fatalf("created task = %+v, want #22 排队中 / Mio", created)
 	}
 	if tt.HasExactText("取消") {
 		t.Errorf("popover still open after submit")
@@ -475,7 +475,7 @@ func TestP04BoardCreate(t *testing.T) {
 	if !tt.HasExactText("22 项") || !tt.HasExactText("1–10 / 22") {
 		t.Errorf("count / pager not updated; texts %q", tt.Texts())
 	}
-	wantRows := []string{"#12", "#15", "#16", "#22", "#14", "#13", "#11", "#10", "#9", "#8"}
+	wantRows := []string{"#22", "#12", "#15", "#16", "#14", "#13", "#11", "#10", "#9", "#8"}
 	if got := p04RowIDs(tt); !slices.Equal(got, wantRows) {
 		t.Errorf("rows after create = %v, want %v", got, wantRows)
 	}
@@ -526,7 +526,7 @@ func TestP04BoardCreate(t *testing.T) {
 	if got := p04RowIDs(tt); len(got) != 10 || !slices.Contains(got, "#23") {
 		t.Errorf("new task #23 not on page 1: %v", got)
 	}
-	if created := d.Task("#23"); created == nil || !slices.ContainsFunc(d.Tasks, func(x *Task) bool { return x.ID == "#23" }) || created.Status != TaskDoing {
+	if created := d.Task("#23"); created == nil || !slices.ContainsFunc(d.Tasks, func(x *Task) bool { return x.ID == "#23" }) || created.Status != TaskQueued {
 		t.Errorf("task #23 missing or wrong status: %+v", created)
 	}
 
