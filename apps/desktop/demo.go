@@ -169,6 +169,10 @@ type Message struct {
 	// Attachments 是消息携带的本地合成附件（#144），只记录合成样例名称与大小说明，
 	// 不保存真实文件内容、路径或凭据。
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
+	// Kind 标记业务消息来源（#144），空字符串表示普通聊天问答。业务消息
+	// （交办来源与回报、计划结果、通知、记忆来源等）不允许编辑重发、重新
+	// 生成或重试覆盖。
+	Kind string `json:"kind,omitempty"`
 }
 
 // Block 是消息内的一个结构化块。

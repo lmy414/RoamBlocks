@@ -120,6 +120,7 @@ type composerStream struct {
 	cancel    func()
 	done      bool
 	requestID string // 关联的发送请求标识（#138），重试回复为空
+	targetID  string // 明确流式写入的目标消息编号（#144），空时兼容最后一条流式回复
 }
 
 // composerSessionFor resolves the conversation the composer and chat turns
@@ -699,9 +700,9 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			d.Touch()
 		}
 		if reply := composerCitationReply(citations); reply != "" {
-			conv.startReplyTextRequest(a, reply, req.ID)
+			conv.startReplyTextRequestFor(a, reply, req.ID, msg.ID)
 		} else {
-			conv.startSceneReply(a, query, names, req.ID)
+			conv.startSceneReplyFor(a, query, names, req.ID, msg.ID)
 		}
 	} else {
 		// An earlier reply for this request exists (streaming or interrupted):
@@ -753,11 +754,17 @@ func composerOffline(a *App) bool {
 // Demo marks the streaming message Stopped and the session not Running.
 func composerStop(a *App, conv *composerConv) {
 	requestID := ""
+	targetID := ""
 	if conv.stream != nil {
 		requestID = conv.stream.requestID
+		targetID = conv.stream.targetID
 	}
 	conv.cancelStream()
-	a.Demo().StopGeneration(conv.session)
+	if targetID != "" {
+		a.Demo().StopGenerationFor(conv.session, targetID)
+	} else {
+		a.Demo().StopGeneration(conv.session)
+	}
 	if requestID != "" {
 		connectionStoreFor(a).CompleteRequest(requestID)
 	}
@@ -779,6 +786,9 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 	}
 	sess := a.Demo().Session(conv.session)
 	if sess == nil || sess.Running {
+		return
+	}
+	if target != nil && !chatMessageCanRetry(a, conv.session, target) {
 		return
 	}
 	conv.cancelStream()
@@ -814,16 +824,16 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 		// #143：断线中断后的重试沿用同一请求编号，重启和重复重试不重复计费。
 		a.Demo().SimulateChatUsage(conv.session, "chat:"+interrupted.ID)
 		if replyText != "" {
-			conv.startReplyTextRequest(a, replyText, interrupted.ID)
+			conv.startReplyTextRequestFor(a, replyText, interrupted.ID, msg.ID)
 		} else {
-			conv.startSceneReply(a, query, atts, interrupted.ID)
+			conv.startSceneReplyFor(a, query, atts, interrupted.ID, msg.ID)
 		}
 		return
 	}
 	if replyText != "" {
-		conv.startReplyText(a, replyText)
+		conv.startReplyTextFor(a, replyText, msg.ID)
 	} else {
-		conv.startSceneReply(a, query, atts, "")
+		conv.startSceneReplyFor(a, query, atts, "", msg.ID)
 	}
 }
 
@@ -844,13 +854,27 @@ func (conv *composerConv) startReplyText(a *App, text string) {
 	conv.startStream(a, text, "")
 }
 
+func (conv *composerConv) startReplyTextFor(a *App, text, targetID string) {
+	conv.replies++
+	conv.startStreamFor(a, text, "", targetID)
+}
+
 func (conv *composerConv) startReplyTextRequest(a *App, text, requestID string) {
 	conv.replies++
 	conv.startStream(a, text, requestID)
 }
 
+func (conv *composerConv) startReplyTextRequestFor(a *App, text, requestID, targetID string) {
+	conv.replies++
+	conv.startStreamFor(a, text, requestID, targetID)
+}
+
 func (conv *composerConv) startStream(a *App, text, requestID string) {
-	st := &composerStream{full: []rune(text), requestID: requestID}
+	conv.startStreamFor(a, text, requestID, "")
+}
+
+func (conv *composerConv) startStreamFor(a *App, text, requestID, targetID string) {
+	st := &composerStream{full: []rune(text), requestID: requestID, targetID: targetID}
 	conv.stream = st
 	conv.schedule(a, st)
 }
@@ -866,9 +890,9 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 		rest := string(st.full[st.shown:])
 		st.shown = len(st.full)
 		if rest != "" {
-			a.Demo().AppendMockReplyChunk(conv.session, rest)
+			a.Demo().AppendMockReplyChunkFor(conv.session, st.targetID, rest)
 		}
-		a.Demo().FinishMockReply(conv.session)
+		a.Demo().FinishMockReplyFor(conv.session, st.targetID)
 		st.done = true
 		conv.stream = nil
 		if st.requestID != "" {
@@ -890,11 +914,11 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 			n = len(st.full) - st.shown
 		}
 		if n > 0 {
-			a.Demo().AppendMockReplyChunk(conv.session, string(st.full[st.shown:st.shown+n]))
+			a.Demo().AppendMockReplyChunkFor(conv.session, st.targetID, string(st.full[st.shown:st.shown+n]))
 			st.shown += n
 		}
 		if st.shown >= len(st.full) {
-			a.Demo().FinishMockReply(conv.session)
+			a.Demo().FinishMockReplyFor(conv.session, st.targetID)
 			st.done = true
 			conv.stream = nil
 			if st.requestID != "" {

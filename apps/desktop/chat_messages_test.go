@@ -157,8 +157,8 @@ func TestChatMessageLongOutputExpandAndCollapse(t *testing.T) {
 }
 
 // TestChatMessageEditAndResend 走用户路径：点击编辑重发、在行内输入
-// （含中文组词）、保存并重发，旧后续回复被替换为新场景回复；离线拒绝并
-// 保留原文，恢复后可再次重发。
+// （含中文组词）、保存并重发，改写站长消息并追加新场景回复，保留后续轮次；
+// 离线拒绝并保留原文，恢复后可再次重发。
 func TestChatMessageEditAndResend(t *testing.T) {
 	a := NewApp()
 	d := a.Demo()
@@ -201,20 +201,24 @@ func TestChatMessageEditAndResend(t *testing.T) {
 	}
 	tt.Frame()
 	sess := d.Session(SessionMioMain)
-	if len(sess.Messages) != seed+2 {
-		t.Fatalf("保存并重发后消息数 = %d，期望 %d（改写消息 + 新回复）", len(sess.Messages), seed+2)
+	if len(sess.Messages) != seed+3 {
+		t.Fatalf("保存并重发后消息数 = %d，期望 %d（改写消息 + 保留旧回复 + 新回复）", len(sess.Messages), seed+3)
 	}
 	if got := chatMessageDisplayMarkdown(sess.Messages[seed]); !strings.Contains(got, "修改版") {
 		t.Errorf("改写后的消息 = %q", got)
 	}
-	if sess.Messages[seed+1].ID == oldReply.ID || !sess.Messages[seed+1].Streaming {
-		t.Fatalf("新回复 = %+v", sess.Messages[seed+1])
+	if sess.Messages[seed+1].ID != oldReply.ID || composerMessageText(sess.Messages[seed+1]) != "旧模拟回复" {
+		t.Errorf("后续旧回复被改动：%+v", sess.Messages[seed+1])
+	}
+	newReply := sess.Messages[seed+2]
+	if newReply.ID == oldReply.ID || !newReply.Streaming {
+		t.Fatalf("新回复 = %+v", newReply)
 	}
 	tt.Advance(4 * time.Second)
-	if sess.Messages[seed+1].Streaming || sess.Running {
-		t.Errorf("新回复未完成：streaming=%v running=%v", sess.Messages[seed+1].Streaming, sess.Running)
+	if newReply.Streaming || sess.Running {
+		t.Errorf("新回复未完成：streaming=%v running=%v", newReply.Streaming, sess.Running)
 	}
-	if got := composerMessageText(sess.Messages[seed+1]); !strings.Contains(got, "本地模拟回复") || !strings.Contains(got, "任务 #12") {
+	if got := composerMessageText(newReply); !strings.Contains(got, "本地模拟回复") || !strings.Contains(got, "任务 #12") {
 		t.Errorf("新回复正文 = %q", got)
 	}
 }
@@ -274,9 +278,9 @@ func TestChatMessageRegenerateStop(t *testing.T) {
 	}
 }
 
-// TestChatRewriteUserMessageKeepsAttachmentsAndTruncatesTail 核对编辑重发改写
-// 站长消息时保留合成附件并截断后续所有消息，正在生成时拒绝改写。
-func TestChatRewriteUserMessageKeepsAttachmentsAndTruncatesTail(t *testing.T) {
+// TestChatRewriteUserMessageKeepsAttachmentsAndLaterTurns 核对编辑重发改写
+// 站长消息时保留合成附件、保留后续全部轮次与来源记录，正在生成时拒绝改写。
+func TestChatRewriteUserMessageKeepsAttachmentsAndLaterTurns(t *testing.T) {
 	d := newDemo()
 	seed := len(d.Session(SessionMioMain).Messages)
 	user := chatAppendUser(d, SessionMioMain, "看下附件\n附件：guard.log")
@@ -284,27 +288,23 @@ func TestChatRewriteUserMessageKeepsAttachmentsAndTruncatesTail(t *testing.T) {
 	tail2 := chatAppendUser(d, SessionMioMain, "继续问")
 	tail3 := d.AppendMockReply(SessionMioMain, "回复二")
 	userID := user.ID
-	removed, ok := d.RewriteUserMessage(SessionMioMain, userID, "改写后的问题")
-	if !ok {
+	if !d.RewriteUserMessage(SessionMioMain, userID, "改写后的问题") {
 		t.Fatal("RewriteUserMessage 应成功")
 	}
-	if len(removed) != 3 {
-		t.Fatalf("应截断后续 3 条消息，实际 %d：%v", len(removed), removed)
-	}
-	for _, id := range []string{tail1.ID, tail2.ID, tail3.ID} {
-		found := false
-		for _, r := range removed {
-			if r == id {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("被截断消息 %s 未返回", id)
-		}
-	}
 	sess := d.Session(SessionMioMain)
-	if len(sess.Messages) != seed+1 || sess.Messages[seed].ID != userID {
-		t.Fatalf("截断后会话消息 = %d", len(sess.Messages))
+	if len(sess.Messages) != seed+4 {
+		t.Fatalf("编辑后消息数 = %d，期望保留全部 %d 条", len(sess.Messages), seed+4)
+	}
+	if sess.Messages[seed].ID != userID {
+		t.Fatalf("消息顺序被改变：%+v", sess.Messages[seed])
+	}
+	for i, want := range []struct {
+		id, text string
+	}{{tail1.ID, "回复一"}, {tail2.ID, "继续问"}, {tail3.ID, "回复二"}} {
+		m := sess.Messages[seed+1+i]
+		if m.ID != want.id || composerMessageText(m) != want.text {
+			t.Errorf("后续第 %d 条被改动：%+v", i+1, m)
+		}
 	}
 	m := sess.Messages[seed]
 	if got := composerMessageText(m); got != "改写后的问题" {
@@ -315,11 +315,184 @@ func TestChatRewriteUserMessageKeepsAttachmentsAndTruncatesTail(t *testing.T) {
 	}
 	// 正在生成时拒绝改写。
 	sess.Running = true
-	if _, ok := d.RewriteUserMessage(SessionMioMain, userID, "再次改写"); ok {
+	if d.RewriteUserMessage(SessionMioMain, userID, "再次改写") {
 		t.Error("正在生成的会话不应允许改写消息")
 	}
 	if got := composerMessageText(m); got != "改写后的问题" {
 		t.Errorf("被拒绝后正文被改变：%q", got)
+	}
+	sess.Running = false
+	// 业务消息拒绝改写。
+	user.Kind = MessageKindDelegateSource
+	if d.RewriteUserMessage(SessionMioMain, userID, "再改写") {
+		t.Error("业务来源消息不应允许改写")
+	}
+}
+
+// TestChatMessageOperationsProtectBusinessMessages 核对交办来源与回报、计划
+// 结果、通知和记忆来源消息受到保护，既不渲染也不能编辑、重新生成或重试覆盖，
+// 旧存档没有 Kind 时仍能按来源记录识别。
+func TestChatMessageOperationsProtectBusinessMessages(t *testing.T) {
+	a := NewApp()
+	a.GoTo(1)
+	d := a.Demo()
+	ordinary := chatAppendUser(d, SessionMioMain, "普通问题")
+	d.AppendMockReply(SessionMioMain, "普通回复")
+
+	s := delegateSceneFor(a)
+	res, err := s.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Text: "交办：保护业务记录", RequestKey: "protect-1",
+	})
+	if err != nil || res.Task == nil {
+		t.Fatalf("交办失败：%v", err)
+	}
+	sess := d.Session(SessionMioMain)
+	source, _ := chatFindMessage(sess, res.Binding.SourceMessageID)
+	if source == nil || source.Kind != MessageKindDelegateSource || !chatMessageProtected(a, SessionMioMain, source) {
+		t.Fatalf("交办来源未标记保护：%+v", source)
+	}
+	reports := s.ReportsForTask(res.Task.ID)
+	if len(reports) == 0 {
+		t.Fatal("交办未产生回报")
+	}
+	reportMsgID := reports[0].MessageIDs[SessionMioMain]
+	reportMsg, _ := chatFindMessage(sess, reportMsgID)
+	if reportMsg == nil || reportMsg.Kind != MessageKindDelegateReport || !chatMessageProtected(a, SessionMioMain, reportMsg) {
+		t.Fatalf("交办回报未标记保护：%+v", reportMsg)
+	}
+
+	// 旧存档没有 Kind 时，仍按绑定与回报里的消息编号保护。
+	source.Kind = ""
+	reportMsg.Kind = ""
+	if !chatMessageProtected(a, SessionMioMain, source) || !chatMessageProtected(a, SessionMioMain, reportMsg) {
+		t.Fatal("旧来源记录未按绑定与回报消息编号保护")
+	}
+	source.Kind = MessageKindDelegateSource
+	reportMsg.Kind = MessageKindDelegateReport
+
+	conv := composerConvFor(a, 1)
+	countBefore := len(sess.Messages)
+	reportText := composerMessageText(reportMsg)
+	if composerEditAndResend(a, conv, source.ID, "改写交办来源") {
+		t.Error("不应允许编辑交办来源")
+	}
+	if composerEditAndResend(a, conv, reportMsg.ID, "改写交办回报") {
+		t.Error("不应允许编辑交办回报")
+	}
+	if composerRegenerateMessage(a, conv, reportMsg) {
+		t.Error("不应允许重新生成交办回报")
+	}
+	composerRetryMessage(a, conv, reportMsg)
+	if len(sess.Messages) != countBefore || composerMessageText(reportMsg) != reportText || reportMsg.Streaming {
+		t.Errorf("业务回报被操作改动：count %d → %d，text %q", countBefore, len(sess.Messages), composerMessageText(reportMsg))
+	}
+
+	// 计划结果与通知消息。
+	scheduleMsg := &Message{ID: "sched-msg-1", Origin: OriginMock, Author: "Mio", Time: "刚刚", Blocks: []Block{prose("定时计划模拟执行成功")}, Kind: MessageKindScheduleResult}
+	if !d.AppendMessage(SessionMioMain, scheduleMsg) {
+		t.Fatal("追加计划结果失败")
+	}
+	noticeMsg := &Message{ID: "notice-msg-1", Origin: OriginMock, Author: "Mio", Time: "刚刚", Blocks: []Block{prose("任务结果通知")}, Kind: MessageKindNotice}
+	if !d.AppendMessage(SessionMioMain, noticeMsg) {
+		t.Fatal("追加通知失败")
+	}
+	if kind, _ := chatMessageProtection(a, SessionMioMain, scheduleMsg); kind != MessageKindScheduleResult {
+		t.Errorf("计划结果保护类型 = %q", kind)
+	}
+	if kind, _ := chatMessageProtection(a, SessionMioMain, noticeMsg); kind != MessageKindNotice {
+		t.Errorf("通知保护类型 = %q", kind)
+	}
+	if composerRegenerateMessage(a, conv, scheduleMsg) || composerRegenerateMessage(a, conv, noticeMsg) {
+		t.Error("计划结果和通知不应允许重新生成")
+	}
+	composerRetryMessage(a, conv, scheduleMsg)
+	if scheduleMsg.Streaming || composerMessageText(scheduleMsg) != "定时计划模拟执行成功" {
+		t.Error("计划结果被重试改动")
+	}
+
+	// 记忆来源即使没有 Kind，也按来源记录保护。
+	store := memoryStoreFor(a)
+	cand := store.AddCandidate(MemoryCandidate{
+		Title: "普通问题来源", Detail: "来自普通问题", Scope: MemoryScopePersonal,
+		Source: "站长 · Mio 主对话", SourceSessionID: SessionMioMain, SourceMessageID: ordinary.ID,
+	})
+	if !chatMessageProtected(a, SessionMioMain, ordinary) {
+		t.Errorf("记忆候选来源未受保护：%+v", cand)
+	}
+	if composerEditAndResend(a, conv, ordinary.ID, "改写记忆来源") {
+		t.Error("不应允许编辑记忆来源消息")
+	}
+
+	// 界面只保留复制，不显示编辑重发、重试或重新生成。
+	reportMsg.Kind = "" // 使用来源记录识别也能保护
+	tt := openChatMessages(t, a, 1, true, []*Message{reportMsg})
+	if !tt.HasExactText("交办回报") || !tt.HasText("复制") {
+		t.Errorf("业务回报缺少保护标识或复制：%q", tt.Texts())
+	}
+	for _, forbidden := range []string{"重新生成", "重试", "编辑重发"} {
+		if tt.HasText(forbidden) {
+			t.Errorf("业务回报不应显示 %q：%q", forbidden, tt.Texts())
+		}
+	}
+}
+
+// TestChatStreamWritesExplicitNonLastTarget 核对流式追加、结束与停止按明确的
+// 目标消息编号执行，非末条消息不会误写到最后一条或连带停止其他消息。
+func TestChatStreamWritesExplicitNonLastTarget(t *testing.T) {
+	a := NewApp()
+	d := a.Demo()
+	chatAppendUser(d, SessionMioMain, "非末条目标")
+	first := d.AppendMockReply(SessionMioMain, "第一条")
+	later := d.AppendMockReply(SessionMioMain, "第二条")
+	first.Streaming = true
+	later.Streaming = true
+	d.Session(SessionMioMain).Running = true
+
+	if !d.AppendMockReplyChunkFor(SessionMioMain, first.ID, "追加到第一条") {
+		t.Fatal("向指定非末条写入失败")
+	}
+	if got := composerMessageText(first); got != "第一条追加到第一条" {
+		t.Errorf("目标消息 = %q", got)
+	}
+	if got := composerMessageText(later); got != "第二条" {
+		t.Errorf("后续消息被误写：%q", got)
+	}
+	if !d.FinishMockReplyFor(SessionMioMain, first.ID) {
+		t.Fatal("结束指定消息失败")
+	}
+	if first.Streaming || !later.Streaming {
+		t.Errorf("结束状态异常：first=%v later=%v", first.Streaming, later.Streaming)
+	}
+
+	// 非末条重新流式写入只覆盖目标主体，即使后面的消息仍在流式也不受影响。
+	conv := composerConvFor(a, 1)
+	conv.ctx = nil
+	first.Blocks = []Block{prose("")}
+	first.Streaming = true
+	first.Stopped = false
+	later.Streaming = true
+	d.Session(SessionMioMain).Running = true
+	conv.startStreamFor(a, "目标重新输出", "", first.ID)
+	if got := composerMessageText(first); got != "目标重新输出" {
+		t.Errorf("明确目标的流式结果 = %q", got)
+	}
+	if got := composerMessageText(later); got != "第二条" {
+		t.Errorf("后续消息被流式误写：%q", got)
+	}
+	if first.Streaming || !later.Streaming {
+		t.Errorf("结束后流式状态异常：first=%v later=%v", first.Streaming, later.Streaming)
+	}
+
+	// 停止指定非末条消息不影响其他流式消息。
+	first.Streaming = true
+	later.Streaming = true
+	d.Session(SessionMioMain).Running = true
+	if !d.StopGenerationFor(SessionMioMain, first.ID) {
+		t.Fatal("停止指定消息失败")
+	}
+	if !first.Stopped || first.Streaming || !later.Streaming || later.Stopped {
+		t.Errorf("停止目标不精确：first=%+v later=%+v", first, later)
 	}
 }
 

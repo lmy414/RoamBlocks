@@ -60,10 +60,11 @@ func TestChatOperationsOnPage(t *testing.T) {
 		t.Errorf("发送后的消息渲染不完整：%q", tt.Texts())
 	}
 
-	// 编辑重发：改写站长消息并生成新的场景回复。
+	// 编辑重发：改写站长消息并追加新的场景回复，保留后续旧回复。
 	chatScrollToLatest(sessionWorkspaceFor(a).chatScrollState(SessionMioMain))
 	tt.Frame()
 	tt.Frame()
+	usageBeforeEdit := len(d.UsageRecordsForSession(SessionMioMain))
 	if err := tt.Click("编辑重发"); err != nil {
 		t.Fatal(err)
 	}
@@ -76,18 +77,25 @@ func TestChatOperationsOnPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(sess.Messages) != seed+2 {
-		t.Fatalf("编辑重发后消息数 = %d，期望 %d", len(sess.Messages), seed+2)
+	if len(sess.Messages) != seed+3 {
+		t.Fatalf("编辑重发后消息数 = %d，期望 %d", len(sess.Messages), seed+3)
 	}
-	edited, renewed := sess.Messages[seed], sess.Messages[seed+1]
+	edited, kept, renewed := sess.Messages[seed], sess.Messages[seed+1], sess.Messages[seed+2]
 	if got := chatMessageDisplayMarkdown(edited); got != "第一版本地问题 修改" {
 		t.Errorf("编辑后的消息 = %q", got)
 	}
 	if len(edited.Attachments) != 1 || edited.Attachments[0].Name != "guard.log" {
 		t.Errorf("编辑重发丢失附件：%+v", edited.Attachments)
 	}
+	if kept.ID != reply.ID || composerMessageText(kept) != composerMessageText(reply) {
+		t.Errorf("编辑重发改动了旧回复：%+v", kept)
+	}
 	if renewed.ID == reply.ID || !renewed.Streaming {
 		t.Fatalf("编辑重发未新建回复：%+v", renewed)
+	}
+	usageEdit := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageEdit) != usageBeforeEdit+1 || !strings.HasPrefix(usageEdit[len(usageEdit)-1].RequestID, "edit:") {
+		t.Errorf("编辑重发用量记录 = %+v，期望新增一笔 edit:", usageEdit)
 	}
 	tt.Advance(3 * time.Second)
 	tt.Frame()
@@ -98,16 +106,25 @@ func TestChatOperationsOnPage(t *testing.T) {
 		t.Errorf("编辑后的回复正文 = %q", got)
 	}
 
-	// 重新生成：原位置流式输出，可以停止，停止后不再追加。
+	// 重新生成：原位置流式输出，可以停止，停止后不再追加；每次主动重新生成计一笔用量。
 	chatScrollToLatest(sessionWorkspaceFor(a).chatScrollState(SessionMioMain))
 	tt.Frame()
 	tt.Frame()
-	if err := tt.Click("重新生成"); err != nil {
-		t.Fatal(err)
+	usageBeforeRegen := len(d.UsageRecordsForSession(SessionMioMain))
+	conv := composerConvFor(a, 1)
+	if !composerRegenerateMessage(a, conv, renewed) {
+		t.Fatal("重新生成失败")
 	}
 	tt.Frame()
-	if !renewed.Streaming || !sess.Running || len(sess.Messages) != seed+2 {
+	if !renewed.Streaming || !sess.Running || len(sess.Messages) != seed+3 {
 		t.Fatalf("重新生成状态异常：%+v running=%v", renewed, sess.Running)
+	}
+	if composerRegenerateMessage(a, conv, renewed) {
+		t.Fatal("生成中不应再次启动重新生成")
+	}
+	usageRegen := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageRegen) != usageBeforeRegen+1 || !strings.HasPrefix(usageRegen[len(usageRegen)-1].RequestID, "regen:") {
+		t.Errorf("重新生成用量记录 = %+v，期望新增一笔 regen:", usageRegen)
 	}
 	tt.Advance(100 * time.Millisecond)
 	if err := tt.Click("停止生成"); err != nil {
@@ -129,6 +146,263 @@ func TestChatOperationsOnPage(t *testing.T) {
 
 func workspaceAttachmentsForTest(a *App, sessionID string) []ChatAttachment {
 	return sessionWorkspaceFor(a).Attachments(sessionID)
+}
+
+func chatBringIntoView(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	chat, ok := tt.AccessNamed("对话消息")
+	if !ok {
+		t.Fatalf("找不到对话消息滚动区：%q", tt.Texts())
+	}
+	center := ui.Point{X: chat.Bounds.X + chat.Bounds.W/2, Y: chat.Bounds.Y + chat.Bounds.H/2}
+	var lastErr error
+	for i := 0; i < 24; i++ {
+		if err := tt.Click(label); err == nil {
+			return
+		} else {
+			lastErr = err
+		}
+		info, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("找不到 %q：%q", label, tt.Texts())
+		}
+		top := chat.Bounds.Y + 8
+		dy := info.Bounds.Y - (chat.Bounds.Y + 80)
+		if info.Bounds.Y >= top {
+			dy = info.Bounds.Y - (chat.Bounds.Y + chat.Bounds.H - 100)
+		}
+		if dy > -8 && dy < 8 {
+			dy = 60
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+		tt.Frame()
+	}
+	t.Fatalf("滚动后仍不可点击 %q：%v", label, lastErr)
+}
+
+// TestChatDelegateReportsSurviveEditAndRegenerateRestart 复现验收退回场景：
+// 普通聊天→交办→两轮执行→8 条回报，尝试重新生成最后一条结案回报与编辑
+// 最早的普通站长消息，再重启，核对 8 条回报的文本与消息编号全部保留。
+func TestChatDelegateReportsSurviveEditAndRegenerateRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "issue144-reports.json")
+	a, st := wsTestAttach(t, path)
+	a.startAt(1)
+	tt := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{Now: chatIntegrationNow()})
+	d := a.Demo()
+	sess := d.Session(SessionMioMain)
+	seed := len(sess.Messages)
+	tt.Frame()
+
+	// 1. 普通聊天问答。
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("先聊一句普通问题")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if len(sess.Messages) != seed+2 {
+		t.Fatalf("普通聊天后消息数 = %d，期望 %d", len(sess.Messages), seed+2)
+	}
+	ordinaryUser, ordinaryReply := sess.Messages[seed], sess.Messages[seed+1]
+	ordinaryReplyText := composerMessageText(ordinaryReply)
+
+	// 2. 交办并推进两轮，产生 8 条回报（派单、开始、提交、退回、开始、提交、待验收、结案）。
+	s := delegateSceneFor(a)
+	res, err := s.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Text: "交办：本地模拟两轮回报保护", RequestKey: "issue144-eight-reports",
+	})
+	if err != nil || res.Task == nil || res.Binding == nil {
+		t.Fatalf("交办失败：%v", err)
+	}
+	taskID := res.Task.ID
+	if !s.AdvanceDelegatedTask(taskID) {
+		t.Fatal("第 1 轮推进失败")
+	}
+	if !s.ReviewDelegatedTaskRound(taskID, 1, false, "补充第 1 轮证据") {
+		t.Fatal("第 1 轮审查退回失败")
+	}
+	if !s.AdvanceDelegatedTask(taskID) {
+		t.Fatal("第 2 轮推进失败")
+	}
+	if !s.ReviewDelegatedTaskRound(taskID, 2, true, "第 2 轮复核通过") {
+		t.Fatal("第 2 轮审查通过失败")
+	}
+	task := d.Task(taskID)
+	if task == nil || task.Status != TaskAwaitingAcceptance {
+		t.Fatalf("待验收状态 = %+v", task)
+	}
+	for i := range task.Criteria {
+		if !d.SetCriterion(taskID, i, true) {
+			t.Fatalf("勾选验收标准 %d 失败", i)
+		}
+	}
+	if !s.AcceptDelegatedTask(taskID, "验收通过") {
+		t.Fatal("验收结案失败")
+	}
+	reports := s.ReportsForTask(taskID)
+	if len(reports) != 8 {
+		kinds := make([]string, 0, len(reports))
+		for _, r := range reports {
+			kinds = append(kinds, r.Kind)
+		}
+		t.Fatalf("回报数 = %d，期望 8：%v", len(reports), kinds)
+	}
+	if len(sess.Messages) != 13 {
+		t.Fatalf("两轮回报后 Mio 消息数 = %d，期望 13（2 条示例 + 2 条普通聊天 + 1 条交办来源 + 8 条回报）", len(sess.Messages))
+	}
+	type reportSnap struct {
+		id, kind, text string
+		messageIDs     map[string]string
+	}
+	snaps := make([]reportSnap, 0, len(reports))
+	for _, r := range reports {
+		mids := map[string]string{}
+		for sid, mid := range r.MessageIDs {
+			mids[sid] = mid
+			msg, _ := chatFindMessage(d.Session(sid), mid)
+			if msg == nil || composerMessageText(msg) != r.Text {
+				t.Fatalf("回报 %s 在会话 %s 的消息 %s 文本不符", r.ID, sid, mid)
+			}
+			if !chatMessageProtected(a, sid, msg) {
+				t.Fatalf("回报 %s 在会话 %s 的消息 %s 未受保护", r.ID, sid, mid)
+			}
+		}
+		snaps = append(snaps, reportSnap{id: r.ID, kind: r.Kind, text: r.Text, messageIDs: mids})
+	}
+
+	assertReportsIntact := func(label string, app *App, demo *Demo, scene *DelegateScene) {
+		t.Helper()
+		got := scene.ReportsForTask(taskID)
+		if len(got) != len(snaps) {
+			t.Fatalf("%s：回报数 = %d，期望 %d", label, len(got), len(snaps))
+		}
+		for i, want := range snaps {
+			r := got[i]
+			if r.ID != want.id || r.Kind != want.kind || r.Text != want.text {
+				t.Fatalf("%s：第 %d 条回报被改动：%+v", label, i, r)
+			}
+			for sid, mid := range want.messageIDs {
+				if r.MessageIDs[sid] != mid {
+					t.Fatalf("%s：回报 %s 在会话 %s 的消息编号 = %q，期望 %q", label, r.ID, sid, r.MessageIDs[sid], mid)
+				}
+				msg, _ := chatFindMessage(demo.Session(sid), mid)
+				if msg == nil || composerMessageText(msg) != want.text {
+					t.Fatalf("%s：回报 %s 在会话 %s 的消息 %s 文本丢失或被覆盖", label, r.ID, sid, mid)
+				}
+				if !chatMessageProtected(app, sid, msg) {
+					t.Fatalf("%s：回报 %s 的消息 %s 失去保护", label, r.ID, mid)
+				}
+			}
+		}
+	}
+	assertReportsIntact("操作前", a, d, s)
+
+	// 3. 尝试重新生成最后一条结案回报：应被拒绝，消息与回报均不变。
+	lastReport := reports[len(reports)-1]
+	lastMsgID := lastReport.MessageIDs[SessionMioMain]
+	lastMsg, _ := chatFindMessage(sess, lastMsgID)
+	if lastMsg == nil {
+		t.Fatalf("找不到结案回报消息 %s", lastMsgID)
+	}
+	conv := composerConvFor(a, 1)
+	if composerRegenerateMessage(a, conv, lastMsg) {
+		t.Fatal("不应允许重新生成结案回报")
+	}
+	if lastMsg.Streaming || composerMessageText(lastMsg) != lastReport.Text || lastMsg.ID != lastMsgID {
+		t.Errorf("结案回报被重新生成覆盖：%+v", lastMsg)
+	}
+	if lastMsg.Kind == "" && !chatMessageProtected(a, SessionMioMain, lastMsg) {
+		t.Error("结案回报失去保护标记")
+	}
+
+	// 4. 编辑最早的普通站长消息并保存：保留后续全部轮次与 8 条回报，
+	//    只改写原消息并追加一条新回复，同时记一笔编辑重发用量。
+	usageBeforeEdit := len(d.UsageRecordsForSession(SessionMioMain))
+	chatBringIntoView(t, tt, "编辑重发")
+	tt.Frame()
+	if err := tt.Focus("编辑消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(" 已补充")
+	chatBringIntoView(t, tt, "保存并重发")
+	tt.Frame()
+	if len(sess.Messages) != 14 {
+		t.Fatalf("编辑后消息数 = %d，期望 14（原有 13 条 + 新回复）", len(sess.Messages))
+	}
+	if got := chatMessageDisplayMarkdown(ordinaryUser); !strings.Contains(got, "已补充") {
+		t.Errorf("最早普通消息未改写：%q", got)
+	}
+	if ordinaryReply.ID == "" || composerMessageText(ordinaryReply) != ordinaryReplyText {
+		t.Errorf("旧普通回复被编辑重发改动：%+v", ordinaryReply)
+	}
+	assertReportsIntact("编辑重发后", a, d, s)
+	usageEdit := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageEdit) != usageBeforeEdit+1 || !strings.HasPrefix(usageEdit[len(usageEdit)-1].RequestID, "edit:") {
+		t.Errorf("编辑重发用量 = %+v，期望新增一笔 edit:", usageEdit)
+	}
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+
+	// 5. 对非末条普通回复重新生成：写入目标普通回复，不波及其他轮次与回报；
+	//    每次主动重新生成记一笔用量，重复触发不重复计费。
+	usageBeforeRegen := len(d.UsageRecordsForSession(SessionMioMain))
+	if !composerRegenerateMessage(a, conv, ordinaryReply) {
+		t.Fatal("非末条普通回复重新生成失败")
+	}
+	if !ordinaryReply.Streaming || !sess.Running {
+		t.Fatalf("重新生成状态异常：%+v running=%v", ordinaryReply, sess.Running)
+	}
+	if composerRegenerateMessage(a, conv, ordinaryReply) {
+		t.Fatal("生成中不应重复启动重新生成")
+	}
+	if lastMsg.Streaming {
+		t.Fatal("非末条重新生成不应写到最后一条回报")
+	}
+	tt.Advance(100 * time.Millisecond)
+	assertReportsIntact("非末条重新生成中途", a, d, s)
+	usageRegen := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageRegen) != usageBeforeRegen+1 || !strings.HasPrefix(usageRegen[len(usageRegen)-1].RequestID, "regen:") {
+		t.Errorf("重新生成用量 = %+v，期望新增一笔 regen:", usageRegen)
+	}
+	composerStop(a, conv)
+	tt.Frame()
+	if !ordinaryReply.Stopped || ordinaryReply.Streaming || lastMsg.Stopped || lastMsg.Streaming {
+		t.Errorf("停止生成目标异常：ordinary=%+v last=%+v", ordinaryReply, lastMsg)
+	}
+	tt.Advance(2 * time.Second)
+	assertReportsIntact("停止生成后", a, d, s)
+
+	// 6. 保存并重启：8 条回报的消息编号与文本仍全部正确。
+	if err := st.Flush(); err != nil {
+		t.Fatalf("保存失败：%v", err)
+	}
+	tt.Close()
+	a2, st2 := wsTestAttach(t, path)
+	if !st2.Status().Loaded {
+		t.Fatalf("重启未加载存档：%+v", st2.Status())
+	}
+	d2 := a2.Demo()
+	s2 := delegateSceneFor(a2)
+	assertReportsIntact("重启后", a2, d2, s2)
+	if task2 := d2.Task(taskID); task2 == nil || task2.Status != TaskDone {
+		t.Fatalf("重启后任务状态 = %+v，期望已完成", task2)
+	}
+	if src, _ := chatFindMessage(d2.Session(SessionMioMain), res.Binding.SourceMessageID); src == nil || !chatMessageProtected(a2, SessionMioMain, src) {
+		t.Fatalf("重启后交办来源未保留保护：%+v", src)
+	}
+	conv2 := composerConvFor(a2, 1)
+	lastMsg2, _ := chatFindMessage(d2.Session(SessionMioMain), lastMsgID)
+	if lastMsg2 == nil || composerRegenerateMessage(a2, conv2, lastMsg2) {
+		t.Fatal("重启后仍不应允许重新生成结案回报")
+	}
+	if composerEditAndResend(a2, conv2, res.Binding.SourceMessageID, "改写来源") {
+		t.Fatal("重启后仍不应允许编辑交办来源")
+	}
+	assertReportsIntact("重启后再次尝试操作", a2, d2, s2)
 }
 
 // TestChatUsageCompactionOnPage 在 05 页长会话中验证用量环更新与压缩提示显示。
@@ -200,8 +474,8 @@ func TestChatBackToLatestOnPage(t *testing.T) {
 	}
 }
 
-// TestChatCapture144 只在设置 MIO_CAPTURE_144 时运行：整窗渲染 01 页的本地
-// 消息操作、Markdown/代码/表格/引用、合成附件、长输出折叠与压缩提示。
+// TestChatCapture144 只在设置 MIO_CAPTURE_144 时运行：整窗渲染 01 页的普通
+// 聊天消息操作、Markdown/代码/表格/引用、合成附件与受保护的交办回报。
 func TestChatCapture144(t *testing.T) {
 	out := os.Getenv("MIO_CAPTURE_144")
 	if out == "" {
@@ -210,19 +484,6 @@ func TestChatCapture144(t *testing.T) {
 	a := NewApp()
 	a.startAt(1)
 	d := a.Demo()
-	long := "本地模拟长输出：\n\n"
-	var lines strings.Builder
-	lines.WriteString(long)
-	for i := 1; i <= 30; i++ {
-		lines.WriteString("第 ")
-		lines.WriteString(strings.Repeat("0", 2-len(intString(i))))
-		lines.WriteString(intString(i))
-		lines.WriteString(" 行：本地模拟检查记录\n")
-	}
-	d.AppendMessage(SessionMioMain, &Message{
-		ID: "cap-long", Origin: OriginMock, Author: "Mio", Time: "19:03",
-		Blocks: []Block{prose(lines.String())},
-	})
 	d.AppendMessage(SessionMioMain, &Message{
 		ID: "cap-user", Origin: OriginUser, FromUser: true, Author: "站长", Time: "19:04",
 		Blocks:      []Block{prose("请用表格汇总当前状态，并给出本地代码示例")},
@@ -234,13 +495,18 @@ func TestChatCapture144(t *testing.T) {
 		ID: "cap-reply", Origin: OriginMock, Author: "Mio", Time: "19:04",
 		Blocks: []Block{prose(replyText)},
 	})
+	d.AppendMessage(SessionMioMain, &Message{
+		ID: "cap-report", Origin: OriginMock, Author: "Mio", Time: "19:05",
+		Blocks: []Block{prose("本地模拟交办回报：任务 #22 第 2 轮已验收结案，8 条进度回报保留在原会话与项目 Bot，不连接真实模型。")},
+		Kind:   MessageKindDelegateReport,
+	})
 	d.Touch()
 	tr := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{Now: chatIntegrationNow()})
 	defer tr.Close()
 	chatScrollToLatest(sessionWorkspaceFor(a).chatScrollState(SessionMioMain))
 	tr.Frame()
 	tr.Frame()
-	for _, want := range []string{"编辑重发", "复制", "重试", "重新生成", "合成附件：guard.log", "本地模拟值", "复制代码", "展开全部输出（剩余 7 行）"} {
+	for _, want := range []string{"编辑重发", "复制", "重试", "重新生成", "合成附件：guard.log", "本地模拟值", "复制代码", "交办回报"} {
 		if !tr.HasText(want) && !tr.HasExactText(want) {
 			t.Fatalf("截图缺少 %q：%q", want, tr.Texts())
 		}
@@ -261,11 +527,4 @@ func TestChatCapture144(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatalf("close capture file: %v", err)
 	}
-}
-
-func intString(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-	return string(rune('0'+n/10)) + string(rune('0'+n%10))
 }

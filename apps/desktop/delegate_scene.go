@@ -903,11 +903,31 @@ func delegateEnsureSourceMessage(d *Demo, source *Session, messageID, text strin
 		Author:   "站长",
 		Time:     "刚刚",
 		Blocks:   []Block{prose(text)},
+		Kind:     MessageKindDelegateSource,
 	}
 	if !d.AppendMessage(source.ID, msg) || msg.ID == "" {
 		return "", errors.New("无法记录来源消息")
 	}
 	return msg.ID, nil
+}
+
+// delegateMarkSourceMessage 把交办来源消息标记为业务记录，已有普通聊天记录
+// 被选作交办来源时同样保护，避免后续编辑重发覆盖来源依据。
+func delegateMarkSourceMessage(d *Demo, sessionID, messageID string) {
+	if d == nil || messageID == "" {
+		return
+	}
+	sess := d.Session(sessionID)
+	if sess == nil {
+		return
+	}
+	for _, m := range sess.Messages {
+		if m != nil && m.ID == messageID && m.Kind == "" {
+			m.Kind = MessageKindDelegateSource
+			d.Touch()
+			return
+		}
+	}
 }
 
 func (s *DelegateScene) dedupedResult(d *Demo, requestKey string) (*DelegateChatResult, bool) {
@@ -1032,6 +1052,7 @@ func (s *DelegateScene) DelegateChat(req DelegateChatRequest) (*DelegateChatResu
 		return nil, err
 	}
 	messageID = resolvedMessageID
+	delegateMarkSourceMessage(d, source.ID, messageID)
 	if requestKey == "" {
 		requestKey = delegateRequestKey(source.ID, projectID, messageID, "")
 	}
@@ -1746,6 +1767,7 @@ func (s *DelegateScene) emitReport(d *Demo, binding *DelegateBinding, t *Task, c
 			Author: delegateMessageAuthor(d, sess, binding.ProjectID),
 			Time:   "刚刚",
 			Blocks: []Block{prose(cand.text)},
+			Kind:   MessageKindDelegateReport,
 		}
 		if d.AppendMessage(sessionID, msg) {
 			report.DeliveredSessions = append(report.DeliveredSessions, sessionID)

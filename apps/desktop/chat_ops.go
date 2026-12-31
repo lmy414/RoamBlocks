@@ -2,16 +2,22 @@ package main
 
 // #144 · 消息操作逻辑与回到最新。
 //
-// 消息操作都只改本地演示状态：编辑重发会把被编辑的站长消息改写为新正文，
-// 丢弃它之后的旧对话，再启动一条新的场景化模拟回复；重新生成在原模拟回复
-// 位置重新流式输出；重试与停止沿用 #63/#138 的请求绑定与定时器取消；复制
-// 只写本机剪贴板。断线（#138）期间不能发送、编辑重发或重新生成，原有内容
-// 与草稿保持不变。
+// 消息操作都只改本地演示状态：编辑重发只改写普通聊天问答里的站长消息，
+// 保留该消息之后的全部轮次，再追加一条新的场景化模拟回复；重新生成只允许
+// 对普通聊天问答的本地模拟回复在原位置重新流式输出；重试与停止沿用
+// #63/#138 的请求绑定与定时器取消；复制只写本机剪贴板。业务消息（交办来源
+// 与回报、计划结果、通知、记忆来源等）由 chatMessageProtection 保护，不能
+// 编辑、重新生成或被重试覆盖，不依赖文案识别。
 //
-// 「回到最新」按会话保存 ui.ScrollState，滚动离开底部时显示浮动按钮，
-// 点击后滚动到底部。每个会话独立，不串到其他会话或页面。
+// 编辑重发与主动重新生成的模拟请求各记一笔 #143 用量，中断后的重试沿用
+// 原请求编号去重。流式写入按明确的目标消息编号追加，不再默认写到最后一条
+// 流式消息，非末条回复重新生成时不会波及其他轮次或业务回报。
+//
+// 「回到最新」按会话复用 #139 的 ui.ScrollState，滚动离开底部时显示浮动
+// 按钮，点击后滚动到底部。每个会话独立，不串到其他会话或页面。
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -34,70 +40,35 @@ func chatFindMessage(sess *Session, id string) (*Message, int) {
 	return nil, -1
 }
 
-// RewriteUserMessage 改写一条站长消息并移除它之后的所有消息，供编辑重发
-// 使用。返回被移除消息的编号列表。正在生成的会话拒绝改写，已有合成附件
-// 保留在消息上，不读写真实文件。
-func (d *Demo) RewriteUserMessage(sessionID, messageID, newText string) ([]string, bool) {
+// RewriteUserMessage 改写一条普通聊天问答的站长消息，保留该消息之后的全部
+// 轮次、业务消息与来源记录，不做任何静默截断。正在生成的会话、业务消息与
+// 空正文拒绝改写，已有合成附件保留在消息上，不读写真实文件。
+func (d *Demo) RewriteUserMessage(sessionID, messageID, newText string) bool {
 	if d == nil {
-		return nil, false
+		return false
 	}
 	newText = strings.TrimSpace(newText)
 	if newText == "" {
-		return nil, false
+		return false
 	}
 	s := d.Session(sessionID)
 	if s == nil || s.Running {
-		return nil, false
+		return false
 	}
 	m, idx := chatFindMessage(s, messageID)
-	if m == nil || (!m.FromUser && m.Origin != OriginUser) {
-		return nil, false
+	if m == nil || idx < 0 || (!m.FromUser && m.Origin != OriginUser) || m.Kind != "" {
+		return false
 	}
 	// 保留结构化附件，并把旧的正文附件行升级成结构化字段，避免重复。
 	if atts := chatMessageAttachments(m); len(atts) > 0 && len(m.Attachments) == 0 {
 		m.Attachments = atts
 	}
-	var removed []string
-	for _, tail := range s.Messages[idx+1:] {
-		if tail != nil && tail.ID != "" {
-			removed = append(removed, tail.ID)
-		}
-	}
 	m.Blocks = []Block{prose(newText)}
 	m.Stopped = false
 	m.Interrupted = false
 	m.Streaming = false
-	s.Messages = s.Messages[:idx+1]
-	s.Running = false
 	d.bump()
-	return removed, true
-}
-
-// chatForgetRequests 在编辑重发裁掉旧消息后清理关联的模拟发送请求，
-// 让后续发送按新请求处理，不残留指向已删除消息的中断记录。
-func chatForgetRequests(a *App, sessionID string, ids []string) {
-	if a == nil || len(ids) == 0 {
-		return
-	}
-	conn := connectionStoreFor(a)
-	drop := map[string]bool{}
-	for _, id := range ids {
-		if id != "" {
-			drop[id] = true
-		}
-	}
-	var requestIDs []string
-	for _, r := range conn.Requests {
-		if r == nil || r.SessionID != sessionID {
-			continue
-		}
-		if drop[r.UserMsgID] || drop[r.ReplyID] {
-			requestIDs = append(requestIDs, r.ID)
-		}
-	}
-	for _, id := range requestIDs {
-		conn.CompleteRequest(id)
-	}
+	return true
 }
 
 // composerCanStartReply 是编辑重发与重新生成共用的可发送条件：在线、不在
@@ -127,7 +98,7 @@ func chatReplyForTurn(a *App, sessionID, query string, attachments []string, cit
 }
 
 // composerQueryContext 返回某条模拟回复之前最近的站长消息正文与合成附件，
-// 供场景化重试与重新生成复用上下文。
+// 供场景化重试、重新生成与引用保留复用上下文。
 func composerQueryContext(sess *Session, reply *Message) (string, []string) {
 	if sess == nil {
 		return "", nil
@@ -153,49 +124,52 @@ func composerQueryContext(sess *Session, reply *Message) (string, []string) {
 	return "", nil
 }
 
-// composerEditAndResend 实现「编辑重发」：改写站长消息、移除旧回复并从
-// 该位置重新生成一条本地模拟回复。成功返回 true。
+// composerEditAndResend 实现「编辑重发」：只改写普通聊天问答的站长消息，
+// 保留后续全部轮次与业务记录，再追加一条新的本地模拟回复并记一笔用量。
+// 成功返回 true。
 func composerEditAndResend(a *App, conv *composerConv, messageID, newText string) bool {
 	sess, ok := composerCanStartReply(a, conv)
 	if !ok {
 		return false
 	}
 	prev, idx := chatFindMessage(sess, messageID)
-	if prev == nil || idx < 0 || (!prev.FromUser && prev.Origin != OriginUser) {
+	if prev == nil || idx < 0 || !chatMessageCanEdit(a, conv.session, prev) {
 		return false
 	}
-	removed, ok := a.Demo().RewriteUserMessage(conv.session, messageID, newText)
-	if !ok {
+	d := a.Demo()
+	if !d.RewriteUserMessage(conv.session, messageID, newText) {
 		return false
 	}
-	chatForgetRequests(a, conv.session, append([]string{messageID}, removed...))
 	query := strings.TrimSpace(chatMessageDisplayMarkdown(prev))
 	attachments := chatAttachmentNames(prev)
-	conv.cancelStream()
-	citations := RecallMemories(memoryStoreFor(a), a.Demo(), conv.session, query, 2)
-	msg := a.Demo().StartMockReply(conv.session)
+	citations := RecallMemories(memoryStoreFor(a), d, conv.session, query, 2)
+	msg := d.StartMockReply(conv.session)
 	if msg == nil {
 		return true
 	}
 	if len(citations) > 0 {
 		msg.Citations = append([]MemoryCitation(nil), citations...)
-		a.Demo().Touch()
+		d.Touch()
 	}
 	conv.replies++
 	text := chatReplyForTurn(a, conv.session, query, attachments, citations, conv.replies)
-	conv.startStream(a, text, "")
+	// #143：每次主动编辑重发计一笔，请求编号绑定新回复，重启与重复回调不重计。
+	d.SimulateChatUsage(conv.session, "edit:"+msg.ID)
+	conv.startStreamFor(a, text, "", msg.ID)
 	return true
 }
 
-// composerRegenerateMessage 实现「重新生成」：在原模拟回复位置清空已输出
-// 内容并重新流式生成，保留作者与原用户消息上下文；断线时拒绝并保留原文。
+// composerRegenerateMessage 实现「重新生成」：只允许普通聊天问答的本地
+// 模拟回复在原位置清空已输出内容并重新流式生成，保留作者、前一条用户消息
+// 的上下文与已确认记忆引用；写入明确绑定目标消息编号，非末条回复不会波及
+// 后续业务消息或回报。断线、业务消息或正在生成时拒绝并保留原文。
 func composerRegenerateMessage(a *App, conv *composerConv, target *Message) bool {
 	sess, ok := composerCanStartReply(a, conv)
 	if !ok || target == nil {
 		return false
 	}
 	m, idx := chatFindMessage(sess, target.ID)
-	if m == nil || idx < 0 || m.FromUser || m.Origin == OriginUser {
+	if m == nil || idx < 0 || !chatMessageCanRegenerate(a, conv.session, m) {
 		return false
 	}
 	var query string
@@ -209,7 +183,6 @@ func composerRegenerateMessage(a *App, conv *composerConv, target *Message) bool
 		}
 	}
 	conv.cancelStream()
-	chatForgetRequests(a, conv.session, []string{m.ID})
 	var citations []MemoryCitation
 	if query != "" {
 		citations = RecallMemories(memoryStoreFor(a), a.Demo(), conv.session, query, 2)
@@ -226,17 +199,120 @@ func composerRegenerateMessage(a *App, conv *composerConv, target *Message) bool
 	sess.Running = true
 	a.Demo().Touch()
 	conv.replies++
+	reqID := fmt.Sprintf("regen:%s:%d", m.ID, conv.replies)
+	// #143：每次主动重新生成计一笔，请求编号按目标与序号区分，不重复计费。
+	a.Demo().SimulateChatUsage(conv.session, reqID)
 	text := chatReplyForTurn(a, conv.session, query, attachments, citations, conv.replies)
-	conv.startStream(a, text, "")
+	conv.startStreamFor(a, text, "", m.ID)
 	return true
 }
 
-// startSceneReply 启动一条按上下文生成的场景化模拟回复（供后续接入共享
-// 输入器与重试路径使用）。
+// startSceneReply 启动一条按上下文生成的场景化模拟回复（供共享输入器与
+// 重试路径使用）。
 func (conv *composerConv) startSceneReply(a *App, query string, attachments []string, requestID string) {
+	conv.startSceneReplyFor(a, query, attachments, requestID, "")
+}
+
+// startSceneReplyFor 启动场景化模拟回复并明确流式写入的目标消息编号。
+func (conv *composerConv) startSceneReplyFor(a *App, query string, attachments []string, requestID, targetID string) {
 	conv.replies++
 	text := chatSceneReply(a.Demo(), conv.session, query, attachments, conv.replies)
-	conv.startStream(a, text, requestID)
+	conv.startStreamFor(a, text, requestID, targetID)
+}
+
+// ---------------------------------------------------------------------------
+// 明确目标消息的流式写入（#144）
+// ---------------------------------------------------------------------------
+
+// AppendMockReplyChunkFor 只向指定编号的流式模拟回复追加文本；messageID 为
+// 空时沿用最后一条流式回复的兼容逻辑。
+func (d *Demo) AppendMockReplyChunkFor(sessionID, messageID, text string) bool {
+	if messageID == "" {
+		return d.AppendMockReplyChunk(sessionID, text)
+	}
+	s := d.Session(sessionID)
+	if s == nil {
+		return false
+	}
+	m, _ := chatFindMessage(s, messageID)
+	if m == nil || !m.Streaming {
+		return false
+	}
+	appended := false
+	for i := range m.Blocks {
+		if m.Blocks[i].Kind == BlockProse {
+			m.Blocks[i].Text += text
+			appended = true
+			break
+		}
+	}
+	if !appended {
+		m.Blocks = append(m.Blocks, prose(text))
+	}
+	d.bump()
+	return true
+}
+
+// FinishMockReplyFor 只结束指定编号的流式模拟回复；messageID 为空时沿用
+// 原有结束逻辑。
+func (d *Demo) FinishMockReplyFor(sessionID, messageID string) bool {
+	if messageID == "" {
+		return d.FinishMockReply(sessionID)
+	}
+	s := d.Session(sessionID)
+	if s == nil {
+		return false
+	}
+	changed := false
+	anyStreaming := false
+	for _, m := range s.Messages {
+		if m == nil {
+			continue
+		}
+		if m.ID == messageID && m.Streaming {
+			m.Streaming = false
+			changed = true
+		}
+		if m.Streaming {
+			anyStreaming = true
+		}
+	}
+	if !anyStreaming && s.Running {
+		s.Running = false
+		changed = true
+	}
+	if changed {
+		d.bump()
+	}
+	return changed
+}
+
+// StopGenerationFor 只停止指定编号的流式模拟回复并保留已输出内容；
+// messageID 为空时沿用原有停止逻辑。
+func (d *Demo) StopGenerationFor(sessionID, messageID string) bool {
+	if messageID == "" {
+		return d.StopGeneration(sessionID)
+	}
+	s := d.Session(sessionID)
+	if s == nil {
+		return false
+	}
+	changed := false
+	if s.Running {
+		s.Running = false
+		changed = true
+	}
+	for _, m := range s.Messages {
+		if m != nil && m.ID == messageID && m.Streaming {
+			m.Streaming = false
+			m.Stopped = true
+			changed = true
+		}
+	}
+	if changed {
+		d.bump()
+	}
+	return changed
 }
 
 // ---------------------------------------------------------------------------

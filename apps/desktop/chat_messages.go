@@ -29,6 +29,155 @@ const (
 	BlockAttachment = "attachment"
 )
 
+// 业务消息类型（#144）。普通聊天问答的 Kind 为空；下列业务消息不允许
+// 编辑重发、重新生成或重试，避免覆盖已有来源记录。
+const (
+	MessageKindDelegateSource = "delegate-source" // 交办来源消息
+	MessageKindDelegateReport = "delegate-report" // 交办进度与结案回报
+	MessageKindScheduleResult = "schedule-result" // 定时计划模拟执行结果
+	MessageKindNotice         = "notice"          // 通知消息
+	MessageKindMemorySource   = "memory-source"   // 记忆候选或已确认记忆的来源消息
+)
+
+func chatMessageKindLabel(kind string) string {
+	switch kind {
+	case MessageKindDelegateSource:
+		return "交办来源"
+	case MessageKindDelegateReport:
+		return "交办回报"
+	case MessageKindScheduleResult:
+		return "计划结果"
+	case MessageKindNotice:
+		return "通知"
+	case MessageKindMemorySource:
+		return "记忆来源"
+	case "":
+		return ""
+	}
+	return "业务记录"
+}
+
+// chatMessageProtection 返回消息的业务来源类型与显示标签。优先读消息自身的
+// Kind，同时核对已加载的交办绑定与回报、计划执行记录、记忆来源和引用快照，
+// 让旧存档里没有 Kind 的业务消息同样受到保护，不依赖文案识别。
+func chatMessageProtection(a *App, sessionID string, m *Message) (string, string) {
+	if m == nil {
+		return "", ""
+	}
+	if m.Kind != "" {
+		return m.Kind, chatMessageKindLabel(m.Kind)
+	}
+	if a == nil || sessionID == "" {
+		return "", ""
+	}
+	if v, ok := a.locals[delegateLocalKey]; ok {
+		if s, ok := v.(*DelegateScene); ok && s != nil {
+			for _, b := range s.Bindings {
+				if b != nil && b.SourceSessionID == sessionID && b.SourceMessageID == m.ID {
+					return MessageKindDelegateSource, chatMessageKindLabel(MessageKindDelegateSource)
+				}
+			}
+			for _, r := range s.Reports {
+				if r != nil && r.MessageIDs != nil && r.MessageIDs[sessionID] == m.ID {
+					return MessageKindDelegateReport, chatMessageKindLabel(MessageKindDelegateReport)
+				}
+			}
+		}
+	}
+	if v, ok := a.locals[scheduleLocalKey]; ok {
+		if s, ok := v.(*ScheduleStore); ok && s != nil {
+			for _, run := range s.Runs {
+				if run != nil && run.SessionID == sessionID && run.MessageID == m.ID {
+					return MessageKindScheduleResult, chatMessageKindLabel(MessageKindScheduleResult)
+				}
+			}
+		}
+	}
+	if v, ok := a.locals["memory.store"]; ok {
+		if s, ok := v.(*MemoryStore); ok && s != nil {
+			for _, mem := range s.items {
+				if mem != nil && mem.SourceSessionID == sessionID && mem.SourceMessageID == m.ID {
+					return MessageKindMemorySource, chatMessageKindLabel(MessageKindMemorySource)
+				}
+			}
+			for _, cand := range s.candidates {
+				if cand != nil && cand.SourceSessionID == sessionID && cand.SourceMessageID == m.ID {
+					return MessageKindMemorySource, chatMessageKindLabel(MessageKindMemorySource)
+				}
+			}
+		}
+	}
+	if d := a.Demo(); d != nil {
+		for _, sess := range d.Sessions {
+			if sess == nil {
+				continue
+			}
+			for _, msg := range sess.Messages {
+				if msg == nil {
+					continue
+				}
+				for _, c := range msg.Citations {
+					if c.SourceSessionID == sessionID && c.SourceMessageID == m.ID {
+						return MessageKindMemorySource, chatMessageKindLabel(MessageKindMemorySource)
+					}
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+func chatMessageProtected(a *App, sessionID string, m *Message) bool {
+	kind, _ := chatMessageProtection(a, sessionID, m)
+	return kind != ""
+}
+
+// chatMessageCanEdit 只允许普通聊天问答里的站长消息编辑重发。
+func chatMessageCanEdit(a *App, sessionID string, m *Message) bool {
+	if m == nil || m.Streaming || (m.Kind != "" && chatMessageProtected(a, sessionID, m)) {
+		return false
+	}
+	if !m.FromUser && m.Origin != OriginUser {
+		return false
+	}
+	if chatMessageProtected(a, sessionID, m) {
+		return false
+	}
+	if m.Kind != "" {
+		return false
+	}
+	return true
+}
+
+// chatMessageCanRegenerate 只允许普通聊天问答的本地模拟回复重新生成。
+func chatMessageCanRegenerate(a *App, sessionID string, m *Message) bool {
+	if m == nil || m.Streaming || m.FromUser || m.Origin == OriginUser {
+		return false
+	}
+	if m.Origin != OriginMock && m.Origin != OriginCustom {
+		return false
+	}
+	if m.Kind != "" || chatMessageProtected(a, sessionID, m) {
+		return false
+	}
+	return true
+}
+
+// chatMessageCanRetry 只允许普通聊天问答的本地模拟回复重试，避免误触业务
+// 消息后追加普通问答覆盖已有业务记录。
+func chatMessageCanRetry(a *App, sessionID string, m *Message) bool {
+	if m == nil || m.Streaming || m.FromUser || m.Origin == OriginUser {
+		return false
+	}
+	if m.Origin != OriginMock && m.Origin != OriginCustom {
+		return false
+	}
+	if m.Kind != "" || chatMessageProtected(a, sessionID, m) {
+		return false
+	}
+	return true
+}
+
 // MessageAttachment 是消息携带的本地合成附件（只含名称与大小说明）。
 type MessageAttachment struct {
 	Name string `json:"name"`
@@ -501,13 +650,14 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 	}
 	p := palette(light)
 	st := chatEditFor(a)
+	kind, kindLabel := chatMessageProtection(a, conv.session, m)
 	reveal := memoryRevealPending(a, m.ID)
 	if m.FromUser || m.Origin == OriginUser {
 		row := ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End),
 		)).Children(func() {
 			ui.Dynamic(func() {
-				if st.editing(m.ID) {
+				if kind == "" && st.editing(m.ID) {
 					chatEditBox(a, conv, light, m, st)
 					return
 				}
@@ -520,6 +670,10 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 					if focused {
 						memorySourceBadge(light)
+					}
+					if kind != "" {
+						kitTag(light, kindLabel)
+						return
 					}
 					chatActionButton(light, "编辑重发", "file-text", func() {
 						st.begin(m)
@@ -549,6 +703,9 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 			if focused {
 				memorySourceBadge(light)
 			}
+			if kind != "" {
+				kitTag(light, kindLabel)
+			}
 		})
 		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
 			chatMessageContent(a, conv, light, m)
@@ -563,14 +720,21 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 						}
 						conv.focusDraft()
 					})
-					chatActionButton(light, "重试", "rotate-ccw", func() {
-						composerRetryMessage(a, conv, m)
-						conv.focusDraft()
-					})
-					chatActionButton(light, "重新生成", "rotate-ccw", func() {
-						composerRegenerateMessage(a, conv, m)
-						conv.focusDraft()
-					})
+					if kind != "" {
+						return
+					}
+					if chatMessageCanRetry(a, conv.session, m) {
+						chatActionButton(light, "重试", "rotate-ccw", func() {
+							composerRetryMessage(a, conv, m)
+							conv.focusDraft()
+						})
+					}
+					if chatMessageCanRegenerate(a, conv.session, m) {
+						chatActionButton(light, "重新生成", "rotate-ccw", func() {
+							composerRegenerateMessage(a, conv, m)
+							conv.focusDraft()
+						})
+					}
 					if conv.session == SessionMioMain {
 						chatMemoryActionButton(a, light, m, conv.session)
 					}
