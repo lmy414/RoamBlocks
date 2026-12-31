@@ -34,7 +34,8 @@
 
 - `gofmt -l internal/miosvc`：无输出。
 - `go vet ./...`：通过。
-- `go test -count=1 ./...`：全部通过，0 跳过（含 `internal/miosvc` 10 组单测，覆盖契约、授权、项目范围、幂等编号与重放、结构化错误码、业务事件、独立工具流、断线、取消、越界地址、重定向、代理屏蔽、超限与凭据脱敏）。
+- `go test -count=1 ./internal/miosvc/...`：`internal/miosvc` 12 组单测全部通过，0 跳过（覆盖契约、授权、项目范围、幂等编号与重放、结构化错误码、业务事件、独立工具流、断线、取消、越界地址、重定向、代理屏蔽、超限、2xx 缺 `result` 拒绝、未就绪事件拒绝与凭据脱敏）。
+- `go test -count=1 ./...`：整包通过。
 - `go build -ldflags=-H=windowsgui ./...`：通过。
 - 隔离联调：在独立临时目录启动验收树 `services/mio/cli.mjs`（随机 `MIO_TOKEN`），实测 `Contract`、`service.status`、错误令牌 `UNAUTHENTICATED`、`message.send` 幂等重放与 `CONFLICT`，以及 `Events` 实时订阅首条业务事件（`session.created`），临时目录已清理。
 - 未测项：尚未接入桌面 GUI 页面与真实 `/v1/stream` 终端/浏览器进程（待后续接线单完成）；未在真实 Windows 桌面窗口运行启动器环境注入流程。
