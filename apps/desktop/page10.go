@@ -294,11 +294,15 @@ func p10Chat(a *App, c Colors, sess *Session) {
 	if sess != nil && sess.Title != "" {
 		title = sess.Title
 	}
-	ui.ScrollView().Style(
+	sessionID := SessionDev
+	if sess != nil && sess.ID != "" {
+		sessionID = sess.ID
+	}
+	sessionChatScroll(a, sessionID, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(p10ChatPadTop), s.PaddingLeft(p10ChatPadH),
 		s.PaddingRight(p10ChatPadH), s.PaddingBottom(p10ChatPadBot),
-	).Label(title + " 会话").Children(func() {
+	).Label(title+" 会话")).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(p10ChatMaxWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(p10ChatGap),

@@ -249,8 +249,12 @@ func p02TaskLink(a *App, p Colors, taskID, label string) {
 
 func p02ChatScroll(a *App, p Colors, coord *Session, size ui.Reader[ui.Size]) {
 	narrow := func() bool { return size.Get().Width <= p02NarrowMax }
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+	sessionID := SessionCoord
+	if coord != nil && coord.ID != "" {
+		sessionID = coord.ID
+	}
+	sessionChatScroll(a, sessionID, ui.ScrollView().Style(s.Of(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(20), s.PaddingBottom(12),
 		s.PaddingLeft(func() float32 {
 			if narrow() {
@@ -264,7 +268,7 @@ func p02ChatScroll(a *App, p Colors, coord *Session, size ui.Reader[ui.Size]) {
 			}
 			return 28
 		}),
-	)).Children(func() {
+	))).Children(func() {
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.MaxWidth(p02ChatMaxWidth), s.AlignSelf(s.Center), s.Gap(18),
 		)).Children(func() {

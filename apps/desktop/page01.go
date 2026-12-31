@@ -192,10 +192,10 @@ func p01Draw(a *App) {
 // chatTurns 画本地新发送的站长消息与模拟回复。
 func p01Chat(a *App, light bool, p Colors, st *p01State) {
 	memoryRevealWatch(a)
-	ui.ScrollView().Style(
+	sessionChatScroll(a, SessionMioMain, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Padding(20, 28, 12),
-	).Label("对话消息").Children(func() {
+	).Label("对话消息")).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(p01ChatWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(18),
