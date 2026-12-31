@@ -350,21 +350,20 @@ func chatMessageCopyText(m *Message) string {
 	return text + chatAttachmentLinePrefix + strings.Join(names, "、")
 }
 
-// chatMarkdownOptions 返回按明暗外观缓存的 Markdown 选项；每个 App 每种外观
-// 复用一份，修改在 App.Local 中随 App 生命周期保存。
+// chatMarkdownOptions 返回按 #145 解析后的明暗外观与字号缓存的 Markdown
+// 选项；每个 App 每种外观与字号复用一份，修改在 App.Local 中随 App 生命周期
+// 保存。v12 对照、全局浅色、全局深色与系统主题都按实际调色板解析。
 func chatMarkdownOptions(a *App, light bool) *markdown.Options {
 	p := palette(light)
-	key := "chat.markdown.options.dark"
-	if light {
-		key = "chat.markdown.options.light"
-	}
+	fontPx := kitFont(kitSizeBody)
+	key := fmt.Sprintf("chat.markdown.options/%t/%.2f", p.IsLight(), fontPx)
 	return a.Local(key, func() any {
 		p := p
 		opts := &markdown.Options{
 			PreserveLineBreaks: true,
 			OnLink:             func(string) bool { return true },
 			Theme: &markdown.Theme{
-				FontSize:            kitSizeBody,
+				FontSize:            fontPx,
 				Font:                kitFontSans,
 				CodeFont:            kitFontMono,
 				LineHeight:          1.62,
@@ -420,7 +419,7 @@ func chatCodeBlockView(p Colors, b *markdown.CodeBlockView) {
 			s.Padding(4, 10, 0, 10),
 		)).Children(func() {
 			ui.Text(label).Style(s.Of(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 			))
 			chatCodeCopyButton(p, b)
@@ -456,10 +455,10 @@ func chatCodeCopyButton(p Colors, b *markdown.CodeBlockView) ui.Element {
 	btn.Children(func() {
 		ui.Show(copied, func() {
 			icon("check", 12, p.Muted)
-			ui.Text("已复制").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Muted)))
+			ui.Text("已复制").Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted)))
 		}, func() {
 			icon("copy", 12, p.Muted)
-			ui.Text("复制代码").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Muted)))
+			ui.Text("复制代码").Style(s.Of(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted)))
 		})
 	})
 	return btn
@@ -470,7 +469,7 @@ func chatMarkdownView(a *App, light bool, src string, streaming bool) {
 	if streaming {
 		if src == "" {
 			ui.Text("正在生成…").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(palette(light).Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(palette(light).Subtle),
 			))
 			return
 		}
@@ -495,11 +494,11 @@ func chatAttachmentChipRow(light bool, atts []MessageAttachment) ui.Element {
 			)).Label("合成附件：" + at.Name).Children(func() {
 				icon("paperclip", 12, p.Muted)
 				ui.Text(at.Name).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Ink),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Ink),
 				))
 				if at.Meta != "" {
 					ui.Text(at.Meta).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 					))
 				}
@@ -600,11 +599,11 @@ func chatMessageContent(a *App, conv *composerConv, light bool, m *Message) {
 	}
 	if m.Interrupted {
 		ui.Text("连接中断，已保留已输出内容").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		))
 	} else if m.Stopped {
 		ui.Text("已停止生成").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		))
 	}
 }
@@ -621,7 +620,7 @@ func chatFoldButton(light bool, label string, onClick func()) {
 	btn.Children(func() {
 		icon("chevron-down", 12, p.Subtle)
 		ui.Text(label).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
 		))
 	})
 }
@@ -707,11 +706,11 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			composerAuthorAvatar(a, conv.session, m, 24)
 			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(p.Ink),
 			))
 			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			))
 			if focused && kindLabel != "记忆来源" {
@@ -807,7 +806,7 @@ func chatEditBox(a *App, conv *composerConv, light bool, m *Message, st *chatEdi
 		field.Style(s.Of(
 			s.Width(s.Fill), s.MinHeight(64), s.Padding(8, 10), s.Radius(10),
 			s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.55),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55),
 			s.TextColor(p.Ink), s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink),
 			s.SelectionColor(p.Ink.Alpha(0.2)),
 		))
@@ -816,14 +815,14 @@ func chatEditBox(a *App, conv *composerConv, light bool, m *Message, st *chatEdi
 			ui.Dynamic(func() {
 				if note := st.note.Get(); note != "" {
 					ui.Text(note).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(kitToneText(light, kitToneWarn)),
 					))
 				}
 			})
 			ui.ButtonBase().Label("取消").OnClick(func() { st.cancel() }).Style(s.Of(
 				s.Height(28), s.Padding(0, 10), s.Radius(6), s.Background(s.Transparent),
-				s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.TextColor(p.Muted), s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 			))
@@ -841,7 +840,7 @@ func chatEditBox(a *App, conv *composerConv, light bool, m *Message, st *chatEdi
 				conv.focusDraft()
 			}).Style(s.Of(
 				s.Height(28), s.Padding(0, 10), s.Radius(6), s.Background(p.Ink),
-				s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.FontWeight(s.Medium), s.TextColor(p.OnAccent()), s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(p.Ink.Alpha(0.9))),
 			))

@@ -447,7 +447,7 @@ func chatCompactionRule(light bool, text string) {
 	)).Children(func() {
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Line))
 		ui.Text(text).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
 		))
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Line))

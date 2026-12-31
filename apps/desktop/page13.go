@@ -805,29 +805,29 @@ func p13AddDialog(st *p13State, c Colors) {
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
 		ui.Text("新增记忆").Style(
-			s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(15)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("仅保存本地模拟记忆。个人记忆全局使用，项目和事项记忆只在所属项目内参与引用。").Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		ui.ScrollView().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(formMax),
 		).Label("新增记忆表单").Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
 				ui.Text("记忆标题（必填）").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
 				)
 				title := kitInput(false, st.addTitle, "例如：周报先列阻塞项")
 				title.Style(s.Width(s.Fill))
 				title.Label("记忆标题")
 				ui.Text("记忆内容（必填）").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
 				)
 				detail := kitTextArea(false, st.addDetail, "写下需要长期记住的内容", 72)
 				detail.Style(s.Width(s.Fill))
 				detail.Label("记忆内容")
 				ui.Text("记忆范围").Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
 				)
 				kitSegmented(false, MemoryScopeOptions, st.addScope)
 				ui.Dynamic(func() {
@@ -836,12 +836,12 @@ func p13AddDialog(st *p13State, c Colors) {
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6)).Children(func() {
 						ui.Text("所属项目（必填）").Style(
-							s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+							s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
 						)
 						projects := MemoryProjectOptions(p13Demo(st))
 						if len(projects) == 0 {
 							ui.Text("暂无可选项目 Bot，请先创建项目。").Style(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+								s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 							)
 							return
 						}
@@ -870,7 +870,7 @@ func p13AddDialog(st *p13State, c Colors) {
 
 func p13Type(size float32, weight s.Weight, color s.Color) s.Attr {
 	return s.Of(
-		s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight),
+		s.Font(kitFontSans), s.FontSize(kitFont(size)), s.FontWeight(weight),
 		s.LineHeight(1.5), s.TextColor(color),
 	)
 }
@@ -930,7 +930,7 @@ func p13PageHead(st *p13State, c Colors, narrow bool) {
 	titleBlock := func() {
 		ui.Row().Style(s.Align(s.Baseline), s.Gap(10), s.MinWidth(0)).Children(func() {
 			ui.Text(p13Title).Style(
-				s.Font(kitFontSans), s.FontSize(17), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(17)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.34), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(fmt.Sprintf("%d 条 · 确认前不参与自动召回", len(st.store.Candidates()))).Style(
@@ -1126,7 +1126,7 @@ func p13SearchField(st *p13State, c Colors, fill bool) {
 	style := s.Of(
 		s.Height(24), s.Padding(0, 8), s.Radius(6),
 		s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 		s.PlaceholderColor(c.Subtle), s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
 		s.Focused(s.BorderColor(c.Strong)),
 	)
@@ -1237,7 +1237,7 @@ func p13ToastDock(st *p13State, t p13Toast, c Colors) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
 				s.Height(24), s.Padding(0, 9), s.Radius(5), s.NoShrink(true),
 				s.Background(c.Veil(0.08)), s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(c.Veil(0.14))),
 			).Label("撤回").OnClick(func() { p13UndoToast(st) })
@@ -1290,7 +1290,7 @@ func p13PageButton(page int, current bool, c Colors, onClick func()) {
 		s.Align(s.Center), s.Justify(s.Center),
 		s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Background(s.Transparent), s.TextColor(c.Muted),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontFeatures("tnum"),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontFeatures("tnum"),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
@@ -1352,7 +1352,7 @@ func p13PanelHead(st *p13State, c Colors) {
 		s.Padding(0, p13PanePadH), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text("记忆详情").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Semibold),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Semibold),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		if m == nil {
@@ -1494,7 +1494,7 @@ func p13DetailCitations(st *p13State, m *Memory, c Colors) {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 		ui.Text(fmt.Sprintf("引用记录（%d）", len(refs))).Style(
-			kitStyleOf(&kitSectionTitleStyles, false), s.MarginBottom(8),
+			kitSectionTitleStyle(false), s.MarginBottom(8),
 		)
 		for _, ref := range refs {
 			ref := ref
@@ -1521,7 +1521,7 @@ func p13DetailEditor(st *p13State, c Colors) {
 	editor.Style(
 		s.Width(s.Fill), s.MinHeight(60), s.Padding(12), s.Radius(8),
 		s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.6),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.6),
 		s.TextColor(c.Ink), s.PlaceholderColor(c.Subtle),
 		s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
 		s.Hover(s.BorderColor(c.Strong)), s.Focused(s.BorderColor(c.Strong)),
@@ -1533,7 +1533,7 @@ func p13DetailHistory(st *p13State, m *Memory, c Colors) {
 	// 使「版本历史」分隔线与各版本行和定稿 13.webp 对齐。
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.MarginTop(2)).Children(func() {
 		ui.Text("版本历史").Style(
-			kitStyleOf(&kitSectionTitleStyles, false), s.MarginBottom(8),
+			kitSectionTitleStyle(false), s.MarginBottom(8),
 		)
 		for i := len(m.Versions) - 1; i >= 0; i-- {
 			v := m.Versions[i]

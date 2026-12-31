@@ -123,7 +123,7 @@ func notificationBellButton(a *App, light bool) ui.Element {
 					s.Background(p.Ink), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 				)).Children(func() {
 					ui.Text(text).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(10), s.FontWeight(s.Semibold),
+						s.Font(kitFontSans), s.FontSize(kitFont(10)), s.FontWeight(s.Semibold),
 						s.TextColor(p.OnAccent()), s.NoWrap(true), s.MaxLines(1),
 					))
 				})
@@ -203,17 +203,17 @@ func notificationPanelContent(a *App, c *NotificationCenter, light bool, p Color
 					s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 12), s.Gap(6),
 				)).Children(func() {
 					ui.Text(notificationEmptyTitle).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Muted),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Muted),
 					))
 					ui.Text(notificationEmptyHint).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					))
 				})
 				return
 			}
 			if len(active) == 0 {
 				ui.Text(notificationSnoozedEmpty).Style(s.Of(
-					s.Width(s.Fill), s.Padding(10, 2), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+					s.Width(s.Fill), s.Padding(10, 2), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 					s.LineHeight(1.55), s.TextColor(p.Subtle),
 				))
 			}
@@ -223,7 +223,7 @@ func notificationPanelContent(a *App, c *NotificationCenter, light bool, p Color
 			if len(snoozed) > 0 {
 				ui.Text(fmt.Sprintf("稍后提醒（%d）", len(snoozed))).Style(s.Of(
 					s.Width(s.Fill), s.PaddingTop(14), s.PaddingBottom(6), s.Font(kitFontSans),
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.TextColor(p.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(p.Subtle),
 				))
 				for _, n := range snoozed {
 					notificationRow(a, c, light, p, n)
@@ -242,7 +242,7 @@ func notificationPanelHeader(c *NotificationCenter, light bool, p Colors, summar
 		)).Children(func() {
 			icon("activity", 16, p.Muted)
 			ui.Text(notificationTitle).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeHeading), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold),
 				s.TextColor(p.Ink), s.NoWrap(true),
 			))
 			ui.Spacer()
@@ -262,7 +262,7 @@ func notificationPanelHeader(c *NotificationCenter, light bool, p Colors, summar
 			closeBtn.Children(func() { icon("x", 14, p.Muted) })
 		})
 		ui.Text(fmt.Sprintf("未读 %d · 待批 %d · 稍后 %d", summary.Unread, summary.PendingApprovals, summary.Snoozed)).Style(s.Of(
-			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.FontWeight(s.Medium), s.TextColor(p.Muted), s.FontFeatures("tnum"),
 		))
 		ui.Text(fmt.Sprintf("会话未读 %d · 审批 %d · 计划 %d · 执行结果 %d · 超额 %d · 异常 %d",
@@ -273,11 +273,11 @@ func notificationPanelHeader(c *NotificationCenter, light bool, p Colors, summar
 			summary.ByKind[NotificationKindBudget],
 			summary.ByKind[NotificationKindAnomaly],
 		)).Style(s.Of(
-			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.55), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 		))
 		ui.Text(notificationLocalNote).Style(s.Of(
-			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		))
 	})
 }
@@ -301,13 +301,13 @@ func notificationRow(a *App, c *NotificationCenter, light bool, p Colors, n Noti
 			ui.Spacer()
 			if n.Time != "" {
 				ui.Text(n.Time).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoWrap(true),
 				))
 			}
 			if n.Read {
 				ui.Text("已读").Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.NoWrap(true),
 				))
 			}
 		})
@@ -316,12 +316,12 @@ func notificationRow(a *App, c *NotificationCenter, light bool, p Colors, n Noti
 			titleColor = p.Muted
 		}
 		ui.Text(n.Title).Style(s.Of(
-			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(titleColor),
 		))
 		if n.Body != "" {
 			ui.Text(n.Body).Style(s.Of(
-				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.LineHeight(1.55), s.TextColor(p.Muted),
 			))
 		}
@@ -329,7 +329,7 @@ func notificationRow(a *App, c *NotificationCenter, light bool, p Colors, n Noti
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Wrap(true),
 		)).Children(func() {
 			ui.Text("来源：" + notificationSourceLabel(n)).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true), s.Ellipsis("…"),
 			))
 			notificationAction(light, "定位", "定位来源："+n.Title, func() {
@@ -358,5 +358,5 @@ func notificationRow(a *App, c *NotificationCenter, light bool, p Colors, n Noti
 func notificationAction(light bool, visible, label string, onClick func()) ui.Element {
 	return kitButtonWith(light, kitBtnGhost, label, onClick, func() {
 		ui.Text(visible)
-	}).Style(s.Height(26), s.Padding(0, 7), s.FontSize(kitSizeCaption))
+	}).Style(s.Height(26), s.Padding(0, 7), s.FontSize(kitFont(kitSizeCaption)))
 }

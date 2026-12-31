@@ -410,7 +410,7 @@ func chatBackToLatestButton(a *App, light bool, sessionID string) {
 			OnClick(func() { chatScrollToLatest(st) }).Children(func() {
 			icon("chevron-down", 13, p.Muted)
 			ui.Text("回到最新").Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
 			))
 		})
 	})

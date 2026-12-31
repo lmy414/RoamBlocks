@@ -215,7 +215,7 @@ func updateOutcomeRow(light bool, d *Demo) ui.Element {
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true),
 	).Children(func() {
 		ui.Text("模拟结果").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		pick("模拟成功", UpdateOutcomeSuccess)
 		pick("模拟失败", UpdateOutcomeFailure)

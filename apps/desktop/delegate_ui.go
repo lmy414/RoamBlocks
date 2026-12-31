@@ -219,7 +219,7 @@ func delegateComposerButtonBody(a *App, conv *composerConv, page int, light bool
 		}),
 		s.Radius(kitRadiusSmall), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.TextColor(p.Muted), s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink), s.Scale(0.96)),
@@ -227,7 +227,7 @@ func delegateComposerButtonBody(a *App, conv *composerConv, page int, light bool
 		icon("git-branch", 14, p.Muted)
 		ui.Show(func() bool { return !narrow() }, func() {
 			ui.Text("交办任务").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(p.Muted), s.NoWrap(true),
 			)
 		}, func() {})
@@ -240,12 +240,22 @@ func delegateComposerButtonBody(a *App, conv *composerConv, page int, light bool
 func delegateDialogBody(a *App, st *delegateUIState, light bool, panel ui.Element) {
 	p := palette(light)
 	d := a.Demo()
+	size := ui.Current().Size()
 	panel.Role(ui.RoleDialog).Label("交办任务")
 	panel.Style(
-		s.Width(340), s.MaxWidth(s.Percent(94)), s.Padding(14), s.Radius(10),
+		s.Width(340), s.MaxWidth(s.Percent(94)),
+		s.MaxHeight(func() float32 {
+			h := size.Get().Height - 16
+			if h < 160 {
+				h = 160
+			}
+			return h
+		}),
+		s.Padding(14), s.Radius(10),
 		s.Gap(8), s.Direction(s.Vertical), s.Background(p.Elevated),
 		s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.35)}),
+		s.Overflow(s.Clip),
 	)
 	ui.Show(func() bool { return strings.TrimSpace(st.confirmed.Get()) != "" }, func() {
 		delegateConfirmView(a, st, light)
@@ -255,133 +265,142 @@ func delegateDialogBody(a *App, st *delegateUIState, light bool, panel ui.Elemen
 }
 
 func delegateFormView(a *App, st *delegateUIState, d *Demo, light bool, p Colors) {
-	ui.Text("交办任务").Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
-		s.LineHeight(1.5), s.TextColor(p.Ink),
-	)
-	ui.Text("基于当前对话创建本地模拟任务，由项目统筹安排独立执行会话。").Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-	)
+	// 弹层高度由 Popover 按窗口与锚点可用空间约束；表单内容区可滚动，
+	// 底部错误提示与取消、确认交办按钮固定在弹层内，窄窗放大后仍可点击。
+	ui.ScrollView().Label("交办任务表单").Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+	).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8)).Children(func() {
+			ui.Text("交办任务").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(p.Ink),
+			)
+			ui.Text("基于当前对话创建本地模拟任务，由项目统筹安排独立执行会话。").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			)
 
-	ui.Text("项目").Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
-		s.LineHeight(1.5), s.TextColor(p.Subtle),
-	)
-	fixedProject := delegateFixedProjectID(d, st.sourceSession)
-	if fixedProject != "" {
-		name := fixedProject
-		if c := d.Contact(fixedProject); c != nil && strings.TrimSpace(c.Name) != "" {
-			name = c.Name
-		}
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(4, 8), s.Radius(7),
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Background(p.Veil(0.08)),
-		).Children(func() {
-			icon("git-branch", 14, p.Muted)
-			ui.Text(name).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+			ui.Text("项目").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(p.Subtle),
 			)
-			icon("check", 13, p.Ink)
-		})
-		ui.Text("当前项目会话只能交办到 "+name+"，不会跨项目。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
-		)
-	} else {
-		projects := d.ProjectBots()
-		if len(projects) == 0 {
-			ui.Text("没有可用项目 Bot，请先创建或恢复项目。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-			)
-		} else {
-			ui.ScrollView().Label("交办项目列表").Style(
-				s.Width(s.Fill), s.MaxHeight(132), s.NoShrink(true),
-			).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(2)).Children(func() {
-					for _, c := range projects {
-						c := c
-						row := ui.ButtonBase().Label("选择项目 " + c.Name).OnClick(func() {
-							st.project.Set(c.ID)
-							st.errorMsg.Set("")
-						})
-						row.Style(
-							s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8), s.Radius(7),
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(7),
-							s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
-							s.Cursor(s.CursorPointer), kitButtonMotion,
-							s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-							s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
-							s.Checked(s.Background(p.Veil(0.08)), s.TextColor(p.Ink)),
-						).Checked(func() bool { return st.project.Get() == c.ID })
-						row.Children(func() {
-							icon("git-branch", 14, p.Muted)
-							ui.Text(c.Name).Style(
-								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-								s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-							)
-							ui.Show(func() bool { return st.project.Get() == c.ID }, func() {
-								icon("check", 13, p.Ink)
-							}, func() {
-								ui.Box().Style(s.Width(13), s.Height(13))
-							})
-						})
-					}
+			fixedProject := delegateFixedProjectID(d, st.sourceSession)
+			if fixedProject != "" {
+				name := fixedProject
+				if c := d.Contact(fixedProject); c != nil && strings.TrimSpace(c.Name) != "" {
+					name = c.Name
+				}
+				ui.Row().Style(
+					s.Width(s.Fill), s.Height(30), s.Padding(4, 8), s.Radius(7),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Background(p.Veil(0.08)),
+				).Children(func() {
+					icon("git-branch", 14, p.Muted)
+					ui.Text(name).Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+						s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+					)
+					icon("check", 13, p.Ink)
 				})
-			})
-		}
-		ui.Dynamic(func() {
-			pid := strings.TrimSpace(st.project.Get())
-			if pid == "" {
-				ui.Text("请明确选择目标项目，不会自动选首个项目。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-					s.TextColor(kitToneText(light, kitToneWarn)),
+				ui.Text("当前项目会话只能交办到 "+name+"，不会跨项目。").Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
-				return
+			} else {
+				projects := d.ProjectBots()
+				if len(projects) == 0 {
+					ui.Text("没有可用项目 Bot，请先创建或恢复项目。").Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					)
+				} else {
+					ui.ScrollView().Label("交办项目列表").Style(
+						s.Width(s.Fill), s.MaxHeight(132), s.NoShrink(true),
+					).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(2)).Children(func() {
+							for _, c := range projects {
+								c := c
+								row := ui.ButtonBase().Label("选择项目 " + c.Name).OnClick(func() {
+									st.project.Set(c.ID)
+									st.errorMsg.Set("")
+								})
+								row.Style(
+									s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8), s.Radius(7),
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(7),
+									s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
+									s.Cursor(s.CursorPointer), kitButtonMotion,
+									s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+									s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
+									s.Checked(s.Background(p.Veil(0.08)), s.TextColor(p.Ink)),
+								).Checked(func() bool { return st.project.Get() == c.ID })
+								row.Children(func() {
+									icon("git-branch", 14, p.Muted)
+									ui.Text(c.Name).Style(
+										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+										s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+									)
+									ui.Show(func() bool { return st.project.Get() == c.ID }, func() {
+										icon("check", 13, p.Ink)
+									}, func() {
+										ui.Box().Style(s.Width(13), s.Height(13))
+									})
+								})
+							}
+						})
+					})
+				}
+				ui.Dynamic(func() {
+					pid := strings.TrimSpace(st.project.Get())
+					if pid == "" {
+						ui.Text("请明确选择目标项目，不会自动选首个项目。").Style(
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+							s.TextColor(kitToneText(light, kitToneWarn)),
+						)
+						return
+					}
+					name := pid
+					if c := d.Contact(pid); c != nil && strings.TrimSpace(c.Name) != "" {
+						name = c.Name
+					}
+					ui.Text("将交办给 "+name+"（本地模拟，不连接真实模型）。").Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
+					)
+				})
 			}
-			name := pid
-			if c := d.Contact(pid); c != nil && strings.TrimSpace(c.Name) != "" {
-				name = c.Name
-			}
-			ui.Text("将交办给 "+name+"（本地模拟，不连接真实模型）。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+
+			ui.Text("标题").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(p.Subtle),
+			)
+			in := kitInput(light, st.title, "交办标题")
+			in.Label("交办标题")
+			in.Style(s.Width(s.Fill), s.NoShrink(true))
+			in.OnSubmit(func() { delegateConfirm(a, st, light) })
+			ui.Text("默认生成两条本地模拟验收标准，可在任务详情调整；交办后进度会回报到 Mio 与项目 Bot。").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			)
 		})
-	}
-
-	ui.Text("标题").Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
-		s.LineHeight(1.5), s.TextColor(p.Subtle),
-	)
-	in := kitInput(light, st.title, "交办标题")
-	in.Label("交办标题")
-	in.Style(s.Width(s.Fill), s.NoShrink(true))
-	in.OnSubmit(func() { delegateConfirm(a, st, light) })
-	ui.Text("默认生成两条本地模拟验收标准，可在任务详情调整；交办后进度会回报到 Mio 与项目 Bot。").Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-	)
-
-	ui.Dynamic(func() {
-		if msg := st.errorMsg.Get(); msg != "" {
-			ui.Text(msg).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(kitToneText(light, kitToneErr)),
-			)
-		}
 	})
 
-	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
-		kitButton(light, kitBtnSecondary, "取消", func() {
-			st.open.Set(false)
-			st.errorMsg.Set("")
-			st.confirmed.Set("")
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(6)).Children(func() {
+		ui.Dynamic(func() {
+			if msg := st.errorMsg.Get(); msg != "" {
+				ui.Text(msg).Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+					s.TextColor(kitToneText(light, kitToneErr)),
+				)
+			}
 		})
-		confirmBtn := kitButton(light, kitBtnPrimary, "确认交办", func() {
-			delegateConfirm(a, st, light)
-		})
-		confirmBtn.Style(s.Disabled(s.Opacity(0.45)))
-		confirmBtn.Disabled(func() bool {
-			return strings.TrimSpace(st.project.Get()) == "" || strings.TrimSpace(st.title.Get()) == ""
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+			kitButton(light, kitBtnSecondary, "取消", func() {
+				st.open.Set(false)
+				st.errorMsg.Set("")
+				st.confirmed.Set("")
+			})
+			confirmBtn := kitButton(light, kitBtnPrimary, "确认交办", func() {
+				delegateConfirm(a, st, light)
+			})
+			confirmBtn.Style(s.Disabled(s.Opacity(0.45)))
+			confirmBtn.Disabled(func() bool {
+				return strings.TrimSpace(st.project.Get()) == "" || strings.TrimSpace(st.title.Get()) == ""
+			})
 		})
 	})
 }
@@ -395,56 +414,65 @@ func delegateConfirmView(a *App, st *delegateUIState, light bool) {
 		t := d.Task(tid)
 		if t == nil {
 			ui.Text("交办任务不存在。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			)
 			return
 		}
 		prog, _ := delegateSceneFor(a).Progress(t.ID)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
-			icon("check", 14, p.Ink)
-			ui.Text("已交办任务 "+t.ID).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
-				s.LineHeight(1.5), s.TextColor(p.Ink),
-			)
+		ui.ScrollView().Label("交办结果").Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+					icon("check", 14, p.Ink)
+					ui.Text("已交办任务 "+t.ID).Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
+						s.LineHeight(1.5), s.TextColor(p.Ink),
+					)
+				})
+				ui.Text(t.Title).Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
+				)
+				if prog.SourceSessionTitle != "" {
+					ui.Text("来源会话："+prog.SourceSessionTitle).Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					)
+				}
+				projectName := prog.ProjectName
+				if projectName == "" {
+					projectName = prog.ProjectID
+				}
+				ui.Text(fmt.Sprintf("项目：%s · 负责人：%s", projectName, p01Or(prog.OwnerName, t.Owner))).Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
+				)
+				ui.Text(fmt.Sprintf("%s · 第 %d 轮 · 验收 %d/%d · 检查 %d/%d",
+					prog.Status, prog.Round, prog.CriteriaDone, prog.CriteriaTotal, prog.ChecksPassed, prog.ChecksTotal)).Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Ink),
+					s.FontFeatures("tnum"),
+				)
+				if prog.ExecSessionTitle != "" || prog.ExecSessionID != "" {
+					ui.Text("独立执行会话："+p01Or(prog.ExecSessionTitle, prog.ExecSessionID)).Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					)
+				}
+				ui.Text("进度会回报到当前会话与项目 Bot 主会话；退回沿用原执行会话，未验收不结案。").Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				)
+				if t.Status == TaskReviewing || t.Status == TaskAwaitingAcceptance || t.Status == TaskDone {
+					ui.Text("后台模拟已推进到本轮结果，可在任务详情继续独立审查或验收。").Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					)
+				}
+				// #143：后台推进或审查被预算/模型阻止时显示原因和解除路径。
+				if t.Status == TaskQueued || t.Status == TaskDoing || t.Status == TaskReviewing {
+					usageBlockedNotice(a, t.ID, light, p)
+				}
+			})
 		})
-		ui.Text(t.Title).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
-		)
-		if prog.SourceSessionTitle != "" {
-			ui.Text("来源会话："+prog.SourceSessionTitle).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-			)
-		}
-		projectName := prog.ProjectName
-		if projectName == "" {
-			projectName = prog.ProjectID
-		}
-		ui.Text(fmt.Sprintf("项目：%s · 负责人：%s", projectName, p01Or(prog.OwnerName, t.Owner))).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
-		)
-		ui.Text(fmt.Sprintf("%s · 第 %d 轮 · 验收 %d/%d · 检查 %d/%d",
-			prog.Status, prog.Round, prog.CriteriaDone, prog.CriteriaTotal, prog.ChecksPassed, prog.ChecksTotal)).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Ink),
-			s.FontFeatures("tnum"),
-		)
-		if prog.ExecSessionTitle != "" || prog.ExecSessionID != "" {
-			ui.Text("独立执行会话："+p01Or(prog.ExecSessionTitle, prog.ExecSessionID)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-			)
-		}
-		ui.Text("进度会回报到当前会话与项目 Bot 主会话；退回沿用原执行会话，未验收不结案。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-		)
-		if t.Status == TaskReviewing || t.Status == TaskAwaitingAcceptance || t.Status == TaskDone {
-			ui.Text("后台模拟已推进到本轮结果，可在任务详情继续独立审查或验收。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-			)
-		}
-		// #143：后台推进或审查被预算/模型阻止时显示原因和解除路径。
-		if t.Status == TaskQueued || t.Status == TaskDoing || t.Status == TaskReviewing {
-			usageBlockedNotice(a, t.ID, light, p)
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.MarginTop(2)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Wrap(true),
+			s.Gap(6), s.MarginTop(2), s.NoShrink(true),
+		).Children(func() {
 			if t.Status == TaskQueued || t.Status == TaskDoing {
 				kitButton(light, kitBtnSecondary, "后台推进一轮", func() {
 					delegateSceneFor(a).AdvanceDelegatedTask(t.ID)
@@ -505,12 +533,12 @@ func delegateExecSessionBar(a *App, sess *Session, c Colors) {
 			icon("git-branch", 14, c.Muted)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical), s.Gap(1)).Children(func() {
 				ui.Text(fmt.Sprintf("任务 %s · %s", t.ID, t.Title)).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Ink), s.SingleLine(true),
 				)
 				ui.Text(fmt.Sprintf("%s · 第 %d 轮 · 验收 %d/%d · 检查 %d/%d",
 					prog.Status, prog.Round, prog.CriteriaDone, prog.CriteriaTotal, prog.ChecksPassed, prog.ChecksTotal)).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Muted), s.FontFeatures("tnum"), s.SingleLine(true),
 				)
 			})
@@ -550,7 +578,7 @@ func p01DelegateSection(a *App, d *Demo, light bool, p Colors) {
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
 	).Children(func() {
 		ui.Text("最近交办").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		for i := len(bindings) - 1; i >= 0; i-- {
@@ -578,14 +606,14 @@ func p01DelegateSection(a *App, d *Demo, light bool, p Colors) {
 					).Children(func() {
 						icon("git-branch", 14, p.Muted)
 						ui.Text(t.ID+" "+t.Title).Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 							s.LineHeight(1.5), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 						)
 						icon("arrow-up-right", 13, p.Subtle)
 					})
 					ui.Text(fmt.Sprintf("%s · 第 %d 轮 · 验收 %d/%d · 检查 %d/%d",
 						prog.Status, prog.Round, prog.CriteriaDone, prog.CriteriaTotal, prog.ChecksPassed, prog.ChecksTotal)).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(p.Muted), s.FontFeatures("tnum"),
 					)
 					projectName := prog.ProjectName
@@ -594,7 +622,7 @@ func p01DelegateSection(a *App, d *Demo, light bool, p Colors) {
 					}
 					ui.Text(fmt.Sprintf("交给 %s · 执行会话 %s",
 						projectName, p01Or(prog.ExecSessionTitle, prog.ExecSessionID))).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(p.Subtle), s.SingleLine(true),
 					)
 				})

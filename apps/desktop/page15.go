@@ -475,11 +475,11 @@ func p15Head(st *p15State, c Colors) {
 	).Children(func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
 			ui.Text("模型供应商与用量").Style(
-				s.Font(kitFontSans), s.FontSize(19), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(19)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.38), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text("管理模型接入端点与月度用量熔断上限。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
@@ -516,12 +516,12 @@ func p15ProviderRow(st *p15State, p p15Provider, c Colors) {
 			).Children(func() {
 				kitBeacon(false, kitToneOK)
 				ui.Text(p.Name).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Ink),
 				)
 			})
 			descStyle := []s.Attr{
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(3), s.FontFeatures("tnum"),
 			}
 			if mono {
@@ -599,19 +599,20 @@ func p15Usage(a *App, c Colors) {
 			s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(16),
 		).Children(func() {
 			ui.Text("本月已用额度").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(fmt.Sprintf("%d%% · %s / %s tokens", status.Percent,
 				UsageFormatTokens(status.UsedTokens), UsageFormatTokens(status.LimitTokens))).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Muted), s.FontFeatures("tnum"),
 			)
 		})
 		meter := kitMeter(false, fraction)
 		meter.Style(s.MarginTop(10)).Role(ui.RoleMeter).Label("本月已用额度").Range(0, 100, meterNow)
 		ui.Text("重置日期：下月 1 日 · "+p15UsageBreakdown(d)+" · 估算费用 "+UsageFormatCost(sum.CostMicros)).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+
 			s.TextColor(c.Subtle), s.MarginTop(8), s.FontFeatures("tnum"),
 		)
 	})
@@ -653,7 +654,7 @@ func p15UsageNotice(a *App, c Colors) {
 	).Children(func() {
 		kitDot(false, tone)
 		ui.Text(rem.Text).Style(
-			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.LineHeight(1.5), s.TextColor(kitToneText(false, tone)), s.FontFeatures("tnum"),
 		)
 	})
@@ -670,11 +671,11 @@ func p15BudgetSettingRow(a *App, st *p15State, title, desc string, input *ui.Sig
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Text(title).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(desc).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(3),
 			)
 			ui.Dynamic(func() {
@@ -687,7 +688,7 @@ func p15BudgetSettingRow(a *App, st *p15State, title, desc string, input *ui.Sig
 					col = kitToneText(false, kitToneErr)
 				}
 				ui.Text(text).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(col), s.FontFeatures("tnum"),
 				)
 			})
@@ -763,7 +764,7 @@ func p15BudgetHolds(a *App, c Colors) {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
 				kitDot(false, kitToneErr)
 				ui.Text(hold.Reason).Style(
-					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 					s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)), s.FontFeatures("tnum"),
 				)
 			})
@@ -796,7 +797,7 @@ func p15TaskUsageSection(a *App, c Colors) {
 		kitSectionTitle(false, "任务用量与轮次").Style(s.LineHeight(1.5))
 		if len(items) == 0 {
 			ui.Text("暂无任务用量记录。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.Padding(12, 0),
 			)
 			return
@@ -826,11 +827,11 @@ func p15TaskUsageSection(a *App, c Colors) {
 					s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(12),
 				).Children(func() {
 					ui.Text(title).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 						s.LineHeight(1.5), s.TextColor(c.Ink),
 					)
 					ui.Text(meta).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(c.Muted), s.FontFeatures("tnum"),
 					)
 				})
@@ -841,7 +842,7 @@ func p15TaskUsageSection(a *App, c Colors) {
 						}
 						line := p15UsageRecordLine(rd.Round, rec)
 						ui.Text(line).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(c.Subtle), s.FontFeatures("tnum"),
 						)
 					}
@@ -882,7 +883,7 @@ func p15BucketUsageSection(a *App, c Colors) {
 		kitSectionTitle(false, "会话与项目用量").Style(s.LineHeight(1.5))
 		if len(sessions) == 0 && len(projects) == 0 {
 			ui.Text("暂无会话或项目用量记录。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.Padding(12, 0),
 			)
 			return
@@ -911,16 +912,16 @@ func p15BucketUsageRow(kind string, b UsageBucket, c Colors) {
 			s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(12),
 		).Children(func() {
 			ui.Text(kind+" · "+b.Label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(meta).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Muted), s.FontFeatures("tnum"),
 			)
 		})
 		ui.Text(UsageSummaryModelsText(sum)).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle),
 		)
 	})
@@ -934,11 +935,11 @@ func p15ToggleRow(title, desc string, on *ui.Signal[bool], onChange func(bool), 
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Text(title).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text(desc).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(3),
 			)
 		})
@@ -952,7 +953,7 @@ func p15ToggleRow(title, desc string, on *ui.Signal[bool], onChange func(bool), 
 // p15FieldLabel 是弹层里的字段标签。
 func p15FieldLabel(text string, c Colors) {
 	ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Muted),
 	)
 }
@@ -966,7 +967,7 @@ func p15ErrorLine(st *p15State, pick func(p15Errors) string, c Colors) {
 		errs := p15ValidateEditor(st, st.edName.Get(), st.edURL.Get(), st.edModels.Get(), st.edKey.Get())
 		if msg := pick(errs); msg != "" {
 			ui.Text(msg).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(kitToneText(false, kitToneErr)),
 			)
 		}
@@ -998,11 +999,11 @@ func p15EditorDialog(a *App, st *p15State, c Colors) {
 			s.Padding(18, 18, 12, 18), s.Gap(12),
 		).Children(func() {
 			ui.Text(title).Style(
-				s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text("仅本地校验，不联网；模拟供应商配置保存在本机演示数据，凭据不保存。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
 
@@ -1047,7 +1048,7 @@ func p15EditorDialog(a *App, st *p15State, c Colors) {
 				in.OnSubmit(func() { p15SubmitEditor(a, st) })
 				p15ErrorLine(st, func(e p15Errors) string { return e.Key }, c)
 				ui.Text(p15KeyHint(st)).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(c.Subtle),
 				)
 			})
@@ -1060,13 +1061,13 @@ func p15EditorDialog(a *App, st *p15State, c Colors) {
 				errs := p15ValidateEditor(st, st.edName.Get(), st.edURL.Get(), st.edModels.Get(), st.edKey.Get())
 				if errs.any() {
 					ui.Text("请修正标记的问题后再继续。").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(kitToneText(false, kitToneErr)),
 					)
 					return
 				}
 				ui.Text("本地校验通过 · 仅格式检查，未联网").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneOK)),
 				)
 			})

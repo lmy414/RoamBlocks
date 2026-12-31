@@ -34,7 +34,7 @@ func usageBlockedNotice(a *App, taskID string, light bool, c Colors) {
 		).Children(func() {
 			kitDot(light, kitToneErr)
 			ui.Text(reason).Style(
-				s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.LineHeight(1.5), s.TextColor(kitToneText(light, kitToneErr)), s.FontFeatures("tnum"),
 			)
 		})
@@ -44,7 +44,7 @@ func usageBlockedNotice(a *App, taskID string, light bool, c Colors) {
 			btn := kitButton(light, kitBtnGhost, label, func() { a.GoTo(15) })
 			btn.Style(s.Height(24), s.Padding(0, 6))
 			ui.Text("解除暂停后可继续，指定模型不会自动更换。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
 		})
@@ -74,7 +74,7 @@ func usageTopReminder(a *App, p Colors) {
 	el.Children(func() {
 		kitDot(false, tone)
 		ui.Text(rem.Text).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(kitToneText(false, tone)), s.FontFeatures("tnum"),
 			s.NoWrap(true), s.MaxLines(1),
 		)
