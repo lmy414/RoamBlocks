@@ -736,6 +736,25 @@ func p09TermBody(a *App, st *p09State, p Colors, full bool) {
 	p09StatusBar(a, st, p, full)
 }
 
+const (
+	// p09TabChipMaxW 限制单个主机标签的可见宽度，长主机名在标签内省略；
+	// p09TabChipMaxFullW 是全宽终端浮层里更宽的标签上限。
+	p09TabChipMaxW     = 140
+	p09TabChipMaxFullW = 260
+)
+
+func p09TermStatusMark(host p16Host, linked bool) {
+	if linked && host.ConnState != NodeConnConnected {
+		tone := kitToneNeutral
+		if host.ConnState == NodeConnDisconnected {
+			tone = kitToneWarn
+		}
+		kitDot(false, tone)
+		return
+	}
+	kitBeacon(false, kitToneOK)
+}
+
 func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(40), s.NoShrink(true),
@@ -743,27 +762,20 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 		s.PaddingLeft(12), s.PaddingRight(10),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 	)).Children(func() {
-		// Host / terminal tabs: one terminal matches the design's host row;
-		// after 新建终端 the local tabs appear in the same left slot.
-		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
-		)).Children(func() {
-			if len(st.terms) <= 1 {
-				t := st.terms[0]
-				host, linked := p09TermHost(a, t)
-				if linked && host.ConnState != NodeConnConnected {
-					tone := kitToneNeutral
-					if host.ConnState == NodeConnDisconnected {
-						tone = kitToneWarn
-					}
-					kitDot(false, tone)
-				} else {
-					kitBeacon(false, kitToneOK)
-				}
+		// 单终端保留定稿默认主机行；多个终端进入可横向滚动的标签条，
+		// 标签名按宽度省略，完整名称仍由 RoleTab.Label 暴露，当前标签自动滚入可见范围。
+		if len(st.terms) <= 1 {
+			t := st.terms[0]
+			host, linked := p09TermHost(a, t)
+			ui.Row().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+			)).Children(func() {
+				p09TermStatusMark(host, linked)
 				ui.Text(t.label).Style(s.Of(
 					s.Font(kitFontSans), s.FontSize(12), s.FontWeight(s.Medium),
 					s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+					s.MinWidth(0), s.Shrink(1),
 				))
 				if linked {
 					ui.Text(nodeConnLabel(host.ConnState)).Style(s.Of(
@@ -771,43 +783,30 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 						s.TextColor(p.Subtle), s.NoWrap(true),
 					))
 				}
-				return
-			}
-			for i, t := range st.terms {
-				idx := i
-				active := i == st.active
-				bg := s.Transparent
-				fg := p.Muted
-				hoverBg := p.Hover()
-				if active {
-					bg = p.Active()
-					fg = p.Ink
-					hoverBg = p.Active()
-				}
-				chip := ui.Row().Style(s.Of(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-					s.Height(26), s.Padding(0, 7), s.Radius(6), s.NoShrink(true),
-					s.Background(bg), s.TextColor(fg),
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
-					s.Cursor(s.CursorPointer), kitButtonMotion,
-					s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
-				)).Role(ui.RoleTab).Label(t.label).Checked(active).Focusable().
-					OnClick(func() { p09SelectTerm(st, idx) })
-				chip.Children(func() {
-					host, linked := p09TermHost(a, t)
-					if linked && host.ConnState != NodeConnConnected {
-						tone := kitToneNeutral
-						if host.ConnState == NodeConnDisconnected {
-							tone = kitToneWarn
+			})
+		} else {
+			strip := ui.Box().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center),
+				s.Grow(1), s.MinWidth(0), s.Height(26), s.Overflow(s.ScrollX),
+			)).Scrollbars(false)
+			var activeEl ui.Element
+			strip.Children(func() {
+				ui.Row().Style(s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+					s.Height(26), s.NoShrink(true),
+				)).Role(ui.RoleTabList).Label("终端主机标签").Children(func() {
+					for i, t := range st.terms {
+						chip := p09TermChip(a, st, p, t, i, full)
+						if i == st.active {
+							activeEl = chip
 						}
-						kitDot(false, tone)
-					} else {
-						kitBeacon(false, kitToneOK)
 					}
-					ui.Text(t.label).Style(s.NoWrap(true), s.MaxLines(1))
 				})
+			})
+			if activeEl.Valid() {
+				activeEl.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
 			}
-		})
+		}
 		ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 		)).Children(func() {
@@ -823,6 +822,39 @@ func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 			}
 		})
 	})
+}
+
+func p09TermChip(a *App, st *p09State, p Colors, t *p09Term, idx int, full bool) ui.Element {
+	active := idx == st.active
+	bg := s.Transparent
+	fg := p.Muted
+	hoverBg := p.Hover()
+	if active {
+		bg = p.Active()
+		fg = p.Ink
+		hoverBg = p.Active()
+	}
+	maxW := float32(p09TabChipMaxW)
+	if full {
+		maxW = p09TabChipMaxFullW
+	}
+	chip := ui.Row().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+		s.Height(26), s.Padding(0, 7), s.Radius(6), s.NoShrink(true), s.MaxWidth(maxW),
+		s.Background(bg), s.TextColor(fg),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer), kitButtonMotion,
+		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
+	)).Role(ui.RoleTab).Label(t.label).Checked(active).Focusable().
+		OnClick(func() { p09SelectTerm(st, idx) })
+	chip.Children(func() {
+		host, linked := p09TermHost(a, t)
+		p09TermStatusMark(host, linked)
+		ui.Text(t.label).Style(s.Of(
+			s.MinWidth(0), s.Shrink(1), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+		))
+	})
+	return chip
 }
 
 // p09ToolButton is the 26×26 quiet icon button of .term-tools.

@@ -1087,3 +1087,199 @@ func TestP142PersistenceLimitsTwoProjectsAndLoadRejects(t *testing.T) {
 		t.Errorf("再次重启默认项目终端 = %d", len(p09StateOf(a3).terms))
 	}
 }
+
+// p09AssertTabVisible 检查一个终端标签（RoleTab 完整可访问名）当前实际位于
+// 横向滚动条的可视范围内。
+func p09AssertTabVisible(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	strip, ok := tt.AccessByRole(ui.RoleTabList, "终端主机标签")
+	if !ok {
+		t.Fatalf("找不到终端主机标签条，现有控件 %v", tt.Texts())
+	}
+	tab, ok := tt.AccessByRole(ui.RoleTab, label)
+	if !ok {
+		t.Fatalf("找不到终端标签 %q 的完整可访问名称", label)
+	}
+	if tab.Bounds.X < strip.Bounds.X-0.6 || tab.Bounds.X+tab.Bounds.W > strip.Bounds.X+strip.Bounds.W+0.6 {
+		t.Errorf("标签 %q 未在可见范围内：tab=%+v strip=%+v", label, tab.Bounds, strip.Bounds)
+	}
+}
+
+// p09StripCenter 返回终端标签条中心点，用于横向滚动模拟。
+func p09StripCenter(t *testing.T, tt *ui.Tester) ui.Point {
+	t.Helper()
+	strip, ok := tt.AccessByRole(ui.RoleTabList, "终端主机标签")
+	if !ok {
+		t.Fatalf("找不到终端主机标签条")
+	}
+	return ui.Point{
+		X: strip.Bounds.X + strip.Bounds.W/2,
+		Y: strip.Bounds.Y + strip.Bounds.H/2,
+	}
+}
+
+// TestP09TermBarLongHostTabsScrollAndRestart 验证 74 汉字主机标签在右栏按宽度
+// 省略、完整可访问名保留、右侧新建/清屏/全宽按钮保留，后续新建的本地终端
+// 标签可横向滚回并点击切换，当前选中标签自动进入可见范围，窄窗浮层与重启
+// 恢复同样可用。
+func TestP09TermBarLongHostTabsScrollAndRestart(t *testing.T) {
+	maxName := strings.Repeat("节", nodesHostNameMax)
+	longLabel := maxName + nodesTerminalSuffix
+	if len([]rune(longLabel)) != nodesTerminalLabelMax {
+		t.Fatalf("长名标签长度 = %d", len([]rune(longLabel)))
+	}
+
+	// --- 右栏 328 宽：默认主机改名 74 汉字，再新建两个本地标签 ---
+	a := NewApp()
+	st := p16StateOf(a)
+	st.openEdit(0)
+	st.edName.Set(maxName)
+	st.edDesc.Set("SSH 直连 · 长名终端标签合成测试")
+	st.submitHost()
+	tt := p09TestPanel(a)
+	defer tt.Close()
+	terms := p09StateOf(a).terms
+	if len(terms) != 1 || terms[0].label != longLabel {
+		t.Fatalf("默认单终端长名列表 = %+v", terms)
+	}
+	// 单终端默认视图：长名按宽度省略，完整名称仍可访问，右侧工具保留。
+	if !tt.HasText(longLabel) {
+		t.Errorf("单终端缺少完整可访问名称 %q：%q", longLabel, tt.Texts())
+	}
+	btnNew, _ := tt.AccessByRole(ui.RoleButton, "新建终端")
+	if r, ok := tt.Find(longLabel); ok {
+		if r.X+r.W > btnNew.Bounds.X+0.6 {
+			t.Errorf("单终端长名文本越过了右侧按钮：text=%+v button=%+v", r, btnNew.Bounds)
+		}
+	} else if _, ok := tt.AccessNamed(longLabel); !ok {
+		t.Errorf("单终端长名文本不可访问：%q", tt.Texts())
+	}
+	for _, btn := range []string{"新建终端", "清屏", "全宽打开"} {
+		info, ok := tt.AccessByRole(ui.RoleButton, btn)
+		if !ok || info.Bounds.X < 0 || info.Bounds.X+info.Bounds.W > kitPaneWidth+0.6 {
+			t.Errorf("右侧按钮 %q 不在右栏可见范围：%+v ok=%v", btn, info.Bounds, ok)
+		}
+	}
+
+	// 新建两个本地终端：新标签自动进入可见范围且可点击，长名标签宽度受限。
+	if err := tt.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	terms = p09StateOf(a).terms
+	if len(terms) != 3 || terms[2].label != "local-2 · zsh" {
+		t.Fatalf("新建后终端列表 = %+v", terms)
+	}
+	if got := p09StateOf(a).activeTerm().label; got != "local-2 · zsh" {
+		t.Fatalf("新建后当前标签 = %q", got)
+	}
+	p09AssertTabVisible(t, tt, "local-2 · zsh")
+	if info, ok := tt.AccessByRole(ui.RoleTab, longLabel); !ok {
+		t.Errorf("长名主机标签缺少完整可访问名 %q", longLabel)
+	} else if info.Bounds.W > p09TabChipMaxW+0.6 {
+		t.Errorf("长名主机标签可见宽度 = %g，期望不超过 %d（按宽度省略）", info.Bounds.W, p09TabChipMaxW)
+	}
+
+	// 横向滚回左侧：长名主机标签可点击并切为当前，且自动滚入可见范围。
+	tt.Scroll(p09StripCenter(t, tt), -1000, 0)
+	tt.Frame()
+	if err := tt.Click(longLabel); err != nil {
+		t.Fatalf("横向滚回后点击长名主机标签失败：%v", err)
+	}
+	if got := p09StateOf(a).activeTerm().label; got != longLabel {
+		t.Fatalf("切换后当前标签 = %q，期望长名主机标签", got)
+	}
+	p09AssertTabVisible(t, tt, longLabel)
+
+	// 再横向滚到右侧，后续新建的 local-2 标签可点击切回并保持可见。
+	tt.Scroll(p09StripCenter(t, tt), 1000, 0)
+	tt.Frame()
+	if err := tt.Click("local-2 · zsh"); err != nil {
+		t.Fatalf("横向滚动后点击 local-2 标签失败：%v", err)
+	}
+	if got := p09StateOf(a).activeTerm().label; got != "local-2 · zsh" {
+		t.Fatalf("切回后当前标签 = %q", got)
+	}
+	p09AssertTabVisible(t, tt, "local-2 · zsh")
+
+	// --- 390 窄窗全宽终端浮层：长名 + 新建标签仍可切换、按钮可见 ---
+	an := NewApp()
+	stn := p16StateOf(an)
+	stn.openEdit(0)
+	stn.edName.Set(maxName)
+	stn.edDesc.Set("SSH 直连 · 窄窗长名测试")
+	stn.submitHost()
+	an.startAt(9)
+	ttn := ui.NewTesterWith(an.View, 390, 796, ui.TesterOptions{
+		Now: time.Date(2026, 12, 31, 19, 26, 0, 0, time.Local),
+	})
+	defer ttn.Close()
+	if err := ttn.Click("打开安全终端"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ttn.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ttn.Click("新建终端"); err != nil {
+		t.Fatal(err)
+	}
+	if got := p09StateOf(an).activeTerm().label; got != "local-2 · zsh" {
+		t.Fatalf("窄窗新建后当前标签 = %q", got)
+	}
+	p09AssertTabVisible(t, ttn, "local-2 · zsh")
+	for _, btn := range []string{"新建终端", "清屏", "退出全宽"} {
+		info, ok := ttn.AccessByRole(ui.RoleButton, btn)
+		if !ok || info.Bounds.X < 0 || info.Bounds.X+info.Bounds.W > 390+0.6 {
+			t.Errorf("窄窗右侧按钮 %q 不在可见范围：%+v ok=%v", btn, info.Bounds, ok)
+		}
+	}
+	ttn.Scroll(p09StripCenter(t, ttn), -1000, 0)
+	ttn.Frame()
+	if err := ttn.Click(longLabel); err != nil {
+		t.Fatalf("窄窗横向滚回后点击长名标签失败：%v", err)
+	}
+	p09AssertTabVisible(t, ttn, longLabel)
+
+	// --- 重启恢复：长名主机与新建终端持久化后仍可见可切 ---
+	path := filepath.Join(t.TempDir(), "term-bar.json")
+	ar, ws := wsTestAttach(t, path)
+	str := p16StateOf(ar)
+	str.openEdit(0)
+	str.edName.Set(maxName)
+	str.edDesc.Set("SSH 直连 · 重启长名测试")
+	str.submitHost()
+	p09StateOf(ar)
+	p09NewTerminal(p09StateOf(ar))
+	p09NewTerminal(p09StateOf(ar))
+	if len(p09StateOf(ar).terms) != 3 || p09StateOf(ar).activeTerm().label != "local-2 · zsh" {
+		t.Fatalf("重启前终端现场 = %+v active=%q", p09StateOf(ar).terms, p09StateOf(ar).activeTerm().label)
+	}
+	if err := ws.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	ar2, ws2 := wsTestAttach(t, path)
+	if status := ws2.Status(); status.LastError != "" || status.ReadOnly {
+		t.Fatalf("重启工作台状态异常：%+v", status)
+	}
+	ttr := p09TestPanel(ar2)
+	defer ttr.Close()
+	terms2 := p09StateOf(ar2).terms
+	if len(terms2) != 3 || terms2[0].label != longLabel || terms2[2].label != "local-2 · zsh" {
+		t.Fatalf("重启后终端列表 = %+v", terms2)
+	}
+	if got := p09StateOf(ar2).activeTerm().label; got != "local-2 · zsh" {
+		t.Fatalf("重启后当前标签 = %q", got)
+	}
+	p09AssertTabVisible(t, ttr, "local-2 · zsh")
+	ttr.Scroll(p09StripCenter(t, ttr), -1000, 0)
+	ttr.Frame()
+	if err := ttr.Click(longLabel); err != nil {
+		t.Fatalf("重启后横向滚回点击长名标签失败：%v", err)
+	}
+	p09AssertTabVisible(t, ttr, longLabel)
+	if info, ok := ttr.AccessByRole(ui.RoleTab, longLabel); !ok || info.Bounds.W > p09TabChipMaxW+0.6 {
+		t.Errorf("重启后长名标签宽度/可访问名异常：%+v ok=%v", info.Bounds, ok)
+	}
+}
