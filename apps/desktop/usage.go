@@ -1839,6 +1839,31 @@ func (d *Demo) RecordTaskReviewUsage(taskID string, round int, passed bool, revi
 	})
 }
 
+// TaskBlockReason 返回任务当前状态下后台推进被预算或模型阻止的原因；
+// 空串表示当前没有阻断。供 #140 交办确认、最近交办、任务详情与窄窗界面
+// 统一给出原因和解除路径，不改变任务状态。
+func (d *Demo) TaskBlockReason(taskID string) string {
+	if d == nil {
+		return ""
+	}
+	t := d.Task(taskID)
+	if t == nil {
+		return ""
+	}
+	switch t.Status {
+	case TaskQueued, TaskDoing, TaskPaused:
+		return d.TaskExecutionBudgetBlocked(t.ID)
+	case TaskReviewing:
+		return d.TaskReviewBudgetBlocked(t.ID, roundAtLeastOne(t.Round))
+	}
+	for _, hold := range d.ActiveBudgetHolds() {
+		if hold != nil && hold.Scope == BudgetScopeTask && hold.Key == normalizeTaskID(t.ID) {
+			return hold.Reason
+		}
+	}
+	return ""
+}
+
 // TaskExecutionBudgetBlocked 返回任务当前轮后台执行被预算或模型阻止的原因，
 // 空串表示可以继续执行。供界面与后续后台接线只读查询。
 func (d *Demo) TaskExecutionBudgetBlocked(taskID string) string {

@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -923,5 +924,552 @@ func TestUsageTopbarReminder(t *testing.T) {
 	}
 	if rem := b.Demo().UsageReminder(); rem.Text != "" {
 		t.Fatalf("关闭提醒后仍提示：%+v", rem)
+	}
+}
+
+func usageRightPanelClick(t *testing.T, tt *ui.Tester, label string, width, height float32) {
+	t.Helper()
+	for i := 0; i < 40; i++ {
+		if err := tt.Click(label); err == nil {
+			tt.Frame()
+			return
+		}
+		tt.Scroll(ui.Point{X: width - 160, Y: height / 2}, 0, 240)
+		tt.Frame()
+	}
+	if err := tt.Click(label); err != nil {
+		t.Fatalf("滚动右栏后仍无法点击 %q: %v", label, err)
+	}
+	tt.Frame()
+}
+
+func TestUsageDelegateProgressBudgetReasonAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "delegate-usage.json")
+	a := NewApp()
+	st := attachWorkspaceStore(a, path)
+	d := a.Demo()
+	scene := delegateSceneFor(a)
+	res, err := scene.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Title: "交办预算与用量核对", RequestKey: "usage-delegate-1",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("DelegateChat: %v", err)
+	}
+	task := res.Task
+	if task.Status != TaskQueued {
+		t.Fatalf("交办后状态 = %q，期望排队中", task.Status)
+	}
+	binding, ok := a.TaskBinding(task.ID)
+	if !ok || binding == nil || binding.ExecSessionID == "" || binding.ProjectID != ContactBotID {
+		t.Fatalf("交办绑定 = %+v ok=%v", binding, ok)
+	}
+	if err := d.SetMonthlyBudgetTokens(10_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if reason := d.TaskBlockReason(task.ID); !strings.Contains(reason, "月度预算已超出上限") {
+		t.Fatalf("超限后交办任务阻断原因 = %q", reason)
+	}
+	// 后台推进先从排队进入进行中，再在真正执行前被预算阻止且不计费。
+	if scene.AdvanceDelegatedTask(task.ID) {
+		t.Fatal("月度超限时后台推进应失败")
+	}
+	if task.Status != TaskDoing {
+		t.Fatalf("受限后任务状态 = %q，期望进行中", task.Status)
+	}
+	if got := len(d.UsageRecordsForTask(task.ID)); got != 0 {
+		t.Fatalf("受限后台推进不应计费：%d", got)
+	}
+	holds := d.ActiveBudgetHolds()
+	if len(holds) != 1 || holds[0].Scope != BudgetScopeMonth || !holds[0].Active {
+		t.Fatalf("后台受限暂停记录 = %+v", holds)
+	}
+	if reason := d.TaskBlockReason(task.ID); !strings.Contains(reason, "月度预算已超出上限") ||
+		!strings.Contains(reason, "等待人工解除") {
+		t.Fatalf("暂停后阻断原因 = %q", reason)
+	}
+
+	// 01 页最近交办给出原因与解除路径，点击进入 15 页预算设置。
+	a.GoTo(1)
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("月度预算已超出上限") {
+		t.Fatalf("最近交办未显示受限原因：%q", tt.Texts())
+	}
+	unlockLabel := "前往用量与预算解除 " + normalizeTaskID(task.ID)
+	usageRightPanelClick(t, tt, unlockLabel, 1440, 900)
+	if a.Page() != 15 {
+		t.Fatalf("点击解除路径后页面 = %d，期望 15", a.Page())
+	}
+	// 站长人工解除后先落盘，再重启继续后台执行与审查各一次。
+	if !d.ReleaseMonthlyBudgetHold() {
+		t.Fatal("人工解除月度暂停失败")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	b := NewApp()
+	stB := attachWorkspaceStore(b, path)
+	if !stB.Status().Loaded {
+		t.Fatalf("重启未恢复：%+v", stB.Status())
+	}
+	d2 := b.Demo()
+	task2 := d2.Task(task.ID)
+	if task2 == nil || task2.Status != TaskDoing {
+		t.Fatalf("重启后任务 = %+v", task2)
+	}
+	if len(d2.ActiveBudgetHolds()) != 0 {
+		t.Fatalf("重启后仍有生效暂停：%+v", d2.ActiveBudgetHolds())
+	}
+	if got := d2.BudgetHolds(); len(got) != 1 || !got[0].Released {
+		t.Fatalf("重启后人工解除记录 = %+v", got)
+	}
+	scene2 := delegateSceneFor(b)
+	if !scene2.AdvanceDelegatedTask(task.ID) {
+		t.Fatalf("重启后解除暂停应能后台推进：%s", d2.TaskBlockReason(task.ID))
+	}
+	if task2.Status != TaskReviewing {
+		t.Fatalf("重启后台推进后状态 = %q", task2.Status)
+	}
+	// 重复推进幂等，不再计费。
+	if !scene2.AdvanceDelegatedTask(task.ID) {
+		t.Fatal("已提交后的重复后台推进应幂等")
+	}
+	if got := len(d2.UsageRecordsForTask(task.ID)); got != 1 {
+		t.Fatalf("后台推进计费次数 = %d，期望 1", got)
+	}
+	if !scene2.ReviewDelegatedTaskRound(task.ID, 1, true, "审查通过") {
+		t.Fatalf("重启后独立审查失败：%s", d2.TaskReviewBudgetBlocked(task.ID, 1))
+	}
+	if task2.Status != TaskAwaitingAcceptance {
+		t.Fatalf("审查后状态 = %q", task2.Status)
+	}
+	recs := d2.UsageRecordsForTask(task.ID)
+	if len(recs) != 2 {
+		t.Fatalf("执行与审查计费次数 = %d，期望 2", len(recs))
+	}
+	execRec, reviewRec := recs[0], recs[1]
+	if execRec.Round != 1 || execRec.Phase != UsagePhaseExecution || execRec.SessionID != binding.ExecSessionID ||
+		execRec.ProjectID != ContactBotID || execRec.TaskID != normalizeTaskID(task.ID) ||
+		!execRec.Background || execRec.Manual || execRec.TotalTokens <= 0 || execRec.CostMicros <= 0 ||
+		execRec.DurationMs <= 0 || !execRec.Estimated {
+		t.Fatalf("后台执行用量 = %+v", execRec)
+	}
+	reviewCfg, _ := d2.ResolveSessionModel(SessionReview)
+	if reviewRec.Round != 1 || reviewRec.Phase != UsagePhaseReview || reviewRec.ProjectID != ContactBotID ||
+		reviewRec.TaskID != normalizeTaskID(task.ID) || reviewRec.Verdict != "pass" ||
+		reviewRec.Model != reviewCfg.Model || reviewRec.TotalTokens <= 0 || reviewRec.CostMicros <= 0 ||
+		!reviewRec.Background {
+		t.Fatalf("独立审查用量 = %+v", reviewRec)
+	}
+	ts := d2.UsageTaskSummary(task.ID)
+	if ts.Summary.Calls != 2 || ts.Summary.TotalTokens != execRec.TotalTokens+reviewRec.TotalTokens ||
+		ts.Summary.CostMicros != execRec.CostMicros+reviewRec.CostMicros || ts.ReviewPassed != 1 {
+		t.Fatalf("交办任务用量汇总 = %+v", ts)
+	}
+	// 重复审查与再次保存重启均不重复计费。
+	if !scene2.ReviewDelegatedTaskRound(task.ID, 1, true, "审查通过") {
+		t.Fatal("重复审查应幂等")
+	}
+	if got := len(d2.UsageRecordsForTask(task.ID)); got != 2 {
+		t.Fatalf("重复审查后记录 = %d，期望 2", got)
+	}
+	if err := stB.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	c := NewApp()
+	stC := attachWorkspaceStore(c, path)
+	if !stC.Status().Loaded {
+		t.Fatalf("再次重启未恢复：%+v", stC.Status())
+	}
+	d3 := c.Demo()
+	scene3 := delegateSceneFor(c)
+	before := d3.UsageTaskSummary(task.ID)
+	scene3.AdvanceDelegatedTask(task.ID)
+	scene3.ReviewDelegatedTaskRound(task.ID, 1, true, "审查通过")
+	scene3.SyncTaskProgress(task.ID)
+	if got := len(d3.UsageRecordsForTask(task.ID)); got != 2 {
+		t.Fatalf("重启后重复调用新增计费：%d", got)
+	}
+	if after := d3.UsageTaskSummary(task.ID); after.Summary.Calls != before.Summary.Calls ||
+		after.Summary.TotalTokens != before.Summary.TotalTokens || after.Summary.CostMicros != before.Summary.CostMicros {
+		t.Fatalf("重启后重复调用改变汇总：%+v -> %+v", before.Summary, after.Summary)
+	}
+}
+
+func TestUsageDelegateReworkReviewDedupe(t *testing.T) {
+	a := NewApp()
+	d := a.Demo()
+	scene := delegateSceneFor(a)
+	res, err := scene.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Title: "返工复审用量追溯", RequestKey: "usage-delegate-2",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("DelegateChat: %v", err)
+	}
+	task := res.Task
+	binding, _ := a.TaskBinding(task.ID)
+	if !scene.AdvanceDelegatedTask(task.ID) || task.Status != TaskReviewing {
+		t.Fatal("第一轮后台推进失败")
+	}
+	if !scene.ReviewDelegatedTaskRound(task.ID, 1, false, "补齐失败请求测试后复审") {
+		t.Fatal("第一轮审查退回失败")
+	}
+	if task.Round != 2 || task.Status != TaskDoing {
+		t.Fatalf("退回后任务 = round %d status %q", task.Round, task.Status)
+	}
+	if !scene.AdvanceDelegatedTask(task.ID) || task.Status != TaskReviewing {
+		t.Fatal("第二轮返工后台推进失败")
+	}
+	if !scene.ReviewDelegatedTaskRound(task.ID, 2, true, "复审通过") {
+		t.Fatal("第二轮复审失败")
+	}
+	if task.Status != TaskAwaitingAcceptance {
+		t.Fatalf("复审通过后状态 = %q", task.Status)
+	}
+	recs := d.UsageRecordsForTask(task.ID)
+	if len(recs) != 4 {
+		t.Fatalf("两轮交办记录 = %d，期望 4", len(recs))
+	}
+	want := []struct {
+		round   int
+		phase   string
+		sess    string
+		verdict string
+	}{
+		{1, UsagePhaseExecution, binding.ExecSessionID, ""},
+		{1, UsagePhaseReview, "", "return"},
+		{2, UsagePhaseRework, binding.ExecSessionID, ""},
+		{2, UsagePhaseReview, "", "pass"},
+	}
+	seen := map[string]bool{}
+	for i, w := range want {
+		r := recs[i]
+		if r.Round != w.round || r.Phase != w.phase || r.Verdict != w.verdict {
+			t.Fatalf("第 %d 条记录 = round %d phase %q verdict %q，期望 %+v", i, r.Round, r.Phase, r.Verdict, w)
+		}
+		if r.TaskID != normalizeTaskID(task.ID) || r.ProjectID != ContactBotID || !r.Background || r.Manual ||
+			r.Model == "" || r.Effort == "" || r.DurationMs <= 0 || r.TotalTokens <= 0 ||
+			r.CostMicros <= 0 || !r.Estimated {
+			t.Fatalf("第 %d 条记录缺少字段：%+v", i, r)
+		}
+		if w.sess != "" && r.SessionID != w.sess {
+			t.Fatalf("第 %d 条记录会话 = %q，期望执行会话 %q", i, r.SessionID, w.sess)
+		}
+		if seen[r.RequestID] {
+			t.Fatalf("请求编号重复：%q", r.RequestID)
+		}
+		seen[r.RequestID] = true
+	}
+	ts := d.UsageTaskSummary(task.ID)
+	if ts.Summary.Calls != 4 || ts.ReworkRounds != 1 || ts.ReviewRounds != 2 ||
+		ts.ReviewReturned != 1 || ts.ReviewPassed != 1 || len(ts.Rounds) != 2 {
+		t.Fatalf("返工复审汇总 = %+v", ts)
+	}
+	if !ts.Rounds[1].Rework || ts.Rounds[0].ReviewResult != "return" || ts.Rounds[1].ReviewResult != "pass" {
+		t.Fatalf("轮次追溯 = %+v", ts.Rounds)
+	}
+	// 重复推进、重复审查与反复同步回报不重复计费。
+	before := d.UsageTaskSummary(task.ID)
+	beforeRecords := len(d.UsageRecords())
+	for i := 0; i < 3; i++ {
+		scene.AdvanceDelegatedTask(task.ID)
+		scene.ReviewDelegatedTaskRound(task.ID, 2, true, "复审通过")
+		scene.SyncTaskProgress(task.ID)
+	}
+	after := d.UsageTaskSummary(task.ID)
+	if after.Summary.Calls != before.Summary.Calls || after.Summary.TotalTokens != before.Summary.TotalTokens ||
+		after.Summary.CostMicros != before.Summary.CostMicros || after.Summary.DurationMs != before.Summary.DurationMs {
+		t.Fatalf("重复调用改变计费：%+v -> %+v", before.Summary, after.Summary)
+	}
+	if got := len(d.UsageRecords()); got != beforeRecords {
+		t.Fatalf("重复调用新增记录：%d -> %d", beforeRecords, got)
+	}
+}
+
+func TestUsageBudgetSwitchesDoNotDowngradeModel(t *testing.T) {
+	for _, pause := range []bool{true, false} {
+		d := newDemo()
+		beforeCfg, beforeSource := d.ResolveSessionModel(SessionDev)
+		cfg := d.ensureModelConfig()
+		cfg.Downgrade = true // 自动降级开关不是超限改换模型的授权
+		cfg.PauseOverspend = pause
+		d.Touch()
+		if err := d.SetMonthlyBudgetTokens(1); err != nil {
+			t.Fatal(err)
+		}
+		rec, dec := d.RecordUsageCall(UsageCall{
+			RequestID: "bg:no-downgrade", SessionID: SessionDev, ProjectID: ContactBotID,
+			Role: RoleExecutor, Phase: UsagePhaseExecution, Background: true,
+		})
+		if pause {
+			if dec.Allowed || rec != nil {
+				t.Fatalf("暂停后台开启时超限应拒绝，不能降级换模型：%+v / %+v", rec, dec)
+			}
+			if !strings.Contains(dec.Reason, "不会自动更换") && !strings.Contains(dec.Reason, "预算已超出上限") {
+				t.Fatalf("拒绝原因 = %q", dec.Reason)
+			}
+		} else {
+			if !dec.Allowed || rec == nil {
+				t.Fatalf("暂停后台关闭时超限只记录，不应拒绝或降级：%+v / %+v", rec, dec)
+			}
+			if rec.Model != beforeCfg.Model || rec.Effort != beforeCfg.Effort {
+				t.Fatalf("超限后模型被降级：%+v，期望 %+v (source %s)", rec, beforeCfg, beforeSource)
+			}
+		}
+		afterCfg, _ := d.ResolveSessionModel(SessionDev)
+		if afterCfg != beforeCfg {
+			t.Fatalf("预算开关改变了指定模型：%+v -> %+v", beforeCfg, afterCfg)
+		}
+	}
+	// 指定模型停用时即使关闭暂停后台、开启自动降级，也必须明确拒绝。
+	d := newDemo()
+	beforeCfg, _ := d.ResolveSessionModel(SessionDev)
+	cfg := d.ensureModelConfig()
+	cfg.Downgrade = true
+	cfg.PauseOverspend = false
+	d.Touch()
+	if err := d.SetModelDisabled(beforeCfg.Model, true); err != nil {
+		t.Fatal(err)
+	}
+	rec, dec := d.RecordUsageCall(UsageCall{
+		RequestID: "bg:disabled-no-downgrade", SessionID: SessionDev, ProjectID: ContactBotID,
+		Role: RoleExecutor, Phase: UsagePhaseExecution, Background: true,
+	})
+	if dec.Allowed || rec != nil || !strings.Contains(dec.Reason, "已停用") || !strings.Contains(dec.Reason, "不会自动更换") {
+		t.Fatalf("停用模型请求 = %+v / %+v", rec, dec)
+	}
+	afterCfg, _ := d.ResolveSessionModel(SessionDev)
+	if afterCfg.Model != beforeCfg.Model {
+		t.Fatalf("停用模型被静默替换：%+v -> %+v", beforeCfg, afterCfg)
+	}
+}
+
+func TestUsageTaskDetailBlockedNoticeAndReleasePath(t *testing.T) {
+	a := NewApp()
+	d := a.Demo()
+	task := usageTask(t, d, "详情预算阻断", ContactBotID, SessionDev)
+	if !d.StartTask(task.ID) {
+		t.Fatal("开始任务失败")
+	}
+	if err := d.SetMonthlyBudgetTokens(10_000_000); err != nil {
+		t.Fatal(err)
+	}
+	a.GoTo(11)
+	d.OpenTask(task.ID)
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("月度预算已超出上限") || !tt.HasText("指定模型不会自动更换") {
+		t.Fatalf("任务详情未显示受限原因和说明：%q", tt.Texts())
+	}
+	label := "前往用量与预算解除 " + normalizeTaskID(task.ID)
+	// 主区可滚动，滚到操作区后点击解除路径。
+	for i := 0; i < 30; i++ {
+		if err := tt.Click(label); err == nil {
+			break
+		}
+		tt.Scroll(ui.Point{X: 720, Y: 520}, 0, 240)
+		tt.Frame()
+	}
+	if a.Page() != 15 {
+		t.Fatalf("任务详情解除路径未进入 15 页：%d %q", a.Page(), tt.Texts())
+	}
+	// 回到任务详情点击模拟提交：原因写入操作提示，不改变状态。
+	a.GoTo(11)
+	d.OpenTask(task.ID)
+	tt.Frame()
+	clicked := false
+	for i := 0; i < 30; i++ {
+		if err := tt.Click("模拟提交"); err == nil {
+			clicked = true
+			tt.Frame()
+			break
+		}
+		tt.Scroll(ui.Point{X: 720, Y: 520}, 0, 240)
+		tt.Frame()
+	}
+	if !clicked {
+		t.Fatalf("滚动后找不到模拟提交：%q", tt.Texts())
+	}
+	if task.Status != TaskDoing {
+		t.Fatalf("受阻后任务状态 = %q", task.Status)
+	}
+	if !tt.HasText("操作未执行：月度预算已超出上限") && !tt.HasText("月度预算已超出上限") {
+		t.Fatalf("模拟提交未给出阻断原因：%q", tt.Texts())
+	}
+}
+
+// TestUsageUICapture143 在 MIO_CAPTURE_143 指定输出路径时生成第 15 页原生截图：
+// 展示由账本计算的超限用量、暂停原因、解除入口、预算输入与任务逐轮用量。
+func TestUsageUICapture143(t *testing.T) {
+	out := os.Getenv("MIO_CAPTURE_143")
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_143=<path.png> to write the issue #143 screenshot")
+	}
+	a := NewApp()
+	a.startAt(15)
+	d := a.Demo()
+	if err := d.SetMonthlyBudgetTokens(10_000_000); err != nil {
+		t.Fatal(err)
+	}
+	task := usageTask(t, d, "预算阻断后台推进", ContactBotID, SessionDev)
+	if !d.StartTask(task.ID) {
+		t.Fatal("开始任务失败")
+	}
+	if d.SimulateTaskExecution(task.ID) {
+		t.Fatal("超限任务应被阻止")
+	}
+	if len(d.ActiveBudgetHolds()) != 1 {
+		t.Fatalf("截图状态缺少生效暂停：%+v", d.ActiveBudgetHolds())
+	}
+	d.Touch()
+	tt := ui.NewTester(a.View, 1440, 1500)
+	defer tt.Close()
+	tt.Frame()
+	for _, want := range []string{
+		"126% · 12.6M / 10M tokens",
+		"本月用量已超出预算：12.6M / 10M tokens，后台已暂停，等待人工解除",
+		"解除月度暂停",
+		"保存月度预算",
+		"保存任务预算",
+		"任务用量与轮次",
+		"会话与项目用量",
+	} {
+		if !tt.HasExactText(want) && !tt.HasText(want) {
+			t.Fatalf("截图状态缺少 %q：%q", want, tt.Texts())
+		}
+	}
+	if dir := filepath.Dir(out); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create capture dir: %v", err)
+		}
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatalf("create capture: %v", err)
+	}
+	if err := png.Encode(f, tt.Image()); err != nil {
+		f.Close()
+		t.Fatalf("encode capture: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close capture: %v", err)
+	}
+}
+
+func usageInterruptedMessage(d *Demo, sessionID string) *Message {
+	s := d.Session(sessionID)
+	if s == nil {
+		return nil
+	}
+	for _, m := range s.Messages {
+		if m != nil && m.Interrupted {
+			return m
+		}
+	}
+	return nil
+}
+
+func TestUsageDisconnectRetryRestartNoDoubleBilling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "retry-usage.json")
+	a := NewApp()
+	st := attachWorkspaceStore(a, path)
+	a.GoTo(1)
+	d := a.Demo()
+	base := d.UsageMonthlySummary()
+	seedMio := d.UsageSummaryForSession(SessionMioMain)
+
+	tt := ui.NewTesterWith(composerTestView(a, 1, composerPlaceholder(1)), 1440, 900,
+		ui.TesterOptions{Now: connTestNow()})
+	tt.Frame()
+	tt.Type("断线重试只计一次")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	req := connectionStoreFor(a).RequestByID("req-1")
+	if req == nil || req.ReplyID == "" {
+		t.Fatalf("发送请求未记录：%+v", req)
+	}
+	recs := d.UsageRecordsForSession(SessionMioMain)
+	if len(recs) != 2 { // 默认 1 条 + 本次 1 条
+		t.Fatalf("发送后 Mio 用量记录 = %d，期望 2", len(recs))
+	}
+	if recs[1].RequestID != "chat:req-1" {
+		t.Fatalf("发送用量请求编号 = %q，期望 chat:req-1", recs[1].RequestID)
+	}
+	afterSend := d.UsageMonthlySummary()
+	if afterSend.Calls != base.Calls+1 || afterSend.TotalTokens != base.TotalTokens+recs[1].TotalTokens ||
+		afterSend.CostMicros != base.CostMicros+recs[1].CostMicros {
+		t.Fatalf("发送后汇总 = %+v", afterSend)
+	}
+	// 模拟断线中断流式回复，再落盘重启。
+	conn := connectionStoreFor(a)
+	conn.SimulateOffline()
+	if got := conn.RequestByID("req-1"); got == nil || got.Status != connectionReqInterrupted {
+		t.Fatalf("断线后请求状态 = %+v", got)
+	}
+	if usageInterruptedMessage(d, SessionMioMain) == nil {
+		t.Fatal("断线未标记中断回复")
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	tt.Close()
+
+	b := NewApp()
+	stB := attachWorkspaceStore(b, path)
+	if !stB.Status().Loaded {
+		t.Fatalf("重启未恢复：%+v", stB.Status())
+	}
+	d2 := b.Demo()
+	if got := d2.UsageSummaryForSession(SessionMioMain); got.Calls != seedMio.Calls+1 ||
+		got.TotalTokens != seedMio.TotalTokens+recs[1].TotalTokens {
+		t.Fatalf("重启后 Mio 用量 = %+v，期望只多 1 次", got)
+	}
+	beforeRetry := d2.UsageMonthlySummary()
+	connB := connectionStoreFor(b)
+	if got := connB.RequestByID("req-1"); got == nil || got.Status != connectionReqInterrupted {
+		t.Fatalf("重启后中断请求 = %+v", got)
+	}
+	connB.ForceOnline()
+	b.GoTo(1)
+	convB := composerConvFor(b, 1)
+	target := usageInterruptedMessage(d2, SessionMioMain)
+	if target == nil {
+		t.Fatal("重启后找不到中断回复")
+	}
+	// 单击和重复点击重试都沿用同一请求编号，不再计费。
+	composerRetryMessage(b, convB, target)
+	composerRetryMessage(b, convB, target)
+	if got := len(d2.UsageRecordsForSession(SessionMioMain)); got != 2 {
+		t.Fatalf("断线重试后 Mio 记录 = %d，期望仍为 2", got)
+	}
+	afterRetry := d2.UsageMonthlySummary()
+	if afterRetry.Calls != beforeRetry.Calls || afterRetry.TotalTokens != beforeRetry.TotalTokens ||
+		afterRetry.CostMicros != beforeRetry.CostMicros || afterRetry.Attempts != beforeRetry.Attempts {
+		t.Fatalf("断线重试重复计费：%+v -> %+v", beforeRetry, afterRetry)
+	}
+	if got := connectionStoreFor(b).RequestByID("req-1"); got != nil && got.Status != connectionReqSent {
+		t.Fatalf("重试成功后请求状态异常：%+v", got)
+	}
+	if err := stB.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// 再次重启仍保持一次计费。
+	c := NewApp()
+	stC := attachWorkspaceStore(c, path)
+	if !stC.Status().Loaded {
+		t.Fatalf("再次重启未恢复：%+v", stC.Status())
+	}
+	if got := c.Demo().UsageSummaryForSession(SessionMioMain); got.Calls != seedMio.Calls+1 ||
+		got.TotalTokens != seedMio.TotalTokens+recs[1].TotalTokens {
+		t.Fatalf("再次重启后用量 = %+v", got)
+	}
+	if got := len(c.Demo().UsageRecordsForSession(SessionMioMain)); got != 2 {
+		t.Fatalf("再次重启后记录 = %d", got)
 	}
 }

@@ -656,8 +656,8 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 			return true
 		}
 		conn.connectionRecordReply(req, msg.ID)
-		// #143：消息只使用合成用量，手动对话计入共享用量账本，超限时仍可继续。
-		d.SimulateChatUsage(conv.session, "chat:"+msg.ID)
+		// #143：消息只使用合成用量；同一发送请求（含断线重发）只计一次。
+		d.SimulateChatUsage(conv.session, "chat:"+req.ID)
 		if len(citations) > 0 {
 			msg.Citations = append([]MemoryCitation(nil), citations...)
 			d.Touch()
@@ -774,6 +774,8 @@ func composerRetryMessage(a *App, conv *composerConv, target *Message) {
 	replyText := composerCitationReply(msg.Citations)
 	if interrupted != nil {
 		conn.connectionBindRetry(interrupted, msg.ID)
+		// #143：断线中断后的重试沿用同一请求编号，重启和重复重试不重复计费。
+		a.Demo().SimulateChatUsage(conv.session, "chat:"+interrupted.ID)
 		if replyText != "" {
 			conv.startReplyTextRequest(a, replyText, interrupted.ID)
 		} else {

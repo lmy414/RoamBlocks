@@ -11,6 +11,46 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// usageBlockedNotice 在交办确认、最近交办与任务详情显示后台推进受限原因和
+// 解除路径，只读取共享用量账本的只读阻断原因，不改变任务或预算状态。
+func usageBlockedNotice(a *App, taskID string, light bool, c Colors) {
+	if a == nil || a.Demo() == nil {
+		return
+	}
+	id := normalizeTaskID(taskID)
+	reason := strings.TrimSpace(a.Demo().TaskBlockReason(id))
+	if reason == "" {
+		return
+	}
+	label := "前往用量与预算解除"
+	if id != "" {
+		label += " " + id
+	}
+	ui.Column().Style(
+		s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(5), s.Padding(6, 0),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(6),
+		).Children(func() {
+			kitDot(light, kitToneErr)
+			ui.Text(reason).Style(
+				s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.LineHeight(1.5), s.TextColor(kitToneText(light, kitToneErr)), s.FontFeatures("tnum"),
+			)
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true),
+		).Children(func() {
+			btn := kitButton(light, kitBtnGhost, label, func() { a.GoTo(15) })
+			btn.Style(s.Height(24), s.Padding(0, 6))
+			ui.Text("解除暂停后可继续，指定模型不会自动更换。").Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle),
+			)
+		})
+	})
+}
+
 func usageTopReminder(a *App, p Colors) {
 	if a == nil || a.Demo() == nil {
 		return
