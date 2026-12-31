@@ -186,6 +186,9 @@ func TestP17MatchesDesign(t *testing.T) {
 	if w := tt.OwnedWrites(); len(w) > 0 {
 		t.Errorf("在绑定里写了信号：%v", w)
 	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("有 Watch/Effect 未读取信号：%v", s)
+	}
 }
 
 func p17CountText(tt *ui.Tester, want string) int {
@@ -528,6 +531,199 @@ func TestP17CrossPageOfflineRetry(t *testing.T) {
 	}
 	if strings.TrimSpace(composerMessageText(sess.Messages[seed])) != "在 05 先执行一次检查" {
 		t.Errorf("05 的消息被改动：%q", composerMessageText(sess.Messages[seed]))
+	}
+}
+
+func p17SearchField(t *testing.T, tt *ui.Tester) ui.AccessInfo {
+	t.Helper()
+	in, ok := tt.AccessByRole(ui.RoleTextField, "搜索会话")
+	if !ok {
+		t.Fatalf("找不到历史搜索框；当前文字 %q", tt.Texts())
+	}
+	return in
+}
+
+func p17PanelButtonExists(tt *ui.Tester, name string) bool {
+	for _, info := range tt.AccessAll() {
+		if info.Name == name && info.Bounds.X > 900 && info.Bounds.W > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// TestP17SearchFirstEntry 用 ui.NewTester(a.View,1440,900) 从默认第 1 页进入 17，
+// 覆盖 #116：首次进入保留离线示例与 deploy-prod 空态，且视图不留下未读取
+// 信号的 Watch/Effect。
+func TestP17SearchFirstEntry(t *testing.T) {
+	a := NewApp()
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	a.GoTo(p17Page)
+	tt.Frame()
+
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("首次进入 17 有 Watch/Effect 未读取信号：%v", s)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("首次进入 17 有信号在绑定之外读取：%v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("首次进入 17 在绑定里写了信号：%v", w)
+	}
+	if !composerOffline(a) || !tt.HasText(p17OfflineBannerText) {
+		t.Error("首次进入 17 应保留默认离线示例")
+	}
+	if got := a.Demo().HistoryQuery; got != p17DefaultQuery {
+		t.Errorf("首次进入 17 历史查询 = %q，期望 %q", got, p17DefaultQuery)
+	}
+	if in := p17SearchField(t, tt); in.Value != p17DefaultQuery || in.Placeholder != "搜索会话…" {
+		t.Errorf("首次进入 17 搜索框 = %q / 占位 %q", in.Value, in.Placeholder)
+	}
+	if !tt.HasText(p17EmptyTitle) ||
+		!tt.HasText("当前筛选「deploy-prod」下无结果，原有历史会话未受影响。") {
+		t.Errorf("首次进入 17 缺少 deploy-prod 空态：%q", tt.Texts())
+	}
+	if !p17PanelButtonExists(tt, "清空搜索") || !p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("首次进入 17 缺少清空搜索或清空筛选按钮")
+	}
+	if tt.HasText("统筹 · 侧栏重构") {
+		t.Error("首次进入 17 不应显示历史列表条目")
+	}
+}
+
+// TestP17SearchFollowsSharedQuery 覆盖已挂载状态下共享 HistoryQuery 被其它页或
+// 测试改写时，搜索框、列表、空态和清空按钮一起同步；本地编辑保持焦点。
+func TestP17SearchFollowsSharedQuery(t *testing.T) {
+	a := NewApp()
+	a.startAt(p17Page)
+	tt := p17OpenWindow(t, a)
+
+	a.Demo().SetHistoryQuery("侧栏")
+	tt.Frame()
+	if in := p17SearchField(t, tt); in.Value != "侧栏" {
+		t.Errorf("共享查询改为 侧栏 后搜索框 = %q", in.Value)
+	}
+	if !tt.HasText("统筹 · 侧栏重构") || tt.HasText(p17EmptyTitle) {
+		t.Errorf("共享查询改为 侧栏 后列表未同步：%q", tt.Texts())
+	}
+	if !p17PanelButtonExists(tt, "清空搜索") || p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("共享查询改为 侧栏 后清空按钮状态不符")
+	}
+
+	a.Demo().SetHistoryQuery("")
+	tt.Frame()
+	if in := p17SearchField(t, tt); in.Value != "" {
+		t.Errorf("共享查询清空后搜索框 = %q，期望空", in.Value)
+	}
+	if !tt.HasText("统筹 · 侧栏重构") || tt.HasText(p17EmptyTitle) {
+		t.Errorf("共享查询清空后列表未同步：%q", tt.Texts())
+	}
+	if p17PanelButtonExists(tt, "清空搜索") || p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("共享查询清空后不应显示清空按钮")
+	}
+	if got := a.Demo().HistoryView(); got.Total != 128 || len(got.Items) != 25 {
+		t.Errorf("共享查询清空后历史 = total %d, items %d，期望 128 / 25", got.Total, len(got.Items))
+	}
+
+	if err := tt.Focus("搜索会话"); err != nil {
+		t.Fatalf("聚焦历史搜索失败：%v", err)
+	}
+	tt.Type("侧栏")
+	tt.Frame()
+	in := p17SearchField(t, tt)
+	if in.Value != "侧栏" || !in.Focused || !tt.Focused("搜索会话") {
+		t.Errorf("编辑搜索后值 = %q，Focused=%v/%v，期望 侧栏并保持焦点",
+			in.Value, in.Focused, tt.Focused("搜索会话"))
+	}
+	if got := a.Demo().HistoryQuery; got != "侧栏" {
+		t.Errorf("编辑搜索后 Demo.HistoryQuery = %q，期望 侧栏", got)
+	}
+
+	a.Demo().SetHistoryQuery("no-such-session")
+	tt.Frame()
+	in = p17SearchField(t, tt)
+	if in.Value != "no-such-session" || !tt.Focused("搜索会话") {
+		t.Errorf("共享查询改为不存在词后搜索框 = %q，Focused=%v", in.Value, tt.Focused("搜索会话"))
+	}
+	if !tt.HasText(p17EmptyTitle) ||
+		!tt.HasText("当前筛选「no-such-session」下无结果，原有历史会话未受影响。") {
+		t.Errorf("共享查询改为不存在词后空态未同步：%q", tt.Texts())
+	}
+	if !p17PanelButtonExists(tt, "清空搜索") || !p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("不存在词空态应同时显示清空搜索与清空筛选")
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("同步共享查询在绑定里写了信号：%v", w)
+	}
+}
+
+// TestP17HistoryQueryCrossPages 覆盖离开 17 到 02 修改共享历史筛选再返回、
+// 以及在其它页改写/清空共享查询后重挂 17：输入框、列表与清空按钮都与
+// Demo.HistoryQuery 一致，且首次 deploy-prod 示例不会在重挂时再次覆盖用户状态。
+func TestP17HistoryQueryCrossPages(t *testing.T) {
+	a := NewApp()
+	a.startAt(p17Page)
+	tt := p17OpenWindow(t, a)
+
+	if err := tt.Click("清空筛选"); err != nil {
+		t.Fatalf("清空筛选失败：%v", err)
+	}
+	tt.Frame()
+	if got := a.Demo().HistoryQuery; got != "" {
+		t.Fatalf("清空筛选后查询 = %q，期望空", got)
+	}
+
+	a.GoTo(2)
+	tt.Frame()
+	in2 := p17SearchField(t, tt)
+	if in2.Value != "" {
+		t.Errorf("切到 02 后搜索框 = %q，期望空（跟随共享筛选）", in2.Value)
+	}
+	if err := tt.Focus("搜索会话"); err != nil {
+		t.Fatalf("聚焦 02 搜索失败：%v", err)
+	}
+	tt.Type("侧栏")
+	tt.Frame()
+	if got := a.Demo().HistoryQuery; got != "侧栏" {
+		t.Fatalf("02 输入后共享查询 = %q，期望 侧栏", got)
+	}
+
+	a.GoTo(p17Page)
+	tt.Frame()
+	in17 := p17SearchField(t, tt)
+	if in17.Value != "侧栏" {
+		t.Errorf("从 02 返回 17 搜索框 = %q，期望 侧栏", in17.Value)
+	}
+	if !tt.HasText("统筹 · 侧栏重构") || tt.HasText(p17EmptyTitle) {
+		t.Errorf("从 02 返回 17 列表未跟随共享筛选：%q", tt.Texts())
+	}
+	if !p17PanelButtonExists(tt, "清空搜索") || p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("从 02 返回 17 清空按钮状态不符")
+	}
+
+	a.GoTo(5)
+	tt.Frame()
+	a.Demo().SetHistoryQuery("")
+	a.GoTo(p17Page)
+	tt.Frame()
+	in17 = p17SearchField(t, tt)
+	if in17.Value != "" {
+		t.Errorf("其它页清空后重挂 17 搜索框 = %q，期望空", in17.Value)
+	}
+	if got := a.Demo().HistoryQuery; got != "" {
+		t.Errorf("重挂 17 后共享查询 = %q，期望保持空而不重置为 deploy-prod", got)
+	}
+	if !tt.HasText("统筹 · 侧栏重构") || tt.HasText(p17EmptyTitle) {
+		t.Errorf("其它页清空后重挂 17 列表未同步：%q", tt.Texts())
+	}
+	if p17PanelButtonExists(tt, "清空搜索") || p17PanelButtonExists(tt, "清空筛选") {
+		t.Error("其它页清空后重挂 17 不应显示清空按钮")
+	}
+
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("跨页切回 17 有 Watch/Effect 未读取信号：%v", s)
 	}
 }
 
