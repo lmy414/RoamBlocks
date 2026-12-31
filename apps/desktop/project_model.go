@@ -215,6 +215,7 @@ func cloneRoleConfigs(src map[string]RoleConfig) map[string]RoleConfig {
 }
 
 // DefaultProjectConfig 返回新建项目 Bot 的默认表单值，调用方可按需覆盖。
+// 未填写 DefaultModel/DefaultEffort 或 Roles 时，新项目继承当前全局默认（#132）。
 func DefaultProjectConfig(name, dir string) ProjectConfig {
 	return ProjectConfig{
 		Name:          name,
@@ -223,9 +224,6 @@ func DefaultProjectConfig(name, dir string) ProjectConfig {
 		Worktree:      true,
 		Permission:    ProjectPermissionWrite,
 		RequireReview: true,
-		DefaultModel:  ProjectDefaultModel,
-		DefaultEffort: ProjectDefaultEffort,
-		Roles:         cloneRoleConfigs(nil),
 		Dirs:          []string{dir},
 	}
 }
@@ -437,23 +435,20 @@ func (d *Demo) ProjectProfile(projectID string) *ProjectProfile {
 	return c.Profile
 }
 
-// ProjectRole 返回项目某角色的模型配置。executor 使用项目默认模型与推理档位。
+// ProjectRole 返回项目某角色当前生效的模型配置。executor 使用项目默认模型；
+// 未覆盖的角色继承全局默认，项目覆盖优先于全局默认（#132）。
 func (d *Demo) ProjectRole(projectID, role string) (RoleConfig, bool) {
 	profile := d.ProjectProfile(projectID)
 	if profile == nil {
 		return RoleConfig{}, false
 	}
 	if role == RoleExecutor {
-		return RoleConfig{Model: profile.DefaultModel, Effort: profile.DefaultEffort}, true
+		return resolveProjectDefault(d.ensureModelConfig(), projectID), true
 	}
 	if !IsLongTermRole(role) {
 		return RoleConfig{}, false
 	}
-	cfg, ok := profile.Roles[role]
-	if !ok || strings.TrimSpace(cfg.Model) == "" {
-		cfg = defaultRoles[role]
-	}
-	return cfg, true
+	return resolveProjectRole(d.ensureModelConfig(), d, projectID, role), true
 }
 
 // SessionRole 返回会话角色；优先显式 Role，旧数据按 Kind 推断，找不到返回空串。

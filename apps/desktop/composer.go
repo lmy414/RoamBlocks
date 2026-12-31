@@ -47,12 +47,10 @@ const (
 	composerChunkSize = 45 * time.Millisecond
 )
 
-// The model and reasoning effort choices of the two dropdowns, from the
-// design's role settings (#07) and provider notes (#15).
-var (
-	composerModels  = []string{"Claude Sonnet 4", "Claude Opus 4", "Claude Haiku 4", "GPT-5"}
-	composerEfforts = []string{"低", "中", "高"}
-)
+// The reasoning effort labels of the composer dropdown share the role
+// settings' seven Pi effort levels (#07/#132). Model choices come from
+// the shared model catalog of Demo.ModelConfig.
+var composerEfforts = []string{"关闭", "极低", "低", "中", "高", "极高", "最大"}
 
 // composerAttachment is a synthetic local file the paperclip can attach.
 type composerAttachment struct {
@@ -163,20 +161,26 @@ func composer(a *App, placeholder string) {
 		composerSync(a, conv)
 	})
 
-	// The pills follow Demo's Session fields, which the menus set.
+	// The pills follow the shared model selection resolution (#132):
+	// session override, then project override, then global default.
 	model := ui.NewMemo(func() string {
 		a.DemoVersion().Get()
-		if sess := a.Demo().Session(conv.session); sess != nil && sess.Model != "" {
-			return sess.Model
+		if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" {
+			return cfg.Model
 		}
-		return composerModels[0]
+		return a.Demo().GlobalRole(RoleMain).Model
 	})
 	effort := ui.NewMemo(func() string {
 		a.DemoVersion().Get()
-		if sess := a.Demo().Session(conv.session); sess != nil && sess.Effort != "" {
-			return sess.Effort
+		if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Effort != "" {
+			return EffortLabel(cfg.Effort)
 		}
-		return composerEfforts[len(composerEfforts)-1]
+		return "高"
+	})
+	modelDisabled := ui.NewMemo(func() bool {
+		a.DemoVersion().Get()
+		cfg, _ := a.Demo().ResolveSessionModel(conv.session)
+		return cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model)
 	})
 	usage := composerUsage(page, sess)
 
@@ -212,7 +216,7 @@ func composer(a *App, placeholder string) {
 				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
 			)).Children(func() {
 				composerField(a, conv, light, ph)
-				composerBar(a, conv, light, model, effort, usage)
+				composerBar(a, conv, light, model, effort, modelDisabled, usage)
 			})
 		})
 	})
@@ -288,7 +292,7 @@ func (conv *composerConv) focusDraft() {
 
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
-func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], usage int) {
+func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
@@ -297,11 +301,20 @@ func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[
 			composerAttachButton(light, conv)
 		})
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-			composerSelectPill(light, "模型", model, composerModels, func(name string) {
+			ui.Show(func() bool { return modelDisabled.Get() }, func() {
+				ui.Text("模型已停用").Style(s.Of(
+					s.FontSize(kitSizeCaption), s.TextColor(kitToneText(light, kitToneWarn)),
+				))
+			})
+			composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+				return a.Demo().ModelCatalog()
+			}, func(name string) {
 				composerSetField(a, conv, true, name)
 				conv.focusDraft()
 			})
-			composerSelectPill(light, "推理档位", effort, composerEfforts, func(name string) {
+			composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
+				return composerEfforts
+			}, func(name string) {
 				composerSetField(a, conv, false, name)
 				conv.focusDraft()
 			})
@@ -338,7 +351,9 @@ func composerAttachButton(light bool, conv *composerConv) {
 
 // composerSelectPill is one dropdown pill of the bar: the current value
 // and a chevron, opening a menu of options with the current one checked.
-func composerSelectPill(light bool, label string, value *ui.Memo[string], options []string, choose func(string)) {
+// A disabled model keeps its name and shows an explicit note; every menu
+// offers "恢复继承" to clear only this session's override.
+func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string)) {
 	p := palette(light)
 	ui.Box().Style(s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
@@ -350,9 +365,39 @@ func composerSelectPill(light bool, label string, value *ui.Memo[string], option
 	)).Role(ui.RoleButton).Focusable().
 		Label(func() string { return label + "：" + value.Get() }).
 		PopoverMenuButton(func(m *ui.Menu) {
-			for _, name := range options {
+			names := options()
+			current := value.Peek()
+			seenCurrent := false
+			for _, name := range names {
 				name := name
-				m.Item(name).Checked(value.Peek() == name).OnClick(func() { choose(name) })
+				itemLabel := name
+				disabled := false
+				if isModel && !a.Demo().ModelAvailable(name) {
+					itemLabel = name + "（已停用）"
+					disabled = true
+				}
+				item := m.Item(itemLabel).Checked(current == name)
+				if disabled {
+					item.Disabled(true)
+				} else {
+					item.OnClick(func() { choose(name) })
+				}
+				if current == name {
+					seenCurrent = true
+				}
+			}
+			if isModel && current != "" && !seenCurrent {
+				m.Item(current + "（已停用）").Checked(true).Disabled(true)
+			}
+			m.Separator()
+			restore := m.Item("恢复继承").Subtitle("清除本会话的模型与推理指定")
+			if a.Demo().SessionModelOverridden(conv.session) {
+				restore.OnClick(func() {
+					_ = a.Demo().InheritSessionModel(conv.session)
+					conv.focusDraft()
+				})
+			} else {
+				restore.Disabled(true)
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
 		ui.Text(value).Style(s.Of(
@@ -363,24 +408,14 @@ func composerSelectPill(light bool, label string, value *ui.Memo[string], option
 }
 
 // composerSetField sets the session's model (model true) or reasoning
-// effort on Demo and notifies, so every page of the session follows.
+// effort override in the shared model config, so every page of the
+// session follows and inherited values stay inherited when restored.
 func composerSetField(a *App, conv *composerConv, model bool, name string) {
-	sess := a.Demo().Session(conv.session)
-	if sess == nil {
+	if a.Demo().Session(conv.session) == nil {
 		return
 	}
-	changed := false
-	if model {
-		if sess.Model != name {
-			sess.Model = name
-			changed = true
-		}
-	} else if sess.Effort != name {
-		sess.Effort = name
-		changed = true
-	}
-	if changed {
-		a.DemoChanged()
+	if err := a.Demo().SetSessionModelField(conv.session, model, name); err != nil {
+		return
 	}
 }
 
@@ -545,6 +580,9 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if raw == "" {
 		return false
 	}
+	if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model) {
+		return false
+	}
 	d := a.Demo()
 	sess := d.Session(conv.session)
 	if sess == nil {
@@ -594,20 +632,44 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	}
 	conv.draft.Set("")
 	conv.attach.Set(nil)
+	query := raw
 	if req.ReplyID == "" || connectionFindMessage(d.Session(conv.session), req.ReplyID) == nil {
+		citations := RecallMemories(memoryStoreFor(a), d, conv.session, query, 2)
 		msg := d.StartMockReply(conv.session)
 		if msg == nil {
 			conn.Touch()
 			return true
 		}
 		conn.connectionRecordReply(req, msg.ID)
-		conv.startReplyRequest(a, req.ID)
+		if len(citations) > 0 {
+			msg.Citations = append([]MemoryCitation(nil), citations...)
+			d.Touch()
+		}
+		if reply := composerCitationReply(citations); reply != "" {
+			conv.startReplyTextRequest(a, reply, req.ID)
+		} else {
+			conv.startReplyRequest(a, req.ID)
+		}
 	} else {
 		// An earlier reply for this request exists (streaming or interrupted):
 		// do not create a second one on duplicate send.
 		conn.Touch()
 	}
 	return true
+}
+
+// composerCitationReply 返回带引用记忆的模拟回复正文；没有引用时返回空串，
+// 沿用原来的通用模拟回复。
+func composerCitationReply(citations []MemoryCitation) string {
+	if len(citations) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(citations))
+	for _, c := range citations {
+		parts = append(parts, fmt.Sprintf("《%s》v%d", c.Title, c.Version))
+	}
+	return "本地模拟回复：按已确认记忆参考了 " + strings.Join(parts, "、") +
+		"。未确认的候选记忆不参与引用，也不会连接真实模型或真实会话。"
 }
 
 // composerOfflineFor returns the shared simulated connection signal; every
@@ -682,7 +744,22 @@ func (conv *composerConv) startReply(a *App) {
 
 func (conv *composerConv) startReplyRequest(a *App, requestID string) {
 	conv.replies++
-	st := &composerStream{full: []rune(composerReply(conv.replies)), requestID: requestID}
+	conv.startStream(a, composerReply(conv.replies), requestID)
+}
+
+// startReplyText schedules a reply with a specific local text (for citations).
+func (conv *composerConv) startReplyText(a *App, text string) {
+	conv.replies++
+	conv.startStream(a, text, "")
+}
+
+func (conv *composerConv) startReplyTextRequest(a *App, text, requestID string) {
+	conv.replies++
+	conv.startStream(a, text, requestID)
+}
+
+func (conv *composerConv) startStream(a *App, text, requestID string) {
+	st := &composerStream{full: []rune(text), requestID: requestID}
 	conv.stream = st
 	conv.schedule(a, st)
 }
@@ -774,16 +851,23 @@ func chatTurns(a *App) {
 	// draft does: typing bumps Demo's version on every keystroke.
 	snapshot := func() string {
 		a.DemoVersion().Get()
+		focus := memoryFocusSignal(a).Get()
+		st := chatMemoryStateFor(a)
+		seq := uint64(0)
+		if st.revealSeq != nil {
+			seq = st.revealSeq.Get()
+		}
 		sess := a.Demo().Session(conv.session)
 		if sess == nil {
 			return ""
 		}
 		var b strings.Builder
+		b.WriteString(fmt.Sprintf("focus=%s|seq=%d\n", focus, seq))
 		for _, m := range sess.Messages {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%t|%s|%s\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Interrupted, m.Author, m.Time)
+			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%t|%s|%s|%d\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Interrupted, m.Author, m.Time, len(m.Citations))
 			b.WriteString(composerMessageText(m))
 			b.WriteByte('\n')
 		}
@@ -794,11 +878,12 @@ func chatTurns(a *App) {
 		if sess == nil {
 			return
 		}
+		focus := memoryFocusSignal(a).Peek()
 		for _, m := range sess.Messages {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			composerTurn(a, conv, light, m)
+			composerTurn(a, conv, light, m, focus == m.ID)
 		}
 	})
 }
@@ -821,23 +906,39 @@ func composerMessageText(m *Message) string {
 // composerTurn draws one locally sent turn: the user's message in the
 // right-aligned elevated bubble, a mock reply as its author's message
 // with the avatar, the streaming text and the copy and retry actions.
-func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
+func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bool) {
 	p := palette(light)
 	text := composerMessageText(m)
 	if m.FromUser || m.Origin == OriginUser {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
+		reveal := memoryRevealPending(a, m.ID)
+		row := ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End))).Children(func() {
 			ui.Text(text).Selectable().Style(s.Of(
 				s.MaxWidth(composerBubbleMax), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
 				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
 			))
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
+				if focused {
+					memorySourceBadge(light)
+				}
+				if conv.session == SessionMioMain {
+					chatMemoryActionButton(a, light, m, conv.session)
+				}
+			})
 		})
+		if reveal {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+		}
 		return
 	}
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
+	reveal := memoryRevealPending(a, m.ID)
+	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
 			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+			if focused {
+				memorySourceBadge(light)
+			}
 		})
 		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
 			switch {
@@ -857,6 +958,9 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
 					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
 				}
 			}
+			if len(m.Citations) > 0 {
+				renderMemoryCitations(a, light, m.Citations)
+			}
 			if !m.Streaming {
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
 					composerActionButton(light, "复制", "copy", func() {
@@ -869,10 +973,16 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
 						composerRetry(a, conv)
 						conv.focusDraft()
 					})
+					if conv.session == SessionMioMain {
+						chatMemoryActionButton(a, light, m, conv.session)
+					}
 				})
 			}
 		})
 	})
+	if reveal {
+		col.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+	}
 }
 
 // composerActionButton is a 26px quiet action under a local reply.

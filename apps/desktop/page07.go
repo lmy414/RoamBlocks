@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -98,52 +99,220 @@ type p07Values struct {
 
 // p07State 是本页的本地状态，保存在 App.Local 里，切页后保留。
 type p07State struct {
-	scope     *ui.Signal[int]  // 当前作用域
-	values    [2][]p07Values   // [作用域][角色行]
-	downgrade *ui.Signal[bool] // 预算内自动降级，不随作用域切换
-	resetOpen *ui.Signal[bool] // 重置确认弹层
+	scope      *ui.Signal[int]  // 当前作用域
+	values     [][]p07Values    // [作用域][角色行]，作用域 0 为全局默认，其余为项目 Bot
+	scopeNames []string         // 分段标签
+	projectIDs []string         // 与作用域同下标；全局为空串
+	downgrade  *ui.Signal[bool] // 预算内自动降级，不随作用域切换
+	resetOpen  *ui.Signal[bool] // 重置确认弹层
+	syncing    bool
 }
 
-func newP07State() *p07State {
+// p07Scopes 返回本页作用域标签与对应项目编号：全局默认在前，随后是各活跃项目 Bot。
+func p07Scopes(d *Demo) ([]string, []string) {
+	labels := []string{"全局默认"}
+	ids := []string{""}
+	if d != nil {
+		for _, c := range d.ProjectBots() {
+			label := c.Name
+			if c.ID == ContactBotID {
+				label = p07ScopeNames[1]
+			}
+			labels = append(labels, label)
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(labels) == 1 {
+		labels = append(labels, p07ScopeNames[1])
+		ids = append(ids, ContactBotID)
+	}
+	return labels, ids
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureScopes 按当前项目列表调整作用域槽位，保留已有行信号。
+func (st *p07State) ensureScopes(labels, ids []string) {
+	if sameStrings(st.projectIDs, ids) && len(st.values) == len(ids) {
+		st.scopeNames = labels
+		return
+	}
+	old := st.values
+	st.scopeNames = labels
+	st.projectIDs = append([]string(nil), ids...)
+	st.values = make([][]p07Values, len(ids))
+	for si := range ids {
+		rows := make([]p07Values, len(p07Roles))
+		for ri := range p07Roles {
+			if si < len(old) && ri < len(old[si]) && old[si][ri].model != nil {
+				rows[ri] = old[si][ri]
+			} else {
+				rows[ri] = p07Values{model: ui.NewSignal(""), effort: ui.NewSignal("")}
+			}
+		}
+		st.values[si] = rows
+	}
+	if st.scope.Peek() >= len(ids) {
+		st.scope.Set(p07ScopeGlobal)
+	}
+}
+
+func newP07State(a *App) *p07State {
 	st := &p07State{
 		scope:     ui.NewSignal(p07ScopeGlobal),
 		downgrade: ui.NewSignal(true),
 		resetOpen: ui.NewSignal(false),
 	}
-	for scope := range len(st.values) {
+	if a != nil {
+		d := a.Demo()
+		labels, ids := p07Scopes(d)
+		st.scopeNames = labels
+		st.projectIDs = append([]string(nil), ids...)
+		st.values = make([][]p07Values, len(ids))
+		for si, pid := range ids {
+			rows := make([]p07Values, len(p07Roles))
+			for ri, role := range longTermRoles {
+				var cfg RoleConfig
+				if si == 0 {
+					cfg = d.GlobalRole(role)
+				} else {
+					cfg, _ = d.ProjectRole(pid, role)
+				}
+				rows[ri] = p07Values{
+					model:  ui.NewSignal(cfg.Model),
+					effort: ui.NewSignal(cfg.Effort),
+				}
+			}
+			st.values[si] = rows
+		}
+		if c := d.ensureModelConfig(); c != nil {
+			st.downgrade = ui.NewSignal(c.Downgrade)
+		}
+		return st
+	}
+	labels, ids := []string{"全局默认", p07ScopeNames[1]}, []string{"", ContactBotID}
+	st.scopeNames = labels
+	st.projectIDs = ids
+	st.values = make([][]p07Values, len(ids))
+	for si := range ids {
 		rows := make([]p07Values, len(p07Roles))
-		for i, role := range p07Roles {
-			rows[i] = p07Values{
-				model:  ui.NewSignal(role.Model),
-				effort: ui.NewSignal(role.Effort),
+		for ri := range p07Roles {
+			def := defaultRoles[longTermRoles[ri]]
+			rows[ri] = p07Values{
+				model:  ui.NewSignal(def.Model),
+				effort: ui.NewSignal(def.Effort),
 			}
 		}
-		st.values[scope] = rows
+		st.values[si] = rows
 	}
 	return st
 }
 
 // p07StateOf 取本页状态，第一次调用时由 App.Local 建好。
 func p07StateOf(a *App) *p07State {
-	if st, ok := a.Local("page07", func() any { return newP07State() }).(*p07State); ok && st != nil {
+	if st, ok := a.Local("page07", func() any { return newP07State(a) }).(*p07State); ok && st != nil {
 		return st
 	}
-	return newP07State()
+	return newP07State(a)
 }
 
-// reset 把作用域 scope 的四行角色配置还原成默认值，降级开关不动。
-func (st *p07State) reset(scope int) {
-	if scope < 0 || scope >= len(st.values) {
+// p07SyncFromDemo 把共享模型配置的作用域、每行生效值与降级开关同步到本页信号。
+func p07SyncFromDemo(a *App, st *p07State) {
+	if a == nil || st == nil {
 		return
 	}
-	for i, role := range p07Roles {
-		st.values[scope][i].model.Set(role.Model)
-		st.values[scope][i].effort.Set(role.Effort)
+	d := a.Demo()
+	labels, ids := p07Scopes(d)
+	st.ensureScopes(labels, ids)
+	wasSyncing := st.syncing
+	st.syncing = true
+	for si, pid := range ids {
+		for ri, role := range longTermRoles {
+			var cfg RoleConfig
+			if si == 0 {
+				cfg = d.GlobalRole(role)
+			} else {
+				cfg, _ = d.ProjectRole(pid, role)
+			}
+			v := &st.values[si][ri]
+			if v.model.Peek() != cfg.Model {
+				v.model.Set(cfg.Model)
+			}
+			if v.effort.Peek() != cfg.Effort {
+				v.effort.Set(cfg.Effort)
+			}
+		}
 	}
+	if c := d.ensureModelConfig(); c != nil && st.downgrade.Peek() != c.Downgrade {
+		st.downgrade.Set(c.Downgrade)
+	}
+	st.syncing = wasSyncing
+}
+
+// p07OnValuesChanged 在用户从下拉选定模型或档位后写回共享配置对应作用域。
+func p07OnValuesChanged(a *App, st *p07State, scope, row int) {
+	if a == nil || st == nil || st.syncing {
+		return
+	}
+	if scope < 0 || scope >= len(st.values) || row < 0 || row >= len(st.values[scope]) {
+		return
+	}
+	v := st.values[scope][row]
+	role := longTermRoles[row]
+	d := a.Demo()
+	var cur RoleConfig
+	pid := ""
+	if scope == 0 {
+		cur = d.GlobalRole(role)
+	} else {
+		if scope >= len(st.projectIDs) {
+			return
+		}
+		pid = st.projectIDs[scope]
+		cur, _ = d.ProjectRole(pid, role)
+	}
+	model, effort := v.model.Peek(), v.effort.Peek()
+	if model == cur.Model && effort == cur.Effort {
+		return
+	}
+	if scope == 0 {
+		_ = d.SetGlobalRole(role, model, effort)
+	} else {
+		_ = d.SetProjectRole(pid, role, model, effort)
+	}
+	p07SyncFromDemo(a, st)
+}
+
+// reset 恢复当前作用域的继承/默认值：全局恢复内置默认，项目清除该项目的角色覆盖。
+// 降级开关、其他项目作用域与会话显式指定均不受影响。
+func (st *p07State) reset(a *App, scope int) {
+	if a == nil || scope < 0 || scope >= len(st.values) {
+		return
+	}
+	d := a.Demo()
+	if scope == 0 {
+		_ = d.ResetGlobalRoles()
+	} else if scope < len(st.projectIDs) {
+		_ = d.ResetProjectRoleOverrides(st.projectIDs[scope])
+	}
+	p07SyncFromDemo(a, st)
 }
 
 func p07Draw(a *App) {
 	st := p07StateOf(a)
+	ui.Watch(a.DemoVersion().Get, func(_, _ uint64) {
+		p07SyncFromDemo(a, st)
+	})
 	c := palette(false)
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -153,15 +322,15 @@ func p07Draw(a *App) {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(24),
 		).Children(func() {
-			p07Head(st, c)
-			p07Rows(st, c)
+			p07Head(a, st, c)
+			p07Rows(a, st, c)
 			p07Foot(a, st, c)
 		})
 	})
 }
 
 // p07Head 是标题区和作用域切换。
-func p07Head(st *p07State, c Colors) {
+func p07Head(a *App, st *p07State, c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(16),
 		s.PaddingBottom(18), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
@@ -175,45 +344,49 @@ func p07Head(st *p07State, c Colors) {
 				s.FontSize(13), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
-		p07ScopeTabs(st, c)
+		p07ScopeTabs(a, st, c)
 	})
 }
 
 // p07ScopeTabs 是「全局默认 / RoamBlocks」分段切换。用 TabsBase，方向键和
 // Home、End 都能切换，选中项带 Checked 状态，外观沿用定稿的 .seg。
-func p07ScopeTabs(st *p07State, c Colors) {
+func p07ScopeTabs(a *App, st *p07State, c Colors) {
 	tabs := ui.TabsBase(st.scope)
 	tabs.List.Label("作用域").Style(
 		s.Padding(2), s.Radius(7), s.Background(p07Wash(0.04)),
 		s.NoShrink(true), s.Align(s.Center),
 	).Children(func() {
-		for _, name := range p07ScopeNames {
-			name := name
-			tabs.Tab().Label(name).Style(
-				s.Height(24), s.Padding(0, 10), s.Radius(5),
-				s.Cursor(s.CursorPointer), s.FontSize(12), s.FontWeight(s.Medium),
-				s.LineHeight(1.5), s.TextColor(c.Subtle), p07Motion,
-				s.Hover(s.TextColor(c.Muted)),
-				s.Pressed(s.Background(p07Wash(0.06))),
-				s.Checked(s.Background(c.Elevated), s.TextColor(c.Ink)),
-			).Children(func() {
-				ui.Text(name).Style(s.SingleLine(true))
-			})
-		}
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			for _, name := range st.scopeNames {
+				name := name
+				tabs.Tab().Label(name).Style(
+					s.Height(24), s.Padding(0, 10), s.Radius(5),
+					s.Cursor(s.CursorPointer), s.FontSize(12), s.FontWeight(s.Medium),
+					s.LineHeight(1.5), s.TextColor(c.Subtle), p07Motion,
+					s.Hover(s.TextColor(c.Muted)),
+					s.Pressed(s.Background(p07Wash(0.06))),
+					s.Checked(s.Background(c.Elevated), s.TextColor(c.Ink)),
+				).Children(func() {
+					ui.Text(name).Style(s.SingleLine(true))
+				})
+			}
+		})
 	})
 }
 
 // p07Rows 是四行角色加降级开关。切换作用域只重建四行角色，各行绑定到
-// 对应作用域的信号上。
-func p07Rows(st *p07State, c Colors) {
+// 对应作用域的信号上；模型目录变化时重建选项。
+func p07Rows(a *App, st *p07State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
 			scope := st.scope.Get()
 			for i := range p07Roles {
-				p07RoleRow(st, scope, i, c)
+				p07RoleRow(a, st, scope, i, c)
 			}
 		})
-		p07DowngradeRow(st, c)
+		p07DowngradeRow(a, st, c)
 	})
 }
 
@@ -237,12 +410,54 @@ func p07RowText(title, desc string, c Colors) {
 	})
 }
 
-func p07RoleRow(st *p07State, scope, i int, c Colors) {
-	role, v := p07Roles[i], st.values[scope][i]
+// p07ModelChoices 按共享模型目录生成下拉选项；停用或不在目录中的当前模型
+// 保留在列表里并标注「已停用」，不静默替换用户选择。
+func p07ModelChoices(d *Demo, current string) []p07Choice {
+	names := d.ModelCatalog()
+	out := make([]p07Choice, 0, len(names)+1)
+	hasCurrent := false
+	for _, name := range names {
+		label := name
+		if !d.ModelAvailable(name) {
+			label = name + "（已停用）"
+		}
+		out = append(out, p07Choice{Value: name, Label: label})
+		if strings.EqualFold(name, current) {
+			hasCurrent = true
+		}
+	}
+	if strings.TrimSpace(current) != "" && !hasCurrent {
+		out = append(out, p07Choice{Value: current, Label: current + "（已停用）"})
+	}
+	return out
+}
+
+func p07RoleRow(a *App, st *p07State, scope, i int, c Colors) {
+	role := p07Roles[i]
+	if scope < 0 || scope >= len(st.values) || i >= len(st.values[scope]) {
+		return
+	}
+	v := &st.values[scope][i]
+	ui.Watch(v.model.Get, func(_, _ string) { p07OnValuesChanged(a, st, scope, i) })
+	ui.Watch(v.effort.Get, func(_, _ string) { p07OnValuesChanged(a, st, scope, i) })
 	ui.Row().Style(p07RowStyle(c)).Children(func() {
-		p07RowText(role.Title, role.Desc, c)
+		ui.Column().Style(s.MinWidth(0)).Children(func() {
+			ui.Text(role.Title).Style(
+				s.FontSize(14), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text(role.Desc).Style(
+				s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
+			)
+			ui.Show(func() bool { return !a.Demo().ModelAvailable(v.model.Get()) }, func() {
+				ui.Text("模型已停用，请重新选择").Style(
+					s.FontSize(12), s.LineHeight(1.5),
+					s.TextColor(kitToneText(false, kitToneWarn)), s.MarginTop(3),
+				)
+			})
+		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-			p07Select(v.model, role.Title+"模型", p07ModelOptions, 136, c)
+			choices := p07ModelChoices(a.Demo(), v.model.Get())
+			p07Select(v.model, role.Title+"模型", choices, 136, c)
 			p07Select(v.effort, role.Title+"推理档位", p07EffortOptions, 82, c)
 		})
 	})
@@ -300,10 +515,21 @@ func p07Select(sig *ui.Signal[string], label string, options []p07Choice, width 
 }
 
 // p07DowngradeRow 是第五行：预算内自动降级开关。
-func p07DowngradeRow(st *p07State, c Colors) {
+func p07DowngradeRow(a *App, st *p07State, c Colors) {
 	ui.Row().Style(p07RowStyle(c)).Children(func() {
 		p07RowText("预算内自动降级", "接近上限时优先切换轻量模型", c)
-		kitSwitch(false, st.downgrade).Label("预算内自动降级")
+		sw := kitSwitch(false, st.downgrade).Label("预算内自动降级")
+		sw.OnChange(func() {
+			if a == nil {
+				return
+			}
+			d := a.Demo()
+			cfg := d.ensureModelConfig()
+			if cfg.Downgrade != st.downgrade.Peek() {
+				cfg.Downgrade = st.downgrade.Peek()
+				d.Touch()
+			}
+		})
 	})
 }
 
@@ -331,14 +557,14 @@ func p07Foot(a *App, st *p07State, c Colors) {
 			ui.Text("用量与预算请前往左侧独立页管理").Style(s.SingleLine(true))
 		})
 
-		p07ResetPopover(st, reset, c)
+		p07ResetPopover(a, st, reset, c)
 	})
 }
 
 // p07ResetPopover 是恢复默认配置的就地确认弹层，锚在恢复按钮下方 2 DIP，
 // 宽 268。Esc、点外面和「取消」都只关闭弹层；「确认重置」才还原当前作用域
 // 的四行角色配置。
-func p07ResetPopover(st *p07State, anchor ui.Element, c Colors) {
+func p07ResetPopover(a *App, st *p07State, anchor ui.Element, c Colors) {
 	ui.Popover(anchor, st.resetOpen, func(panel ui.Element) {
 		panel.Role(ui.RoleAlertDialog).Label("确认恢复默认配置")
 		panel.Style(
@@ -352,14 +578,18 @@ func p07ResetPopover(st *p07State, anchor ui.Element, c Colors) {
 			s.FontSize(13), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text(func() string {
-			return "仅影响当前「" + p07ScopeNames[st.scope.Get()] + "」作用域。"
+			name := ""
+			if idx := st.scope.Get(); idx >= 0 && idx < len(st.scopeNames) {
+				name = st.scopeNames[idx]
+			}
+			return "仅影响当前「" + name + "」作用域。"
 		}).Style(s.FontSize(12), s.LineHeight(1.5), s.TextColor(c.Subtle))
 		ui.Row().Style(s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
 			kitButton(false, kitBtnSecondary, "取消", func() {
 				st.resetOpen.Set(false)
 			}).AutoFocus().Style(s.FontWeight(s.Regular))
 			kitButton(false, kitBtnPrimary, "确认重置", func() {
-				st.reset(st.scope.Peek())
+				st.reset(a, st.scope.Peek())
 				st.resetOpen.Set(false)
 			})
 		})

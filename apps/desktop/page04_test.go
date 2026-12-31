@@ -417,7 +417,7 @@ func TestP04BoardCreate(t *testing.T) {
 
 	// 打开浮层：输入框自动获得焦点。
 	p04Click(t, tt, "新建任务")
-	if !tt.HasExactText("新任务进入「排队中」，负责人 Mio。") {
+	if !tt.HasExactText("新任务进入「排队中」，需手动开始执行，并按验收条件结案。") {
 		t.Fatalf("popover content missing; texts %q", tt.Texts())
 	}
 	if !tt.Focused("任务标题") {
@@ -466,8 +466,9 @@ func TestP04BoardCreate(t *testing.T) {
 		t.Fatalf("enter submit left %d tasks, want 22", len(d.Tasks))
 	}
 	created := d.Task("#22")
-	if created == nil || created.Title != "核对 04 页看板实图并验收" || created.Status != TaskQueued || created.OwnerID != ContactMioID {
-		t.Fatalf("created task = %+v, want #22 排队中 / Mio", created)
+	if created == nil || created.Title != "核对 04 页看板实图并验收" || created.Status != TaskQueued ||
+		created.OwnerID != ContactBotID || created.SessionID != SessionBotMain {
+		t.Fatalf("created task = %+v, want #22 排队中 / RoamBlocks 工程 Bot / bot-main", created)
 	}
 	if tt.HasExactText("取消") {
 		t.Errorf("popover still open after submit")

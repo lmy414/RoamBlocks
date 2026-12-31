@@ -280,7 +280,7 @@ func TestP15AddProvider(t *testing.T) {
 	if !tt.Focused("供应商名称") {
 		t.Error("打开添加弹层后焦点应在供应商名称")
 	}
-	if !tt.HasExactText("仅本地模拟校验，不联网、不写入磁盘，也不会保存或回显真实凭据。") {
+	if !tt.HasExactText("仅本地校验，不联网；模拟供应商配置保存在本机演示数据，凭据不保存。") {
 		t.Error("弹层缺少本地模拟说明")
 	}
 	keyInfo := p15Access(t, tt, ui.RoleTextField, "API Key")

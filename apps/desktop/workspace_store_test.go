@@ -146,9 +146,9 @@ func TestWorkspaceRoundTripRestart(t *testing.T) {
 	}
 	d.SetDraft(SessionBotMain, "Bot 会话草稿：重启后还在")
 	d.SetDraft(SessionMioMain, "Mio 会话草稿")
-	if sess := d.Session(SessionBotMain); sess != nil {
-		sess.Model = "GPT-5"
-		sess.Effort = "低"
+	// 用公共方法写入单独的会话模型指定，让配置与持久化一起保存。
+	if err := d.SetSessionModel(SessionBotMain, "GPT-5", "低"); err != nil {
+		t.Fatalf("SetSessionModel: %v", err)
 	}
 	a1.DemoChanged()
 	d.SelectPane(PaneTerminal)
@@ -1115,6 +1115,7 @@ func TestWorkspaceSparseOptionalFieldsDoNotInheritSamples(t *testing.T) {
 	d.History = nil
 	d.Approvals = nil
 	d.Update = UpdateState{}
+	d.ModelConfig = nil
 	for _, sess := range d.Sessions {
 		sess.PaneTab = ""
 		sess.Model = ""
@@ -1395,5 +1396,421 @@ func TestWorkspaceRestoreNormalizesProjectState(t *testing.T) {
 	}
 	if got.Draft(SessionBotMain) != "旧数据草稿" {
 		t.Errorf("draft lost during normalization: %q", got.Draft(SessionBotMain))
+	}
+}
+
+func TestWorkspaceResetRollsBackExtensionFailureWithRealStores(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reset-real-ext.json")
+	a, st := wsTestAttach(t, path)
+	st.debounce = time.Hour
+	sched := scheduleStoreFor(a)
+	mem := memoryStoreFor(a)
+
+	plan, err := sched.CreatePlan("重置前计划", scheduleKindRepeat, "0 8 * * *", time.Time{}, SessionMioMain, "mio", scheduleOutcomeOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sched.RunNow(plan.ID); !ok {
+		t.Fatal("first run failed")
+	}
+	if _, ok := sched.RunNow(plan.ID); !ok {
+		t.Fatal("second run failed")
+	}
+	mem.AddCandidate(MemoryCandidate{Title: "重置前候选", Detail: "本地模拟候选"})
+	a.Demo().SetDraft(SessionMioMain, "已落盘草稿")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	original := wsTestReadBytes(t, path)
+
+	// An older backup must survive both a failed and a later successful reset.
+	existingBackup := path + ".bak"
+	sentinel := []byte("existing-backup")
+	if err := os.WriteFile(existingBackup, sentinel, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pending changes within the debounce window.
+	a.Demo().SetDraft(SessionMioMain, "未落盘草稿")
+	if _, err := sched.CreatePlan("未落盘计划", scheduleKindOnce, "", time.Date(2027, 1, 2, 10, 0, 0, 0, scheduleZone), SessionDev, "eng", scheduleOutcomeOK); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddCandidate(MemoryCandidate{Title: "未落盘候选", Detail: "尚未写盘的候选"})
+
+	fail := true
+	resetCalls := 0
+	brokenValue := ""
+	if err := a.RegisterWorkspaceExtension(WorkspaceExtension{
+		Key: "zz-broken",
+		Save: func() (any, error) {
+			return map[string]any{"value": brokenValue}, nil
+		},
+		Load: func(raw json.RawMessage) error {
+			var payload struct {
+				Value string `json:"value"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return err
+			}
+			brokenValue = payload.Value
+			return nil
+		},
+		Reset: func() {
+			resetCalls++
+			brokenValue = "reset-state"
+			if fail {
+				panic("zz reset boom")
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brokenValue = "原始状态"
+
+	demoPtr := a.Demo()
+	sessPtr := a.Demo().Session(SessionMioMain)
+	if err := st.Reset(); err == nil || !strings.Contains(err.Error(), "zz reset boom") {
+		t.Fatalf("Reset with real stores and failing extension = %v, want zz reset boom", err)
+	}
+	if resetCalls != 1 {
+		t.Errorf("failing extension Reset calls = %d, want 1", resetCalls)
+	}
+	if a.Demo() != demoPtr || a.Demo().Session(SessionMioMain) != sessPtr {
+		t.Errorf("failed Reset rebuilt untouched Demo or session pointers")
+	}
+	if got := a.Demo().Draft(SessionMioMain); got != "未落盘草稿" {
+		t.Errorf("draft after failed reset = %q", got)
+	}
+	if len(sched.Plans) != 5 || len(sched.Runs) != 2 {
+		t.Errorf("schedule after failed reset: plans=%d runs=%d, want 5/2", len(sched.Plans), len(sched.Runs))
+	}
+	if len(mem.Candidates()) != 5 {
+		t.Errorf("memory candidates after failed reset = %d, want 5", len(mem.Candidates()))
+	}
+	if brokenValue != "原始状态" {
+		t.Errorf("failing extension state after rollback = %q", brokenValue)
+	}
+	if s := st.Status(); !s.ReadOnly || !strings.Contains(s.LastError, "zz reset boom") {
+		t.Errorf("status after failed reset = %+v", s)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original file changed by failed reset")
+	}
+	if got := wsTestReadBytes(t, existingBackup); string(got) != string(sentinel) {
+		t.Errorf("existing backup changed by failed reset: %q", got)
+	}
+	if _, err := os.Stat(path + ".bak.2"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failed reset created a new backup: %v", err)
+	}
+	if err := flushWorkspaceOnExit(a); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("exit flush after failed reset = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original file changed by exit flush after failed reset")
+	}
+
+	// Retry after the failure is fixed: both real extensions reset, and the
+	// backup captures the pending pre-reset modifications, not the old file.
+	fail = false
+	if err := st.Reset(); err != nil {
+		t.Fatalf("retry reset: %v", err)
+	}
+	if s := st.Status(); s.ReadOnly || s.LastError != "" || s.BackupPath != path+".bak.2" || s.Writes == 0 {
+		t.Fatalf("status after retry reset = %+v", s)
+	}
+	if got := wsTestReadBytes(t, existingBackup); string(got) != string(sentinel) {
+		t.Errorf("existing backup changed by successful reset: %q", got)
+	}
+	backupDoc := wsTestReadDoc(t, st.Status().BackupPath)
+	var backupDemo Demo
+	if err := json.Unmarshal(backupDoc.Demo.State, &backupDemo); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupDemo.Draft(SessionMioMain); got != "未落盘草稿" {
+		t.Errorf("backup draft = %q, want pending pre-reset draft", got)
+	}
+	var backupSched scheduleSnapshot
+	if err := json.Unmarshal(backupDoc.Extensions["schedule"], &backupSched); err != nil {
+		t.Fatal(err)
+	}
+	if len(backupSched.Plans) != 5 || len(backupSched.Runs) != 2 {
+		t.Errorf("backup schedule plans=%d runs=%d, want 5/2", len(backupSched.Plans), len(backupSched.Runs))
+	}
+	var backupMem memoryStoreRecord
+	if err := json.Unmarshal(backupDoc.Extensions["memory"], &backupMem); err != nil {
+		t.Fatal(err)
+	}
+	if len(backupMem.Candidates) != 5 {
+		t.Errorf("backup memory candidates = %d, want 5", len(backupMem.Candidates))
+	}
+	var backupBroken struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(backupDoc.Extensions["zz-broken"], &backupBroken); err != nil || backupBroken.Value != "原始状态" {
+		t.Errorf("backup failing extension = %s (err %v)", backupDoc.Extensions["zz-broken"], err)
+	}
+	if got := wsTestReadDoc(t, path); got.Version != WorkspaceVersion {
+		t.Errorf("reset file version = %d, want %d", got.Version, WorkspaceVersion)
+	}
+
+	// Reload through the real extension interfaces: defaults restored.
+	a2, st2 := wsTestAttach(t, path)
+	if s := st2.Status(); s.LastError != "" || s.ReadOnly || !s.Loaded {
+		t.Fatalf("reload after reset status = %+v", s)
+	}
+	sched2 := scheduleStoreFor(a2)
+	mem2 := memoryStoreFor(a2)
+	if len(sched2.Plans) != 3 || len(sched2.Runs) != 0 {
+		t.Errorf("reloaded schedule plans=%d runs=%d, want defaults 3/0", len(sched2.Plans), len(sched2.Runs))
+	}
+	if len(mem2.Candidates()) != 3 {
+		t.Errorf("reloaded memory candidates = %d, want defaults 3", len(mem2.Candidates()))
+	}
+	if got := a2.Demo().Draft(SessionMioMain); got != "" {
+		t.Errorf("reloaded draft after reset = %q", got)
+	}
+}
+
+func TestWorkspaceResetBackupRenameFailurePreservesRealStores(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reset-rename.json")
+	a, st := wsTestAttach(t, path)
+	st.debounce = time.Hour
+	sched := scheduleStoreFor(a)
+	mem := memoryStoreFor(a)
+
+	plan, err := sched.CreatePlan("锁定测试计划", scheduleKindRepeat, "0 9 * * *", time.Time{}, SessionMioMain, "mio", scheduleOutcomeOK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sched.RunNow(plan.ID); !ok {
+		t.Fatal("first run failed")
+	}
+	if _, ok := sched.RunNow(plan.ID); !ok {
+		t.Fatal("second run failed")
+	}
+	mem.AddCandidate(MemoryCandidate{Title: "锁定前候选", Detail: "本地模拟候选"})
+	a.Demo().SetDraft(SessionMioMain, "落盘草稿")
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	original := wsTestReadBytes(t, path)
+
+	a.Demo().SetDraft(SessionMioMain, "未落盘修改")
+	if _, err := sched.CreatePlan("未落盘计划", scheduleKindOnce, "", time.Date(2027, 1, 2, 11, 0, 0, 0, scheduleZone), SessionDev, "eng", scheduleOutcomeOK); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddCandidate(MemoryCandidate{Title: "锁定前未落盘候选", Detail: "尚未写盘"})
+
+	origRename := renameWorkspaceFile
+	renameWorkspaceFile = func(oldPath, newPath string) error {
+		if oldPath == path && strings.HasPrefix(newPath, path+".bak") {
+			return errors.New("simulated share lock")
+		}
+		return origRename(oldPath, newPath)
+	}
+	demoPtr := a.Demo()
+	sessPtr := a.Demo().Session(SessionMioMain)
+	err = st.Reset()
+	renameWorkspaceFile = origRename
+	if err == nil || !strings.Contains(err.Error(), "simulated share lock") {
+		t.Fatalf("Reset with locked backup rename = %v, want simulated share lock", err)
+	}
+	if a.Demo() != demoPtr || a.Demo().Session(SessionMioMain) != sessPtr {
+		t.Errorf("backup failure rebuilt untouched Demo or session pointers")
+	}
+	if got := a.Demo().Draft(SessionMioMain); got != "未落盘修改" {
+		t.Errorf("draft after backup failure = %q", got)
+	}
+	if len(sched.Plans) != 5 || len(sched.Runs) != 2 {
+		t.Errorf("schedule after backup failure: plans=%d runs=%d, want 5/2", len(sched.Plans), len(sched.Runs))
+	}
+	if len(mem.Candidates()) != 5 {
+		t.Errorf("memory candidates after backup failure = %d, want 5", len(mem.Candidates()))
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original file changed by backup failure")
+	}
+	if s := st.Status(); !s.ReadOnly || !strings.Contains(s.LastError, "simulated share lock") {
+		t.Errorf("status after backup failure = %+v", s)
+	}
+	if err := flushWorkspaceOnExit(a); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("exit flush after backup failure = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original file changed by exit flush after backup failure")
+	}
+
+	if err := st.Reset(); err != nil {
+		t.Fatalf("retry reset after unlock: %v", err)
+	}
+	if s := st.Status(); s.ReadOnly || s.LastError != "" || s.BackupPath == "" {
+		t.Fatalf("status after retry reset = %+v", s)
+	}
+	backupDoc := wsTestReadDoc(t, st.Status().BackupPath)
+	var backupDemo Demo
+	if err := json.Unmarshal(backupDoc.Demo.State, &backupDemo); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupDemo.Draft(SessionMioMain); got != "未落盘修改" {
+		t.Errorf("backup draft = %q, want pending pre-reset draft", got)
+	}
+	var backupSched scheduleSnapshot
+	if err := json.Unmarshal(backupDoc.Extensions["schedule"], &backupSched); err != nil {
+		t.Fatal(err)
+	}
+	if len(backupSched.Plans) != 5 || len(backupSched.Runs) != 2 {
+		t.Errorf("backup schedule plans=%d runs=%d, want 5/2", len(backupSched.Plans), len(backupSched.Runs))
+	}
+	var backupMem memoryStoreRecord
+	if err := json.Unmarshal(backupDoc.Extensions["memory"], &backupMem); err != nil {
+		t.Fatal(err)
+	}
+	if len(backupMem.Candidates) != 5 {
+		t.Errorf("backup memory candidates = %d, want 5", len(backupMem.Candidates))
+	}
+}
+
+func TestWorkspaceResetFreshWriteFailureKeepsOriginalAndPending(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reset-write-fail.json")
+	a, st := wsTestAttach(t, path)
+	st.debounce = time.Hour
+	sched := scheduleStoreFor(a)
+	mem := memoryStoreFor(a)
+	a.Demo().SetDraft(SessionMioMain, "旧草稿")
+	if _, err := sched.CreatePlan("旧计划", scheduleKindRepeat, "0 8 * * *", time.Time{}, SessionMioMain, "mio", scheduleOutcomeOK); err != nil {
+		t.Fatal(err)
+	}
+	mem.AddCandidate(MemoryCandidate{Title: "旧候选", Detail: "本地模拟候选"})
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	original := wsTestReadBytes(t, path)
+
+	a.Demo().SetDraft(SessionMioMain, "新未落盘草稿")
+	mem.AddCandidate(MemoryCandidate{Title: "新未落盘候选", Detail: "尚未写盘"})
+
+	origRename := renameWorkspaceFile
+	failed := false
+	renameWorkspaceFile = func(oldPath, newPath string) error {
+		if !failed && newPath == path && strings.Contains(filepath.Base(oldPath), ".tmp") {
+			failed = true
+			return errors.New("simulated fresh write failure")
+		}
+		return origRename(oldPath, newPath)
+	}
+	demoPtr := a.Demo()
+	err := st.Reset()
+	renameWorkspaceFile = origRename
+	if err == nil || !strings.Contains(err.Error(), "simulated fresh write failure") {
+		t.Fatalf("Reset with fresh write failure = %v, want simulated fresh write failure", err)
+	}
+	if a.Demo() != demoPtr {
+		t.Errorf("fresh write failure rebuilt untouched Demo pointer")
+	}
+	if got := a.Demo().Draft(SessionMioMain); got != "新未落盘草稿" {
+		t.Errorf("draft after fresh write failure = %q", got)
+	}
+	if len(sched.Plans) != 4 || len(mem.Candidates()) != 5 {
+		t.Errorf("extensions after fresh write failure: plans=%d candidates=%d, want 4/5", len(sched.Plans), len(mem.Candidates()))
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original bytes replaced after fresh write failure")
+	}
+	if _, err := os.Stat(path + ".bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("merged original backup left behind after fresh write failure: %v", err)
+	}
+	if s := st.Status(); !s.ReadOnly || !strings.Contains(s.LastError, "simulated fresh write failure") {
+		t.Errorf("status after fresh write failure = %+v", s)
+	}
+	if err := flushWorkspaceOnExit(a); !errors.Is(err, ErrWorkspaceReadOnly) {
+		t.Errorf("exit flush after fresh write failure = %v, want ErrWorkspaceReadOnly", err)
+	}
+	if got := wsTestReadBytes(t, path); string(got) != string(original) {
+		t.Errorf("original bytes changed by exit flush")
+	}
+
+	if err := st.Reset(); err != nil {
+		t.Fatalf("retry reset: %v", err)
+	}
+	backupDoc := wsTestReadDoc(t, st.Status().BackupPath)
+	var backupDemo Demo
+	if err := json.Unmarshal(backupDoc.Demo.State, &backupDemo); err != nil {
+		t.Fatal(err)
+	}
+	if got := backupDemo.Draft(SessionMioMain); got != "新未落盘草稿" {
+		t.Errorf("backup draft after retry = %q, want pending pre-reset draft", got)
+	}
+	var backupMem memoryStoreRecord
+	if err := json.Unmarshal(backupDoc.Extensions["memory"], &backupMem); err != nil {
+		t.Fatal(err)
+	}
+	if len(backupMem.Candidates) != 5 {
+		t.Errorf("backup memory candidates = %d, want 5", len(backupMem.Candidates))
+	}
+}
+
+func TestWorkspaceResetFailureRestoresReadOnlyBadFileBytes(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{"corrupt json", "{not valid json"},
+		{"future version", `{"version":99,"futureField":{"a":1},"demo":{"state":{}}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "readonly-bad.json")
+			original := []byte(tc.content)
+			if err := os.WriteFile(path, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a, st := wsTestAttach(t, path)
+			if s := st.Status(); !s.ReadOnly {
+				t.Fatalf("bad file status = %+v, want read-only", s)
+			}
+			origRename := renameWorkspaceFile
+			failed := false
+			renameWorkspaceFile = func(oldPath, newPath string) error {
+				if !failed && newPath == path && strings.Contains(filepath.Base(oldPath), ".tmp") {
+					failed = true
+					return errors.New("simulated initial write failure")
+				}
+				return origRename(oldPath, newPath)
+			}
+			err := st.Reset()
+			renameWorkspaceFile = origRename
+			if err == nil || !strings.Contains(err.Error(), "simulated initial write failure") {
+				t.Fatalf("Reset on bad file with write failure = %v", err)
+			}
+			if got := wsTestReadBytes(t, path); string(got) != string(original) {
+				t.Errorf("bad file bytes changed after failed reset: %q", got)
+			}
+			if _, err := os.Stat(path + ".bak"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("failed reset left a backup behind: %v", err)
+			}
+			if s := st.Status(); !s.ReadOnly || s.LastError == "" {
+				t.Errorf("status after failed bad-file reset = %+v", s)
+			}
+			if err := flushWorkspaceOnExit(a); !errors.Is(err, ErrWorkspaceReadOnly) {
+				t.Errorf("exit flush after failed bad-file reset = %v", err)
+			}
+			if got := wsTestReadBytes(t, path); string(got) != string(original) {
+				t.Errorf("bad file bytes changed by exit flush")
+			}
+
+			if err := st.Reset(); err != nil {
+				t.Fatalf("retry reset on bad file: %v", err)
+			}
+			s := st.Status()
+			if s.ReadOnly || s.LastError != "" || s.BackupPath == "" {
+				t.Fatalf("status after bad-file retry = %+v", s)
+			}
+			if got := wsTestReadBytes(t, s.BackupPath); string(got) != string(original) {
+				t.Errorf("backup did not preserve bad file bytes: %q", got)
+			}
+			if got := wsTestReadDoc(t, path); got.Version != WorkspaceVersion {
+				t.Errorf("reset bad file version = %d, want %d", got.Version, WorkspaceVersion)
+			}
+		})
 	}
 }

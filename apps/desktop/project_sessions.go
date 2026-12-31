@@ -139,11 +139,13 @@ func (d *Demo) appendProjectSession(spec SessionSpec, notify bool) (*Session, er
 			return nil, errors.New("父会话已归档")
 		}
 	}
+	cc := d.ensureModelConfig()
 	roleCfg, ok := d.ProjectRole(projectID, role)
 	if !ok {
 		return nil, errors.New("项目角色配置不存在")
 	}
 	model := strings.TrimSpace(spec.Model)
+	modelExplicit := model != ""
 	if model == "" {
 		model = strings.TrimSpace(roleCfg.Model)
 	}
@@ -152,6 +154,7 @@ func (d *Demo) appendProjectSession(spec SessionSpec, notify bool) (*Session, er
 		return nil, err
 	}
 	rawEffort := strings.TrimSpace(spec.Effort)
+	effortExplicit := rawEffort != ""
 	if rawEffort == "" {
 		rawEffort = roleCfg.Effort
 	}
@@ -174,6 +177,16 @@ func (d *Demo) appendProjectSession(spec SessionSpec, notify bool) (*Session, er
 		Effort:      EffortLabel(effort),
 		Placeholder: "发消息，@ 或 /",
 		ParentID:    parentID,
+	}
+	if modelExplicit || effortExplicit {
+		ov := cc.SessionOverrides[session.ID]
+		if modelExplicit {
+			ov.Model = model
+		}
+		if effortExplicit {
+			ov.Effort = effort
+		}
+		cc.SessionOverrides[session.ID] = ov
 	}
 	if strings.TrimSpace(spec.TaskID) != "" {
 		session.TaskID = normalizeTaskID(spec.TaskID)
@@ -226,11 +239,12 @@ func (d *Demo) SetSessionModel(sessionID, model, effort string) error {
 	if err != nil {
 		return err
 	}
-	if s.Model == cleanModel && s.Effort == EffortLabel(canonical) {
+	if cur, _ := d.ResolveSessionModel(sessionID); cur.Model == cleanModel && cur.Effort == canonical {
 		return nil
 	}
-	s.Model = cleanModel
-	s.Effort = EffortLabel(canonical)
+	cc := d.ensureModelConfig()
+	cc.SessionOverrides[sessionID] = SessionModelOverride{Model: cleanModel, Effort: canonical}
+	d.syncModelEffective()
 	d.bump()
 	return nil
 }
@@ -361,6 +375,7 @@ func (d *Demo) DeleteSession(sessionID string) error {
 		remaining = append(remaining, existing)
 	}
 	d.Sessions = remaining
+	delete(d.ensureModelConfig().SessionOverrides, sessionID)
 	historyID := archivedHistoryID(sessionID)
 	prune := func(entries []HistoryEntry) []HistoryEntry {
 		out := entries[:0]
