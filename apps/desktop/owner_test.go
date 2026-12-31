@@ -450,8 +450,12 @@ func TestOwnerResetPendingBackupAndCacheCleanup(t *testing.T) {
 }
 
 func tabsClosed(a *App, sessionID string) bool {
-	st := tabsStateFor(a)
-	return st.closed[sessionID]
+	for _, id := range sessionWorkspaceFor(a).ClosedSessionIDs() {
+		if id == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func TestOwnerBackupFailureKeepsStateAndShowsVisibleFriendlyError(t *testing.T) {

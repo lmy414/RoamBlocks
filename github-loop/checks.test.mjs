@@ -79,7 +79,7 @@ Path('native-ran').write_text('ok')
 print('native checks completed')
 `;
 
-function fixture(t, { gate = guard, script = browser, nativeScript, version = "0.3.16", native = false, note = "ok\n" } = {}) {
+function fixture(t, { gate = guard, script = browser, nativeScript, version = "0.3.16", native = false, note = "ok\n", notePath = "note" } = {}) {
 	const base = mkdtempSync(join(tmpdir(), "check-fixture-"));
 	t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 2 }));
 	const repo = join(base, "repo"),
@@ -125,8 +125,8 @@ function fixture(t, { gate = guard, script = browser, nativeScript, version = "0
 	git("init", "-q", "--template=", "-b", "main");
 	git("add", "-f", ".");
 	commit();
-	put(join(repo, "note"), note);
-	git("add", "note");
+	put(join(repo, notePath), note);
+	git("add", notePath);
 	commit();
 	const head = git("rev-parse", "HEAD");
 	git("worktree", "add", "-q", "--detach", folder, head);
@@ -186,6 +186,32 @@ fs.appendFileSync(target, process.argv.slice(2).join(' ') + '\\n');
 	}
 	return { repo, folder, head, git };
 }
+
+test("#176: a reviewed docs-only range runs the isolated guard and verifies the source again", async (t) => {
+	const gate = `
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+assert.equal(process.argv[2], 'all');
+assert.equal(readFileSync('docs/决策记录.md', 'utf8').trim(), 'ok');
+assert(!existsSync('coordinator/node_modules'));
+assert(!existsSync('.local/pi-roam'));
+`;
+	const f = fixture(t, { notePath: "docs/决策记录.md", gate, version: "invalid" });
+	const base = f.git("rev-parse", "HEAD^");
+	const result = await checkCandidate({ ...f, base });
+	assert.deepEqual(result, {
+		head: f.head, docsOnly: true,
+		checks: ["git diff --check", "纯文档改动，免构建和测试", "node scripts/guard.mjs all", "复核提交与工作树"],
+	});
+	await assert.rejects(checkCandidate({ ...f, base, ui: true }), /核对候选版本失败/);
+	await assert.rejects(checkCandidate({ ...f, base: "a".repeat(40) }), /核对候选版本失败/);
+	await assert.rejects(checkCandidate({ ...f, head: base, base }), /核对提交与工作树失败/);
+});
+
+test("#176: a guard failure still blocks a docs-only candidate", async (t) => {
+	const f = fixture(t, { notePath: "README.md", gate: "process.exit(1);" });
+	await assert.rejects(checkCandidate({ ...f, base: f.git("rev-parse", "HEAD^") }), /guard.mjs all失败/);
+});
 
 test("only the reviewed tree and named dependencies enter the lab, only the new chat image leaves it", async (t) => {
 	const f = fixture(t);

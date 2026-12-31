@@ -118,7 +118,9 @@ function setup(stage = "open") {
 				case "ls-tree":
 					return s.entry;
 				case "merge-base":
-					return args[1] === merge ? s.inMain : args[1] === base ? s.common : s.prior;
+					return args[1] === merge ? s.inMain : args[1] === base || args[1] === "--all" ? s.common : s.prior;
+				case "diff":
+					return s.raw;
 				case "push":
 					r.ref = { target: { oid: head } };
 					pr.headRefOid = head;
@@ -515,6 +517,27 @@ test("pending, missing, stale, foreign and spoofed checks never satisfy workflow
 		const s = setup();
 		change(s);
 		await stopped(s, "waiting");
+	}
+});
+
+test("#176: docs receipts require the current diff, successful checks and resolved reviews", async () => {
+	const s = setup("pushed");
+	s.job.docsOnly = true;
+	s.raw = `:100644 100644 ${base} ${head} M\0docs/guide.md\0`;
+	assert.deepEqual(await s.deliver(), { state: "opened", pr: 8 });
+	assert.match(s.pr.body, /纯文档，免构建和测试/);
+	assert.match(s.pr.body, /node scripts\/guard.mjs all/);
+	for (const [path, status, resolved, state] of [
+		["scripts/test.mjs", "SUCCESS", true, "blocked"],
+		["docs/guide.md", "SKIPPED", true, "failed"],
+		["docs/guide.md", "SUCCESS", false, "failed"],
+	]) {
+		const bad = setup();
+		bad.job.docsOnly = true;
+		bad.raw = `:100644 100644 ${base} ${head} M\0${path}\0`;
+		bad.checks.nodes[1].conclusion = status;
+		bad.pr.reviewThreads.nodes[0].isResolved = resolved;
+		await stopped(bad, state);
 	}
 });
 

@@ -105,6 +105,7 @@ func drawDynamicSession(a *App, sess *Session) {
 		s.Background(c.Card), s.Font(kitFontSans),
 	).Children(func() {
 		dynamicSessionContext(a, sess, c)
+		delegateExecSessionBar(a, sess, c)
 		dynamicSessionChat(a, sess, c)
 		placeholder := dynamicSessionPlaceholder(a, sess)
 		composer(a, placeholder)
@@ -194,10 +195,11 @@ func dynamicSessionContext(a *App, sess *Session, c Colors) {
 // sessions start empty and show an honest local-demo empty state; local turns
 // and simulated replies come from the shared chatTurns (#63).
 func dynamicSessionChat(a *App, sess *Session, c Colors) {
-	ui.ScrollView().Style(
+	scroll := sessionChatScroll(a, sess.ID, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(20), s.PaddingLeft(28), s.PaddingRight(28), s.PaddingBottom(12),
-	).Label("项目 Bot 会话").Children(func() {
+	).Label("项目 Bot 会话"))
+	scroll.Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(680), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(18),
