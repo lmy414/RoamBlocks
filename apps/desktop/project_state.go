@@ -18,6 +18,7 @@ func (d *Demo) NormalizeProjectState() {
 		return
 	}
 	d.initProjectModel()
+	d.NormalizeModelState()
 	for _, c := range d.Contacts {
 		if c == nil || c.Kind != ContactKindBot || c.Profile == nil {
 			continue

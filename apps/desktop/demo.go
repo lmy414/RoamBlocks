@@ -371,6 +371,9 @@ type Demo struct {
 	Update     UpdateState
 	UpdateFlow UpdateFlow
 
+	// 统一模型供应商、角色默认值与会话选择（#132），随 Demo 导出字段持久化。
+	ModelConfig *ModelConfig `json:"modelConfig,omitempty"`
+
 	archived []HistoryEntry
 	nextMsg  int
 	rev      uint64
@@ -418,6 +421,7 @@ func newDemo() *Demo {
 	d.History = newHistory()
 	d.archived = newArchivedHistory()
 	d.initProjectModel()
+	d.NormalizeModelState()
 	return d
 }
 
