@@ -194,17 +194,19 @@ func p02HistoryRow(a *App, p Colors, st *p02State, e HistoryEntry) {
 	})
 }
 
-// p02SelectHistory highlights the chosen history row and, when the entry has
-// a Demo session (h-001 统筹, h-002 独立审查, h-003 日常协作), opens it and
-// routes with App.GoTo.
+// p02SelectHistory highlights the chosen history row and opens the session
+// associated with that exact original entry. All 144 synthetic entries can be
+// opened and continued: entries without a session get one through the shared
+// session workspace (never remapped to a fixed sample session), then route to
+// the session's design shell through App.OpenSession (#133/#139).
 func p02SelectHistory(a *App, st *p02State, e HistoryEntry) {
 	st.selected.Set(e.ID)
-	if e.SessionID == "" {
+	sess, err := sessionWorkspaceFor(a).OpenHistory(e.ID)
+	if err != nil || sess == nil {
 		return
 	}
-	if a.Demo().OpenHistoryEntry(e.ID) {
-		p02RouteSession(a, e.SessionID)
-	}
+	tabsStateFor(a).bump()
+	p02RouteSession(a, sess.ID)
 }
 
 func p02RouteSession(a *App, sessionID string) {

@@ -117,7 +117,11 @@ func p15ProviderContains(p p15Provider, needle string) bool {
 // TestP15Defaults 核对定稿 15 页的默认文字、三条供应商、42% 用量条、两个
 // 默认打开的开关和定稿外边距（上 32、左右 40、内宽 720 居中）。
 func TestP15Defaults(t *testing.T) {
-	_, st, tt := p15Tester(t, 1140, 832)
+	a, st, tt := p15Tester(t, 1140, 832)
+	chat, exec, review := a.Demo().UsageCategoryTotals()
+	wantReset := "重置日期：下月 1 日 · 日常对话 " + UsageFormatTokens(chat) +
+		" · 任务执行 " + UsageFormatTokens(exec) + " · 统筹与审查 " + UsageFormatTokens(review) +
+		" · 估算费用 " + UsageFormatCost(a.Demo().UsageMonthlySummary().CostMicros)
 
 	p15WantTexts(t, tt, []string{
 		"模型供应商与用量",
@@ -133,7 +137,7 @@ func TestP15Defaults(t *testing.T) {
 		"月度预算与熔断",
 		"本月已用额度",
 		"42% · 12.6M / 30M tokens",
-		"重置日期：下月 1 日 · 日常对话 4.1M · 统筹与审查 8.5M",
+		wantReset,
 		"80% 用量提醒",
 		"达到阈值时在顶栏轻提示，不中断当前任务",
 		"超额暂停后台巡检",

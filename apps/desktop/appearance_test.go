@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -496,4 +498,130 @@ func TestAppearanceCapture145(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("wrote %s (%dx%d)", out, img.Bounds().Dx(), img.Bounds().Dy())
+}
+
+// TestAppearanceNewModulesThemeResolution 核对 #139/#143/#146 合入后的窄窗
+// 搜索与命令面板、预算页面与交办弹层都跟随全局浅色或深色解析，并保留 v12
+// 定稿对照映射（01 浅色，其余页面深色）。
+func TestAppearanceNewModulesThemeResolution(t *testing.T) {
+	cases := []struct {
+		name       string
+		theme      string
+		paletteLit bool
+		dialogLit  bool
+	}{
+		{"浅色", appearanceThemeLight, true, true},
+		{"深色", appearanceThemeDark, false, false},
+		{"v12定稿对照", appearanceThemeV12, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := appearanceTestApp(t)
+			st := appearanceFor(a)
+			st.SetTheme(tc.theme)
+			a.startAt(1)
+			tt := testerFor(t, a, 390, 480)
+			tt.Frame()
+
+			// #146 窄窗抽屉搜索入口与就地命令面板跟随全局主题。
+			if err := tt.Click("打开导航菜单"); err != nil {
+				t.Fatalf("打开窄窗导航: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.AccessNamed("搜索"); !ok {
+				t.Fatalf("窄窗抽屉缺少搜索入口: %q", tt.Texts())
+			}
+			if err := tt.Click("搜索"); err != nil {
+				t.Fatalf("点击窄窗搜索: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			panel, ok := tt.Find("命令面板")
+			if !ok {
+				t.Fatalf("窄窗搜索未打开命令面板: %q", tt.Texts())
+			}
+			pal := palette(false)
+			if tc.paletteLit {
+				pal = paletteBase(true)
+			} else {
+				pal = paletteBase(false)
+			}
+			img := tt.Image()
+			if got := img.RGBAAt(int(panel.X)+8, int(panel.Y)+8); !nearColor(got, page08PopupBG(pal), 3) {
+				t.Errorf("命令面板底色 = %v，期望 %v", got, page08PopupBG(pal))
+			}
+			if !tt.HasText("搜索会话、任务或命令") {
+				t.Errorf("命令面板搜索提示缺失")
+			}
+			for _, pair := range []struct {
+				name   string
+				fg, bg s.Color
+			}{
+				{"面板正文", pal.Ink, page08PopupBG(pal)},
+				{"面板次级", pal.Muted, page08PopupBG(pal)},
+			} {
+				if ratio := contrast(pair.fg, pair.bg); ratio < 4.5 {
+					t.Errorf("%s 对比度 %.2f < 4.5", pair.name, ratio)
+				}
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if _, ok := tt.Find("命令面板"); ok {
+				t.Errorf("Esc 未关闭命令面板")
+			}
+			if a.DrawerOpen() {
+				a.ToggleDrawer()
+				tt.Frame()
+			}
+
+			// 放大窗口验证 #143 预算页面与 #140 交办弹层的主题解析。
+			tt.Resize(1000, 800)
+			tt.Frame()
+			a.GoTo(15)
+			tt.Frame()
+			for _, want := range []string{"月度预算与熔断", "本月已用额度", "月度预算", "任务默认预算", "80% 用量提醒"} {
+				if !tt.HasText(want) {
+					t.Errorf("预算页面缺少 %q", want)
+				}
+			}
+			if got := tt.Image().RGBAAt(960, 120); !nearColor(got, pal.Card, 3) {
+				t.Errorf("预算页面底色 = %v，期望 %v", got, pal.Card)
+			}
+			for _, pair := range []struct {
+				name   string
+				fg, bg s.Color
+			}{
+				{"预算正文", pal.Ink, pal.Card},
+				{"预算次级", pal.Muted, pal.Card},
+				{"预算三级", pal.Subtle, pal.Card},
+			} {
+				if ratio := contrast(pair.fg, pair.bg); ratio < 4.5 {
+					t.Errorf("%s 对比度 %.2f < 4.5", pair.name, ratio)
+				}
+			}
+
+			a.GoTo(1)
+			tt.Frame()
+			if err := tt.Click("交办任务"); err != nil {
+				t.Fatalf("打开交办弹层: %v", err)
+			}
+			tt.Frame()
+			info, ok := tt.AccessByRole(ui.RoleDialog, "交办任务")
+			if !ok {
+				t.Fatalf("交办弹层未打开: %q", tt.Texts())
+			}
+			dialogPal := paletteBase(false)
+			if tc.dialogLit {
+				dialogPal = paletteBase(true)
+			}
+			if got := tt.Image().RGBAAt(int(info.Bounds.X)+8, int(info.Bounds.Y)+8); !nearColor(got, dialogPal.Elevated, 4) {
+				t.Errorf("交办弹层底色 = %v，期望 %v（rect %+v）", got, dialogPal.Elevated, info.Bounds)
+			}
+			if ratio := contrast(dialogPal.Ink, dialogPal.Elevated); ratio < 4.5 {
+				t.Errorf("交办弹层正文对比度 %.2f < 4.5", ratio)
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			checkViewClean(t, tt)
+		})
+	}
 }

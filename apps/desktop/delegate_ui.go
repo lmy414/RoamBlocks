@@ -440,6 +440,10 @@ func delegateConfirmView(a *App, st *delegateUIState, light bool) {
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			)
 		}
+		// #143：后台推进或审查被预算/模型阻止时显示原因和解除路径。
+		if t.Status == TaskQueued || t.Status == TaskDoing || t.Status == TaskReviewing {
+			usageBlockedNotice(a, t.ID, light, p)
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.MarginTop(2)).Children(func() {
 			if t.Status == TaskQueued || t.Status == TaskDoing {
 				kitButton(light, kitBtnSecondary, "后台推进一轮", func() {
@@ -601,6 +605,13 @@ func p01DelegateSection(a *App, d *Demo, light bool, p Colors) {
 					adv.Style(s.NoShrink(true))
 				}
 			})
+			// #143：后台推进受限时在最近交办行下方给出原因与解除路径。
+			if t.Status == TaskQueued || t.Status == TaskDoing || t.Status == TaskReviewing {
+				ui.Dynamic(func() {
+					_ = a.DemoVersion().Get()
+					usageBlockedNotice(a, t.ID, light, p)
+				})
+			}
 		}
 	})
 }

@@ -53,21 +53,17 @@ const (
 // sessions were closed from the tab strip, and a revision signal the header
 // binds to so closing or restoring a tab redraws it.
 type tabsState struct {
-	closed map[string]bool
-	rev    *ui.Signal[uint64]
+	rev *ui.Signal[uint64]
 }
 
 func newTabsState() *tabsState {
-	return &tabsState{closed: map[string]bool{}, rev: ui.NewSignal(uint64(0))}
+	return &tabsState{rev: ui.NewSignal(uint64(0))}
 }
 
 func tabsStateFor(a *App) *tabsState {
 	st, ok := a.Local("tabs.state", func() any { return newTabsState() }).(*tabsState)
 	if !ok || st == nil {
 		return newTabsState()
-	}
-	if st.closed == nil {
-		st.closed = map[string]bool{}
 	}
 	if st.rev == nil {
 		st.rev = ui.NewSignal(uint64(0))
@@ -184,15 +180,7 @@ func tabsSessionClosable(a *App, sessionID string) bool {
 	if a == nil || a.Demo() == nil {
 		return tabsClosableID(sessionID)
 	}
-	sess := a.Demo().Session(sessionID)
-	if sess == nil {
-		return false
-	}
-	switch sess.Kind {
-	case SessionKindCoord, SessionKindDev, SessionKindReview:
-		return true
-	}
-	return false
+	return sessionTabClosable(a.Demo().Session(sessionID))
 }
 
 func tabsFallbackTitle(kind string) string {
@@ -291,64 +279,36 @@ func tabsOpenTool(a *App, pane string) {
 	workspaceSelectTool(a, pane)
 }
 
-// tabsNeighbor picks the visible tab to move to when the active session tab
-// closes: the next tab to the right, else the one to the left, else Mio.
-func tabsNeighbor(a *App, st *tabsState, sessionID string) string {
-	d := a.Demo()
-	if d == nil {
-		return SessionMioMain
-	}
-	list := d.Tabs()
-	idx := -1
-	for i, sess := range list {
-		if sess != nil && sess.ID == sessionID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return SessionMioMain
-	}
-	visible := func(sess *Session) bool {
-		return sess != nil && !st.closed[sess.ID]
-	}
-	for i := idx + 1; i < len(list); i++ {
-		if visible(list[i]) {
-			return list[i].ID
-		}
-	}
-	for i := idx - 1; i >= 0; i-- {
-		if visible(list[i]) {
-			return list[i].ID
-		}
-	}
-	return SessionMioMain
-}
-
-// tabsClose hides a closable session tab. Closing the active tab moves to
-// the neighboring visible tab (and its page) so the strip never sits on a
-// tab that is gone.
+// tabsClose closes a closable session tab through the shared session
+// workspace. Closing the active tab moves to the neighboring visible tab (and
+// its page) so the strip never sits on a tab that is gone; session, messages,
+// draft, attachments, scroll and unread state are kept.
 func tabsClose(a *App, st *tabsState, sessionID string) {
-	if !tabsSessionClosable(a, sessionID) || st.closed[sessionID] {
+	w := sessionWorkspaceFor(a)
+	wasActive := w.ActiveSessionID() == sessionID || (a != nil && a.Demo() != nil && a.Demo().SessionID == sessionID)
+	if err := w.CloseTab(sessionID); err != nil {
 		return
 	}
-	st.closed[sessionID] = true
-	if workspaceActiveSessionID(a) == sessionID {
-		if next := tabsNeighbor(a, st, sessionID); next != "" {
-			tabsActivate(a, next)
+	if wasActive {
+		if next := w.ActiveSessionID(); next != "" {
+			_ = a.OpenSession(next)
 		}
 	}
-	st.bump()
+	if st != nil {
+		st.bump()
+	}
 }
 
-// tabsRestore clears a closed tab and opens it.
+// tabsRestore reopens a recently closed tab and routes to its conversation.
 func tabsRestore(a *App, st *tabsState, sessionID string) {
-	if !tabsSessionClosable(a, sessionID) {
+	w := sessionWorkspaceFor(a)
+	if err := w.RestoreTab(sessionID); err != nil {
 		return
 	}
-	delete(st.closed, sessionID)
-	st.bump()
-	tabsActivate(a, sessionID)
+	_ = a.OpenSession(sessionID)
+	if st != nil {
+		st.bump()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +322,7 @@ func init() {
 // page and the tab state signals in a Dynamic so closing a tab or arriving
 // at a closed tab's page (sidebar, Ctrl+K, tool tab) updates the strip.
 func tabsTopChrome(a *App) {
+	sessionManageDialogs(a)
 	ui.DynamicOn(func() string {
 		page := a.Page()
 		st := tabsStateFor(a)
@@ -381,18 +342,23 @@ func tabsTopChrome(a *App) {
 func tabsTopKey(a *App, page int, st *tabsState) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%s|%d|", page, workspaceActiveSessionID(a), st.rev.Peek())
-	if d := a.Demo(); d != nil {
-		for _, s := range d.Tabs() {
-			if s == nil {
-				continue
+	d := a.Demo()
+	w := sessionWorkspaceFor(a)
+	for _, s := range w.OpenTabs() {
+		if s == nil {
+			continue
+		}
+		title := s.Title
+		if s.Kind == SessionKindBot && d != nil {
+			if c := d.Contact(s.ContactID); c != nil && c.Name != "" {
+				title = c.Name
 			}
-			title := s.Title
-			if s.Kind == SessionKindBot {
-				if c := d.Contact(s.ContactID); c != nil && c.Name != "" {
-					title = c.Name
-				}
-			}
-			fmt.Fprintf(&b, "%s:%s:%s:", s.ID, s.Kind, title)
+		}
+		fmt.Fprintf(&b, "%s:%s:%s:%d:", s.ID, s.Kind, title, w.Unread(s.ID))
+	}
+	if d != nil {
+		if rem := d.UsageReminder(); rem.Text != "" {
+			fmt.Fprintf(&b, "usage:%s:%s|", rem.Level, rem.Text)
 		}
 	}
 	return b.String()
@@ -449,23 +415,9 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
 						s.Height(tabsTabH), s.NoShrink(true),
 					)).Role(ui.RoleTabList).Label("工作会话标签").Children(func() {
-						d := a.Demo()
-						var sessions []*Session
-						if d != nil {
-							sessions = d.Tabs()
-						}
-						for _, sess := range sessions {
+						for _, sess := range sessionWorkspaceFor(a).OpenTabs() {
 							if sess == nil || sess.Kind == SessionKindMio {
 								continue
-							}
-							if tabsClosable(sess.Kind) && st.closed[sess.ID] {
-								if active == sess.ID {
-									// Reaching the page again (sidebar, route,
-									// overlay page) reopens the tab.
-									delete(st.closed, sess.ID)
-								} else {
-									continue
-								}
 							}
 							el := tabsSessionTab(a, p, sess.ID, sess.Kind, active == sess.ID, st)
 							if active == sess.ID {
@@ -484,6 +436,11 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 		// Global simulated connection toggle (#138): visible on wide and narrow
 		// windows on every page with the top chrome.
 		connectionToggle(a, light)
+
+		// #143 80% / 超限用量提醒：达到阈值时在顶栏轻提示，不中断当前任务。
+		ui.Show(func() bool { return !narrow() }, func() {
+			usageTopReminder(a, p)
+		})
 
 		// Right-panel toggle: the shell hides the panel on narrow windows,
 		// so the toggle shows only on the wide layout of pages with a panel.
@@ -564,7 +521,7 @@ func tabsTabSeparator(p Colors) {
 
 // tabsSessionTab is one closable or permanent session tab of the tablist.
 func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *tabsState) ui.Element {
-	closable := tabsClosable(kind)
+	closable := tabsSessionClosable(a, sessionID)
 	title := tabsSessionTitle(a, sessionID, tabsFallbackTitle(kind))
 	col := p.Muted
 	if active {
@@ -572,7 +529,8 @@ func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *t
 	}
 	el := ui.Row().Style(tabsTabPillStyle(p, active, closable)).
 		Role(ui.RoleTab).Label(title).Checked(active).Focusable().
-		OnClick(func() { tabsActivate(a, sessionID) })
+		OnClick(func() { tabsActivate(a, sessionID) }).
+		ContextMenu(func(m *ui.Menu) { sessionManageMenu(a, sessionID, m) })
 	if closable {
 		// WAI-ARIA tabs close with Delete/Backspace on the tab itself, as
 		// MyGo's own TabsBase does; the × inside the tab is presentational
@@ -676,26 +634,25 @@ func tabsPlusButton(a *App, p Colors) {
 	})
 }
 
-// tabsBuildPlusMenu fills the plus button's local menu: the open sessions
-// (switching) and the recently closed tabs (restoring). With nothing closed
-// the menu still lists the sessions, so it is always usable.
+// tabsBuildPlusMenu fills the plus button's local menu: creating a new local
+// session, switching among open tabs, restoring archived sessions and
+// reopening recently closed tabs. With nothing closed the menu still lists
+// the open sessions, so it is always usable.
 func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 	st := tabsStateFor(a)
 	d := a.Demo()
 	if d == nil || m == nil {
 		return
 	}
+	w := sessionWorkspaceFor(a)
 	active := tabsSelectedSession(a, a.page.Peek())
-	m.MaxWidth(280)
+	m.MaxWidth(300)
 
+	m.Item("新建会话").Subtitle("本地模拟 · 执行会话").OnClick(func() { tabsNewSession(a) })
+	m.Separator()
 	m.Item("工作会话").Disabled(true)
-	var closed []*Session
-	for _, sess := range d.Tabs() {
+	for _, sess := range w.OpenTabs() {
 		if sess == nil {
-			continue
-		}
-		if tabsClosable(sess.Kind) && st.closed[sess.ID] && sess.ID != active {
-			closed = append(closed, sess)
 			continue
 		}
 		id, kind := sess.ID, sess.Kind
@@ -704,7 +661,32 @@ func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 			OnClick(func() { tabsActivate(a, id) })
 	}
 
+	var archived []*Session
+	for _, sess := range d.Sessions {
+		if sess == nil || !sess.Archived || sessionProjectArchived(d, sess) {
+			continue
+		}
+		archived = append(archived, sess)
+	}
+	if len(archived) > 0 {
+		m.Separator()
+		m.Item("已归档会话").Disabled(true)
+		for _, sess := range archived {
+			id := sess.ID
+			title := tabsTitleNow(a, id, tabsFallbackTitle(sess.Kind))
+			m.Item(title).Subtitle("已归档").Trailing("恢复").
+				OnClick(func() {
+					if err := w.RestoreSession(id); err != nil {
+						return
+					}
+					_ = a.OpenSession(id)
+					st.bump()
+				})
+		}
+	}
+
 	m.Separator()
+	closed := w.ClosedTabs()
 	if len(closed) == 0 {
 		m.Item("最近关闭：无").Disabled(true)
 		return
@@ -716,6 +698,32 @@ func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 		m.Item(title).Subtitle("已关闭").Trailing("恢复").
 			OnClick(func() { tabsRestore(a, st, id) })
 	}
+}
+
+// tabsNewSession creates a local executor session for the active project Bot
+// (or the default RoamBlocks Bot), registers its searchable history entry and
+// opens it as a new tab through the unified session entry.
+func tabsNewSession(a *App) {
+	d := a.Demo()
+	if d == nil {
+		return
+	}
+	projectID := ContactBotID
+	if sess := d.Session(d.SessionID); sess != nil {
+		if c := d.Contact(sess.ContactID); c != nil && c.Kind == ContactKindBot {
+			projectID = c.ID
+		}
+	}
+	sess, err := createProjectRoleSession(a, projectID, RoleExecutor)
+	if err != nil {
+		return
+	}
+	w := sessionWorkspaceFor(a)
+	if _, err := w.AdoptSession(sess.ID); err != nil {
+		return
+	}
+	_ = a.OpenSession(sess.ID)
+	tabsStateFor(a).bump()
 }
 
 // tabsPaneToggle is the 36×36 top-right panel toggle (.icon-btn): active

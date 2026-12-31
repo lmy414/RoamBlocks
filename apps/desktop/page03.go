@@ -149,10 +149,10 @@ func p03Chat(a *App, c Colors, sess *Session) {
 	if sess != nil && sess.ID != "" {
 		sessionID = sess.ID
 	}
-	ui.ScrollView().Style(
+	sessionChatScroll(a, sessionID, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(p03ChatPadTop), s.PaddingLeft(p03ChatPadH), s.PaddingRight(p03ChatPadH), s.PaddingBottom(p03ChatPadBot),
-	).Label("独立审查会话").Children(func() {
+	).Label("独立审查会话")).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(p03ChatMaxWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(p03ChatGap),
