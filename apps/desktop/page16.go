@@ -12,6 +12,7 @@ package main
 // 请求、不建立真实 SSH/PTY，也不保存真实密码、凭据或终端输入。
 
 import (
+	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -361,7 +362,11 @@ func p16Events(st *p16State, c Colors) {
 				})
 				return
 			}
-			for _, ev := range st.events {
+			visible := st.events
+			if len(visible) > nodesEventVisibleMax {
+				visible = visible[:nodesEventVisibleMax]
+			}
+			for _, ev := range visible {
 				ev := ev
 				projName := ev.ProjectID
 				if d != nil {
@@ -388,6 +393,13 @@ func p16Events(st *p16State, c Colors) {
 						if ev.Reason != "" {
 							ui.Text(ev.Reason).Style(p16DescStyle(c))
 						}
+					})
+				})
+			}
+			if len(st.events) > nodesEventVisibleMax {
+				ui.Row().Style(p16RowStyle(c)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(fmt.Sprintf("仅显示最近 %d 条 · 共保留 %d 条本地记录（更早记录已截断）", nodesEventVisibleMax, len(st.events))).Style(p16DescStyle(c))
 					})
 				})
 			}

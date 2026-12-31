@@ -30,23 +30,48 @@ func p142Click(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 
-func p142ListenerMessages(a *App, projectID string) int {
+func p142TotalMessages(a *App) int {
 	if a == nil || a.Demo() == nil {
 		return 0
 	}
-	d := a.Demo()
 	n := 0
-	for _, sess := range d.SessionsOfProject(projectID) {
-		if sess == nil {
-			continue
-		}
-		for _, m := range sess.Messages {
-			if m != nil && m.Origin == OriginMock && strings.Contains(p05MessageText(m), "本地模拟监听事件") {
-				n++
-			}
+	for _, sess := range a.Demo().Sessions {
+		if sess != nil {
+			n += len(sess.Messages)
 		}
 	}
 	return n
+}
+
+func p142EventBinding(a *App, projectID, eventKey string) (*DelegateBinding, bool) {
+	if a == nil || strings.TrimSpace(eventKey) == "" {
+		return nil, false
+	}
+	suffix := "|" + nodesEventRequestKey(projectID, eventKey)
+	for _, b := range a.ProjectTaskBindings(projectID) {
+		if b != nil && strings.HasSuffix(b.RequestKey, suffix) {
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+func p142ListenerTexts(a *App, projectID string) string {
+	if a == nil || a.Demo() == nil {
+		return ""
+	}
+	var texts []string
+	for _, sess := range a.Demo().SessionsOfProject(projectID) {
+		if sess == nil || sess.Role != RoleListener && sess.Kind != SessionKindListener {
+			continue
+		}
+		for _, m := range sess.Messages {
+			if m != nil {
+				texts = append(texts, p05MessageText(m))
+			}
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
 func p142ProjectHasListenerSession(a *App, projectID string) bool {
@@ -218,7 +243,7 @@ func TestP142HostTerminalSyncAndConnection(t *testing.T) {
 }
 
 // TestP142ListenerEventFlow 验证渠道开关、暂停/恢复、同事件重放去重、归档
-// 项目和只读项目不派单，以及它们对模拟监听会话消息的实际影响。
+// 项目和只读项目不派单，并通过 #140 的交办入口按稳定项目和事件键建单。
 func TestP142ListenerEventFlow(t *testing.T) {
 	a := p16NewApp()
 	tt := ui.NewTester(p16TestView(a), 1140, 832)
@@ -229,68 +254,112 @@ func TestP142ListenerEventFlow(t *testing.T) {
 	tt.Scroll(ui.Point{X: 570, Y: 400}, 0, 2400)
 	tt.Frame()
 
-	// 默认 GitHub 开、网站关；首次模拟 GitHub 事件应派发到项目监听会话。
+	// 默认 GitHub 开、网站关；首次模拟 GitHub 事件通过 #140 建单并回报。
+	tasksBase := len(d.Tasks)
 	p142Click(t, tt, "模拟 GitHub 事件")
 	if len(st.events) == 0 || st.events[0].Status != NodeEventDispatched || st.events[0].ProjectID != ContactBotID {
 		t.Fatalf("首次 GitHub 事件 = %+v", st.events)
 	}
-	if p142ListenerMessages(a, ContactBotID) != 1 {
-		t.Fatalf("派发后监听消息 = %d，期望 1", p142ListenerMessages(a, ContactBotID))
+	ev := st.events[0]
+	if strings.TrimSpace(ev.TaskID) == "" || len(d.Tasks) != tasksBase+1 {
+		t.Fatalf("首次派发未按 #140 建单：task=%q tasks=%d", ev.TaskID, len(d.Tasks))
 	}
-	firstKey := st.events[0].Key
-	if !tt.HasText("已派发") || !tt.HasText("GitHub 模拟事件 · Issue #1 新反馈") {
+	task := d.Task(ev.TaskID)
+	if task == nil || task.Title != ev.Title || d.TaskProjectID(ev.TaskID) != ContactBotID {
+		t.Fatalf("交办任务内容/归属不对：%+v", task)
+	}
+	binding, ok := p142EventBinding(a, ContactBotID, ev.Key)
+	if !ok || binding == nil || binding.TaskID != ev.TaskID || binding.ProjectID != ContactBotID {
+		t.Fatalf("事件绑定不对：%+v ok=%v", binding, ok)
+	}
+	listeners := d.ActiveSessionsByRole(ContactBotID, RoleListener)
+	if len(listeners) != 1 || binding.SourceSessionID != listeners[0].ID {
+		t.Fatalf("监听会话身份不稳定：%+v binding=%+v", listeners, binding)
+	}
+	if !strings.Contains(p142ListenerTexts(a, ContactBotID), "本地模拟监听事件："+ev.Title) ||
+		!strings.Contains(p142ListenerTexts(a, ContactBotID), ev.Key) {
+		t.Errorf("监听会话缺少模拟事件来源消息：%q", p142ListenerTexts(a, ContactBotID))
+	}
+	if reports := a.TaskReports(ev.TaskID); len(reports) == 0 || reports[0].Kind != DelegateReportDispatched {
+		t.Errorf("任务缺少派单回报：%+v", reports)
+	}
+	if progress, ok := a.TaskProgress(ev.TaskID); !ok || progress.ProjectID != ContactBotID || progress.SourceSessionID != listeners[0].ID {
+		t.Errorf("任务进度快照不对：%+v ok=%v", progress, ok)
+	}
+	if !tt.HasText("已派发") || !tt.HasText("GitHub 模拟事件 · Issue #1 新反馈") || !tt.HasText("任务 "+ev.TaskID) {
 		t.Errorf("设置页缺少派发结果：%q", tt.Texts())
 	}
 
-	// 同一事件键重放：去重，不重复派单，不追加消息。
+	// 同一项目与事件键重放：去重，不再次建单，不追加消息或回报。
+	tasksAfterFirst := len(d.Tasks)
+	msgsAfterFirst := p142TotalMessages(a)
+	reportsAfterFirst := len(a.TaskReports(ev.TaskID))
 	p142Click(t, tt, "重放上一条")
-	if st.events[0].Status != NodeEventDeduped || st.events[0].Key != firstKey || !st.events[0].Replay {
+	if st.events[0].Status != NodeEventDeduped || st.events[0].Key != ev.Key || !st.events[0].Replay {
 		t.Fatalf("重放事件 = %+v", st.events[0])
 	}
-	if p142ListenerMessages(a, ContactBotID) != 1 {
-		t.Fatalf("重复事件追加了监听消息：%d", p142ListenerMessages(a, ContactBotID))
+	if st.events[0].TaskID != ev.TaskID {
+		t.Errorf("去重记录应保留原任务编号：%+v", st.events[0])
+	}
+	if len(d.Tasks) != tasksAfterFirst || p142TotalMessages(a) != msgsAfterFirst ||
+		len(a.TaskReports(ev.TaskID)) != reportsAfterFirst || len(a.ProjectTaskBindings(ContactBotID)) != 1 {
+		t.Errorf("重复事件改变了任务/消息/绑定/回报：tasks=%d msgs=%d bindings=%d",
+			len(d.Tasks), p142TotalMessages(a), len(a.ProjectTaskBindings(ContactBotID)))
 	}
 	if !tt.HasText("已去重") {
 		t.Errorf("设置页缺少去重结果：%q", tt.Texts())
 	}
 
-	// 网站入口默认关闭：模拟网站反馈只记录未接收，不派发。
+	// 网站入口默认关闭：模拟网站反馈只记录未接收，不建单也不改动消息。
 	p142Click(t, tt, "模拟网站反馈")
 	if st.events[0].Status != NodeEventChannelOff || st.events[0].Source != NodeEventSite {
 		t.Fatalf("关闭渠道事件 = %+v", st.events[0])
 	}
-	if p142ListenerMessages(a, ContactBotID) != 1 {
-		t.Errorf("关闭渠道不应派单：%d", p142ListenerMessages(a, ContactBotID))
+	if len(d.Tasks) != tasksAfterFirst || p142TotalMessages(a) != msgsAfterFirst {
+		t.Errorf("关闭渠道不应建单或追加消息")
 	}
 	if !tt.HasText("渠道关闭 · 未接收") {
 		t.Errorf("设置页缺少渠道关闭结果：%q", tt.Texts())
 	}
-	// 打开网站渠道后重放同一事件应派发，且不会重复追加同一键。
+	// 打开网站渠道后重放同一事件应建单；再次重放不重复。
 	p142Click(t, tt, "网站反馈入口")
 	p142Click(t, tt, "重放上一条")
-	if st.events[0].Status != NodeEventDispatched {
-		t.Fatalf("启用渠道后重放 = %+v", st.events[0])
+	siteEv := st.events[0]
+	if siteEv.Status != NodeEventDispatched || siteEv.Source != NodeEventSite || siteEv.TaskID == "" {
+		t.Fatalf("启用渠道后重放 = %+v", siteEv)
 	}
-	if p142ListenerMessages(a, ContactBotID) != 2 {
-		t.Errorf("网站事件派发后监听消息 = %d，期望 2", p142ListenerMessages(a, ContactBotID))
+	if len(d.Tasks) != tasksAfterFirst+1 {
+		t.Errorf("网站事件未建单：%d", len(d.Tasks))
+	}
+	if b, ok := p142EventBinding(a, ContactBotID, siteEv.Key); !ok || b.TaskID != siteEv.TaskID {
+		t.Errorf("网站事件绑定不对：%+v ok=%v", b, ok)
+	}
+	msgsAfterSite := p142TotalMessages(a)
+	p142Click(t, tt, "重放上一条")
+	if st.events[0].Status != NodeEventDeduped || len(d.Tasks) != tasksAfterFirst+1 || p142TotalMessages(a) != msgsAfterSite {
+		t.Errorf("网站事件重放应去重：%+v tasks=%d", st.events[0], len(d.Tasks))
 	}
 
-	// 关闭 GitHub 渠道后模拟新事件不接收。
+	// 关闭 GitHub 渠道后模拟新事件不接收也不建单。
 	p142Click(t, tt, "GitHub 监听")
+	tasksOff := len(d.Tasks)
+	msgsOff := p142TotalMessages(a)
 	p142Click(t, tt, "模拟 GitHub 事件")
-	if st.events[0].Status != NodeEventChannelOff || p142ListenerMessages(a, ContactBotID) != 2 {
-		t.Fatalf("关闭 GitHub 后事件 = %+v messages=%d", st.events[0], p142ListenerMessages(a, ContactBotID))
+	if st.events[0].Status != NodeEventChannelOff || len(d.Tasks) != tasksOff || p142TotalMessages(a) != msgsOff {
+		t.Fatalf("关闭 GitHub 后事件 = %+v tasks=%d", st.events[0], len(d.Tasks))
 	}
 	p142Click(t, tt, "GitHub 监听")
 
-	// 暂停项目监听：收到事件但不派单；恢复后重放同一事件才派发。
+	// 暂停项目监听：收到事件但不派单；恢复后重放同一事件才建单一次。
 	p142Click(t, tt, "暂停监听")
 	if !d.ProjectListenerPaused(ContactBotID) {
 		t.Fatal("暂停监听未生效")
 	}
+	tasksPaused := len(d.Tasks)
+	msgsPaused := p142TotalMessages(a)
 	p142Click(t, tt, "模拟 GitHub 事件")
-	if st.events[0].Status != NodeEventPaused || p142ListenerMessages(a, ContactBotID) != 2 {
-		t.Fatalf("暂停事件 = %+v messages=%d", st.events[0], p142ListenerMessages(a, ContactBotID))
+	if st.events[0].Status != NodeEventPaused || len(d.Tasks) != tasksPaused || p142TotalMessages(a) != msgsPaused {
+		t.Fatalf("暂停事件 = %+v tasks=%d", st.events[0], len(d.Tasks))
 	}
 	if !tt.HasText("监听暂停 · 未派单") {
 		t.Errorf("设置页缺少暂停未派单文案：%q", tt.Texts())
@@ -299,12 +368,23 @@ func TestP142ListenerEventFlow(t *testing.T) {
 	if d.ProjectListenerPaused(ContactBotID) {
 		t.Fatal("恢复监听未生效")
 	}
+	pausedKey := st.events[0].Key
 	p142Click(t, tt, "重放上一条")
-	if st.events[0].Status != NodeEventDispatched || p142ListenerMessages(a, ContactBotID) != 3 {
-		t.Fatalf("恢复后重放 = %+v messages=%d", st.events[0], p142ListenerMessages(a, ContactBotID))
+	resumed := st.events[0]
+	if resumed.Status != NodeEventDispatched || resumed.Key != pausedKey || resumed.TaskID == "" || len(d.Tasks) != tasksPaused+1 {
+		t.Fatalf("恢复后重放 = %+v tasks=%d", resumed, len(d.Tasks))
+	}
+	b, ok := p142EventBinding(a, ContactBotID, pausedKey)
+	if !ok || b.TaskID != resumed.TaskID {
+		t.Errorf("恢复后事件绑定不对：%+v ok=%v", b, ok)
+	}
+	msgsResumed := p142TotalMessages(a)
+	p142Click(t, tt, "重放上一条")
+	if st.events[0].Status != NodeEventDeduped || len(d.Tasks) != tasksPaused+1 || p142TotalMessages(a) != msgsResumed {
+		t.Errorf("恢复后再次重放应去重：%+v tasks=%d", st.events[0], len(d.Tasks))
 	}
 
-	// 归档项目：不派单，也不产生监听会话或消息。
+	// 归档项目：不派单，不创建监听会话、任务、绑定或消息。
 	archived, err := d.CreateProject(DefaultProjectConfig("归档项目", "owner/Project-Archived"))
 	if err != nil {
 		t.Fatal(err)
@@ -316,18 +396,21 @@ func TestP142ListenerEventFlow(t *testing.T) {
 	if err := d.ArchiveProject(archived.ID); err != nil {
 		t.Fatal(err)
 	}
+	tasksArchived := len(d.Tasks)
+	msgsArchived := p142TotalMessages(a)
 	p142Click(t, tt, "模拟 GitHub 事件")
-	if st.events[0].Status != NodeEventArchived || st.events[0].ProjectID != archived.ID {
+	if st.events[0].Status != NodeEventArchived || st.events[0].ProjectID != archived.ID || st.events[0].TaskID != "" {
 		t.Fatalf("归档项目事件 = %+v", st.events[0])
 	}
-	if p142ListenerMessages(a, archived.ID) != 0 || p142ProjectHasListenerSession(a, archived.ID) {
+	if len(a.ProjectTaskBindings(archived.ID)) != 0 || p142ProjectHasListenerSession(a, archived.ID) ||
+		len(d.Tasks) != tasksArchived || p142TotalMessages(a) != msgsArchived {
 		t.Errorf("归档项目不应派单或创建监听会话")
 	}
 	if !tt.HasText("项目已归档 · 未派单") {
 		t.Errorf("设置页缺少归档未派单文案：%q", tt.Texts())
 	}
 
-	// 只读项目：拒绝派单，不创建监听会话/任务，保持权限不越权。
+	// 只读项目：拒绝派单，不创建监听会话/任务/绑定，也不改权限。
 	readonly, err := d.CreateProject(DefaultProjectConfig("只读项目", "owner/Project-ReadOnly"))
 	if err != nil {
 		t.Fatal(err)
@@ -340,15 +423,16 @@ func TestP142ListenerEventFlow(t *testing.T) {
 		t.Fatalf("切换到只读项目失败：%+v", st.selectedEventProject())
 	}
 	tasksBefore := len(d.Tasks)
+	msgsBefore := p142TotalMessages(a)
 	p142Click(t, tt, "模拟 GitHub 事件")
-	if st.events[0].Status != NodeEventReadOnly || st.events[0].ProjectID != readonly.ID {
+	if st.events[0].Status != NodeEventReadOnly || st.events[0].ProjectID != readonly.ID || st.events[0].TaskID != "" {
 		t.Fatalf("只读项目事件 = %+v", st.events[0])
 	}
-	if p142ListenerMessages(a, readonly.ID) != 0 || p142ProjectHasListenerSession(a, readonly.ID) {
+	if len(a.ProjectTaskBindings(readonly.ID)) != 0 || p142ProjectHasListenerSession(a, readonly.ID) {
 		t.Errorf("只读项目不应派单或创建监听会话")
 	}
-	if len(d.Tasks) != tasksBefore {
-		t.Errorf("只读项目派单创建了任务：%d -> %d", tasksBefore, len(d.Tasks))
+	if len(d.Tasks) != tasksBefore || p142TotalMessages(a) != msgsBefore {
+		t.Errorf("只读项目派单改变了任务/消息：tasks=%d msgs=%d", len(d.Tasks), p142TotalMessages(a))
 	}
 	if d.ProjectCanEditSource(readonly.ID) {
 		t.Error("只读项目权限被意外修改")
@@ -358,6 +442,95 @@ func TestP142ListenerEventFlow(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("有信号在绑定之外被读取 %v", u)
+	}
+}
+
+// TestP142DispatchFailureNotReportedDispatched 验证 #140 入口失败时不误报已
+// 派发、不记任务编号，并显示失败未派发状态。
+func TestP142DispatchFailureNotReportedDispatched(t *testing.T) {
+	a := p16NewApp()
+	tt := ui.NewTester(p16TestView(a), 1140, 832)
+	defer tt.Close()
+	tt.Scroll(ui.Point{X: 570, Y: 400}, 0, 2400)
+	tt.Frame()
+	st := p16StateOf(a)
+	d := a.Demo()
+	failP, err := d.CreateProject(DefaultProjectConfig("失败项目", "owner/Project-Fail"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 先建一个监听会话并归档，使后续创建监听会话失败（归档会话保留同名角色）。
+	listener, err := d.CreateSession(failP.ID, RoleListener, "")
+	if err != nil {
+		t.Fatalf("创建监听会话失败：%v", err)
+	}
+	if err := d.ArchiveSession(listener.ID); err != nil {
+		t.Fatalf("归档监听会话失败：%v", err)
+	}
+	if len(d.ActiveSessionsByRole(failP.ID, RoleListener)) != 0 {
+		t.Fatal("监听会话应已无活跃项")
+	}
+	st.eventProject = failP.ID
+	// 直接按用户路径点击模拟：前置条件（未归档/未暂停/可写）通过，但 #140 建单失败。
+	tasksBefore := len(d.Tasks)
+	msgsBefore := p142TotalMessages(a)
+	p142Click(t, tt, "模拟 GitHub 事件")
+	if len(st.events) == 0 || st.events[0].Status != NodeEventFailed || st.events[0].ProjectID != failP.ID {
+		t.Fatalf("失败事件状态 = %+v", st.events)
+	}
+	if st.events[0].TaskID != "" {
+		t.Errorf("失败事件不应写入任务编号：%q", st.events[0].TaskID)
+	}
+	if len(d.Tasks) != tasksBefore || p142TotalMessages(a) != msgsBefore || len(a.ProjectTaskBindings(failP.ID)) != 0 {
+		t.Errorf("失败派单改变了任务/消息/绑定：tasks=%d msgs=%d bindings=%d",
+			len(d.Tasks), p142TotalMessages(a), len(a.ProjectTaskBindings(failP.ID)))
+	}
+	if len(st.dispatched) != 0 {
+		t.Errorf("失败派单不应写入去重集合：%v", st.dispatched)
+	}
+	if !tt.HasText("派单失败 · 未派发") || tt.HasText("已派发") {
+		t.Errorf("设置页误报了派发结果：%q", tt.Texts())
+	}
+}
+
+// TestP142EventLogBoundsAndScroll 验证近期事件列表有界截断、页面可滚动，且
+// 截断后仍能通过按钮重放和建单。
+func TestP142EventLogBoundsAndScroll(t *testing.T) {
+	a := p16NewApp()
+	tt := ui.NewTester(p16TestView(a), 1140, 832)
+	defer tt.Close()
+	tt.Scroll(ui.Point{X: 570, Y: 400}, 0, 2400)
+	tt.Frame()
+	st := p16StateOf(a)
+	d := a.Demo()
+	for i := 0; i < 14; i++ {
+		st.simulateEvent(NodeEventSite) // 网站渠道默认关闭，只记录未接收
+	}
+	if len(st.events) != nodesEventLogMax {
+		t.Fatalf("事件列表长度 = %d，期望截断为 %d", len(st.events), nodesEventLogMax)
+	}
+	if st.events[0].Key != "site:evt-14" || st.events[len(st.events)-1].Key != "site:evt-3" {
+		t.Errorf("事件截断顺序不对：first=%q last=%q", st.events[0].Key, st.events[len(st.events)-1].Key)
+	}
+	tt.Frame()
+	if !tt.HasText("仅显示最近 6 条 · 共保留 12 条本地记录（更早记录已截断）") {
+		t.Errorf("界面缺少事件列表截断说明：%q", tt.Texts())
+	}
+	if tt.HasExactText("网站模拟反馈 · 工单 1") || !tt.HasText("网站模拟反馈 · 工单 14") {
+		t.Errorf("界面近期事件显示不对：%q", tt.Texts())
+	}
+	// 启用网站渠道后重放最近事件：滚动视图下按钮仍可点击并成功建单。
+	p142Click(t, tt, "网站反馈入口")
+	tasksBefore := len(d.Tasks)
+	p142Click(t, tt, "重放上一条")
+	if st.events[0].Status != NodeEventDispatched || st.events[0].Key != "site:evt-14" || st.events[0].TaskID == "" {
+		t.Fatalf("截断列表后重放失败：%+v", st.events[0])
+	}
+	if len(d.Tasks) != tasksBefore+1 || len(st.events) != nodesEventLogMax {
+		t.Errorf("重放后任务/日志异常：tasks=%d events=%d", len(d.Tasks), len(st.events))
+	}
+	if !tt.HasText("已派发") || !tt.HasText("任务 "+st.events[0].TaskID) {
+		t.Errorf("界面未显示重放派发结果：%q", tt.Texts())
 	}
 }
 
@@ -381,9 +554,10 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 	}
 	st.siteOn.Set(true)
 	st.simulateEvent(NodeEventGitHub)
-	if len(st.events) == 0 || st.events[0].Status != NodeEventDispatched {
+	if len(st.events) == 0 || st.events[0].Status != NodeEventDispatched || st.events[0].TaskID == "" {
 		t.Fatalf("事件派发失败：%+v", st.events)
 	}
+	firstTask := st.events[0].TaskID
 	if !st.replayLastEvent() || st.events[0].Status != NodeEventDeduped {
 		t.Fatalf("重放去重失败：%+v", st.events)
 	}
@@ -395,8 +569,10 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 		t.Fatalf("flush: %v", err)
 	}
 	raw := string(wsTestReadBytes(t, path))
-	if !strings.Contains(raw, `"nodes"`) || !strings.Contains(raw, "staging-srv") || !strings.Contains(raw, "github:evt-1") {
-		t.Errorf("工作台文件缺少节点/监听扩展：%s", raw)
+	for _, want := range []string{`"nodes"`, "staging-srv", "github:evt-1", "node-event:" + ContactBotID + ":github:evt-1"} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("工作台文件缺少 %q", want)
+		}
 	}
 	for _, unwanted := range []string{"typed-secret-command", "secret-preedit", "password", "hunter2"} {
 		if strings.Contains(raw, unwanted) {
@@ -404,7 +580,7 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 		}
 	}
 
-	// --- 重启恢复：主机、渠道、事件去重集合与 Demo 消息恢复 ---
+	// --- 重启恢复：主机、渠道、事件、任务、绑定与消息恢复 ---
 	a2, ws2 := wsTestAttach(t, path)
 	if status := ws2.Status(); status.LastError != "" || status.ReadOnly {
 		t.Fatalf("重启工作台状态异常：%+v", status)
@@ -416,15 +592,28 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 	if !st2.siteOn.Peek() || st2.githubOn.Peek() != true {
 		t.Errorf("重启渠道开关 = site:%v github:%v", st2.siteOn.Peek(), st2.githubOn.Peek())
 	}
-	msgsBefore := p142ListenerMessages(a2, ContactBotID)
-	if msgsBefore != 1 {
-		t.Errorf("重启后监听消息 = %d，期望 1", msgsBefore)
+	d2 := a2.Demo()
+	tasksBefore := len(d2.Tasks)
+	msgsBefore := p142TotalMessages(a2)
+	if d2.Task(firstTask) == nil || len(a2.ProjectTaskBindings(ContactBotID)) != 1 {
+		t.Fatalf("重启后任务或绑定丢失：task=%v bindings=%d", d2.Task(firstTask), len(a2.ProjectTaskBindings(ContactBotID)))
 	}
-	if !st2.replayLastEvent() || st2.events[0].Status != NodeEventDeduped {
+	if !st2.replayLastEvent() || st2.events[0].Status != NodeEventDeduped || st2.events[0].TaskID != firstTask {
 		t.Fatalf("重启后同事件重放应去重：%+v", st2.events)
 	}
-	if p142ListenerMessages(a2, ContactBotID) != msgsBefore {
-		t.Errorf("重启后重复事件追加了消息")
+	if len(d2.Tasks) != tasksBefore || p142TotalMessages(a2) != msgsBefore {
+		t.Errorf("重启后重复事件改变了任务/消息：tasks=%d msgs=%d", len(d2.Tasks), p142TotalMessages(a2))
+	}
+	// 即使本地去重集合丢失，稳定请求键也会命中 #140 原任务，不重复建单或追加消息。
+	delete(st2.dispatched, nodesEventDispatchKey(ContactBotID, "github:evt-1"))
+	if !st2.replayLastEvent() || st2.events[0].Status != NodeEventDeduped || st2.events[0].TaskID != firstTask {
+		t.Fatalf("丢失本地去重键后重放应命中 #140 去重：%+v", st2.events)
+	}
+	if len(d2.Tasks) != tasksBefore || p142TotalMessages(a2) != msgsBefore {
+		t.Errorf("#140 去重路径改变了任务/消息：tasks=%d msgs=%d", len(d2.Tasks), p142TotalMessages(a2))
+	}
+	if !st2.dispatched[nodesEventDispatchKey(ContactBotID, "github:evt-1")] {
+		t.Error("命中 #140 去重后应补回去重键")
 	}
 	if len(p09StateOf(a2).terms) < 2 {
 		t.Errorf("重启后终端列表未包含新增主机：%+v", p09StateOf(a2).terms)
@@ -446,10 +635,15 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 		t.Errorf("重置后渠道/事件未恢复默认：github=%v site=%v notify=%v events=%d dispatched=%d",
 			stAfter.githubOn.Peek(), stAfter.siteOn.Peek(), stAfter.notifyOn.Peek(), len(stAfter.events), len(stAfter.dispatched))
 	}
-	// 重置后继续使用同一对象：新事件编号从 1 开始，仍可正常派发并能再次保存。
-	if !stAfter.simulateEvent(NodeEventGitHub) || stAfter.events[0].Key != "github:evt-1" || stAfter.events[0].Status != NodeEventDispatched {
+	if len(a2.ProjectTaskBindings(ContactBotID)) != 0 || a2.Demo().Task(firstTask) != nil {
+		t.Errorf("重置后旧交办任务/绑定仍残留")
+	}
+	// 重置后继续使用同一对象：新事件编号从 1 开始，仍可正常建单并再次保存。
+	if !stAfter.simulateEvent(NodeEventGitHub) || stAfter.events[0].Key != "github:evt-1" ||
+		stAfter.events[0].Status != NodeEventDispatched || stAfter.events[0].TaskID == "" {
 		t.Fatalf("重置后模拟事件 = %+v", stAfter.events)
 	}
+	newTask := stAfter.events[0].TaskID
 	if err := ws2.Flush(); err != nil {
 		t.Fatalf("flush after reset: %v", err)
 	}
@@ -465,8 +659,11 @@ func TestP142PersistenceResetAndIsolation(t *testing.T) {
 		t.Fatalf("重置后重载状态异常：%+v", status)
 	}
 	st3 := p16StateOf(a3)
-	if len(st3.hosts) != 2 || len(st3.events) != 1 || st3.events[0].Key != "github:evt-1" {
+	if len(st3.hosts) != 2 || len(st3.events) != 1 || st3.events[0].Key != "github:evt-1" || st3.events[0].TaskID != newTask {
 		t.Errorf("重置后重载状态 = hosts:%d events:%+v", len(st3.hosts), st3.events)
+	}
+	if a3.Demo().Task(newTask) == nil {
+		t.Errorf("重置后新任务未随工作台保存恢复：%q", newTask)
 	}
 }
 

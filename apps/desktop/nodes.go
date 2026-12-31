@@ -49,8 +49,10 @@ const (
 	NodeEventReadOnly    = "read_only"
 	NodeEventMissing     = "missing"
 	NodeEventUnavailable = "unavailable"
+	NodeEventFailed      = "failed"
 
 	nodesEventLogMax        = 12
+	nodesEventVisibleMax    = 6
 	nodesEventDispatchedMax = 512
 )
 
@@ -125,13 +127,14 @@ type p16State struct {
 	notifyOn *ui.Signal[bool]
 
 	// 监听事件模拟：目标项目、最近生成的事件、派发记录与去重集合。
-	eventProject    string
-	lastEventKey    string
-	lastEventSource string
-	lastEventTitle  string
-	nextEvent       int
-	events          []p16Event
-	dispatched      map[string]bool
+	eventProject     string
+	lastEventKey     string
+	lastEventSource  string
+	lastEventTitle   string
+	lastEventProject string
+	nextEvent        int
+	events           []p16Event
+	dispatched       map[string]bool
 
 	// 终端主机添加 / 编辑弹层。
 	edOpen  *ui.Signal[bool]
@@ -144,22 +147,23 @@ type p16State struct {
 // nodesSnapshot 是工作台存储里的节点/监听扩展结构。只包含本地模拟配置与
 // 模拟事件记录，不含任何凭据、真实连接信息或终端输入。
 type nodesSnapshot struct {
-	Version         int        `json:"version"`
-	Hosts           []p16Host  `json:"hosts"`
-	NextHost        int        `json:"nextHost,omitempty"`
-	Diag            string     `json:"diag,omitempty"`
-	CloudAddr       string     `json:"cloudAddr,omitempty"`
-	CloudSaved      bool       `json:"cloudSaved,omitempty"`
-	GithubOn        bool       `json:"githubOn"`
-	SiteOn          bool       `json:"siteOn"`
-	NotifyOn        bool       `json:"notifyOn"`
-	EventProject    string     `json:"eventProject,omitempty"`
-	LastEventKey    string     `json:"lastEventKey,omitempty"`
-	LastEventSource string     `json:"lastEventSource,omitempty"`
-	LastEventTitle  string     `json:"lastEventTitle,omitempty"`
-	NextEvent       int        `json:"nextEvent,omitempty"`
-	Events          []p16Event `json:"events,omitempty"`
-	Dispatched      []string   `json:"dispatched,omitempty"`
+	Version          int        `json:"version"`
+	Hosts            []p16Host  `json:"hosts"`
+	NextHost         int        `json:"nextHost,omitempty"`
+	Diag             string     `json:"diag,omitempty"`
+	CloudAddr        string     `json:"cloudAddr,omitempty"`
+	CloudSaved       bool       `json:"cloudSaved,omitempty"`
+	GithubOn         bool       `json:"githubOn"`
+	SiteOn           bool       `json:"siteOn"`
+	NotifyOn         bool       `json:"notifyOn"`
+	EventProject     string     `json:"eventProject,omitempty"`
+	LastEventKey     string     `json:"lastEventKey,omitempty"`
+	LastEventSource  string     `json:"lastEventSource,omitempty"`
+	LastEventTitle   string     `json:"lastEventTitle,omitempty"`
+	LastEventProject string     `json:"lastEventProject,omitempty"`
+	NextEvent        int        `json:"nextEvent,omitempty"`
+	Events           []p16Event `json:"events,omitempty"`
+	Dispatched       []string   `json:"dispatched,omitempty"`
 }
 
 func newP16State(a *App) *p16State {
@@ -229,21 +233,22 @@ func nodesStoreIfPresent(a *App) *p16State {
 // snapshot 生成要落盘的本地模拟值；只取显式字段，不含弹层草稿或输入。
 func (st *p16State) snapshot() nodesSnapshot {
 	out := nodesSnapshot{
-		Version:         nodesStateVersion,
-		Hosts:           append([]p16Host(nil), st.hosts...),
-		NextHost:        st.nextHost,
-		Diag:            st.diag.Peek(),
-		CloudAddr:       st.cloudAddr,
-		CloudSaved:      st.cloudSaved,
-		GithubOn:        st.githubOn.Peek(),
-		SiteOn:          st.siteOn.Peek(),
-		NotifyOn:        st.notifyOn.Peek(),
-		EventProject:    st.eventProject,
-		LastEventKey:    st.lastEventKey,
-		LastEventSource: st.lastEventSource,
-		LastEventTitle:  st.lastEventTitle,
-		NextEvent:       st.nextEvent,
-		Events:          append([]p16Event(nil), st.events...),
+		Version:          nodesStateVersion,
+		Hosts:            append([]p16Host(nil), st.hosts...),
+		NextHost:         st.nextHost,
+		Diag:             st.diag.Peek(),
+		CloudAddr:        st.cloudAddr,
+		CloudSaved:       st.cloudSaved,
+		GithubOn:         st.githubOn.Peek(),
+		SiteOn:           st.siteOn.Peek(),
+		NotifyOn:         st.notifyOn.Peek(),
+		EventProject:     st.eventProject,
+		LastEventKey:     st.lastEventKey,
+		LastEventSource:  st.lastEventSource,
+		LastEventTitle:   st.lastEventTitle,
+		LastEventProject: st.lastEventProject,
+		NextEvent:        st.nextEvent,
+		Events:           append([]p16Event(nil), st.events...),
 	}
 	if len(st.dispatched) > 0 {
 		keys := make([]string, 0, len(st.dispatched))
@@ -319,7 +324,7 @@ func (st *p16State) restore(raw json.RawMessage) error {
 			return fmt.Errorf("nodes: event %d source %q invalid", i, ev.Source)
 		}
 		switch ev.Status {
-		case NodeEventDispatched, NodeEventDeduped, NodeEventPaused, NodeEventChannelOff, NodeEventArchived, NodeEventReadOnly, NodeEventMissing, NodeEventUnavailable:
+		case NodeEventDispatched, NodeEventDeduped, NodeEventPaused, NodeEventChannelOff, NodeEventArchived, NodeEventReadOnly, NodeEventMissing, NodeEventUnavailable, NodeEventFailed:
 		default:
 			return fmt.Errorf("nodes: event %d status %q invalid", i, ev.Status)
 		}
@@ -347,6 +352,9 @@ func (st *p16State) restore(raw json.RawMessage) error {
 		}
 		if len([]rune(doc.LastEventTitle)) > 160 {
 			return errors.New("nodes: last event title too long")
+		}
+		if len([]rune(doc.LastEventProject)) > 80 {
+			return errors.New("nodes: last event project too long")
 		}
 	}
 	cloudAddr := strings.TrimSpace(doc.CloudAddr)
@@ -379,6 +387,7 @@ func (st *p16State) restore(raw json.RawMessage) error {
 	st.lastEventKey = doc.LastEventKey
 	st.lastEventSource = doc.LastEventSource
 	st.lastEventTitle = doc.LastEventTitle
+	st.lastEventProject = strings.TrimSpace(doc.LastEventProject)
 	st.nextEvent = doc.NextEvent
 	st.events = append([]p16Event(nil), doc.Events...)
 	st.dispatched = dispatched
@@ -412,6 +421,7 @@ func (st *p16State) resetDefaults() {
 	st.lastEventKey = ""
 	st.lastEventSource = ""
 	st.lastEventTitle = ""
+	st.lastEventProject = ""
 	st.nextEvent = 0
 	st.events = nil
 	st.dispatched = map[string]bool{}
@@ -668,7 +678,19 @@ func (st *p16State) toggleEventListenerPause() bool {
 	return true
 }
 
-// simulateEvent 生成一条新的本地合成事件并走接收/派发判定。
+// nodesEventDispatchKey 是去重集合里带稳定项目与事件标识的键。
+func nodesEventDispatchKey(projectID, eventKey string) string {
+	return strings.TrimSpace(projectID) + "|" + strings.TrimSpace(eventKey)
+}
+
+// nodesEventRequestKey 是用 #140 交办入口建单时提交给 RequestKey 的稳定标识；
+// DelegateChat 会再加上来源监听会话与项目前缀，确保跨项目和跨重启一致。
+func nodesEventRequestKey(projectID, eventKey string) string {
+	return "node-event:" + strings.TrimSpace(projectID) + ":" + strings.TrimSpace(eventKey)
+}
+
+// simulateEvent 生成一条新的本地合成事件并走接收/派发判定。生成时就固定目标
+// 项目和事件键，重放沿用同一组稳定标识。
 func (st *p16State) simulateEvent(source string) bool {
 	if source != NodeEventGitHub && source != NodeEventSite {
 		return false
@@ -682,48 +704,79 @@ func (st *p16State) simulateEvent(source string) bool {
 		key = fmt.Sprintf("site:evt-%d", st.nextEvent)
 		title = fmt.Sprintf("网站模拟反馈 · 工单 %d", st.nextEvent)
 	}
+	projectID := ""
+	if c := st.selectedEventProject(); c != nil {
+		projectID = c.ID
+	}
 	st.lastEventKey = key
 	st.lastEventSource = source
 	st.lastEventTitle = title
-	ev := p16Event{Key: key, Source: source, Title: title, Time: "刚刚"}
+	st.lastEventProject = projectID
+	ev := p16Event{Key: key, Source: source, Title: title, ProjectID: projectID, Time: "刚刚"}
 	st.handleEvent(ev)
 	return true
 }
 
-// replayLastEvent 用同一事件键重放最近生成的事件，用来验证去重与暂停恢复。
+// replayLastEvent 用同一事件键和目标项目重放最近生成的事件，用来验证去重与暂停恢复。
 func (st *p16State) replayLastEvent() bool {
 	if st.lastEventKey == "" || st.lastEventSource == "" {
 		return false
 	}
 	ev := p16Event{
-		Key:    st.lastEventKey,
-		Source: st.lastEventSource,
-		Title:  st.lastEventTitle,
-		Time:   "刚刚",
-		Replay: true,
+		Key:       st.lastEventKey,
+		Source:    st.lastEventSource,
+		Title:     st.lastEventTitle,
+		ProjectID: st.lastEventProject,
+		Time:      "刚刚",
+		Replay:    true,
 	}
 	st.handleEvent(ev)
 	return true
 }
 
+// nodesDispatchOutcome 是向 #140 交办入口派发一次模拟事件的结果；只有真实
+// 返回任务编号才视为成功。
+type nodesDispatchOutcome struct {
+	created bool
+	deduped bool
+	taskID  string
+	err     error
+}
+
+// nodesEventTaskID 按稳定项目和事件请求键在读模型中查找已建任务编号。
+func nodesEventTaskID(a *App, projectID, eventKey string) string {
+	if a == nil || strings.TrimSpace(projectID) == "" || strings.TrimSpace(eventKey) == "" {
+		return ""
+	}
+	suffix := "|" + nodesEventRequestKey(projectID, eventKey)
+	for _, b := range a.ProjectTaskBindings(projectID) {
+		if b != nil && strings.HasSuffix(b.RequestKey, suffix) {
+			return b.TaskID
+		}
+	}
+	return ""
+}
+
 // handleEvent 按渠道开关、项目归档/暂停/只读和去重集合判定模拟事件结果。
+// 只有 #140 交办入口真实创建或确认同键任务时才记录为已派发，失败不误报。
 func (st *p16State) handleEvent(ev p16Event) p16Event {
 	if st.dispatched == nil {
 		st.dispatched = map[string]bool{}
 	}
-	if c := st.selectedEventProject(); c != nil {
-		ev.ProjectID = c.ID
-	}
-	projectName := ev.ProjectID
-	var project *Contact
-	if st.app != nil && st.app.Demo() != nil {
-		if c := st.app.Demo().Contact(ev.ProjectID); c != nil {
-			project = c
-			if strings.TrimSpace(c.Name) != "" {
-				projectName = c.Name
-			}
+	if ev.ProjectID == "" {
+		if c := st.selectedEventProject(); c != nil {
+			ev.ProjectID = c.ID
 		}
 	}
+	var project *Contact
+	var d *Demo
+	if st.app != nil && st.app.Demo() != nil {
+		d = st.app.Demo()
+		if c := d.Contact(ev.ProjectID); c != nil {
+			project = c
+		}
+	}
+	dispatchKey := nodesEventDispatchKey(ev.ProjectID, ev.Key)
 	set := func(status, reason string) {
 		ev.Status = status
 		ev.Reason = reason
@@ -733,24 +786,36 @@ func (st *p16State) handleEvent(ev p16Event) p16Event {
 		set(NodeEventChannelOff, "渠道已关闭，未接收该事件（本地模拟）")
 	case project == nil || project.Kind != ContactKindBot || project.Profile == nil:
 		set(NodeEventMissing, "目标项目不存在，未派单")
-	case st.dispatched[ev.Key]:
-		set(NodeEventDeduped, "同一事件键已派发过，去重不重复派单")
+	case st.dispatched[dispatchKey] || st.dispatched[ev.Key]:
+		ev.TaskID = nodesEventTaskID(st.app, ev.ProjectID, ev.Key)
+		set(NodeEventDeduped, "同一项目与事件键已派单过，去重不重复建单")
 	case project.Profile.Archived:
 		set(NodeEventArchived, "项目已归档，不派单")
 	case project.Profile.ListenerPaused:
 		set(NodeEventPaused, "项目监听已暂停，不派单；恢复后可重放同一事件")
-	case !st.app.Demo().ProjectCanEditSource(project.ID):
+	case d == nil || !d.ProjectCanEditSource(project.ID):
 		set(NodeEventReadOnly, "项目仅允许只读，不派单，避免越权改动源码")
 	default:
-		if st.dispatchEvent(project, &ev, projectName) {
-			st.dispatched[ev.Key] = true
-			set(NodeEventDispatched, "已派发到项目监听会话（本地模拟，未连接真实渠道）")
-		} else {
-			set(NodeEventUnavailable, "本地演示状态不可用，未派单")
+		out := st.dispatchEvent(project, &ev)
+		switch {
+		case out.created:
+			ev.TaskID = out.taskID
+			st.dispatched[dispatchKey] = true
+			set(NodeEventDispatched, "已按事件键创建模拟任务并回报到项目监听会话（本地模拟）")
+		case out.deduped:
+			ev.TaskID = out.taskID
+			st.dispatched[dispatchKey] = true
+			set(NodeEventDeduped, "同一项目与事件键已建单，去重不重复建单")
+		default:
+			reason := "派单失败，未创建任务"
+			if out.err != nil && strings.TrimSpace(out.err.Error()) != "" {
+				reason += "：" + out.err.Error()
+			}
+			if len([]rune(reason)) > 200 {
+				reason = string([]rune(reason)[:199]) + "…"
+			}
+			set(NodeEventFailed, reason)
 		}
-	}
-	if ev.Key != "" && ev.Key != st.lastEventKey {
-		// 重放沿用原键；日志记录当前事件内容。
 	}
 	st.events = append([]p16Event{ev}, st.events...)
 	if len(st.events) > nodesEventLogMax {
@@ -772,30 +837,79 @@ func (st *p16State) handleEvent(ev p16Event) p16Event {
 	return ev
 }
 
-// dispatchEvent 把模拟事件记录到目标项目的监听会话（仅本地演示数据）。
-// 不会创建真实任务/连接，也不改源码；后续接入交办清单时再创建模拟任务。
-func (st *p16State) dispatchEvent(project *Contact, ev *p16Event, projectName string) bool {
-	if st == nil || st.app == nil || project == nil || ev == nil {
-		return false
+// dispatchEvent 通过 #140 的 DelegateChat 入口按稳定项目和事件键建单。
+// 只写本地模拟状态：不创建真实任务、不连接真实渠道、不改源码；返回失败时
+// 调用方不能记为已派发。
+func (st *p16State) dispatchEvent(project *Contact, ev *p16Event) nodesDispatchOutcome {
+	if st == nil || st.app == nil || project == nil || ev == nil || ev.Key == "" {
+		return nodesDispatchOutcome{err: errors.New("本地演示状态不可用")}
 	}
 	d := st.app.Demo()
-	if d == nil {
-		return false
+	if d == nil || project.Profile == nil || project.Kind != ContactKindBot {
+		return nodesDispatchOutcome{err: errors.New("目标项目不存在")}
 	}
-	sess, err := nodesEnsureListenerSession(st.app, project.ID)
-	if err != nil || sess == nil {
-		return false
+	if d.ProjectArchived(project.ID) {
+		return nodesDispatchOutcome{err: errors.New("项目已归档")}
 	}
-	msg := &Message{
-		Origin: OriginMock,
-		Author: projectName,
-		Time:   "刚刚",
-		Blocks: []Block{prose("本地模拟监听事件：" + ev.Title + "（" + ev.Key + "，未连接真实渠道）")},
+	if !d.ProjectCanEditSource(project.ID) {
+		return nodesDispatchOutcome{err: errors.New("项目仅允许只读")}
 	}
-	if !d.AppendMessage(sess.ID, msg) {
-		return false
+	listener, err := nodesEnsureListenerSession(st.app, project.ID)
+	if err != nil || listener == nil {
+		if err == nil {
+			err = errors.New("无法准备项目监听会话")
+		}
+		return nodesDispatchOutcome{err: err}
 	}
-	return true
+	scene := delegateSceneFor(st.app)
+	if scene == nil {
+		return nodesDispatchOutcome{err: errors.New("交办场景不可用")}
+	}
+	text := "本地模拟监听事件：" + ev.Title + "（事件键 " + ev.Key + "，未连接真实渠道）"
+	res, err := scene.DelegateChat(DelegateChatRequest{
+		SessionID:  listener.ID,
+		ProjectID:  project.ID,
+		RequestKey: nodesEventRequestKey(project.ID, ev.Key),
+		Title:      ev.Title,
+		Text:       text,
+		Criteria: []string{
+			"核对本地模拟事件 " + ev.Key + " 并保持项目隔离",
+			"派发与回报可追溯且不连接真实渠道",
+		},
+	})
+	if err != nil {
+		return nodesDispatchOutcome{err: err}
+	}
+	if res == nil {
+		return nodesDispatchOutcome{err: errors.New("交办入口未返回结果")}
+	}
+	taskID := ""
+	if res.Task != nil {
+		taskID = res.Task.ID
+	} else if res.Binding != nil {
+		taskID = res.Binding.TaskID
+	}
+	if strings.TrimSpace(taskID) == "" {
+		return nodesDispatchOutcome{err: errors.New("交办入口未创建任务")}
+	}
+	if b, ok := st.app.TaskBinding(taskID); !ok || b == nil {
+		return nodesDispatchOutcome{err: errors.New("交办入口缺少任务绑定")}
+	} else if b.ProjectID != project.ID {
+		return nodesDispatchOutcome{err: errors.New("任务绑定项目不一致")}
+	}
+	if projID := d.TaskProjectID(taskID); projID != project.ID {
+		if projID == "" {
+			return nodesDispatchOutcome{err: errors.New("任务归属项目缺失")}
+		}
+		return nodesDispatchOutcome{err: errors.New("任务归属项目不一致")}
+	}
+	if res.Created {
+		return nodesDispatchOutcome{created: true, taskID: taskID}
+	}
+	if res.Deduped {
+		return nodesDispatchOutcome{deduped: true, taskID: taskID}
+	}
+	return nodesDispatchOutcome{err: errors.New("交办入口未返回新建或去重结果")}
 }
 
 func nodesEnsureListenerSession(a *App, projectID string) (*Session, error) {
@@ -838,6 +952,8 @@ func nodeEventStatusLabel(status string) string {
 		return "项目不存在 · 未派单"
 	case NodeEventUnavailable:
 		return "演示状态不可用 · 未派单"
+	case NodeEventFailed:
+		return "派单失败 · 未派发"
 	default:
 		return "未派单"
 	}
@@ -850,7 +966,7 @@ func nodeEventStatusTone(status string) kitTone {
 		return kitToneOK
 	case NodeEventPaused, NodeEventChannelOff:
 		return kitToneWarn
-	case NodeEventArchived, NodeEventReadOnly, NodeEventMissing, NodeEventUnavailable:
+	case NodeEventArchived, NodeEventReadOnly, NodeEventMissing, NodeEventUnavailable, NodeEventFailed:
 		return kitToneErr
 	default:
 		return kitToneNeutral
