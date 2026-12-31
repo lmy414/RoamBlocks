@@ -93,6 +93,7 @@ func composerSessionID(page int) string {
 // composerConv is the composer's own state for one Demo session, kept in
 // a.Local so pages that share the session (05, 09, 17) share it too.
 type composerConv struct {
+	app     *App
 	session string
 	// draft mirrors Demo's session draft for the text area.
 	draft *ui.Signal[string]
@@ -147,11 +148,13 @@ func composerConvFor(a *App, page int) *composerConv {
 			draft = sess.Draft
 			running = sess.Running
 		}
+		attach := composerAttachmentsFromWorkspace(sessionWorkspaceFor(a).Attachments(session))
 		return &composerConv{
+			app:     a,
 			session: session,
 			draft:   ui.NewSignal(draft),
 			sending: ui.NewSignal(running),
-			attach:  ui.NewSignalFunc[[]composerAttachment](nil, slices.Equal[[]composerAttachment]),
+			attach:  ui.NewSignalFunc[[]composerAttachment](attach, slices.Equal[[]composerAttachment]),
 		}
 	}).(*composerConv)
 }
@@ -172,6 +175,9 @@ func composer(a *App, placeholder string) {
 	// Demo state: a draft another component sets, and Running, which
 	// page 02 opens true on (the design's stop state).
 	ui.Watch(a.DemoVersion().Get, func(_, _ uint64) {
+		composerSync(a, conv)
+	})
+	ui.Watch(sessionWorkspaceFor(a).Version().Get, func(_, _ uint64) {
 		composerSync(a, conv)
 	})
 
@@ -248,6 +254,10 @@ func composerSync(a *App, conv *composerConv) {
 	}
 	if conv.draft.Peek() != sess.Draft {
 		conv.draft.Set(sess.Draft)
+	}
+	want := composerAttachmentsFromWorkspace(sessionWorkspaceFor(a).Attachments(conv.session))
+	if !slices.Equal(conv.attach.Peek(), want) {
+		conv.attach.Set(want)
 	}
 }
 
@@ -567,6 +577,17 @@ func (conv *composerConv) hasAttachment(name string) bool {
 // toggleAttachment adds the sample to the pending attachments, or takes
 // it off when it is already there.
 func (conv *composerConv) toggleAttachment(at composerAttachment) {
+	if conv.app != nil {
+		w := sessionWorkspaceFor(conv.app)
+		if err := w.ToggleAttachment(conv.session, ChatAttachment{Name: at.Name, Meta: at.Meta}); err != nil {
+			return
+		}
+		next := composerAttachmentsFromWorkspace(w.Attachments(conv.session))
+		if !slices.Equal(conv.attach.Peek(), next) {
+			conv.attach.Set(next)
+		}
+		return
+	}
 	conv.attach.Update(func(list []composerAttachment) []composerAttachment {
 		out := make([]composerAttachment, 0, len(list)+1)
 		removed := false
@@ -598,6 +619,7 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model) {
 		return false
 	}
+	ws := sessionWorkspaceFor(a)
 	d := a.Demo()
 	sess := d.Session(conv.session)
 	if sess == nil {
@@ -606,7 +628,7 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if conv.sending.Peek() || sess.Running {
 		return false
 	}
-	attached := conv.attach.Peek()
+	attached := ws.Attachments(conv.session)
 	names := make([]string, len(attached))
 	for i, at := range attached {
 		names[i] = at.Name
@@ -646,6 +668,7 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 		}
 	}
 	conv.draft.Set("")
+	_ = ws.ClearAttachments(conv.session)
 	conv.attach.Set(nil)
 	query := raw
 	if req.ReplyID == "" || connectionFindMessage(d.Session(conv.session), req.ReplyID) == nil {

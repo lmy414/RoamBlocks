@@ -273,8 +273,10 @@ func TestBotCreateChatSwitchAndEdit(t *testing.T) {
 	if d.SessionID != main.ID || !tt.HasText("青杉草稿") || !tt.HasText("青杉第一条消息") {
 		t.Errorf("new chat after back: session=%q texts=%q", d.SessionID, tt.Texts())
 	}
-	if got := d.HistoryView().Total; got != 0 {
-		t.Errorf("new Bot history total = %d, want 0", got)
+	// #139: the new Bot main conversation is a user-created session, so it is
+	// searchable in its own project's history (and never mixed into old Bot).
+	if hv := d.HistoryView(); hv.Total != 1 || len(hv.Items) != 1 || hv.Items[0].SessionID != main.ID {
+		t.Errorf("new Bot history = %+v, want its main session entry", hv)
 	}
 	if info, ok := tt.AccessByRole(ui.RoleTab, "青杉工程组"); !ok || !info.Selected {
 		t.Errorf("new Bot tab not selected: %+v ok=%v", info, ok)
@@ -430,8 +432,8 @@ func TestBotRolesManagementExpandRemoveRestore(t *testing.T) {
 	if !tt.HasText("松风工程组") || !tt.HasText("统筹") || !tt.HasText("仅本地模拟") {
 		t.Errorf("dynamic planner view missing identity: %q", tt.Texts())
 	}
-	if !tt.HasText("0 条") {
-		t.Errorf("new Bot history should be its own 0 entries: %q", tt.Texts())
+	if hv := d.HistoryView(); hv.Total != 2 {
+		t.Errorf("new Bot history should hold its own 2 sessions: %+v texts=%q", hv, tt.Texts())
 	}
 	if err := tt.Focus("消息"); err != nil {
 		t.Fatal(err)

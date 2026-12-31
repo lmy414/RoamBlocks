@@ -260,7 +260,9 @@ func TestP02HistorySelectionRoutingAndUndo(t *testing.T) {
 	a, tt := p02OpenTest(t)
 	d := a.Demo()
 
-	// A row without a linked session only selects.
+	// Every simulated history entry opens its own conversation: h-004 has no
+	// preset session, so the shared workspace materializes one and routes to
+	// the planner shell without remapping it to the fixed coord session.
 	e4, label4 := p02RowLabelAt(t, d, 3)
 	if e4.ID != "h-004" || e4.SessionID != "" {
 		t.Fatalf("expected h-004 without session, got %+v", e4)
@@ -269,11 +271,21 @@ func TestP02HistorySelectionRoutingAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Page() != 2 || d.SessionID != SessionCoord {
-		t.Errorf("selecting h-004 changed route or session: page=%d session=%q", a.Page(), d.SessionID)
+	opened := d.Session(d.SessionID)
+	if a.Page() != 2 || d.SessionID == SessionCoord || opened == nil || opened.Title != e4.Title {
+		t.Fatalf("selecting h-004: page=%d session=%q opened=%+v", a.Page(), d.SessionID, opened)
+	}
+	if opened.ID == SessionMioMain || opened.ID == SessionBotMain || opened.ID == SessionCoord || opened.ID == SessionDev || opened.ID == SessionReview {
+		t.Fatalf("h-004 was mapped to a fixed session %q", opened.ID)
+	}
+	if entry := d.historyEntryByID("h-004"); entry == nil || entry.SessionID != opened.ID {
+		t.Fatalf("h-004 association not written back: %+v", entry)
 	}
 	if !tt.Checked(label4) {
 		t.Error("h-004 row is not selected after click")
+	}
+	if !tt.HasText(opened.Title) {
+		t.Errorf("opened h-004 conversation missing title %q: %q", opened.Title, tt.Texts())
 	}
 
 	// h-002 links the independent review session: it opens and routes to 03.
