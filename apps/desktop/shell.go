@@ -72,9 +72,15 @@ const (
 	// shellOverlayZ is the z-index of a registered page overlay (08, 12).
 	shellOverlayZ = 90
 
-	shellFadeDur     = 240 * time.Millisecond
-	shellFadeDelay   = 260 * time.Millisecond
-	shellPaneFadeDur = 220 * time.Millisecond
+	// Sidebar content fade (design v12 inset-shell.mjs .sb-inner): folding
+	// fades out at once over 220ms with cubic-bezier(0.4, 0, 1, 1), unfolding
+	// waits 260ms then fades in over 240ms with the inset curve, and reduced
+	// motion fades over 150ms ease both ways with the width jumping at once.
+	shellFadeOutDur     = 220 * time.Millisecond
+	shellFadeInDur      = 240 * time.Millisecond
+	shellFadeInDelay    = 260 * time.Millisecond
+	shellFadeReducedDur = 150 * time.Millisecond
+	shellPaneFadeDur    = 220 * time.Millisecond
 )
 
 // Page roles the shell keys on. The numbers follow the design's 01..18.
@@ -130,18 +136,34 @@ var shellHoverMotion = ui.Animate(&ui.Transition{
 })
 
 // shellSidebarMotion animates the 240px <-> 0px sidebar width over 580ms with
-// the design's inset curve.
+// the design's inset curve. Under reduce motion the framework jumps it to its
+// target at once, so nothing slides or scales.
 var shellSidebarMotion = ui.Animate(&ui.Transition{
 	Width:     true,
 	Animation: ui.Animation{Duration: kitDurReveal, Ease: kitEaseInset()},
 })
 
-// shellSidebarFadeMotion fades the sidebar content in late while it opens
-// (240ms after a 260ms delay); the shell also hides it from input at once
-// while folded.
-var shellSidebarFadeMotion = ui.Animate(&ui.Transition{
+// shellSidebarFadeOutMotion fades the sidebar content out at once over 220ms
+// with the design's fold curve (cubic-bezier(0.4, 0, 1, 1), no delay). It is
+// the base transition of the sidebar, which applies while folded.
+var shellSidebarFadeOutMotion = ui.Animate(&ui.Transition{
 	Opacity:   true,
-	Animation: ui.Animation{Duration: shellFadeDur, Delay: shellFadeDelay, Ease: kitEaseInset()},
+	Animation: ui.Animation{Duration: shellFadeOutDur, Ease: ui.CubicBezier(0.4, 0, 1, 1)},
+})
+
+// shellSidebarFadeInMotion fades the sidebar content in over 240ms after the
+// 260ms delay while it opens, with the inset curve (design .sb-inner).
+var shellSidebarFadeInMotion = ui.Animate(&ui.Transition{
+	Opacity:   true,
+	Animation: ui.Animation{Duration: shellFadeInDur, Delay: shellFadeInDelay, Ease: kitEaseInset()},
+})
+
+// shellSidebarReducedFadeMotion is the sidebar content fade while the desktop
+// asks for less motion: 150ms ease (CSS ease, cubic-bezier(0.25, 0.1, 0.25, 1))
+// both ways, no delay and no movement (design prefers-reduced-motion).
+var shellSidebarReducedFadeMotion = ui.Animate(&ui.Transition{
+	Opacity:   true,
+	Animation: ui.Animation{Duration: shellFadeReducedDur, Ease: ui.CubicBezier(0.25, 0.1, 0.25, 1)},
 })
 
 // shellPaneMotion animates the right card's width as the panel opens and

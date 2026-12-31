@@ -170,6 +170,73 @@ func shellAdvance(t *testing.T, tt *ui.Tester) {
 	tt.Advance(750 * time.Millisecond)
 }
 
+// shellAdvanceTo moves the Tester's clock until the frame at start+elapsed
+// is drawn. Advance ends with a frame 16ms after the time it moves to, so the
+// caller asks for elapsed-16ms less than the gap to the frame.
+func shellAdvanceTo(t *testing.T, tt *ui.Tester, start time.Time, elapsed time.Duration) {
+	t.Helper()
+	want := start.Add(elapsed)
+	now := tt.Now()
+	if !want.After(now) {
+		return
+	}
+	d := want.Sub(now) - 16*time.Millisecond
+	if d < 0 {
+		d = 0
+	}
+	tt.Advance(d)
+	if got := tt.Now(); !got.Equal(want) {
+		t.Fatalf("tester clock = %v, want %v", got.Sub(start), want.Sub(start))
+	}
+}
+
+// shellSidebarWidth reads the sidebar's current width from the rendered
+// frame: on page 1 the main card (and its page-01 content) starts at the rail
+// plus the sidebar width.
+func shellSidebarWidth(t *testing.T, tt *ui.Tester) float32 {
+	t.Helper()
+	r, ok := tt.Find(shellTestPageLabel(1))
+	if !ok {
+		t.Fatalf("page-01 not found; texts %q", tt.Texts())
+	}
+	return r.X - kitRailWidth
+}
+
+// shellSidebarAlpha estimates the sidebar content's opacity from the rendered
+// frame: the inner column paints a 1px hairline at x=52 over the page-1 ground
+// (#F3F3F7), so its red channel goes from ground (opacity 0) to openLine
+// (opacity 1). Once the sidebar is fully closed the main card covers x=52, so
+// the value is reported as 0; only meaningful while the sidebar still covers
+// x=53 (clearly open or fading).
+func shellSidebarAlpha(t *testing.T, tt *ui.Tester, openLine, ground uint8) float32 {
+	t.Helper()
+	img := tt.Image()
+	line := img.RGBAAt(kitRailWidth, 450).R
+	g := img.RGBAAt(kitRailWidth+1, 450).R
+	if g != ground || openLine >= ground {
+		return 0
+	}
+	a := float32(g-line) / float32(g-openLine)
+	if a < 0 {
+		return 0
+	}
+	if a > 1 {
+		return 1
+	}
+	return a
+}
+
+func shellSidebarLine(t *testing.T, tt *ui.Tester) (openLine, ground uint8) {
+	t.Helper()
+	img := tt.Image()
+	openLine = img.RGBAAt(kitRailWidth, 450).R
+	ground = img.RGBAAt(kitRailWidth+1, 450).R
+	if openLine >= ground {
+		t.Fatalf("open sidebar hairline %d should be darker than ground %d", openLine, ground)
+	}
+	return openLine, ground
+}
+
 // TestShellDesktopLayout checks the 1440×900 desktop shell: rail, sidebar,
 // main card, right card with tools header (fallback when #62 is absent), the
 // page content inside the main card, and the fold button.
@@ -847,6 +914,355 @@ func TestShellPanelAutoFoldOverride(t *testing.T) {
 	shellAdvance(t, tt)
 	if !a.SidebarFolded() {
 		t.Fatalf("resize should clear the manual override")
+	}
+}
+
+// TestShellSidebarMotionTiming checks the v12 sidebar motion rules on page 1
+// (light, 1440×900): folding fades the content out over 220ms from 0ms delay
+// with cubic-bezier(0.4, 0, 1, 1) while the width keeps its 580ms inset curve;
+// unfolding waits 260ms then fades in over 240ms while opening; the fold
+// button keeps the focus and stays put, and the folded sidebar leaves the
+// accessibility tree at once.
+func TestShellSidebarMotionTiming(t *testing.T) {
+	shellSaveChrome(t, nil, nil)
+	a, tt := shellNewTest(t, 1, 1440, 900)
+	openLine, ground := shellSidebarLine(t, tt)
+	alpha := func() float32 { return shellSidebarAlpha(t, tt, openLine, ground) }
+	width := func() float32 { return shellSidebarWidth(t, tt) }
+
+	if err := tt.Focus("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("收起侧栏") {
+		t.Fatalf("fold button should take the focus")
+	}
+	foldBtn := shellMustFind(t, tt, "收起侧栏")
+
+	// Fold: fade out starts at once (no delay) and ends by 220ms.
+	foldStart := tt.Now()
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("展开侧栏") {
+		t.Errorf("fold button should keep the focus when folded")
+	}
+	if !a.SidebarFolded() {
+		t.Errorf("sidebar should be folded after clicking 收起侧栏")
+	}
+	if r, ok := tt.Find("展开侧栏"); !ok || !shellNear(r.X, foldBtn.X) || !shellNear(r.Y, foldBtn.Y) || !shellNear(r.W, foldBtn.W) || !shellNear(r.H, foldBtn.H) {
+		t.Errorf("fold button moved while folding: %+v, want %+v", r, foldBtn)
+	}
+	if _, ok := tt.AccessNamed("搜索"); ok {
+		t.Errorf("folded sidebar should leave the accessibility tree at once")
+	}
+
+	shellAdvanceTo(t, tt, foldStart, 112*time.Millisecond)
+	if got := alpha(); got < 0.50 || got > 0.82 {
+		t.Errorf("fold at 112ms: content opacity %.2f, want ~0.67 (220ms from 0ms, not after a 260ms delay)", got)
+	}
+	if w := width(); w < 50 || w > 150 {
+		t.Errorf("fold at 112ms: sidebar width %.1f, want mid-way on the 580ms curve (~115)", w)
+	}
+
+	shellAdvanceTo(t, tt, foldStart, 224*time.Millisecond)
+	if got := alpha(); got > 0.06 {
+		t.Errorf("fold at 224ms: content opacity %.2f, want faded out by 220ms", got)
+	}
+	if w := width(); w < 8 || w > 48 {
+		t.Errorf("fold at 224ms: sidebar width %.1f, want still narrowing on the 580ms curve (~25)", w)
+	}
+
+	shellAdvanceTo(t, tt, foldStart, 640*time.Millisecond)
+	if w := width(); w > 1.5 {
+		t.Errorf("fold settled: sidebar width %.1f, want 0", w)
+	}
+	shellWantWidth(t, tt, "page-01", 1044)
+	if !tt.Focused("展开侧栏") {
+		t.Errorf("fold button should still have the focus after settling folded")
+	}
+	if !a.SidebarFolded() {
+		t.Errorf("sidebar should stay folded after settling")
+	}
+
+	// Unfold: 260ms delay, then 240ms fade in with the inset curve, while the
+	// width opens over 580ms.
+	unfoldStart := tt.Now()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("收起侧栏") {
+		t.Errorf("fold button should keep the focus when unfolding")
+	}
+	if _, ok := tt.AccessNamed("搜索"); !ok {
+		t.Errorf("unfolded sidebar should return to the accessibility tree at once")
+	}
+
+	shellAdvanceTo(t, tt, unfoldStart, 240*time.Millisecond)
+	if got := alpha(); got > 0.06 {
+		t.Errorf("unfold at 240ms: content opacity %.2f, want still hidden during the 260ms delay", got)
+	}
+	if w := width(); w < 190 || w > 230 {
+		t.Errorf("unfold at 240ms: sidebar width %.1f, want opening on the 580ms curve (~219)", w)
+	}
+
+	shellAdvanceTo(t, tt, unfoldStart, 288*time.Millisecond)
+	if got := alpha(); got < 0.18 || got > 0.58 {
+		t.Errorf("unfold at 288ms: content opacity %.2f, want ~0.33 (fade started after 260ms)", got)
+	}
+
+	shellAdvanceTo(t, tt, unfoldStart, 384*time.Millisecond)
+	if got := alpha(); got < 0.85 {
+		t.Errorf("unfold at 384ms: content opacity %.2f, want near 0.96 (240ms inset fade)", got)
+	}
+
+	shellAdvanceTo(t, tt, unfoldStart, 640*time.Millisecond)
+	if got := alpha(); got < 0.96 {
+		t.Errorf("unfold settled: content opacity %.2f, want 1", got)
+	}
+	if w := width(); !shellNear(w, 240) {
+		t.Errorf("unfold settled: sidebar width %.1f, want 240", w)
+	}
+	shellWantWidth(t, tt, "page-01", 804)
+	if !tt.Focused("收起侧栏") {
+		t.Errorf("fold button should still have the focus after settling open")
+	}
+	if a.SidebarFolded() {
+		t.Errorf("sidebar should be unfolded after settling")
+	}
+	if u, w := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(w) > 0 {
+		t.Errorf("untracked %v owned writes %v", u, w)
+	}
+}
+
+// TestShellSidebarReducedMotion checks the reduced-motion sidebar rules: the
+// width jumps at once with no sliding, and the content fades over 150ms ease
+// (no delay) both ways.
+func TestShellSidebarReducedMotion(t *testing.T) {
+	shellSaveChrome(t, nil, nil)
+	_, tt := shellNewTest(t, 1, 1440, 900)
+	openLine, ground := shellSidebarLine(t, tt)
+	alpha := func() float32 { return shellSidebarAlpha(t, tt, openLine, ground) }
+	width := func() float32 { return shellSidebarWidth(t, tt) }
+
+	tt.SetReduceMotion(true)
+	tt.Frame()
+	if err := tt.Focus("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fold: width jumps to 0 at once (nothing slides or scales).
+	foldStart := tt.Now()
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if w := width(); w > 0.5 {
+		t.Errorf("reduce-motion fold width = %.1f right after click, want 0 at once", w)
+	}
+	if !tt.Focused("展开侧栏") {
+		t.Errorf("reduce-motion fold should keep the focus")
+	}
+	if _, ok := tt.AccessNamed("搜索"); ok {
+		t.Errorf("reduce-motion folded sidebar should be hidden from assistive technology at once")
+	}
+	shellAdvanceTo(t, tt, foldStart, 192*time.Millisecond)
+	if w := width(); w > 0.5 {
+		t.Errorf("reduce-motion fold width = %.1f later, want 0", w)
+	}
+
+	// Unfold: width jumps to 240 at once and the fade runs 150ms ease from
+	// the first frame with no delay.
+	unfoldStart := tt.Now()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if w := width(); !shellNear(w, 240) {
+		t.Errorf("reduce-motion unfold width = %.1f right after click, want 240 at once", w)
+	}
+	if got := alpha(); got < 0.04 || got > 0.32 {
+		t.Errorf("reduce-motion unfold at first frame: content opacity %.2f, want ~0.11 (150ms ease, no delay)", got)
+	}
+
+	shellAdvanceTo(t, tt, unfoldStart, 48*time.Millisecond)
+	if got := alpha(); got < 0.38 || got > 0.72 {
+		t.Errorf("reduce-motion unfold at 48ms: content opacity %.2f, want ~0.55 (150ms ease)", got)
+	}
+	shellAdvanceTo(t, tt, unfoldStart, 112*time.Millisecond)
+	if got := alpha(); got < 0.88 {
+		t.Errorf("reduce-motion unfold at 112ms: content opacity %.2f, want ~0.94 of the 150ms fade (not a 220ms one)", got)
+	}
+	shellAdvanceTo(t, tt, unfoldStart, 160*time.Millisecond)
+	if got := alpha(); got < 0.96 {
+		t.Errorf("reduce-motion unfold at 160ms: content opacity %.2f, want 1", got)
+	}
+	if w := width(); !shellNear(w, 240) {
+		t.Errorf("reduce-motion unfold width = %.1f, want 240", w)
+	}
+	if !tt.Focused("收起侧栏") {
+		t.Errorf("reduce-motion unfold should keep the focus")
+	}
+}
+
+// TestShellSidebarRapidToggle checks switching directions mid-motion: the
+// width retargets from where it is, the fade settles at the final state, focus
+// stays on the fold button, and reversing before the unfold delay ends leaves
+// the sidebar folded with no stuck opacity or width.
+func TestShellSidebarRapidToggle(t *testing.T) {
+	shellSaveChrome(t, nil, nil)
+	a, tt := shellNewTest(t, 1, 1440, 900)
+	openLine, ground := shellSidebarLine(t, tt)
+	alpha := func() float32 { return shellSidebarAlpha(t, tt, openLine, ground) }
+	width := func() float32 { return shellSidebarWidth(t, tt) }
+	if err := tt.Focus("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fold, then reverse to unfold in the middle of the fade-out.
+	foldStart := tt.Now()
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	shellAdvanceTo(t, tt, foldStart, 112*time.Millisecond)
+	if got := alpha(); got < 0.45 || got > 0.85 {
+		t.Fatalf("before reversing: content opacity %.2f, want mid fade-out (~0.67)", got)
+	}
+	unfoldStart := tt.Now()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("收起侧栏") {
+		t.Errorf("reversing mid-fold should keep the focus on the fold button")
+	}
+	shellAdvanceTo(t, tt, unfoldStart, 112*time.Millisecond)
+	if w := width(); w < 120 || w > 235 {
+		t.Errorf("width after reversing mid-fold = %.1f, want retargeted from where it was (~180)", w)
+	}
+	shellAdvanceTo(t, tt, unfoldStart, 800*time.Millisecond)
+	if a.SidebarFolded() {
+		t.Errorf("reversing mid-fold to unfold should end unfolded")
+	}
+	if w := width(); !shellNear(w, 240) {
+		t.Errorf("after reversing mid-fold: width %.1f, want 240", w)
+	}
+	if got := alpha(); got < 0.96 {
+		t.Errorf("after reversing mid-fold: opacity %.2f, want 1 (not stuck)", got)
+	}
+	if !tt.Focused("收起侧栏") {
+		t.Errorf("focus should still be on the fold button after settling")
+	}
+	if _, ok := tt.AccessNamed("搜索"); !ok {
+		t.Errorf("unfolded sidebar should be back in the accessibility tree")
+	}
+
+	// Fold to settled, unfold, and reverse to fold before the 260ms fade delay
+	// lets the content show.
+	foldStart2 := tt.Now()
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	shellAdvanceTo(t, tt, foldStart2, 640*time.Millisecond)
+	if !a.SidebarFolded() {
+		t.Fatalf("expected folded before the next reversal")
+	}
+	unfoldStart2 := tt.Now()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	shellAdvanceTo(t, tt, unfoldStart2, 112*time.Millisecond)
+	if got := alpha(); got > 0.06 {
+		t.Fatalf("before reversing during delay: content opacity %.2f, want still 0", got)
+	}
+	reverseStart := tt.Now()
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	shellAdvanceTo(t, tt, reverseStart, 704*time.Millisecond)
+	if !a.SidebarFolded() {
+		t.Errorf("reversing before the unfold fade ends should end folded")
+	}
+	if w := width(); w > 1.5 {
+		t.Errorf("after reversing during delay: width %.1f, want 0", w)
+	}
+	if got := alpha(); got > 0.06 {
+		t.Errorf("after reversing during delay: opacity %.2f, want 0", got)
+	}
+	if !tt.Focused("展开侧栏") {
+		t.Errorf("focus should stay on the fold button when reversing during delay")
+	}
+	if _, ok := tt.AccessNamed("搜索"); ok {
+		t.Errorf("folded sidebar should be hidden from the accessibility tree again")
+	}
+	shellWantWidth(t, tt, "page-01", 1044)
+
+	// Two toggles back to back (unfold then fold before any fade starts)
+	// settle folded and hidden.
+	toggleStart := tt.Now()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	shellAdvanceTo(t, tt, toggleStart, 704*time.Millisecond)
+	if !a.SidebarFolded() {
+		t.Errorf("unfold then immediate fold should end folded")
+	}
+	if w := width(); w > 1.5 {
+		t.Errorf("unfold then immediate fold: width %.1f, want 0", w)
+	}
+	if got := alpha(); got > 0.06 {
+		t.Errorf("unfold then immediate fold: opacity %.2f, want 0", got)
+	}
+}
+
+// TestShellSidebarFirstMount checks that the first frame draws the target
+// sidebar state directly: a persisted folded preference starts with the width
+// already 0 and the content hidden (design's prepaint script, no refresh
+// flash), and a fresh unfolded launch starts fully open and opaque.
+func TestShellSidebarFirstMount(t *testing.T) {
+	shellSaveChrome(t, nil, nil)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prefs.json")
+	data, err := json.Marshal(shellPrefs{Version: 1, SidebarFolded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MIO_DESKTOP_PREFS", path)
+
+	a, tt := shellNewTest(t, 1, 1440, 900)
+	if !a.SidebarFolded() {
+		t.Fatalf("persisted folded preference should start folded")
+	}
+	shellWantRect(t, tt, "page-01", 52, 60, 1044, 832)
+	img := tt.Image()
+	if got := img.RGBAAt(52, 450); got.R != 0xFF || got.G != 0xFF || got.B != 0xFF {
+		t.Errorf("folded first frame pixel at x=52 = %v, want main card #FFFFFF (no sidebar drawn)", got)
+	}
+	if _, ok := tt.AccessNamed("搜索"); ok {
+		t.Errorf("folded first frame should hide the sidebar from assistive technology")
+	}
+	if _, ok := tt.Find("展开侧栏"); !ok {
+		t.Errorf("folded first frame should show the fold button labeled 展开侧栏")
+	}
+	shellAdvance(t, tt)
+	shellWantRect(t, tt, "page-01", 52, 60, 1044, 832)
+
+	// A fresh unfolded launch: the first frame is the full 240px sidebar at
+	// full opacity, with no fade or width animation in flight.
+	t.Setenv("MIO_DESKTOP_PREFS", filepath.Join(t.TempDir(), "fresh.json"))
+	a2, tt2 := shellNewTest(t, 1, 1440, 900)
+	if a2.SidebarFolded() {
+		t.Fatalf("fresh launch should start unfolded")
+	}
+	shellWantRect(t, tt2, "page-01", 292, 60, 804, 832)
+	openLine, ground := shellSidebarLine(t, tt2)
+	if got := shellSidebarAlpha(t, tt2, openLine, ground); got < 0.90 {
+		t.Errorf("unfolded first frame opacity = %.2f, want fully opaque without a mount fade", got)
+	}
+	if _, ok := tt2.AccessNamed("搜索"); !ok {
+		t.Errorf("unfolded first frame should expose the sidebar to assistive technology")
 	}
 }
 
