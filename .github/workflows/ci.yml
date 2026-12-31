@@ -113,6 +113,7 @@ jobs:
           node contract.mjs --check
           npm test
           npm test --prefix workspace
+          node --test acceptance/client.test.mjs
           if [ -f runtime/package-lock.json ]; then
             npm ci --prefix runtime --ignore-scripts
             npm test --prefix runtime
@@ -138,7 +139,7 @@ jobs:
           npm ci --prefix ../../plugins/roamblocks-starter --ignore-scripts
           tools=../../plugins/roamblocks-starter/node_modules/.bin
           "$tools/tsc" --noEmit --strict --target esnext --module nodenext runtime.ts
-          "$tools/biome" check --config-path=biome.json --error-on-warnings ./*.mjs ./*.ts
+          "$tools/biome" check --config-path=biome.json --error-on-warnings ./*.mjs ./*.ts acceptance/*.mjs
 
   mygo:
     needs: guard
