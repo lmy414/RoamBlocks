@@ -5,7 +5,9 @@ package main
 // bar, built from the shared kit palette and controls (#58).
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -46,17 +48,320 @@ func demoSessionTitle(a *App, sessionID, fallback string) func() string {
 }
 
 func demoRunningCount(a *App) int {
+	return demoRunningCountFor(a, ContactBotID)
+}
+
+func demoRunningCountFor(a *App, contactID string) int {
 	d := a.Demo()
 	_ = a.DemoVersion().Get()
 	if d == nil {
 		return 0
 	}
-	return d.RunningCount(ContactBotID)
+	return d.RunningCount(contactID)
 }
 
 func demoRunningText(a *App) func() string {
+	return demoRunningTextFor(a, ContactBotID)
+}
+
+func demoRunningTextFor(a *App, contactID string) func() string {
 	return demoRead(a, func(d *Demo) string {
-		return strconv.Itoa(d.RunningCount(ContactBotID))
+		return strconv.Itoa(d.RunningCount(contactID))
+	})
+}
+
+// botSidebarState keeps per-window expand/collapse state of the project Bot
+// trees (#133). Expanded is the default so restored and new Bots are visible
+// without extra clicks.
+type botSidebarState struct {
+	collapsed map[string]bool
+	rev       *ui.Signal[uint64]
+}
+
+func botSidebarStateFor(a *App) *botSidebarState {
+	st, _ := a.Local("shell.bots", func() any {
+		return &botSidebarState{collapsed: map[string]bool{}, rev: ui.NewSignal(uint64(0))}
+	}).(*botSidebarState)
+	if st == nil {
+		return &botSidebarState{collapsed: map[string]bool{}, rev: ui.NewSignal(uint64(0))}
+	}
+	if st.collapsed == nil {
+		st.collapsed = map[string]bool{}
+	}
+	if st.rev == nil {
+		st.rev = ui.NewSignal(uint64(0))
+	}
+	return st
+}
+
+func botExpandedNow(a *App, botID string) bool {
+	return !botSidebarStateFor(a).collapsed[botID]
+}
+
+func botToggleExpanded(a *App, botID string) {
+	st := botSidebarStateFor(a)
+	if st.collapsed[botID] {
+		delete(st.collapsed, botID)
+	} else {
+		st.collapsed[botID] = true
+	}
+	st.rev.Set(st.rev.Peek() + 1)
+}
+
+// botSidebarKey changes only when the Bot list, their names/avatars/pause or
+// archive state, session rows, active identity or expansion state change, so
+// typing a draft never remakes the sidebar rows (#133).
+func botSidebarKey(a *App, page int) string {
+	d := a.Demo()
+	if d == nil {
+		return ""
+	}
+	_ = a.DemoVersion().Get()
+	st := botSidebarStateFor(a)
+	_ = st.rev.Get()
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%d|%s|", page, st.rev.Peek(), workspaceActiveSessionID(a))
+	if page == 12 {
+		fmt.Fprintf(&b, "e:%s|", p12EditingIDNow(a))
+	}
+	for _, c := range d.Contacts {
+		if c == nil || c.Kind != ContactKindBot {
+			continue
+		}
+		archived := d.ProjectArchived(c.ID)
+		paused := d.ProjectListenerPaused(c.ID)
+		fmt.Fprintf(&b, "b:%s:%s:%s:%t:%t:%t;", c.ID, c.Name, c.Avatar, paused, archived, botExpandedNow(a, c.ID))
+		if archived {
+			continue
+		}
+		for _, s := range d.ActiveSessionsOfProject(c.ID) {
+			if s == nil {
+				continue
+			}
+			fmt.Fprintf(&b, "s:%s:%s:%s:%s;", s.ID, s.Title, s.Kind, s.Role)
+		}
+	}
+	return b.String()
+}
+
+// shellBotRow draws one project Bot row with its expand/collapse chevron as a
+// separate accessible overlay button, preserving the full-width row geometry
+// while keeping the name, running count and chevron from overlapping (#133).
+func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, open func(string), openMenu func(string, float32, float32)) ui.Element {
+	name := bot.Name
+	if name == "" {
+		name = "项目 Bot"
+	}
+	activeSess := workspaceActiveSessionID(a)
+	active := false
+	if s := a.Demo().Session(activeSess); s != nil && s.ContactID == bot.ID && (s.Role == RoleMain || s.Kind == SessionKindBot) {
+		active = true
+	}
+	if page == 12 && p12EditingIDNow(a) == bot.ID {
+		active = true
+	}
+	mainID := ""
+	if s := a.Demo().PrimarySession(bot.ID); s != nil {
+		mainID = s.ID
+	}
+	botID := bot.ID
+	toggleW := float32(22)
+	if rowH >= kitTouchHeight {
+		toggleW = 36
+	}
+	spacerW := toggleW - 6
+	if spacerW < 8 {
+		spacerW = 8
+	}
+	stack := ui.ZStack().Style(s.Of(
+		s.Width(s.Fill), s.Height(rowH), s.NoShrink(true),
+	)).Children(func() {
+		row := shellRow(th, rowH, active, name, func() {
+			if mainID != "" {
+				open(mainID)
+			}
+		}, func() {
+			shellIconSlot(18, func() {
+				ui.Dynamic(func() {
+					_ = a.DemoVersion().Get()
+					p12ContactAvatar(a, botID, 18)
+				})
+			})
+			shellRowLabelDynamic(demoContactName(a, botID, name), func() {
+				ui.Row().Style(s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
+				)).Children(func() {
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						d := a.Demo()
+						if d != nil && d.ProjectListenerPaused(botID) {
+							ui.Text("已暂停").Style(
+								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(th.p.Subtle), s.NoWrap(true),
+							)
+						}
+						if d != nil && d.RunningCount(botID) > 0 {
+							kitCount(th.light, func() string {
+								_ = a.DemoVersion().Get()
+								return strconv.Itoa(a.Demo().RunningCount(botID))
+							})
+						}
+						// Spacer reserves the overlay toggle's footprint inside
+						// the row padding so the count never sits under it.
+						ui.Box().Style(s.Width(spacerW), s.Height(1), s.NoShrink(true))
+					})
+				})
+			})
+		})
+		row.Label(demoContactName(a, botID, name))
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 1 {
+				openMenu(botID, ev.Window.X, ev.Window.Y)
+			}
+		})
+		expanded := botExpandedNow(a, botID)
+		iconName := "chevron-down"
+		tip := "收起 " + name
+		if !expanded {
+			iconName = "chevron-right"
+			tip = "展开 " + name
+		}
+		toggle := ui.Box().Style(s.Of(
+			s.Position(s.Absolute), s.Right(2), s.Top(0),
+			s.Width(toggleW), s.Height(rowH), s.Radius(kitRadiusInner), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(s.Transparent), s.Cursor(s.CursorPointer), shellHoverMotion,
+			s.Hover(s.Background(th.p.Hover())),
+		)).Role(ui.RoleButton).Focusable().Label(tip).Tooltip(tip).OnClick(func() {
+			botToggleExpanded(a, botID)
+		})
+		toggle.Children(func() { icon(iconName, 13, th.p.Muted) })
+	})
+	return stack
+}
+
+// shellBotTree draws the indented active sessions of one project Bot:
+// coordinator/listener rows at the top level and executor/reviewer rows in
+// the nested workers column, matching the v12 tree geometry (#133).
+func shellBotTree(a *App, th shellColors, rowH float32, botID string, open func(string)) {
+	p := th.p
+	d := a.Demo()
+	if d == nil {
+		return
+	}
+	activeSess := workspaceActiveSessionID(a)
+	tree := ui.Column().Style(s.Of(
+		s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+		s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
+	))
+	tree.Children(func() {
+		var workers []*Session
+		hasTop := false
+		for _, sess := range d.ActiveSessionsOfProject(botID) {
+			if sess == nil {
+				continue
+			}
+			role := sess.Role
+			if role == "" {
+				role = defaultRoleForKind(sess.Kind)
+			}
+			switch role {
+			case RoleExecutor, RoleReviewer:
+				workers = append(workers, sess)
+				continue
+			case RoleMain:
+				continue
+			}
+			rowSess := sess
+			r := role
+			title := rowSess.Title
+			if title == "" {
+				title = SessionRoleDisplay(r)
+			}
+			iconName := "git-branch"
+			if r == RoleListener {
+				iconName = "clock"
+			}
+			hasTop = true
+			shellSubRow(th, rowH, activeSess == rowSess.ID, title, func() { open(rowSess.ID) }, func() {
+				icon(iconName, 14, p.Muted)
+				ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
+			})
+		}
+		if len(workers) == 0 {
+			return
+		}
+		_ = hasTop
+		col := ui.Column().Style(s.Of(
+			s.MarginLeft(14), s.PaddingLeft(10),
+			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+			s.Direction(s.Vertical), s.Gap(2), s.NoShrink(true),
+		))
+		col.Children(func() {
+			for _, sess := range workers {
+				rowSess := sess
+				role := rowSess.Role
+				if role == "" {
+					role = defaultRoleForKind(rowSess.Kind)
+				}
+				title := rowSess.Title
+				if title == "" {
+					title = SessionRoleDisplay(role)
+				}
+				shellSubRow(th, rowH, activeSess == rowSess.ID, title, func() { open(rowSess.ID) }, func() {
+					if role == RoleReviewer {
+						kitBeacon(th.light, kitToneWarn)
+					} else {
+						kitSpinRing()
+					}
+					ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
+				})
+			}
+		})
+	})
+}
+
+// drawSidebarBots renders every active project Bot (row + expandable tree),
+// restore rows for removed Bots and the new-Bot entry. Desktop and drawer
+// share it with their own row height and callbacks (#133).
+func drawSidebarBots(a *App, th shellColors, page int, rowH float32, open func(string), menu func(string, float32, float32), restore func(string), newBot func()) {
+	ui.DynamicOn(func() string { return botSidebarKey(a, page) }, func(string) {
+		d := a.Demo()
+		if d == nil {
+			return
+		}
+		for _, bot := range d.ProjectBots() {
+			if bot == nil {
+				continue
+			}
+			botID := bot.ID
+			shellBotRow(a, th, rowH, page, bot, open, menu)
+			if botExpandedNow(a, botID) {
+				shellBotTree(a, th, rowH, botID, open)
+			}
+		}
+		for _, bot := range d.ArchivedProjectBots() {
+			if bot == nil {
+				continue
+			}
+			botID := bot.ID
+			name := bot.Name
+			if name == "" {
+				name = "项目 Bot"
+			}
+			label := "恢复 " + name
+			if botID == ContactBotID {
+				label = "恢复 RoamBlocks 工程 Bot"
+			}
+			shellRow(th, rowH, false, label, func() { restore(botID) }, func() {
+				shellIconSlot(18, func() { icon("rotate-ccw", 18, th.p.Muted) })
+				shellRowText(label)
+			})
+		}
+		shellRow(th, rowH, false, "新建项目 Bot", newBot, func() {
+			shellIconSlot(18, func() { icon("plus", 18, th.p.Muted) })
+			shellRowText("新建项目 Bot")
+		})
 	})
 }
 
@@ -164,9 +469,11 @@ func shellRowLabel(label string, draw func()) ui.Element {
 func shellRowLabelDynamic(text func() string, trailing func()) ui.Element {
 	return ui.Row().Style(s.Of(
 		s.MarginLeft(10), s.Grow(1), s.MinWidth(0),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4),
 	)).Children(func() {
-		ui.Text(text).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
+		ui.Text(text).Style(
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true), s.Ellipsis("…"),
+		)
 		if trailing != nil {
 			trailing()
 		}
@@ -275,22 +582,32 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 			})
 
 			shellRailButton(th, section == "settings", "设置", "settings", func() { a.GoTo(7) })
-			drawOwnerButton(th)
+			drawOwnerButton(a, th, page)
 		})
 	})
 }
 
 // drawOwnerButton is the 站长 entry: a 22px ink circle with an M in the
-// ground color, as .owner-av. The 站长 screen has no design in this phase, so
-// the entry is marked unavailable (dimmed, no press action) instead of
-// pretending to be a clickable control.
-func drawOwnerButton(th shellColors) {
+// ground color, as .owner-av. It opens the #137 owner page (about, workbench
+// preferences and local demo reset) and keeps the active wash while shown.
+func drawOwnerButton(a *App, th shellColors, page int) {
 	p := th.p
+	active := page == ownerPage
+	col := p.Muted
+	bg := s.Transparent
+	hoverBg := p.Hover()
+	if active {
+		col = p.Ink
+		bg = p.Active()
+		hoverBg = p.Active()
+	}
 	owner := ui.Row().Style(s.Of(
 		s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(s.Transparent), s.Opacity(0.55),
-	)).Label("站长（未开放）").Tooltip("站长（未开放）")
+		s.Background(bg), s.TextColor(col),
+		s.Cursor(s.CursorPointer), shellHoverMotion,
+		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
+	)).Label("站长").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(ownerPage) }).Tooltip("站长")
 	owner.Children(func() {
 		ui.Row().Style(s.Of(
 			s.Width(22), s.Height(22), s.Radius(kitRadiusPill), s.NoShrink(true),
@@ -374,50 +691,12 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 			shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 		})
 		shellGroupTitle(th.p, "项目 Bots")
-		// RoamBlocks 工程 Bot: contact row with the running task count. Its
-		// avatar and name follow Demo.Contact (#81), a secondary press opens
-		// the page 12 Bot menu overlay in the design's position, and a local
-		// demo removal (#81) hides the row and tree until restored.
-		ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
-			botRow := shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { workspaceOpenSession(a, SessionBotMain) }, func() {
-				shellIconSlot(18, func() {
-					ui.Dynamic(func() {
-						_ = a.DemoVersion().Get()
-						p12ContactAvatar(a, ContactBotID, 18)
-					})
-				})
-				shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
-					ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
-						kitCount(th.light, demoRunningText(a))
-					})
-				})
-			})
-			botRow.Label(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"))
-			botRow.OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind == ui.PointerPress && ev.Button == 1 {
-					p12OpenBotMenu(a)
-				}
-			})
-			// Nested sessions: 统筹 → 开发 · 侧栏重构 / 独立审查 · #14.
-			tree := ui.Column().Style(s.Of(
-				s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
-				s.BorderWidth(0, 0, 0, 1), s.BorderColor(th.p.Line),
-				s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
-			))
-			tree.Children(func() {
-				drawSessionSubs(a, th, page, 36, func(id string) { workspaceOpenSession(a, id) })
-			})
-		})
-		ui.Show(func() bool { return p12BotRemoved(a) }, func() {
-			shellRow(th, 36, false, "恢复 RoamBlocks 工程 Bot", func() { p12RestoreBot(a) }, func() {
-				shellIconSlot(18, func() { icon("rotate-ccw", 18, th.p.Muted) })
-				shellRowText("恢复 RoamBlocks 工程 Bot")
-			})
-		})
-		shellRow(th, 36, false, "新建项目 Bot", func() { a.GoTo(12) }, func() {
-			shellIconSlot(18, func() { icon("plus", 18, th.p.Muted) })
-			shellRowText("新建项目 Bot")
-		})
+		drawSidebarBots(a, th, page, 36,
+			func(id string) { workspaceOpenSession(a, id) },
+			func(botID string, _ float32, _ float32) { p12OpenBotMenuFor(a, botID) },
+			func(botID string) { p12RestoreProject(a, botID) },
+			func() { p12OpenCreate(a) },
+		)
 	})
 }
 
@@ -489,16 +768,18 @@ type shellSettingsGroup struct {
 	items []shellSettingsItem
 }
 
-// shellSettingsGroups is the settings navigation of design screens 07/15/16.
-// The design has no standalone screens yet for 外观与快捷键 (target 0, marked
-// unavailable); the other rows without a screen of their own lead to the
-// closest existing design page (14 版本与更新, 15 用量与预算 under 模型与额度,
-// 12 Bot 与权限, 16 渠道与监听 under 服务器与登录) without highlighting twice.
+// shellSettingsGroups is the settings navigation of design screens 07/15/16
+// plus the #137 workbench preferences (20) and owner (19) pages. 外观与快捷键
+// and 站长菜单 now lead to their pages; the remaining rows without a screen of
+// their own lead to the closest existing design page (14 版本与更新, 15 用量与
+// 预算 under 模型与额度, 12 Bot 与权限, 16 渠道与监听 under 服务器与登录)
+// without highlighting twice.
 var shellSettingsGroups = []shellSettingsGroup{
 	{title: "通用", items: []shellSettingsItem{
-		{label: "外观与快捷键", icon: "sliders"},
+		{label: "外观与快捷键", icon: "sliders", page: prefsPage, target: prefsPage},
 		{label: "服务器与登录", icon: "terminal", page: 16, target: 16},
 		{label: "版本与更新", icon: "download", target: 14},
+		{label: "站长菜单", icon: "shield", page: ownerPage, target: ownerPage},
 	}},
 	{title: "模型与额度", items: []shellSettingsItem{
 		{label: "模型供应商", icon: "cpu", page: 15, target: 15},
@@ -733,49 +1014,21 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			// page 12 Bot menu, and a local demo removal hides the row until
 			// restored. The design has no long-press gesture; only the secondary
 			// click (context menu) is wired here.
-			ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
-				botRow := shellRow(th, kitTouchHeight, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { openSession(SessionBotMain) }, func() {
-					shellIconSlot(18, func() {
-						ui.Dynamic(func() {
-							_ = a.DemoVersion().Get()
-							p12ContactAvatar(a, ContactBotID, 18)
-						})
-					})
-					shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
-						ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
-							kitCount(th.light, demoRunningText(a))
-						})
-					})
-				})
-				botRow.Label(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"))
-				botRow.OnPointer(func(ev ui.PointerEvent) {
-					if ev.Kind == ui.PointerPress && ev.Button == 1 {
-						st.drawerOpen.Set(false)
-						p12OpenBotMenuAt(a, ev.Window.X, ev.Window.Y)
-					}
-				})
-				tree := ui.Column().Style(s.Of(
-					s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
-					s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-					s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
-				))
-				tree.Children(func() {
-					drawSessionSubs(a, th, page, kitTouchHeight, openSession)
-				})
-			})
-			ui.Show(func() bool { return p12BotRemoved(a) }, func() {
-				shellRow(th, kitTouchHeight, false, "恢复 RoamBlocks 工程 Bot", func() {
-					p12RestoreBot(a)
+			drawSidebarBots(a, th, page, kitTouchHeight,
+				openSession,
+				func(botID string, x, y float32) {
 					st.drawerOpen.Set(false)
-				}, func() {
-					shellIconSlot(18, func() { icon("rotate-ccw", 18, th.p.Muted) })
-					shellRowText("恢复 RoamBlocks 工程 Bot")
-				})
-			})
-			shellRow(th, kitTouchHeight, false, "新建项目 Bot", func() { nav(12) }, func() {
-				shellIconSlot(18, func() { icon("plus", 18, p.Muted) })
-				shellRowText("新建项目 Bot")
-			})
+					p12OpenBotMenuAt(a, botID, x, y)
+				},
+				func(botID string) {
+					st.drawerOpen.Set(false)
+					p12RestoreProject(a, botID)
+				},
+				func() {
+					st.drawerOpen.Set(false)
+					p12OpenCreate(a)
+				},
+			)
 		})
 	})
 }

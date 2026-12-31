@@ -19,7 +19,7 @@ import (
 //     a minimal fallback row keeps the layout and the panel toggle usable.
 func drawMainHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
 	if isSettingsPage(page) {
-		drawSettingsHeader(a, th, size)
+		drawSettingsHeader(a, page, th, size)
 		return
 	}
 	if top, _ := shellChromeFns(); top != nil {
@@ -32,8 +32,15 @@ func drawMainHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
 // drawSettingsHeader is the settings card header of screens 07/15/16: a back
 // button labelled 返回工作台, a slash and the 设置 title. On narrow windows a
 // 44px menu button precedes it.
-func drawSettingsHeader(a *App, th shellColors, size ui.Reader[ui.Size]) {
+func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
 	p := th.p
+	title := "设置"
+	switch page {
+	case ownerPage:
+		title = "站长"
+	case prefsPage:
+		title = "工作台偏好"
+	}
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(kitCardHeaderHeight), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
@@ -61,10 +68,12 @@ func drawSettingsHeader(a *App, th shellColors, size ui.Reader[ui.Size]) {
 			ui.Text("/").Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.TextColor(p.Strong), s.NoWrap(true),
 			)
-			ui.Text("设置").Style(
+			ui.Text(title).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Semibold), s.TextColor(p.Ink), s.NoWrap(true),
 			)
 		})
+		ui.Spacer()
+		connectionToggle(a, th.light)
 	})
 }
 
@@ -93,6 +102,7 @@ func drawTopFallback(a *App, th shellColors, size ui.Reader[ui.Size]) {
 			)
 		})
 		ui.Spacer()
+		connectionToggle(a, th.light)
 		ui.Show(func() bool { return a.HasPanel() }, func() {
 			shellPanelToggleButton(a, th)
 		})

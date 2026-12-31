@@ -88,6 +88,18 @@ func workspaceActiveSessionID(a *App) string {
 	}
 	d := a.Demo()
 	page := a.page.Peek()
+	if d != nil {
+		// Dynamic sessions share the design shells (page 5 for main/listener,
+		// 2 for planner, 10 for executor, 3 for reviewer). When the current
+		// Demo session maps to this page it wins over the page's fixed sample
+		// identity, so same-shell switches such as two bots on page 5 update
+		// live (#133).
+		if sess := d.Session(d.SessionID); sess != nil && !sess.Archived && !sessionProjectArchived(d, sess) {
+			if p, ok := workspaceSessionPage(d, sess.ID); ok && p == page {
+				return sess.ID
+			}
+		}
+	}
 	if id := tabsActiveSession(page); id != "" && d != nil && d.Session(id) != nil {
 		return id
 	}
@@ -292,7 +304,7 @@ func workspaceSessionPage(d *Demo, sessionID string) (int, bool) {
 			switch sess.Kind {
 			case SessionKindMio:
 				return 1, true
-			case SessionKindBot:
+			case SessionKindBot, SessionKindListener:
 				return 5, true
 			case SessionKindCoord:
 				return 2, true
@@ -334,6 +346,13 @@ func workspaceSyncSessionForPage(a *App, page int) {
 	d := a.Demo()
 	if d == nil {
 		return
+	}
+	// A dynamic session that already maps to this page survives Back and
+	// leaving Ctrl+K; only repair when the active session belongs elsewhere.
+	if sess := d.Session(d.SessionID); sess != nil && !sess.Archived && !sessionProjectArchived(d, sess) {
+		if p, ok := workspaceSessionPage(d, sess.ID); ok && p == page {
+			return
+		}
 	}
 	sessionID := tabsActiveSession(page)
 	if sessionID == "" || d.Session(sessionID) == nil {

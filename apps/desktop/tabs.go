@@ -30,6 +30,9 @@ package main
 // is touched.
 
 import (
+	"fmt"
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -139,6 +142,25 @@ func tabsActiveSession(page int) string {
 	return ""
 }
 
+// tabsSelectedSession returns the session tab selected on page: the active
+// session resolved through the unified dynamic resolver when the page owns a
+// session shell, otherwise the design sample identity; pages without session
+// tabs (board, schedule, task detail, memory, updates) select none.
+func tabsSelectedSession(a *App, page int) string {
+	if tabsActiveSession(page) == "" {
+		return ""
+	}
+	if a != nil && a.Demo() != nil {
+		d := a.Demo()
+		if s := d.Session(d.SessionID); s != nil && !s.Archived && !sessionProjectArchived(d, s) {
+			if p, ok := workspaceSessionPage(d, s.ID); ok && p == page {
+				return s.ID
+			}
+		}
+	}
+	return tabsActiveSession(page)
+}
+
 // tabsActiveTool returns the design page's sample tool tab, or "".
 // The live selected tab follows the current session's remembered tool in
 // workspaceActiveToolNow (#127); this helper keeps the single-page default
@@ -155,6 +177,24 @@ func tabsClosableID(id string) bool {
 	return id == SessionCoord || id == SessionDev || id == SessionReview
 }
 
+// tabsSessionClosable reports whether a session can be closed from the tab
+// strip. Dynamic coordinator, executor and reviewer sessions are closable
+// like their built-in counterparts; main and listener sessions stay pinned.
+func tabsSessionClosable(a *App, sessionID string) bool {
+	if a == nil || a.Demo() == nil {
+		return tabsClosableID(sessionID)
+	}
+	sess := a.Demo().Session(sessionID)
+	if sess == nil {
+		return false
+	}
+	switch sess.Kind {
+	case SessionKindCoord, SessionKindDev, SessionKindReview:
+		return true
+	}
+	return false
+}
+
 func tabsFallbackTitle(kind string) string {
 	switch kind {
 	case SessionKindMio:
@@ -167,6 +207,8 @@ func tabsFallbackTitle(kind string) string {
 		return "开发 · 侧栏重构"
 	case SessionKindReview:
 		return "独立审查 · #14"
+	case SessionKindListener:
+		return "项目监听"
 	}
 	return ""
 }
@@ -185,6 +227,8 @@ func tabsSessionSubtitle(kind string) string {
 		return "执行会话"
 	case SessionKindReview:
 		return "独立审查"
+	case SessionKindListener:
+		return "监听会话"
 	}
 	return "会话"
 }
@@ -233,7 +277,7 @@ func tabsTitleNow(a *App, sessionID, fallback string) string {
 // session's design page without resetting its remembered right-pane tool or
 // draft (#127). Switching back to a session therefore restores its tool.
 func tabsActivate(a *App, sessionID string) {
-	if _, ok := tabsSessionTargets[sessionID]; !ok {
+	if a == nil || a.Demo() == nil || a.Demo().Session(sessionID) == nil {
 		return
 	}
 	workspaceOpenSession(a, sessionID)
@@ -285,11 +329,11 @@ func tabsNeighbor(a *App, st *tabsState, sessionID string) string {
 // the neighboring visible tab (and its page) so the strip never sits on a
 // tab that is gone.
 func tabsClose(a *App, st *tabsState, sessionID string) {
-	if !tabsClosableID(sessionID) || st.closed[sessionID] {
+	if !tabsSessionClosable(a, sessionID) || st.closed[sessionID] {
 		return
 	}
 	st.closed[sessionID] = true
-	if tabsActiveSession(a.Page()) == sessionID {
+	if workspaceActiveSessionID(a) == sessionID {
 		if next := tabsNeighbor(a, st, sessionID); next != "" {
 			tabsActivate(a, next)
 		}
@@ -299,7 +343,7 @@ func tabsClose(a *App, st *tabsState, sessionID string) {
 
 // tabsRestore clears a closed tab and opens it.
 func tabsRestore(a *App, st *tabsState, sessionID string) {
-	if !tabsClosableID(sessionID) {
+	if !tabsSessionClosable(a, sessionID) {
 		return
 	}
 	delete(st.closed, sessionID)
@@ -318,20 +362,46 @@ func init() {
 // page and the tab state signals in a Dynamic so closing a tab or arriving
 // at a closed tab's page (sidebar, Ctrl+K, tool tab) updates the strip.
 func tabsTopChrome(a *App) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() string {
 		page := a.Page()
 		st := tabsStateFor(a)
 		_ = st.rev.Get()
-		// Follow a local demo Bot removal/restore from page 12 (#81).
-		_ = p12BotRemoved(a)
+		_ = a.DemoVersion().Get()
+		return tabsTopKey(a, page, st)
+	}, func(string) {
+		page := a.page.Peek()
+		st := tabsStateFor(a)
 		tabsDrawTop(a, page, st)
 	})
+}
+
+// tabsTopKey captures the structural tab-strip state so draft typing never
+// remakes the header, while session switches, new dynamic Bots, renames and
+// archival do (#133).
+func tabsTopKey(a *App, page int, st *tabsState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%s|%d|", page, workspaceActiveSessionID(a), st.rev.Peek())
+	if d := a.Demo(); d != nil {
+		for _, s := range d.Tabs() {
+			if s == nil {
+				continue
+			}
+			title := s.Title
+			if s.Kind == SessionKindBot {
+				if c := d.Contact(s.ContactID); c != nil && c.Name != "" {
+					title = c.Name
+				}
+			}
+			fmt.Fprintf(&b, "%s:%s:%s:", s.ID, s.Kind, title)
+		}
+	}
+	return b.String()
 }
 
 // tabsToolsChrome draws the 52px right-card header row of pages
 // 01/02/05/08/09/10/17. The shell rebuilds it with the page.
 func tabsToolsChrome(a *App) {
-	tabsDrawTools(a, a.Page())
+	tabsDrawTools(a, a.page.Peek())
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +430,7 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
 				s.Grow(1), s.MinWidth(0),
 			)).Children(func() {
-				active := tabsActiveSession(page)
+				active := tabsSelectedSession(a, page)
 				tabsHomeTab(a, p, active == SessionMioMain)
 				tabsTabSeparator(p)
 
@@ -388,10 +458,6 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 							if sess == nil || sess.Kind == SessionKindMio {
 								continue
 							}
-							// A locally removed demo Bot (#81) hides its tab until restored.
-							if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
-								continue
-							}
 							if tabsClosable(sess.Kind) && st.closed[sess.ID] {
 								if active == sess.ID {
 									// Reaching the page again (sidebar, route,
@@ -414,6 +480,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 				tabsPlusButton(a, p)
 			})
 		})
+
+		// Global simulated connection toggle (#138): visible on wide and narrow
+		// windows on every page with the top chrome.
+		connectionToggle(a, light)
 
 		// Right-panel toggle: the shell hides the panel on narrow windows,
 		// so the toggle shows only on the wide layout of pages with a panel.
@@ -478,7 +548,7 @@ func tabsHomeTab(a *App, p Colors, active bool) {
 		el = el.Current(ui.CurrentPage)
 	}
 	el.Children(func() {
-		tabsSessionIcon(a, SessionKindMio, p.Muted)
+		tabsSessionIcon(a, SessionMioMain, SessionKindMio, p.Muted)
 		ui.Text(title).Style(s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
@@ -516,7 +586,7 @@ func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *t
 		})
 	}
 	el.Children(func() {
-		tabsSessionIcon(a, kind, col)
+		tabsSessionIcon(a, sessionID, kind, col)
 		ui.Text(title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Ellipsis("…"))
 		if closable {
 			tabsTabClose(a, p, active, title, func() {
@@ -530,15 +600,21 @@ func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *t
 // tabsSessionIcon draws the leading icon or avatar of a session tab: the
 // Mio avatar, the engineering Bot avatar, the branch for 统筹, the live spin
 // ring for 开发, the shield for 独立审查.
-func tabsSessionIcon(a *App, kind string, col s.Color) {
+func tabsSessionIcon(a *App, sessionID, kind string, col s.Color) {
 	switch kind {
 	case SessionKindMio:
 		avatar(true, 16)
 	case SessionKindBot:
-		// The project Bot tab follows Demo.Contact.Avatar (#81).
+		// The project Bot tab follows its own contact avatar (#81/#133).
+		contactID := ContactBotID
+		if a != nil && a.Demo() != nil {
+			if sess := a.Demo().Session(sessionID); sess != nil && sess.ContactID != "" {
+				contactID = sess.ContactID
+			}
+		}
 		ui.Dynamic(func() {
 			_ = a.DemoVersion().Get()
-			p12ContactAvatar(a, ContactBotID, 14)
+			p12ContactAvatar(a, contactID, 14)
 		})
 	case SessionKindCoord:
 		icon("git-branch", 14, col)
@@ -546,6 +622,8 @@ func tabsSessionIcon(a *App, kind string, col s.Color) {
 		kitSpinRing()
 	case SessionKindReview:
 		icon("shield", 14, col)
+	case SessionKindListener:
+		icon("clock", 14, col)
 	default:
 		avatar(false, 14)
 	}
@@ -607,16 +685,13 @@ func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 	if d == nil || m == nil {
 		return
 	}
-	active := tabsActiveSession(a.Page())
+	active := tabsSelectedSession(a, a.page.Peek())
 	m.MaxWidth(280)
 
 	m.Item("工作会话").Disabled(true)
 	var closed []*Session
 	for _, sess := range d.Tabs() {
 		if sess == nil {
-			continue
-		}
-		if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
 			continue
 		}
 		if tabsClosable(sess.Kind) && st.closed[sess.ID] && sess.ID != active {

@@ -103,12 +103,14 @@ func TestP17RegistersPageAndPanel(t *testing.T) {
 	if !a.HasPanel() {
 		t.Error("page 17 应报告有右栏")
 	}
-	// 默认离线，且只影响 17 页。
+	// 首次进入 17 时由共享状态播一次离线示例，所有聊天页共享同一状态。
+	tt := p17OpenWindow(t, a)
+	tt.Frame()
 	if !composerOffline(a) {
 		t.Error("page 17 应默认离线")
 	}
-	if composerOfflineFor(a, 5).Peek() || composerOfflineFor(a, 9).Peek() {
-		t.Error("05/09 不应默认离线")
+	if !composerOfflineFor(a, 5).Peek() || !composerOfflineFor(a, 9).Peek() {
+		t.Error("05/09 应跟随共享离线状态")
 	}
 }
 

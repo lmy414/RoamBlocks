@@ -1390,7 +1390,7 @@ func workspaceRestoredPage(a *App) int {
 		return 3
 	case SessionKindDev:
 		return 10
-	case SessionKindBot:
+	case SessionKindBot, SessionKindListener:
 		return 5
 	}
 	return defaultPage
