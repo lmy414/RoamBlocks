@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+test('large files pass both guards but content and path rules still apply', (t) => {
+	const cwd = mkdtempSync(join(tmpdir(), 'mio-guard-'));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	const env = { ...process.env };
+	for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[key];
+	const options = { cwd, env, windowsHide: true, encoding: 'utf8' };
+	const git = (...args) => execFileSync('git', args, options);
+	const check = (mode, expected) => {
+		const result = spawnSync(process.execPath, ['scripts/guard.mjs', mode], options);
+		assert.equal(result.status, expected, result.stderr);
+		return result.stderr;
+	};
+	git('init', '--quiet');
+	git('config', 'core.autocrlf', 'false');
+	mkdirSync(join(cwd, 'scripts'));
+	copyFileSync(new URL('./guard.mjs', import.meta.url), join(cwd, 'scripts/guard.mjs'));
+	const large = 'generated content\n'.repeat(66000);
+	const file = join(cwd, 'sample.txt');
+	writeFileSync(file, large);
+	for (let i = 0; i < 257; i++) writeFileSync(join(cwd, `a ${i}.bin`), Buffer.from([0, 10, i]));
+	git('add', 'sample.txt', '*.bin');
+	check('staged', 0);
+	check('all', 0);
+	writeFileSync(file, large + 'ghp_' + 'a'.repeat(36) + '\n' + '<'.repeat(7) + ' HEAD\n');
+	check('staged', 0);
+	assert.match(check('all', 1), /GitHub 令牌/);
+	git('add', 'sample.txt');
+	writeFileSync(file, large);
+	const staged = check('staged', 1);
+	assert.match(staged, /GitHub 令牌/);
+	assert.match(staged, /合并冲突标记/);
+	check('all', 0);
+	writeFileSync(join(cwd, '.env'), '');
+	git('add', '-f', '.env');
+	for (const mode of ['staged', 'all']) assert.match(check(mode, 1), /禁入路径/);
+});

@@ -5,7 +5,7 @@
 //   node scripts/guard.mjs all             推送前和 CI，检查全部已跟踪文件（从工作区读）
 //   node scripts/guard.mjs install-hooks   把 scripts/git-hooks 装成 git hooks
 //
-// 检查五类问题：禁入路径、密钥与 owner 登录链接、本机用户目录路径、超过 1 MB 的文件、合并冲突标记。
+// 检查四类问题：禁入路径、密钥与 owner 登录链接、本机用户目录路径、合并冲突标记。
 // 命中时只报文件名、行号和规则名，不把命中内容打印出来。
 
 import { execFileSync } from 'node:child_process';
@@ -14,7 +14,6 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-const MAX_BYTES = 1024 * 1024;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // 禁入路径：命中即拒，不看内容。
@@ -62,11 +61,31 @@ function listTracked() {
 	return git(['ls-files', '-z']).toString('utf8').split('\0').filter(Boolean);
 }
 
-function readStaged(file) {
-	try {
-		return git(['show', `:${file}`]);
-	} catch {
-		return null;
+// Git 2.43 git-cat-file --batch -Z uses NUL around raw, length-delimited blobs.
+// Read stage 0, including paths with spaces or newlines. A failed read must stop the check.
+function* stagedBlobs(files) {
+	for (let start = 0; start < files.length; start += 256) {
+		const batch = files.slice(start, start + 256);
+		const input = batch.map(file => `:0:${file}\0`).join('');
+		let data;
+		try {
+			data = git(['cat-file', '--batch', '-Z'], { input: Buffer.from(input), stdio: 'pipe' });
+		} catch (err) {
+			// Older Git lacks -Z. Large batches can also exceed the process buffer.
+			if (err.status !== 129 && err.code !== 'ENOBUFS') throw err;
+			for (const file of batch) yield [file, git(['show', `:0:${file}`])];
+			continue;
+		}
+		let offset = 0;
+		for (const file of batch) {
+			const header = data.indexOf(0, offset);
+			const match = /^[0-9a-f]+ blob (\d+)$/.exec(data.toString('ascii', offset, header));
+			if (header < 0 || !match) throw new Error(`无法读取暂存文件 ${file}`);
+			const end = header + 1 + Number(match[1]);
+			if (data[end] !== 0) throw new Error(`暂存内容不完整 ${file}`);
+			yield [file, data.subarray(header + 1, end)];
+			offset = end + 1;
+		}
 	}
 }
 
@@ -104,21 +123,18 @@ function scanContent(file, buf, problems) {
 
 function check(mode) {
 	const files = mode === 'staged' ? listStaged() : listTracked();
-	const read = mode === 'staged' ? readStaged : readWorking;
+	const entries = mode === 'staged' ? stagedBlobs(files) : files.map(file => [file, null]);
 	const problems = [];
 	let scanned = 0;
 
-	for (const file of files) {
+	for (const [file, staged] of entries) {
 		const posix = file.split(path.sep).join('/');
 		for (const rule of FORBIDDEN_PATHS) {
 			if (rule.re.test(posix)) problems.push(`${posix}  禁入路径：${rule.name}`);
 		}
-		const buf = read(file);
+		const buf = staged ?? readWorking(file);
 		if (!buf) continue;
 		scanned++;
-		if (buf.length > MAX_BYTES) {
-			problems.push(`${posix}  文件 ${(buf.length / 1024).toFixed(0)} KB，超过 1 MB 上限`);
-		}
 		scanContent(posix, buf, problems);
 	}
 

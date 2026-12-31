@@ -23,6 +23,7 @@ jobs:
         with:
           node-version: 26.15.1
       - run: node scripts/guard.mjs all
+      - run: node --test scripts/guard.test.mjs
 
   plugin:
     name: 插件：类型、格式、测试
