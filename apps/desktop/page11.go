@@ -218,15 +218,16 @@ func p11SessionPage(d *Demo, sessionID string) int {
 	}
 }
 
-// p11OpenRelated 打开任务关联会话并切到对应页面。
+// p11OpenRelated 打开任务关联会话并切到对应页面，保留该会话记住的右栏工具
+// 与草稿（#127）。
 func p11OpenRelated(a *App, d *Demo, t *Task) {
 	if t.SessionID == "" {
 		return
 	}
-	if !d.OpenSession(t.SessionID) {
+	if d.Session(t.SessionID) == nil {
 		return
 	}
-	a.GoTo(p11SessionPage(d, t.SessionID))
+	a.OpenSessionAt(t.SessionID, p11SessionPage(d, t.SessionID))
 }
 
 // p11SubmitNote 把右栏输入的意见写入任务记录并清空输入。

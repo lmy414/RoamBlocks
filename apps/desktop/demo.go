@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -222,6 +221,9 @@ type Task struct {
 	Checks       []Check
 	ChecksOK     bool
 	Files        []ChangedFile
+
+	// Flow 是 #128 的新任务生命周期状态；旧演示任务为 nil，继续使用原有操作。
+	Flow *TaskFlowState `json:"flow,omitempty"`
 }
 
 // Criterion 是任务的一条验收标准。
@@ -361,12 +363,13 @@ type Demo struct {
 	HistoryQuery string
 	HistoryPage  int
 
-	Contacts  []*Contact
-	Sessions  []*Session
-	Tasks     []*Task
-	Approvals []*Approval
-	History   []HistoryEntry
-	Update    UpdateState
+	Contacts   []*Contact
+	Sessions   []*Session
+	Tasks      []*Task
+	Approvals  []*Approval
+	History    []HistoryEntry
+	Update     UpdateState
+	UpdateFlow UpdateFlow
 
 	archived []HistoryEntry
 	nextMsg  int
@@ -376,6 +379,8 @@ type Demo struct {
 	// 稳定的项目 Bot 与会话编号游标（导出字段随 json.Marshal 持久化，不回退重用）。
 	NextProject int
 	NextSession int
+
+	updateFlowLive bool // 当前进程内的模拟执行计时器是否仍有效（不随 JSON 保存）
 }
 
 // newDemo 构建定稿默认状态：01 Mio 主对话、01 右侧看板停在 #12、看板 21 项、
@@ -403,6 +408,13 @@ func newDemo() *Demo {
 	d.Tasks = newTasks()
 	d.Approvals = newApprovals()
 	d.Update = newUpdateState()
+	updateTask := "#14"
+	for _, ap := range d.Approvals {
+		if ap != nil && ap.ID == UpdateApprovalID && ap.TaskID != "" {
+			updateTask = ap.TaskID
+		}
+	}
+	d.UpdateFlow = newUpdateFlow(d.Update, updateTask)
 	d.History = newHistory()
 	d.archived = newArchivedHistory()
 	d.initProjectModel()
@@ -607,7 +619,7 @@ func newReviewSession() *Session {
 				toolBlock("terminal", "node scripts/guard.mjs all", "1.4s", "ok", []string{
 					"guard: all checks clean (0 secrets, 0 warnings, 14 files)",
 				}),
-				prose("键盘焦点与 1440×900 / 390×844 折叠复核已通过，可以热更新到当前窗口。该操作会改动正式环境，请确认后执行。"),
+				prose("键盘焦点与 1440×900 / 390×844 折叠复核已通过。这里只做本地模拟：批准后进入模拟执行，不执行真实命令，也不改动正式环境，只有模拟成功才更新版本与快照。"),
 				Block{Kind: BlockApproval, ApprovalID: "hot-update-14"},
 			),
 		},
@@ -798,9 +810,9 @@ func newApprovals() []*Approval {
 			Summary:           "RoamBlocks 工程 Bot 请求应用当前窗口 UI 插件，自动保留 v0.3.16 快照。",
 			Detail:            "RoamBlocks 工程 Bot 请求应用当前窗口 UI 插件，自动保留 v0.3.16 快照。",
 			Command:           "pi-roam --dir .local/pi-roam apply",
-			RollbackNote:      "保留上一版 v0.3.15（失败可一键恢复）",
+			RollbackNote:      "模拟成功后才保留当前版本快照，失败保持当前版本不变",
 			Scope:             "当前工作台窗口 UI 插件，不重启会话进程",
-			Hint:              "批准前不会写入正式环境",
+			Hint:              "本地演示：批准只进入模拟执行，不执行真实命令，不改动正式环境",
 			ReviewLine:        "独立审查已通过",
 			ReviewOK:          true,
 			ApproveLabel:      "批准并热更新",
@@ -1018,7 +1030,7 @@ func (d *Demo) Task(id string) *Task {
 // Approval 返回待批事项；找不到返回 nil。
 func (d *Demo) Approval(id string) *Approval {
 	for _, a := range d.Approvals {
-		if a.ID == id {
+		if a != nil && a.ID == id {
 			return a
 		}
 	}
@@ -1194,7 +1206,7 @@ func (d *Demo) BoardView() BoardView {
 			filtered = append(filtered, t)
 		}
 	}
-	order := []string{TaskDoing, TaskReviewing, TaskDone}
+	order := taskStatusOrder()
 	ordered := make([]*Task, 0, len(filtered))
 	for _, st := range order {
 		for _, t := range filtered {
@@ -1321,10 +1333,19 @@ func (d *Demo) HistoryView() HistoryView {
 }
 
 // UpdateHeadline 返回 14 页标题与副标题；未安装时对应定稿「v0.3.17 可用」。
+// 拒绝后与回退后不再误称「已是最新」。
 func (d *Demo) UpdateHeadline() (title, sub string) {
+	flow := d.UpdateFlowState()
 	if d.Update.AvailableVersion != "" {
-		return d.Update.AvailableVersion + " 可用",
-			"当前运行 " + d.Update.CurrentVersion + " · 仅站长点击后安装"
+		sub = "当前运行 " + d.Update.CurrentVersion + " · 仅站长点击后安装"
+		if flow.Phase == UpdateFlowRejected {
+			sub = "当前运行 " + d.Update.CurrentVersion + " · 热更新已拒绝，未执行模拟安装"
+		}
+		return d.Update.AvailableVersion + " 可用", sub
+	}
+	if flow.Phase == UpdateFlowRolledBack && flow.RolledBackVersion == d.Update.CurrentVersion {
+		return d.Update.CurrentVersion + " 已回退运行",
+			"当前运行 " + d.Update.CurrentVersion + " · 本地模拟回退，历史快照保留"
 	}
 	return d.Update.CurrentVersion + " 已是最新",
 		"当前运行 " + d.Update.CurrentVersion + " · 已在本机演示生效"
@@ -1379,11 +1400,7 @@ func validNav(nav string) bool {
 }
 
 func validBoardFilter(filter string) bool {
-	switch filter {
-	case FilterAll, FilterDoing, FilterReviewing, FilterDone:
-		return true
-	}
-	return false
+	return validTaskFilter(filter)
 }
 
 func validPaneTab(tab string) bool {
@@ -1819,6 +1836,9 @@ func (d *Demo) SetCriterion(taskID string, index int, done bool) bool {
 	if t == nil || index < 0 || index >= len(t.Criteria) {
 		return false
 	}
+	if t.Flow != nil && (t.Status == TaskDone || t.Status == TaskCancelled) {
+		return false
+	}
 	if t.Criteria[index].Done == done {
 		return true
 	}
@@ -1831,6 +1851,9 @@ func (d *Demo) SetCriterion(taskID string, index int, done bool) bool {
 func (d *Demo) ToggleCriterion(taskID string, index int) bool {
 	t := d.Task(taskID)
 	if t == nil || index < 0 || index >= len(t.Criteria) {
+		return false
+	}
+	if t.Flow != nil && (t.Status == TaskDone || t.Status == TaskCancelled) {
 		return false
 	}
 	t.Criteria[index].Done = !t.Criteria[index].Done
@@ -1853,11 +1876,30 @@ func (d *Demo) AddTaskNote(taskID, text string) bool {
 	return true
 }
 
-// ReturnTask 退回修改：状态回到进行中，轮次+1，并追加一条站长事件。
+// ReturnTask 退回修改：新流程任务开启同一执行会话的下一轮返工；
+// 旧演示任务保持原行为：状态回到进行中，轮次+1，并追加一条站长事件。
 func (d *Demo) ReturnTask(taskID, reason string) bool {
 	t := d.Task(taskID)
 	if t == nil {
 		return false
+	}
+	if t.Flow != nil && t.Status == TaskCancelled {
+		return false
+	}
+	if t.Flow != nil && !t.Flow.FromLegacy {
+		switch t.Status {
+		case TaskDoing, TaskReviewing, TaskAwaitingAcceptance:
+			trimmed := strings.TrimSpace(reason)
+			// 刚从上一轮退回、本轮尚无任何执行进度时，重复的同原因退回不再开启新一轮。
+			if t.Status == TaskDoing && t.Round > 1 &&
+				t.Flow.LastReturnFrom == t.Round-1 && t.Flow.LastReturnReason == trimmed &&
+				isFreshReworkExecution(t.Flow.execution(t.Round)) {
+				return true
+			}
+			return d.ReturnTaskRound(t.ID, t.Round, reason)
+		default:
+			return false
+		}
 	}
 	t.Status = TaskDoing
 	t.Round++
@@ -1870,11 +1912,18 @@ func (d *Demo) ReturnTask(taskID, reason string) bool {
 	return true
 }
 
-// AcceptTask 验收结案：状态改为已完成，全部验收标准勾选，并追加一条站长事件。
+// AcceptTask 验收结案：新流程任务走有条件验收（见 TaskAcceptance）；
+// 旧演示任务保持原行为：状态改为已完成，全部验收标准勾选，并追加一条站长事件。
 func (d *Demo) AcceptTask(taskID, note string) bool {
 	t := d.Task(taskID)
 	if t == nil {
 		return false
+	}
+	if t.Flow != nil && t.Status == TaskCancelled {
+		return false
+	}
+	if t.Flow != nil && !t.Flow.FromLegacy {
+		return d.acceptTaskFlow(t, note)
 	}
 	t.Status = TaskDone
 	for i := range t.Criteria {
@@ -1889,24 +1938,10 @@ func (d *Demo) AcceptTask(taskID, note string) bool {
 	return true
 }
 
-// CreateTask 新建一条本地演示任务：编号取当前最大值+1，进行中，负责人 Mio。
-// title 为空时返回 nil。
+// CreateTask 新建一条本地演示任务：编号取当前最大值+1，默认进入排队，负责人 Mio。
+// 需要开始执行时调用 StartTask；title 为空时返回 nil。
 func (d *Demo) CreateTask(title string) *Task {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return nil
-	}
-	maxID := 0
-	for _, t := range d.Tasks {
-		if n, err := strconv.Atoi(strings.TrimPrefix(t.ID, "#")); err == nil && n > maxID {
-			maxID = n
-		}
-	}
-	t := mioTask("#"+strconv.Itoa(maxID+1), title, TaskDoing, "刚刚")
-	appendTaskEvent(t, "owner", "站长", "创建任务："+title, EventViewBoth)
-	d.Tasks = append(d.Tasks, t)
-	d.bump()
-	return t
+	return d.CreateTaskFlow(title, ContactMioID, SessionMioMain)
 }
 
 // ---------------------------------------------------------------------------
@@ -1935,29 +1970,50 @@ func (d *Demo) ResolveApproval(id string, approve bool) bool {
 			appendTaskEvent(t, "owner", "站长", text, EventViewBoth)
 		}
 	}
+	if a.Kind == "hot-update" {
+		d.ensureUpdateFlowLocked()
+		if approve {
+			d.beginUpdateAttemptLocked()
+		} else {
+			f := &d.UpdateFlow
+			f.Phase = UpdateFlowRejected
+			f.RequestID = ""
+			f.LastOutcome = ""
+			f.LastError = ""
+			f.CompletedVersion = ""
+			f.Snoozed = false
+			f.Sequence++
+			d.updateFlowLive = false
+		}
+	}
 	d.bump()
 	return true
 }
 
-// Upgrade 本地演示安装可用版本：当前版本切到可用版本，旧当前快照变为可回退。
+// Upgrade 兼容旧调用：按成功路径完成一次本地模拟安装。界面统一走
+// ResolveApproval 后的模拟执行；本方法仍会补全审批与流程状态，不绕过结果记录。
 func (d *Demo) Upgrade() bool {
-	if d.Update.AvailableVersion == "" {
+	if strings.TrimSpace(d.Update.AvailableVersion) == "" {
 		return false
 	}
-	newVersion := d.Update.AvailableVersion
-	oldVersion := d.Update.CurrentVersion
-	d.Update.CurrentVersion = newVersion
-	d.Update.AvailableVersion = ""
-	for _, s := range d.Update.Snapshots {
-		if s.Version == oldVersion && s.State == SnapshotCurrent {
-			s.State = SnapshotRollback
+	d.ensureUpdateFlowLocked()
+	if ap := d.Approval(UpdateApprovalID); ap != nil && ap.Status == ApprovalPending {
+		if !d.ResolveApproval(UpdateApprovalID, true) {
+			return false
 		}
 	}
-	d.Update.Snapshots = append([]*Snapshot{
-		{Version: newVersion, State: SnapshotCurrent, Meta: "刚刚 · 仅本机演示安装"},
-	}, d.Update.Snapshots...)
-	d.bump()
-	return true
+	f := &d.UpdateFlow
+	if f.Phase != UpdateFlowRunning || !d.updateFlowLive {
+		if !d.beginUpdateAttemptLocked() {
+			return false
+		}
+		d.bump()
+	}
+	prev := f.Outcome
+	f.Outcome = UpdateOutcomeSuccess
+	ok := d.CompleteUpdateExecution(f.RequestID)
+	d.UpdateFlow.Outcome = prev
+	return ok
 }
 
 // Rollback 本地演示回退到指定快照；只允许「可回退」快照。
@@ -1974,6 +2030,19 @@ func (d *Demo) Rollback(version string) bool {
 	}
 	target.State = SnapshotCurrent
 	d.Update.CurrentVersion = target.Version
+	d.ensureUpdateFlowLocked()
+	f := &d.UpdateFlow
+	// 回退会让进行中的模拟请求过期，旧请求完成后不再生效。
+	f.Sequence++
+	f.RequestID = ""
+	f.Phase = UpdateFlowRolledBack
+	f.RolledBackVersion = target.Version
+	f.LastOutcome = ""
+	f.LastError = ""
+	f.CompletedVersion = ""
+	f.Snoozed = false
+	d.updateFlowLive = false
+	d.appendUpdateTaskEvent("回退到 " + target.Version + "（本地模拟）")
 	d.bump()
 	return true
 }

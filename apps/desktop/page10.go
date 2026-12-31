@@ -17,7 +17,8 @@ package main
 // 全部数据来自 #60 的本地演示模型：开发会话 dev 的种子消息、草稿、模型、推理
 // 强度与右侧文件数；关联任务 #12（wt/sidebar-cleanup、三个改动文件）。文件差异
 // 行与「全部文件」列表是 page10_files.go 里的本地合成样本，不读取磁盘、不调用
-// 任何真实 Git 或网络；点击关联任务走 App.GoTo(11)，切至内置浏览器走 App.GoTo(5)。
+// 任何真实 Git 或网络；点击关联任务走 App.GoTo(11)，切至内置浏览器只切换当前
+// 会话的右栏工具（#127）。
 
 import (
 	"fmt"
@@ -271,19 +272,10 @@ func p10OpenTask(a *App) {
 	a.GoTo(11)
 }
 
-// p10OpenBrowser 切到内置浏览器（第 5 页）：同步选择工程 Bot 主会话与浏览器
-// 页签，只做本地路由，不加载任何网页。
+// p10OpenBrowser 把当前会话的右栏切换到内置浏览器工具（#127）：不切换主页
+// 面、会话、消息、滚动或草稿，也不加载任何网页。
 func p10OpenBrowser(a *App) {
-	d := a.Demo()
-	if d != nil && d.Session(SessionBotMain) != nil {
-		if d.SessionID != SessionBotMain || d.Nav != NavChat || d.TaskID != "" {
-			d.OpenSession(SessionBotMain)
-		}
-		if sess := d.Session(SessionBotMain); sess != nil && sess.PaneTab != PaneBrowser {
-			d.SelectPane(PaneBrowser)
-		}
-	}
-	a.GoTo(5)
+	workspaceSelectTool(a, PaneBrowser)
 }
 
 // p10Chat 画可滚动的会话区（.chat-scroll）：左右 28、上 20、下 12，内容列最大

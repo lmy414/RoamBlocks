@@ -25,7 +25,7 @@ func tabsTestRoutes() routeTable {
 			id:    id,
 			title: "Tabs test " + tabsTwoDigits(id),
 			draw: func(a *App) {
-				ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+				ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Label("page-" + tabsTwoDigits(id))
 			},
 		}
 	}
@@ -43,7 +43,7 @@ func tabsTestRoutes() routeTable {
 					ui.Text("面板标题")
 				})
 			}
-			ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+			ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Label("panel-" + tabsTwoDigits(id))
 		}
 	}
 	return routeTable{pages: pages, panels: panels, shell: shellView}
@@ -282,36 +282,106 @@ func TestTabsSwitchSessions(t *testing.T) {
 func TestToolsSwitchPages(t *testing.T) {
 	a, tt := tabsNewTest(t, 1, 1440, 900)
 	d := a.Demo()
+	if !d.SetDraft(SessionMioMain, "Mio 草稿") {
+		t.Fatal("SetDraft mio-main failed")
+	}
 
+	// Clicking each right-pane tool changes only the active session's tool:
+	// page, session and page content stay on page 01, and the panel body
+	// reuses panel 01/02/05/09/10 for the selected tool (#127).
 	steps := []struct {
-		title   string
-		page    int
-		session string
-		pane    string
+		title string
+		pane  string
+		panel string
 	}{
-		{"历史", 2, SessionCoord, PaneHistory},
-		{"浏览器", 5, SessionBotMain, PaneBrowser},
-		{"终端", 9, SessionBotMain, PaneTerminal},
-		{"文件", 10, SessionDev, PaneFiles},
-		{"看板", 1, SessionMioMain, PaneBoard},
+		{"历史", PaneHistory, "panel-02"},
+		{"浏览器", PaneBrowser, "panel-05"},
+		{"终端", PaneTerminal, "panel-09"},
+		{"文件", PaneFiles, "panel-10"},
+		{"看板", PaneBoard, "panel-01"},
 	}
 	for _, st := range steps {
 		tabsClickRole(t, tt, ui.RoleTab, st.title)
-		if a.Page() != st.page {
-			t.Fatalf("click tool %q: page=%d, want %d", st.title, a.Page(), st.page)
+		if a.Page() != 1 {
+			t.Fatalf("click tool %q: page=%d, want 1 (tool must not switch page)", st.title, a.Page())
 		}
-		if d.SessionID != st.session {
-			t.Errorf("click tool %q: demo session=%q, want %q", st.title, d.SessionID, st.session)
+		if d.SessionID != SessionMioMain {
+			t.Errorf("click tool %q: demo session=%q, want %q", st.title, d.SessionID, SessionMioMain)
 		}
-		if s := d.Session(st.session); s == nil || s.PaneTab != st.pane {
+		if s := d.Session(SessionMioMain); s == nil || s.PaneTab != st.pane {
 			t.Errorf("click tool %q: demo pane=%v, want %q", st.title, s, st.pane)
 		}
 		if info := tabsRole(t, tt, ui.RoleTab, st.title); !info.Selected {
 			t.Errorf("click tool %q: tab not selected", st.title)
 		}
+		if _, ok := tt.Find(st.panel); !ok {
+			t.Errorf("click tool %q: right panel %q missing; texts %q", st.title, st.panel, tt.Texts())
+		}
+		if _, ok := tt.Find("page-01"); !ok {
+			t.Errorf("click tool %q: main page-01 content disappeared", st.title)
+		}
+		if got := d.Draft(SessionMioMain); got != "Mio 草稿" {
+			t.Errorf("click tool %q: draft changed to %q", st.title, got)
+		}
 	}
 
-	// Page 17 shares bot-main with page 05/09 and shows 历史 selected.
+	// Each session remembers its own tool and draft: Mio keeps 终端 while Bot
+	// switches to 文件, and switching back restores both.
+	tabsClickRole(t, tt, ui.RoleTab, "终端")
+	tabsClickRole(t, tt, ui.RoleTab, "RoamBlocks 工程 Bot")
+	if a.Page() != 5 || d.SessionID != SessionBotMain {
+		t.Fatalf("bot tab: page=%d session=%q, want 5 bot-main", a.Page(), d.SessionID)
+	}
+	if info := tabsRole(t, tt, ui.RoleTab, "浏览器"); !info.Selected {
+		t.Error("bot session should start with its default 浏览器 tool")
+	}
+	if !d.SetDraft(SessionBotMain, "Bot 草稿") {
+		t.Fatal("SetDraft bot-main failed")
+	}
+	tabsClickRole(t, tt, ui.RoleTab, "文件")
+	if a.Page() != 5 {
+		t.Fatalf("click 文件 on page 05: page=%d, want 5", a.Page())
+	}
+	if s := d.Session(SessionBotMain); s == nil || s.PaneTab != PaneFiles {
+		t.Errorf("bot pane after 文件 = %+v, want files", s)
+	}
+	if _, ok := tt.Find("panel-10"); !ok {
+		t.Errorf("file panel not shown on page 05; texts %q", tt.Texts())
+	}
+
+	tabsClickRole(t, tt, ui.RoleButton, "Mio")
+	home := testTabsHomeTab(t, tt)
+	tt.ClickAt(home.Bounds.Center())
+	tt.Frame()
+	if a.Page() != 1 || d.SessionID != SessionMioMain {
+		t.Fatalf("home tab: page=%d session=%q, want 1 mio-main", a.Page(), d.SessionID)
+	}
+	if info := tabsRole(t, tt, ui.RoleTab, "终端"); !info.Selected {
+		t.Error("Mio should restore its remembered 终端 tool")
+	}
+	if _, ok := tt.Find("panel-09"); !ok {
+		t.Errorf("Mio's terminal panel not restored; texts %q", tt.Texts())
+	}
+	if got := d.Draft(SessionMioMain); got != "Mio 草稿" {
+		t.Errorf("Mio draft after switching back = %q", got)
+	}
+
+	tabsClickRole(t, tt, ui.RoleTab, "RoamBlocks 工程 Bot")
+	if a.Page() != 5 || d.SessionID != SessionBotMain {
+		t.Fatalf("return bot tab: page=%d session=%q", a.Page(), d.SessionID)
+	}
+	if info := tabsRole(t, tt, ui.RoleTab, "文件"); !info.Selected {
+		t.Error("Bot should restore its remembered 文件 tool")
+	}
+	if _, ok := tt.Find("panel-10"); !ok {
+		t.Errorf("Bot's file panel not restored; texts %q", tt.Texts())
+	}
+	if got := d.Draft(SessionBotMain); got != "Bot 草稿" {
+		t.Errorf("Bot draft after switching back = %q", got)
+	}
+
+	// Single-page sample routes still select the design tool: page 17 opens
+	// Bot's history tool and page 08 keeps page 01's Mio session.
 	a.GoTo(17)
 	tt.Frame()
 	if info := tabsRole(t, tt, ui.RoleTab, "历史"); !info.Selected {
@@ -320,21 +390,8 @@ func TestToolsSwitchPages(t *testing.T) {
 	if info := tabsRole(t, tt, ui.RoleTab, "RoamBlocks 工程 Bot"); !info.Selected {
 		t.Errorf("page 17: bot tab not selected")
 	}
-	// Page 08 overlays page 01: 看板 selected and bot's draft stays intact.
-	if !d.SetDraft(SessionBotMain, "终端草稿") {
-		t.Fatal("SetDraft bot-main failed")
-	}
-	a.GoTo(8)
-	tt.Frame()
-	if info := tabsRole(t, tt, ui.RoleTab, "看板"); !info.Selected {
-		t.Errorf("page 08: 看板 not selected")
-	}
-	tabsClickRole(t, tt, ui.RoleTab, "看板")
-	if a.Page() != 1 || d.SessionID != SessionMioMain {
-		t.Errorf("page 08 tool click: page=%d session=%q, want 1 mio-main", a.Page(), d.SessionID)
-	}
-	if got := d.Draft(SessionBotMain); got != "终端草稿" {
-		t.Errorf("bot draft after tool switch = %q, want 终端草稿", got)
+	if got := d.Draft(SessionBotMain); got != "Bot 草稿" {
+		t.Errorf("page 17 sample changed bot draft: %q", got)
 	}
 }
 

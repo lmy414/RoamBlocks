@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -213,8 +214,8 @@ func TestP14RollbackConfirmInPlace(t *testing.T) {
 	}
 }
 
-// TestP14UpgradeOnlyChangesDemoState 核对「升级并热更新」只切换演示版本：
-// 出现刚安装的当前快照、旧版本变成可回退，主操作消失，不再能重复升级。
+// TestP14UpgradeOnlyChangesDemoState 核对「升级并热更新」统一进入模拟执行：
+// 点击后先显示执行中且版本未变，跨过模拟时长成功后才切换版本并生成快照。
 func TestP14UpgradeOnlyChangesDemoState(t *testing.T) {
 	a := NewApp()
 	d := a.Demo()
@@ -224,6 +225,14 @@ func TestP14UpgradeOnlyChangesDemoState(t *testing.T) {
 	if err := tr.Click("升级并热更新"); err != nil {
 		t.Fatalf("click upgrade: %v", err)
 	}
+	if d.Update.CurrentVersion != "v0.3.16" || d.Update.AvailableVersion != "v0.3.17" {
+		t.Fatalf("running update changed version early: %+v", d.Update)
+	}
+	p14WantText(t, tr, "running", []string{"模拟执行中…", "模拟执行中 · 正在模拟应用 v0.3.17"})
+	if tr.HasExactText("升级并热更新") {
+		t.Error("upgrade button still clickable while running")
+	}
+	tr.Advance(700 * time.Millisecond)
 	if d.Update.CurrentVersion != "v0.3.17" || d.Update.AvailableVersion != "" {
 		t.Fatalf("update state = %+v, want current v0.3.17 with nothing available", d.Update)
 	}
@@ -233,6 +242,7 @@ func TestP14UpgradeOnlyChangesDemoState(t *testing.T) {
 		"刚刚 · 仅本机演示安装",
 		"回退到此版本 v0.3.16",
 		"回退到此版本 v0.3.15",
+		"模拟执行成功 · 当前运行 v0.3.17，v0.3.16 可回退",
 	})
 	if tr.HasText("升级并热更新") {
 		t.Error("upgrade button still shows after installing")

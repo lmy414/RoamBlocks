@@ -156,6 +156,7 @@ func p18ModeAria(mode int) string {
 
 // p18Draw 画第 18 页。本页不套外壳，自己铺满整窗并应用深色主题。
 func p18Draw(a *App) {
+	updateFlowBind(a)
 	st := p18StateOf(a)
 	c := palette(false)
 	size := ui.Current().Size()
@@ -477,6 +478,35 @@ func p18UserBubble(text string, c Colors) {
 	})
 }
 
+// p18ReviewReply 按共享审批与模拟执行状态给审查回复文案，结果出现后不再
+// 停在等待批准。
+func p18ReviewReply(d *Demo) string {
+	if d == nil {
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+	current := strings.TrimSpace(d.Update.CurrentVersion)
+	ap := d.Approval(p18ApprovalID)
+	flow := d.UpdateFlowState()
+	if ap != nil && ap.Status == ApprovalRejected {
+		return "热更新已拒绝，未执行模拟，版本保持 " + current + "。"
+	}
+	if ap != nil && ap.Status != ApprovalApproved {
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+	switch flow.Phase {
+	case UpdateFlowRunning:
+		return "已批准热更新，正在本地模拟执行；不会执行真实命令或改动正式环境。"
+	case UpdateFlowFailed, UpdateFlowStale:
+		return "已批准热更新，但本地模拟执行失败：版本保持 " + current + "，可重试模拟执行。"
+	case UpdateFlowSucceeded:
+		return "本地模拟执行成功：已更新到 " + current + "，可在更新与审批队列回退到 " + flow.BaseVersion + "。"
+	case UpdateFlowRolledBack:
+		return "已回退到 " + current + "，会话、任务与草稿保留。"
+	default:
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+}
+
 // p18BotMessage 是 Mio 的回复：头像、时间、工具行与说明文字。
 func p18BotMessage(a *App, c Colors) {
 	p := palette(false)
@@ -504,7 +534,7 @@ func p18BotMessage(a *App, c Colors) {
 				s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.BorderColor(p.Strong)),
-			).Label("独立审查 #14 · 通过").OnClick(func() { a.GoTo(3) })
+			).Label("独立审查 #14 · 通过").OnClick(func() { workspaceOpenSession(a, SessionReview) })
 			row.Children(func() {
 				icon("shield", 14, p.Muted)
 				ui.Text("独立审查 #14 · 通过").Style(
@@ -514,19 +544,20 @@ func p18BotMessage(a *App, c Colors) {
 				)
 				icon("chevron-right", 14, p.Subtle)
 			})
-			ui.Text("已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。").Style(
+			ui.Text(p18ReviewReply(a.Demo())).Style(
 				s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")),
 			)
 		})
 	})
 }
 
-// p18ApprovalBlock 是对话底部的热更新确认卡（.tool-block）。状态取自共享的
-// hot-update-14：批准按钮调用 Demo.ResolveApproval，与 03/14 页同步。
+// p18ApprovalBlock 是对话底部的热更新确认卡（.tool-block）。审批来自共享的
+// hot-update-14，批准后进入模拟执行，与 03/14 页共用同一份流程结果。
 func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
 	d := a.Demo()
 	ap := d.Approval(p18ApprovalID)
+	flow := d.UpdateFlowState()
 	status := ApprovalPending
 	version := "v0.3.17"
 	if ap != nil && ap.Status != "" {
@@ -541,6 +572,14 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 	switch status {
 	case ApprovalApproved:
 		title = "热更新已批准"
+		switch flow.Phase {
+		case UpdateFlowSucceeded:
+			title = "热更新已完成"
+		case UpdateFlowFailed, UpdateFlowStale:
+			title = "热更新模拟失败"
+		case UpdateFlowRolledBack:
+			title = "热更新已回退"
+		}
 	case ApprovalRejected:
 		title = "热更新已拒绝"
 	}
@@ -555,13 +594,22 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 			s.Padding(0, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 		).Children(func() {
-			switch status {
-			case ApprovalApproved:
-				kitDot(false, kitToneOK)
-			case ApprovalRejected:
-				kitDot(false, kitToneErr)
-			default:
-				kitBeacon(false, kitToneWarn)
+			if status == ApprovalApproved && flow.Phase == UpdateFlowRunning {
+				kitSpinRing()
+			} else {
+				switch status {
+				case ApprovalApproved:
+					switch flow.Phase {
+					case UpdateFlowFailed, UpdateFlowStale:
+						kitDot(false, kitToneErr)
+					default:
+						kitDot(false, kitToneOK)
+					}
+				case ApprovalRejected:
+					kitDot(false, kitToneErr)
+				default:
+					kitBeacon(false, kitToneWarn)
+				}
 			}
 			ui.Text(title).Style(
 				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
@@ -579,27 +627,45 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 				ui.Row().Style(
 					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 				).Children(func() {
-					kitTouchButton(false, kitBtnSecondary, "稍后", func() { sl.postponed.Set(true) })
+					kitTouchButton(false, kitBtnSecondary, "稍后", func() { d.SetUpdateSnoozed(true) })
 					kitTouchButton(false, kitBtnPrimary, "批准热更新", func() {
-						a.Demo().ResolveApproval(p18ApprovalID, true)
+						updateFlowApprove(a, p18ApprovalID)
 					})
 				})
-				if sl.postponed.Get() {
+				if flow.Snoozed {
 					ui.Text("已稍后提醒 · 仍待确认").Style(
 						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					)
 				}
 				return
 			}
-			note := "已拒绝（本地模拟，未执行任何命令）"
-			col := kitToneText(false, kitToneErr)
-			if status == ApprovalApproved {
-				note = "已批准并热更新（本地模拟，未执行任何命令）"
+			if status == ApprovalRejected {
+				ui.Text("已拒绝（本地模拟，未执行任何命令）").Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
+				)
+				return
+			}
+			note := "模拟执行中（本地演示：未执行任何命令）"
+			col := kitToneText(false, kitToneLive)
+			switch flow.Phase {
+			case UpdateFlowSucceeded:
+				note = "模拟执行成功：已更新到 " + d.Update.CurrentVersion + "（本地模拟）"
 				col = kitToneText(false, kitToneOK)
+			case UpdateFlowFailed, UpdateFlowStale:
+				note = "模拟执行失败：版本保持 " + d.Update.CurrentVersion + "（本地模拟）"
+				col = kitToneText(false, kitToneErr)
+			case UpdateFlowRolledBack:
+				note = "已回退：当前运行 " + d.Update.CurrentVersion + "（本地模拟）"
+				col = p.Muted
 			}
 			ui.Text(note).Style(
 				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
 			)
+			if flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
+				kitTouchButton(false, kitBtnSecondary, "重试模拟执行", func() {
+					updateFlowRetry(a)
+				})
+			}
 		})
 	})
 }
@@ -721,12 +787,16 @@ func p18NavBar(a *App, c Colors) {
 			if active {
 				col = p.Ink
 			}
+			onClick := func() { a.GoTo(t.page) }
+			if t.page == 1 {
+				onClick = func() { workspaceOpenSession(a, SessionMioMain) }
+			}
 			el := ui.Button("").Style(
 				s.Grow(1), s.Height(55), s.MinHeight(44), s.NoShrink(true),
 				s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(2),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.TextColor(col), s.Cursor(s.CursorPointer),
-			).Label(t.label).OnClick(func() { a.GoTo(t.page) })
+			).Label(t.label).OnClick(onClick)
 			el.Children(func() {
 				icon(t.icon, 18, col)
 				ui.Text(t.label).Style(
@@ -836,9 +906,22 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	sub := "热更新待你确认"
 	switch ap := d.Approval(p18ApprovalID); {
 	case ap != nil && ap.Status == ApprovalApproved:
-		sub = "热更新已批准"
+		switch d.UpdateFlowState().Phase {
+		case UpdateFlowSucceeded:
+			sub = "已更新到 " + d.Update.CurrentVersion
+		case UpdateFlowFailed, UpdateFlowStale:
+			sub = "热更新模拟失败"
+		case UpdateFlowRolledBack:
+			sub = "已回退到 " + d.Update.CurrentVersion
+		default:
+			sub = "热更新已批准"
+		}
 	case ap != nil && ap.Status == ApprovalRejected:
 		sub = "热更新已拒绝"
+	default:
+		if d.UpdateFlowState().Snoozed {
+			sub = "热更新稍后提醒"
+		}
 	}
 	coordTitle, devTitle, reviewTitle := "统筹", "开发 · 侧栏重构", "独立审查 · #14"
 	if sess := d.Session(SessionCoord); sess != nil && strings.TrimSpace(sess.Title) != "" {
@@ -877,7 +960,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 				s.Background(p.Active()), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(p.Active())),
-			).Label(mioName).OnClick(func() { a.GoTo(1) })
+			).Label(mioName).OnClick(func() { workspaceOpenSession(a, SessionMioMain) })
 			row.Children(func() {
 				avatar(true, 28)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
@@ -936,7 +1019,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 						s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 						s.Cursor(s.CursorPointer), kitButtonMotion,
 						s.Hover(s.Background(p.Hover())),
-					).Label(botName).OnClick(func() { a.GoTo(5) })
+					).Label(botName).OnClick(func() { workspaceOpenSession(a, SessionBotMain) })
 					botRow.Children(func() {
 						avatar(false, 28)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
@@ -974,7 +1057,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 						).Children(func() {
 							if coordShown {
 								p18SubRow(coordTitle, func() { icon("git-branch", 13, p.Muted) },
-									func() { a.GoTo(2) })
+									func() { workspaceOpenSession(a, SessionCoord) })
 							}
 							if devShown || reviewShown {
 								ui.Column().Style(
@@ -983,10 +1066,10 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 									s.Direction(s.Vertical), s.Gap(1),
 								).Children(func() {
 									if devShown {
-										p18SubRow(devTitle, func() { kitSpinRing() }, func() { a.GoTo(10) })
+										p18SubRow(devTitle, func() { kitSpinRing() }, func() { workspaceOpenSession(a, SessionDev) })
 									}
 									if reviewShown {
-										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { a.GoTo(3) })
+										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { workspaceOpenSession(a, SessionReview) })
 									}
 								})
 							}

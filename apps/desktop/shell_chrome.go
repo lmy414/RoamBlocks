@@ -51,7 +51,7 @@ func drawSettingsHeader(a *App, th shellColors, size ui.Reader[ui.Size]) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.TextColor(p.Muted), s.Cursor(s.CursorPointer), shellHoverMotion,
 				s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-			)).Label("返回工作台").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(1) })
+			)).Label("返回工作台").Role(ui.RoleButton).Focusable().OnClick(func() { workspaceOpenSession(a, SessionMioMain) })
 			back.Children(func() {
 				icon("arrow-left", 15, p.Muted)
 				ui.Text("返回工作台").Style(

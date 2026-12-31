@@ -6,8 +6,9 @@ package main
 // whose actions live there lose their entry. The narrow workbench drawer now
 // offers one row for the current page's panel:
 //
-//   - tools pages 01/02/05/09/10/17: 本页工具 · 看板/历史/浏览器/终端/文件,
-//     showing #62's tools row and App.DrawPanel inside a left sheet;
+//   - tools pages 01/02/05/09/10/17: 本页工具 · <current session's active tool>,
+//     showing #62's tools row and the active tool's panel inside a left sheet;
+//     switching tools inside the sheet stays in the sheet and conversation (#127);
 //   - self-titled detail panels 06/11: 本页详情 · 长期记忆/交付与检查, reusing
 //     their own 52px title and body with a 返回正文 row (they carry no close
 //     button of their own).
@@ -31,9 +32,22 @@ type shellNarrowToolSpec struct {
 	detail bool   // self-titled 06/11: own title row, plus a 返回正文 row
 }
 
-// shellNarrowToolSpecFor maps the pages whose right panel has no narrow home
-// of its own. 08/12 are overlays, 13/14 inline their details at narrow widths
-// and 18 draws itself, so they are intentionally absent.
+// shellNarrowDetailSpecFor maps the self-titled detail pages 06/11, whose
+// panels keep their own 52px heading. 13/14 inline their details at narrow
+// widths, 08/12 are full-window overlays and 18 draws itself.
+func shellNarrowDetailSpecFor(page int) (shellNarrowToolSpec, bool) {
+	switch page {
+	case 6:
+		return shellNarrowToolSpec{label: "长期记忆", icon: "brain", detail: true}, true
+	case 11:
+		return shellNarrowToolSpec{label: "交付与检查", icon: "shield", detail: true}, true
+	}
+	return shellNarrowToolSpec{}, false
+}
+
+// shellNarrowToolSpecFor returns the design page's sample tool entry. The live
+// entry follows the current session's active tool in shellNarrowToolSpecNow
+// (#127); this keeps the single-page sample mapping used by tests/fallback.
 func shellNarrowToolSpecFor(page int) (shellNarrowToolSpec, bool) {
 	switch page {
 	case 1:
@@ -56,6 +70,23 @@ func shellNarrowToolSpecFor(page int) (shellNarrowToolSpec, bool) {
 	return shellNarrowToolSpec{}, false
 }
 
+// shellNarrowToolSpecNow resolves the narrow entry from the current page and
+// active tool, so after switching a tool the drawer entry names that tool on
+// any tool page instead of a fixed page mapping.
+func shellNarrowToolSpecNow(a *App, page int) (shellNarrowToolSpec, bool) {
+	if spec, ok := shellNarrowDetailSpecFor(page); ok {
+		return spec, true
+	}
+	if page == 8 || !shellPageHasTools(page) {
+		return shellNarrowToolSpec{}, false
+	}
+	spec, ok := workspaceToolByPane(workspaceActiveToolNow(a, page))
+	if !ok {
+		return shellNarrowToolSpec{}, false
+	}
+	return shellNarrowToolSpec{label: spec.label, icon: spec.icon}, true
+}
+
 // shellNarrowToolEntryText is the visible and accessible label of the drawer
 // row (and the sheet's dialog label).
 func shellNarrowToolEntryText(spec shellNarrowToolSpec) string {
@@ -72,10 +103,19 @@ func appPanelRegistered(a *App, page int) bool {
 }
 
 // shellNarrowToolEntry returns the drawer entry when page has an eligible
-// registered panel.
+// right pane for the current tool (or a self-titled detail panel).
 func shellNarrowToolEntry(a *App, page int) (shellNarrowToolSpec, bool) {
-	spec, ok := shellNarrowToolSpecFor(page)
-	if !ok || !appPanelRegistered(a, page) {
+	spec, ok := shellNarrowToolSpecNow(a, page)
+	if !ok {
+		return shellNarrowToolSpec{}, false
+	}
+	if spec.detail {
+		if !appPanelRegistered(a, page) {
+			return shellNarrowToolSpec{}, false
+		}
+		return spec, true
+	}
+	if workspacePanelPageNow(a, page) == 0 {
 		return shellNarrowToolSpec{}, false
 	}
 	return spec, true
@@ -138,7 +178,16 @@ func drawMobileToolSheet(a *App, st *shellState, page int, th shellColors, size 
 			s.Background(s.RGBA(0, 0, 0, 0.52)),
 			s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Stretch),
 		))
-		panel.Label(shellNarrowToolEntryText(spec))
+		panel.Label(func() string {
+			if spec.detail {
+				return shellNarrowToolEntryText(spec)
+			}
+			workspaceWatch(a)
+			if cur, ok := shellNarrowToolEntry(a, page); ok {
+				return shellNarrowToolEntryText(cur)
+			}
+			return shellNarrowToolEntryText(spec)
+		})
 		panel.Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width * 0.84
@@ -157,18 +206,30 @@ func drawMobileToolSheet(a *App, st *shellState, page int, th shellColors, size 
 		panel.Children(func() {
 			if spec.detail {
 				drawMobileToolBackRow(th, closeSheet)
-			} else if tools := shellToolsFn(); tools != nil {
-				// #62 draws the 52px tools row (tabs + close). Its close
-				// calls App.TogglePanel, which closes this sheet on narrow
-				// windows without touching the desktop panel state.
-				ui.Dynamic(func() { tools(a) })
-			} else {
-				drawPaneToolsFallback(a, th)
+				ui.Column().Style(s.Of(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+					s.Direction(s.Vertical), s.Overflow(s.Clip),
+				)).Children(a.DrawPanel)
+				return
 			}
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-				s.Direction(s.Vertical), s.Overflow(s.Clip),
-			)).Children(a.DrawPanel)
+			// Tool pages switch tools inside the sheet without closing it or
+			// touching the conversation (#127): the header tabs and the body
+			// both follow the current session's active tool.
+			ui.Dynamic(func() {
+				workspaceWatch(a)
+				if tools := shellToolsFn(); tools != nil {
+					// #62 draws the 52px tools row (tabs + close). Its close
+					// calls App.TogglePanel, which closes this sheet on narrow
+					// windows without touching the desktop panel state.
+					tools(a)
+				} else {
+					drawPaneToolsFallback(a, th)
+				}
+				ui.Column().Style(s.Of(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+					s.Direction(s.Vertical), s.Overflow(s.Clip),
+				)).Children(a.DrawPanel)
+			})
 		})
 	})
 }
