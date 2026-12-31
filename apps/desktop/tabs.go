@@ -481,6 +481,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 			})
 		})
 
+		// Global notification entry (#148): visible on wide and narrow windows on
+		// every page with the top chrome.
+		notificationBellButton(a, light)
+
 		// Global simulated connection toggle (#138): visible on wide and narrow
 		// windows on every page with the top chrome.
 		connectionToggle(a, light)
