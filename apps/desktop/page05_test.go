@@ -830,7 +830,7 @@ func TestP05FullOverlayCtrlKAndNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Key(ui.Cmd, ui.KeyK)
-	if a.Page() != 8 || p05StateFor(a).full {
+	if a.Page() != p05Page || p05StateFor(a).full {
 		t.Fatalf("Ctrl+K from full preview: page=%d full=%v", a.Page(), p05StateFor(a).full)
 	}
 	if !tr.HasText("命令面板") || !tr.Focused("搜索会话、任务或命令") {

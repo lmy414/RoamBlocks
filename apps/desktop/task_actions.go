@@ -88,7 +88,11 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 				kitButton(false, kitBtnPrimary, "模拟提交", func() {
 					st.opNotice.Set("")
 					if !d.SimulateTaskExecution(t.ID) {
-						st.opNotice.Set("当前状态不能模拟提交")
+						reason := d.TaskExecutionBudgetBlocked(t.ID)
+						if reason == "" {
+							reason = "当前状态不能模拟提交"
+						}
+						st.opNotice.Set(reason)
 					} else {
 						delegateSyncAfterTask(a, t.ID)
 					}
@@ -120,7 +124,11 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 				kitButton(false, kitBtnPrimary, passLabel, func() {
 					st.opNotice.Set("")
 					if !d.ReviewTask(t.ID, round, true, "") {
-						st.opNotice.Set("当前状态不能审查通过")
+						reason := d.TaskReviewBudgetBlocked(t.ID, round)
+						if reason == "" {
+							reason = "当前状态不能审查通过"
+						}
+						st.opNotice.Set(reason)
 					} else {
 						delegateSyncAfterTask(a, t.ID)
 					}
@@ -159,6 +167,12 @@ func p11FlowOps(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 				)
 			}
 		})
+		if t.Status == TaskQueued || t.Status == TaskDoing || t.Status == TaskPaused || t.Status == TaskReviewing {
+			ui.Dynamic(func() {
+				_ = a.DemoVersion().Get()
+				usageBlockedNotice(a, t.ID, false, c)
+			})
+		}
 		ui.Dynamic(func() {
 			if msg := st.opNotice.Get(); msg != "" {
 				ui.Text("操作未执行："+msg).Style(
@@ -249,7 +263,11 @@ func p11ReviewRejectPopover(a *App, d *Demo, t *Task, st *p11State, btn ui.Eleme
 			st.opNote.Set("")
 			st.opNotice.Set("")
 			if !d.ReviewTask(t.ID, round, false, note) {
-				st.opNotice.Set("当前状态不能" + rejectLabel)
+				reason := d.TaskReviewBudgetBlocked(t.ID, round)
+				if reason == "" {
+					reason = "当前状态不能" + rejectLabel
+				}
+				st.opNotice.Set(reason)
 			} else {
 				delegateSyncAfterTask(a, t.ID)
 			}

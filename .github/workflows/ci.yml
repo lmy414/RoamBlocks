@@ -87,6 +87,59 @@ jobs:
         if: needs.guard.outputs.docs-only != 'true'
         run: npx pi-roam plugin check .
 
+  mio-service:
+    needs: guard
+    if: ${{ !cancelled() }}
+    name: Mio 独立服务
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/mio
+    steps:
+      - if: needs.guard.outputs.docs-only == 'true'
+        working-directory: .
+        run: echo "纯文档改动，免构建和测试"
+      - uses: actions/checkout@v4
+        if: needs.guard.outputs.docs-only != 'true'
+      - uses: actions/setup-node@v4
+        if: needs.guard.outputs.docs-only != 'true'
+        with:
+          node-version: 26.15.1
+      - if: needs.guard.outputs.docs-only != 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm ci --prefix workspace --ignore-scripts
+          node contract.mjs --check
+          npm test
+          npm test --prefix workspace
+          if [ -f runtime/package-lock.json ]; then
+            npm ci --prefix runtime --ignore-scripts
+            npm test --prefix runtime
+          fi
+      - uses: actions/setup-go@v6
+        if: needs.guard.outputs.docs-only != 'true'
+        with:
+          go-version-file: services/mio/workspace/native/go.mod
+          cache: false
+      - name: Windows 受限终端构建和静态检查
+        if: needs.guard.outputs.docs-only != 'true'
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+        run: |
+          go -C workspace/native vet ./...
+          go -C workspace/native build -trimpath -o "$RUNNER_TEMP/mio-terminal.exe" .
+      - name: 核对运行时接口类型和格式
+        if: needs.guard.outputs.docs-only != 'true'
+        run: |
+          npm ci --prefix ../../plugins/roamblocks-starter --ignore-scripts
+          tools=../../plugins/roamblocks-starter/node_modules/.bin
+          "$tools/tsc" --noEmit --strict --target esnext --module nodenext runtime.ts
+          "$tools/biome" check --config-path=biome.json --error-on-warnings ./*.mjs ./*.ts
+
   mygo:
     needs: guard
     if: ${{ !cancelled() }}

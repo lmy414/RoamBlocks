@@ -120,6 +120,7 @@ func (d *Demo) NormalizeModelState() {
 		d.normalizeModelConfig(d.ModelConfig)
 	}
 	d.syncModelEffective()
+	d.NormalizeUsageState()
 }
 
 func (d *Demo) ensureModelConfig() *ModelConfig {
