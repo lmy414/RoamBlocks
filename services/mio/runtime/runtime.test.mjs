@@ -3,15 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createRuntime } from "./index.mjs";
-import { validateAttachments } from "./pi.mjs";
+import { createRuntime, validateAttachments } from "./index.mjs";
 import { projectFile } from "../../../plugins/roamblocks-bridge/files.ts";
 
 test("未配置原生运行时仍可查询和关闭", async () => {
 	const runtime = await createRuntime();
 	assert.equal(runtime.status().available, false);
 	assert.deepEqual(runtime.models(), []);
-	await assert.rejects(runtime.run({}, {}), { code: "UNAVAILABLE" });
+	assert.equal(runtime.validateAttachments, validateAttachments);
+	await assert.rejects(runtime.run({}, {}), { code: "UNAVAILABLE", beforeSubmit: true });
+	await assert.rejects(
+		runtime.recover({}, {}),
+		(error) => error.code === "UNAVAILABLE" && !error.beforeSubmit,
+	);
 	await runtime.close();
 	await runtime.close();
 });
@@ -26,11 +30,14 @@ test("附件在上传前校验编码和原生提及预算", () => {
 		{ data: "AA==" },
 		{ data: "/w==" },
 	])
-		assert.throws(() => validateAttachments([{ ...file, ...bad }]), { code: "INVALID_ARGUMENT" });
+		assert.throws(() => validateAttachments([{ ...file, ...bad }]), {
+			code: "INVALID_ARGUMENT",
+			beforeSubmit: true,
+		});
 	assert.throws(() => validateAttachments([{ ...file, data: Buffer.alloc(51201).toString("base64") }]), {
 		code: "LIMIT",
 	});
-	assert.throws(() => validateAttachments(Array(21).fill(file)), { code: "LIMIT" });
+	assert.throws(() => validateAttachments(Array(21).fill(file)), { code: "LIMIT", beforeSubmit: true });
 });
 
 test("项目工具仅暴露授权路径，读写权限独立", (t) => {

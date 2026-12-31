@@ -46,7 +46,14 @@ type Identity = {
 	machine: MachineId;
 	parent: WorkspaceId;
 };
-type Active = { identity: Identity; request: string; write: boolean; paths: string[]; changed: Set<string> };
+type Active = {
+	identity: Identity;
+	request: string;
+	write: boolean;
+	paths: string[];
+	changed: Set<string>;
+	expires: number;
+};
 function requireValid(value: unknown) {
 	if (!value) throw forbidden("Mio 原生授权无效");
 }
@@ -188,13 +195,15 @@ export default defineFacet((host) => {
 			return {
 				act: async (call, context) => {
 					const job = active.get(session);
-					requireValid(job && job.request === call.request);
+					requireValid(job && job.request === call.request && job.expires > Date.now());
 					const current = job!;
 					const { baseUrl, api } = await runtime.value.host.root(
 						(root) => verify(root, current.identity),
 						context,
 					);
-					requireValid(active.get(session) === current && !context.abortSignal?.aborted);
+					requireValid(
+						active.get(session) === current && current.expires > Date.now() && !context.abortSignal?.aborted,
+					);
 					if (call.op === "check")
 						return {
 							model: current.identity.model,
@@ -283,6 +292,7 @@ export default defineFacet((host) => {
 						);
 						const identity = { session, owner, parent, machine, folder, model, agent: args.agent };
 						const running = active.get(session);
+						if (running && running.expires <= Date.now()) active.delete(session);
 						if (op === "release") {
 							requireValid(!running || running.request === request);
 							active.delete(session);
@@ -294,12 +304,15 @@ export default defineFacet((host) => {
 							op === "verify" && !running && (args as { update?: boolean }).update === true,
 						);
 						if (op === "verify") return { ok: true };
-						if (op === "read") return (await root.get(Receipt, { session })).get({ request }, root);
+						if (op === "read") {
+							if (running?.request === request && active.has(session)) running.expires = Date.now() + 30000;
+							return (await root.get(Receipt, { session })).get({ request }, root);
+						}
 						if (op === "arm") {
 							const receipt = await (await root.get(Receipt, { session })).get({ request }, root);
 							requireValid(receipt === null);
 							requireValid(
-								!running &&
+								!active.has(session) &&
 									Array.isArray(args.paths) &&
 									args.paths.every((path) => typeof path === "string") &&
 									typeof args.write === "boolean" &&
@@ -311,11 +324,14 @@ export default defineFacet((host) => {
 								paths: args.paths,
 								write: args.write,
 								changed: new Set(),
+								expires: Date.now() + 30000,
 							});
 							return { ok: true };
 						}
 						requireValid(
-							running?.request === request && request.startsWith("inputs:plugin:" + bridgePlugin.name + ":"),
+							running?.request === request &&
+								active.has(session) &&
+								request.startsWith("inputs:plugin:" + bridgePlugin.name + ":"),
 						);
 						await (await root.get(SessionControl, { session })).send(
 							{

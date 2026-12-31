@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { connect, validateAttachments } from "./pi.mjs";
 import { ensure, failure, storage } from "./scope.mjs";
+export { validateAttachments };
 
 function prompt(job, paths) {
 	const parts = [];
@@ -134,6 +135,17 @@ export async function createRuntime(options = {}) {
 		return { provider: choice.provider, model: choice.model, thinking: choice.thinking ?? "off" };
 	}
 	async function run(job, context, recover = false) {
+		let beforeSubmit = !recover;
+		try {
+			return await perform(job, context, recover, () => {
+				beforeSubmit = false;
+			});
+		} catch (error) {
+			if (beforeSubmit) error.beforeSubmit = true;
+			throw error;
+		}
+	}
+	async function perform(job, context, recover, submitting) {
 		ensure(online(), "UNAVAILABLE");
 		ensure(!tasks.has(job.sessionId), "CONFLICT");
 		ensure(!context.signal.aborted, "CANCELLED");
@@ -174,6 +186,7 @@ export async function createRuntime(options = {}) {
 				db.reserve(job, binding, choice);
 				await live.invoke("arm", { ...body, paths, write: job.grant.write }, signal);
 				armed = true;
+				submitting();
 				if (person) await live.submit(session, job.requestId, text, job.attachments, signal);
 				else {
 					await live.invoke("send", { ...body, text }, signal);
@@ -217,9 +230,10 @@ export async function createRuntime(options = {}) {
 			}
 			return reply(job, receipt, head);
 		} catch (error) {
-			if (signal.aborted && !controller.signal.aborted && task.body)
+			if (signal.aborted && !controller.signal.aborted && task.body && armed)
 				await live.stop(task.body.session, AbortSignal.timeout(10000)).catch(() => {});
 			if (context.signal.aborted) failure("CANCELLED");
+			if (error.beforeSubmit === true) throw error;
 			if (
 				[
 					"FORBIDDEN",
@@ -264,13 +278,24 @@ export async function createRuntime(options = {}) {
 		closed = true;
 		await Promise.allSettled(
 			[...tasks.values()].map(async (task) => {
-				if (task.body && live?.available()) await live.stop(task.body.session, AbortSignal.timeout(10000));
-				task.controller.abort();
+				try {
+					if (task.body && live?.available()) await live.stop(task.body.session, AbortSignal.timeout(10000));
+				} finally {
+					task.controller.abort();
+				}
 			}),
 		);
 		await connecting;
 		await live?.close();
 		db?.close();
 	}
-	return { status, models, run, recover: (job, context) => run(job, context, true), stop, close };
+	return {
+		status,
+		models,
+		validateAttachments,
+		run,
+		recover: (job, context) => run(job, context, true),
+		stop,
+		close,
+	};
 }

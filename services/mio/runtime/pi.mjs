@@ -26,7 +26,7 @@ export async function loadPi(root) {
 
 export function validateAttachments(items) {
 	if (!Array.isArray(items) || items.length > 20)
-		throw Object.assign(Error("附件数量超限"), { code: "LIMIT" });
+		throw Object.assign(Error("附件数量超限"), { code: "LIMIT", beforeSubmit: true });
 	for (const file of items) {
 		if (
 			!file ||
@@ -35,20 +35,20 @@ export function validateAttachments(items) {
 			!/^(text\/(?:plain|markdown|csv)|application\/json)$/.test(file.mime) ||
 			typeof file.data !== "string"
 		)
-			throw Object.assign(Error("仅支持 UTF-8 文本附件"), { code: "INVALID_ARGUMENT" });
+			throw Object.assign(Error("仅支持 UTF-8 文本附件"), { code: "INVALID_ARGUMENT", beforeSubmit: true });
 		const bytes = Buffer.from(file.data, "base64");
 		if (
 			bytes.length > Math.min(50 * 1024, Math.floor((200 * 1024) / items.length)) ||
 			bytes.toString().split("\n").length > 2000
 		)
-			throw Object.assign(Error("附件超出原生提及预算"), { code: "LIMIT" });
+			throw Object.assign(Error("附件超出原生提及预算"), { code: "LIMIT", beforeSubmit: true });
 		if (
 			!bytes.length ||
 			bytes.includes(0) ||
 			bytes.toString("base64") !== file.data ||
 			!Buffer.from(bytes.toString()).equals(bytes)
 		)
-			throw Object.assign(Error("附件编码无效"), { code: "INVALID_ARGUMENT" });
+			throw Object.assign(Error("附件编码无效"), { code: "INVALID_ARGUMENT", beforeSubmit: true });
 	}
 }
 
