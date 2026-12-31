@@ -112,7 +112,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}),
 		)
 		ui.Text("新建任务").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(c.Ink), s.NoShrink(true),
 		)
 		d := a.Demo()
@@ -125,7 +125,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 				in.OnSubmit(func() { p04Create(a, st) })
 
 				labelStyle := s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(c.Subtle),
 				)
 				ui.Text("项目").Style(labelStyle)
@@ -142,7 +142,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 				}, 0, c)
 				ownerSel.Trigger.Style(s.Width(s.Fill))
 				ui.Text("项目由对应 Bot 负责，切换项目会同步负责人和关联会话。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				)
 				ui.Text(func() string {
 					ownerID := st.owner.Get()
@@ -156,7 +156,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 					}
 					return fmt.Sprintf("关联会话：%s（%s）", title, sess.ID)
 				}).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.SingleLine(true),
 				)
 
@@ -165,7 +165,7 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 					list := st.criteria.Get()
 					if list == nil || len(list.Items) == 0 {
 						ui.Text("暂无验收标准，可在下方添加（之后也可编辑）。").Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 						)
 						return
 					}
@@ -174,13 +174,13 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 							i, text := i, text
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 								ui.Text("· "+text).Style(
-									s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 									s.TextColor(c.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 								)
 								remove := ui.ButtonBase().Label(fmt.Sprintf("移除标准 %d", i+1)).Style(
 									s.Height(24), s.Padding(0, 6), s.Radius(kitRadiusSmall),
 									s.Background(s.Transparent), s.Cursor(s.CursorPointer),
-									s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 									s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 									s.Pressed(s.Scale(0.96)), s.NoShrink(true),
 								).OnClick(func() { taskCreateRemoveCriterion(st, i) })
@@ -200,13 +200,13 @@ func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
 				ui.Dynamic(func() {
 					if msg := st.errorMsg.Get(); msg != "" {
 						ui.Text(msg).Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(kitToneText(false, kitToneErr)),
 						)
 					}
 				})
 				ui.Text("新任务进入「排队中」，需手动开始执行，并按验收条件结案。").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 				)
 			})
 		})

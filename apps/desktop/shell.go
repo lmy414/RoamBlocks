@@ -126,7 +126,8 @@ type shellColors struct {
 }
 
 func newShellColors(light bool) shellColors {
-	return shellColors{light: light, p: palette(light)}
+	p := palette(light)
+	return shellColors{light: p.IsLight(), p: p}
 }
 
 // shellHoverMotion is the 140ms background/color wash of rows and icon
