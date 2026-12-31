@@ -424,8 +424,8 @@ func TestP17OfflineDraftReconnectAndStepRetry(t *testing.T) {
 		t.Error("发送后附件仍在输入区")
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[seed+1]); got != composerReply(1) {
-		t.Errorf("重连后的模拟回复 = %q，期望 %q", got, composerReply(1))
+	if got := composerMessageText(sess.Messages[seed+1]); got != composerWantReply(a, SessionBotMain, "离线时写的草稿", 1) {
+		t.Errorf("重连后的模拟回复 = %q，期望 %q", got, composerWantReply(a, SessionBotMain, "离线时写的草稿", 1))
 	}
 }
 
@@ -479,7 +479,7 @@ func TestP17CrossPageOfflineRetry(t *testing.T) {
 	if !tt.HasText("跨页保留的草稿") || !tt.HasText("移除附件 sidebar.diff") {
 		t.Errorf("17 未保留 05 的草稿或附件：%q", tt.Texts())
 	}
-	if !tt.HasText("在 05 先执行一次检查") || !tt.HasText(composerReply(1)) {
+	if !tt.HasText("在 05 先执行一次检查") || !tt.HasText("本地模拟回复（RoamBlocks 工程 Bot）") {
 		t.Errorf("17 未显示 05 的用户消息与可重试回复：%q", tt.Texts())
 	}
 
@@ -522,8 +522,8 @@ func TestP17CrossPageOfflineRetry(t *testing.T) {
 		t.Error("重连重试应启动流式模拟回复")
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[before]); got != composerReply(2) {
-		t.Errorf("重连重试回复 = %q，期望 %q", got, composerReply(2))
+	if got := composerMessageText(sess.Messages[before]); got != composerWantReply(a, SessionBotMain, "在 05 先执行一次检查", 2) {
+		t.Errorf("重连重试回复 = %q，期望 %q", got, composerWantReply(a, SessionBotMain, "在 05 先执行一次检查", 2))
 	}
 	if sess.Running {
 		t.Error("模拟回复结束后仍在生成")

@@ -547,12 +547,16 @@ func p09Draw(a *App) {
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= shellNarrowMax }
 
+	scrollSession := projectToolsActiveSessionID(a)
+	if scrollSession == "" {
+		scrollSession = SessionBotMain
+	}
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p.Card),
 		s.Font(kitFontSans), s.Overflow(s.Clip),
 	)).Children(func() {
-		ui.ScrollView().Style(s.Of(
+		sessionChatScroll(a, scrollSession, ui.ScrollView().Style(s.Of(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
 			s.PaddingTop(20), s.PaddingBottom(12),
 			s.PaddingLeft(func() float32 {
@@ -567,7 +571,7 @@ func p09Draw(a *App) {
 				}
 				return 28
 			}),
-		)).Label("对话记录").Children(func() {
+		))).Label("对话记录").Children(func() {
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.MaxWidth(680), s.AlignSelf(s.Center),
 				s.Direction(s.Vertical), s.Gap(18),

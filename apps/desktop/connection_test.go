@@ -253,8 +253,8 @@ func TestConnectionReconnectFailureRetryAndDedupe(t *testing.T) {
 		t.Errorf("重复提交追加了消息：%d", len(sess.Messages))
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[seed+1]); got != composerReply(1) {
-		t.Errorf("模拟回复 = %q，期望 %q", got, composerReply(1))
+	if got := composerMessageText(sess.Messages[seed+1]); got != composerWantReply(a, SessionMioMain, "同一次请求的离线草稿", 1) {
+		t.Errorf("模拟回复 = %q，期望 %q", got, composerWantReply(a, SessionMioMain, "同一次请求的离线草稿", 1))
 	}
 	if conn.RequestByID("req-1") != nil {
 		t.Errorf("正常结束后请求记录未清理：%+v", conn.RequestByID("req-1"))
@@ -279,8 +279,8 @@ func TestConnectionReconnectFailureRetryAndDedupe(t *testing.T) {
 		t.Errorf("同文新发送内容 = %q", got)
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[seed+3]); got != composerReply(2) {
-		t.Errorf("同文新发送回复 = %q，期望 %q", got, composerReply(2))
+	if got := composerMessageText(sess.Messages[seed+3]); got != composerWantReply(a, SessionMioMain, "同一次请求的离线草稿", 2) {
+		t.Errorf("同文新发送回复 = %q，期望 %q", got, composerWantReply(a, SessionMioMain, "同一次请求的离线草稿", 2))
 	}
 }
 
@@ -351,8 +351,8 @@ func TestConnectionReconnectFailedKeepsNewDraftAndAttachment(t *testing.T) {
 		t.Errorf("发出的新草稿 = %q", got)
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[seed+1]); got != composerReply(1) {
-		t.Errorf("回复 = %q", got)
+	if got := composerMessageText(sess.Messages[seed+1]); got != composerWantReply(a, SessionMioMain, "失败期间的新草稿", 1) {
+		t.Errorf("回复 = %q，期望 %q", got, composerWantReply(a, SessionMioMain, "失败期间的新草稿", 1))
 	}
 }
 
@@ -504,8 +504,8 @@ func TestConnectionInterruptedStreamRetryCleansRequest(t *testing.T) {
 		t.Errorf("同文新指令消息 = %q", got)
 	}
 	tt2.Advance(3 * time.Second)
-	if got := composerMessageText(sess2.Messages[linesBefore+1]); got != composerReply(3) {
-		t.Logf("同文新指令回复 = %q", got)
+	if got := composerMessageText(sess2.Messages[linesBefore+1]); got != composerWantReply(a2, SessionBotMain, "流式中断的指令", 3) {
+		t.Logf("同文新指令回复 = %q，期望 %q", got, composerWantReply(a2, SessionBotMain, "流式中断的指令", 3))
 	}
 	// 新指令另追加一条，连同最初的用户消息共 2 条（同一次发送没有被重复追加）。
 	count := 0

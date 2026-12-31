@@ -555,6 +555,7 @@ func (s *ScheduleStore) deliverRun(run *ScheduleRun) {
 		Author: d.authorForSession(sess),
 		Time:   formatScheduleLabel(run.At, s.Now),
 		Blocks: []Block{prose(scheduleResultText(run))},
+		Kind:   MessageKindScheduleResult,
 	}
 	run.MessageID = msg.ID
 	if d.AppendMessage(run.SessionID, msg) {

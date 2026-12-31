@@ -166,6 +166,16 @@ type Message struct {
 	// Citations 是这条模拟回复引用的已确认记忆快照（#136）。只保存本地模拟值，
 	// 随 Demo 导出字段自动持久化，供追溯引用与来源跳转复用。
 	Citations []MemoryCitation `json:"citations,omitempty"`
+	// Attachments 是消息携带的本地合成附件（#144），只记录合成样例名称与大小说明，
+	// 不保存真实文件内容、路径或凭据。
+	Attachments []MessageAttachment `json:"attachments,omitempty"`
+	// ReplyTo 记录这条模拟回复所回应的站长消息编号，用于重新生成、中断
+	// 重试和编辑重发在保留后续轮次时仍能找回正确上下文与引用。
+	ReplyTo string `json:"replyTo,omitempty"`
+	// Kind 标记业务消息来源（#144），空字符串表示普通聊天问答。业务消息
+	// （交办来源与回报、计划结果、通知、记忆来源等）不允许编辑重发、重新
+	// 生成或重试覆盖。
+	Kind string `json:"kind,omitempty"`
 }
 
 // Block 是消息内的一个结构化块。
@@ -389,6 +399,9 @@ type Demo struct {
 	// 稳定的项目 Bot 与会话编号游标（导出字段随 json.Marshal 持久化，不回退重用）。
 	NextProject int
 	NextSession int
+	// NextChatOp 是主动聊天操作（如重新生成）的持久序号游标，重启不回退
+	// 重用，避免同一目标消息的操作请求编号撞车而被 #143 误去重。
+	NextChatOp int
 
 	updateFlowLive bool // 当前进程内的模拟执行计时器是否仍有效（不随 JSON 保存）
 }

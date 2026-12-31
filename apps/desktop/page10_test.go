@@ -650,7 +650,7 @@ func TestP10CopyRetrySend(t *testing.T) {
 	if sess.Running || mock.Streaming {
 		t.Errorf("流式结束后 running=%v streaming=%v", sess.Running, mock.Streaming)
 	}
-	if !tt.HasText("本地模拟的流式回复") {
+	if !tt.HasText("本地模拟回复（开发 · RoamBlocks 工程 Bot）") || !tt.HasText("任务 #12") {
 		t.Errorf("界面未显示模拟回复：%q", tt.Texts())
 	}
 	if !tt.HasExactText("发送") || tt.HasExactText("停止生成") {
