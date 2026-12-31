@@ -5,10 +5,9 @@ package main
 // 本文件只处理本地模拟通知，不发送真实系统通知，不连接模型、终端、文件、
 // 网络或后端。通知有两个来源：
 //   - 实时派生：从当前 Demo 的待批审批、更新模拟执行结果、定时计划结果、
-//     会话未读（#139）、聊天交办任务回报（#140）、共享模拟连接与本地存储
-//     状态读取，不复制业务数据；
+//     会话未读（#139）、聊天交办任务回报（#140）、用量预算提醒与暂停解除
+//     （#143）、共享模拟连接与本地存储状态读取，不复制业务数据；
 //   - 显式事件：后续模块或本单测试用 Ingest 写入带稳定去重键的本地模拟事件。
-//     用量与预算超额来源等待 #143 合入后正式接线。
 //
 // 所有通知用稳定编号去重，单条已读、全部已读、稍后提醒与恢复只改本机演示
 // 扩展状态（Key "notifications"）。审批通知直接取自待批队列，站长在任意页
@@ -369,6 +368,7 @@ func (c *NotificationCenter) rawLiveItems() []Notification {
 
 	items = append(items, notificationUnreadItems(a, d)...)
 	items = append(items, notificationTaskResultItems(a, d)...)
+	items = append(items, notificationBudgetItems(d)...)
 
 	flow := d.UpdateFlowState()
 	if n, ok := notificationUpdateFlowItem(d, flow); ok {
@@ -534,6 +534,117 @@ func notificationTaskResultItems(a *App, d *Demo) []Notification {
 				},
 			})
 		}
+	}
+	return items
+}
+
+// notificationBudgetItems 从 #143 共享用量账本派生超额与 80% 提醒。月度与
+// 任务预算各用稳定编号，人工解除暂停后同一编号更新为已解除状态，不会重复
+// 产生未读通知。预算恢复且无生效暂停时通知消失。
+func notificationBudgetItems(d *Demo) []Notification {
+	if d == nil || d.Usage == nil || d.ModelConfig == nil {
+		return nil
+	}
+	cfg := d.ModelConfig
+	month := strings.TrimSpace(d.Usage.Month)
+	if month == "" {
+		month = UsageDemoMonth
+	}
+	monthly := d.MonthlyBudgetStatus()
+	var items []Notification
+
+	if monthly.State == BudgetStateWarn && cfg.Remind80 {
+		items = append(items, Notification{
+			ID:       "budget:month:" + month + ":warn",
+			Kind:     NotificationKindBudget,
+			Severity: NotificationSeverityWarn,
+			Title:    fmt.Sprintf("本月用量已达 %d%%", monthly.Percent),
+			Body: fmt.Sprintf("已使用 %s / %s tokens，达到 80%% 提醒阈值，可在 15 页用量与预算调整。",
+				UsageFormatTokens(monthly.UsedTokens), UsageFormatTokens(monthly.LimitTokens)),
+			Time: "最近",
+			Source: NotificationSource{
+				Page:   15,
+				Detail: "用量与预算",
+			},
+		})
+	}
+
+	if monthly.State == BudgetStateExceeded || monthly.Held {
+		title := "本月用量超出预算"
+		severity := NotificationSeverityError
+		body := fmt.Sprintf("已使用 %s / %s tokens（%d%%）。", UsageFormatTokens(monthly.UsedTokens),
+			UsageFormatTokens(monthly.LimitTokens), monthly.Percent)
+		switch {
+		case monthly.Held:
+			if monthly.State == BudgetStateExceeded {
+				body += "后台执行已暂停，可在 15 页用量与预算解除。"
+			} else {
+				title = "月度预算暂停仍生效"
+				body = "月度预算已调整，但暂停记录仍生效，后台执行已暂停，可在 15 页用量与预算解除。"
+			}
+		case monthly.State == BudgetStateExceeded && monthly.Released:
+			title = "本月用量超出预算 · 已解除暂停"
+			severity = NotificationSeverityWarn
+			body += "站长已人工解除暂停，后台执行已恢复，用量仍超出模拟预算。"
+		case monthly.State == BudgetStateExceeded && !cfg.PauseOverspend:
+			body += "当前设置不会暂停后台执行，可在 15 页用量与预算调整。"
+		default:
+			body += "后台请求将被暂停，可在 15 页用量与预算调整。"
+		}
+		items = append(items, Notification{
+			ID:       "budget:month:" + month + ":over",
+			Kind:     NotificationKindBudget,
+			Severity: severity,
+			Title:    title,
+			Body:     body,
+			Time:     "最近",
+			Source: NotificationSource{
+				Page:   15,
+				Detail: "用量与预算",
+			},
+		})
+	}
+
+	for _, task := range d.Tasks {
+		if task == nil || task.ID == "" {
+			continue
+		}
+		status := d.TaskBudgetStatus(task.ID)
+		if status.State != BudgetStateExceeded && !status.Held {
+			continue
+		}
+		name := "任务 " + normalizeTaskID(task.ID)
+		if title := strings.TrimSpace(task.Title); title != "" {
+			name += "「" + title + "」"
+		}
+		title := name + " 预算超出上限"
+		severity := NotificationSeverityError
+		body := fmt.Sprintf("已使用 %s / %s tokens（%d%%）。", UsageFormatTokens(status.UsedTokens),
+			UsageFormatTokens(status.LimitTokens), status.Percent)
+		switch {
+		case status.Held:
+			body += "该任务后台执行已暂停，可在 15 页用量与预算解除。"
+		case status.State == BudgetStateExceeded && status.Released:
+			title = name + " 预算超出上限 · 已解除暂停"
+			severity = NotificationSeverityWarn
+			body += "站长已人工解除暂停，该任务后台执行已恢复，用量仍超出模拟预算。"
+		case status.State == BudgetStateExceeded:
+			body += "该任务后台执行将被暂停，可在 15 页用量与预算调整。"
+		default:
+			body += "该任务后台执行仍受预算暂停记录限制，可在 15 页用量与预算解除。"
+		}
+		items = append(items, Notification{
+			ID:       "budget:task:" + normalizeTaskID(task.ID),
+			Kind:     NotificationKindBudget,
+			Severity: severity,
+			Title:    title,
+			Body:     body,
+			Time:     "最近",
+			Source: NotificationSource{
+				Page:   15,
+				Detail: "用量与预算",
+			},
+		})
 	}
 	return items
 }
@@ -991,23 +1102,26 @@ func (c *NotificationCenter) Locate(id string) bool {
 		return notificationGoPage(a, 14)
 	}
 	if src.SessionID != "" {
-		if d := a.Demo(); d != nil && d.Session(src.SessionID) != nil {
-			if a.OpenSession(src.SessionID) {
-				return true
-			}
+		d := a.Demo()
+		if d == nil || d.Session(src.SessionID) == nil {
+			return false
 		}
+		return a.OpenSession(src.SessionID)
 	}
 	if src.TaskID != "" {
-		if d := a.Demo(); d != nil {
-			taskID := normalizeTaskID(src.TaskID)
-			if taskID != "" && d.Task(taskID) != nil {
-				d.OpenTask(taskID)
-				if a.Page() != 11 {
-					a.GoTo(11)
-				}
-				return true
-			}
+		d := a.Demo()
+		if d == nil {
+			return false
 		}
+		taskID := normalizeTaskID(src.TaskID)
+		if taskID == "" || d.Task(taskID) == nil {
+			return false
+		}
+		d.OpenTask(taskID)
+		if a.Page() != 11 {
+			a.GoTo(11)
+		}
+		return true
 	}
 	if src.PlanID != "" {
 		return notificationGoPage(a, 6)

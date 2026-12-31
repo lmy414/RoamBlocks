@@ -756,3 +756,316 @@ func TestNotificationPanelShowsLiveUnreadAndTaskResult(t *testing.T) {
 	}
 	checkViewClean(t, tt)
 }
+
+func TestNotificationWiredUsageBudgetAndRelease(t *testing.T) {
+	a := NewApp()
+	d := a.Demo()
+	c := notificationCenterFor(a)
+	if notifCountKind(c.List(), NotificationKindBudget) != 0 {
+		t.Fatalf("默认预算正常时不应有超额通知：%+v", c.List())
+	}
+
+	// 80% 提醒：进入警告区间后产生一条额度提醒，关闭提醒开关后消失。
+	if err := d.SetMonthlyBudgetTokens(13_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if st := d.MonthlyBudgetStatus(); st.State != BudgetStateWarn {
+		t.Fatalf("月度预算状态 = %+v，want warning", st)
+	}
+	warnID := "budget:month:" + d.UsageState().Month + ":warn"
+	warn, ok := notifFind(c.List(), warnID)
+	if !ok || warn.Kind != NotificationKindBudget || warn.Severity != NotificationSeverityWarn {
+		t.Fatalf("缺少 80%% 提醒通知：%+v ok=%v", warn, ok)
+	}
+	if !strings.Contains(warn.Title, "96%") || warn.Source.Page != 15 {
+		t.Fatalf("80%% 提醒通知内容不符：%+v", warn)
+	}
+	cfg := d.ModelConfig
+	cfg.Remind80 = false
+	d.Touch()
+	if c.Has(warnID) {
+		t.Error("关闭 80% 提醒后仍显示额度提醒")
+	}
+	cfg.Remind80 = true
+	d.Touch()
+	if !c.Has(warnID) {
+		t.Error("重新打开 80% 提醒后通知未恢复")
+	}
+
+	// 超过月度预算：警告升级为超额通知，未产生暂停前提示后台请求将被暂停。
+	if err := d.SetMonthlyBudgetTokens(12_000_000); err != nil {
+		t.Fatal(err)
+	}
+	overID := "budget:month:" + d.UsageState().Month + ":over"
+	if c.Has(warnID) {
+		t.Error("超额后仍保留 80% 警告通知")
+	}
+	over, ok := notifFind(c.List(), overID)
+	if !ok || over.Severity != NotificationSeverityError || !strings.Contains(over.Title, "超出预算") {
+		t.Fatalf("缺少月度超额通知：%+v ok=%v", over, ok)
+	}
+	if !strings.Contains(over.Body, "后台请求将被暂停") {
+		t.Errorf("超额未暂停前文案不符：%q", over.Body)
+	}
+
+	// 后台请求触发预算暂停记录，同一编号更新为已暂停。
+	if _, dec := d.RecordUsageCall(UsageCall{
+		RequestID: "notif:bg:over", SessionID: SessionMioMain, Role: RoleMain,
+		Phase: UsagePhaseBackground, Background: true, PromptTokens: 60, CompletionTokens: 6,
+	}); dec.Allowed {
+		t.Fatal("超额时后台请求应被暂停策略拒绝")
+	}
+	if !d.MonthlyBudgetStatus().Held {
+		t.Fatal("后台请求未产生月度暂停记录")
+	}
+	over, _ = notifFind(c.List(), overID)
+	if !strings.Contains(over.Body, "后台执行已暂停") || !strings.Contains(over.Body, "解除") {
+		t.Errorf("暂停后超额通知文案不符：%q", over.Body)
+	}
+	if !c.MarkRead(overID) {
+		t.Fatal("标记超额通知已读失败")
+	}
+
+	// 人工解除后同一编号更新为已恢复状态，已读标记保留且不重复成为未读。
+	if !d.ReleaseMonthlyBudgetHold() {
+		t.Fatal("解除月度预算暂停失败")
+	}
+	released, ok := notifFind(c.List(), overID)
+	if !ok || !released.Read || released.Severity != NotificationSeverityWarn {
+		t.Fatalf("解除后通知状态不符：%+v ok=%v", released, ok)
+	}
+	if !strings.Contains(released.Title, "已解除暂停") || !strings.Contains(released.Body, "后台执行已恢复") {
+		t.Fatalf("解除后通知文案不符：%+v", released)
+	}
+	if notifCountKind(c.List(), NotificationKindBudget) != 1 {
+		t.Fatalf("解除后应仍为同一条超额通知：%+v", c.List())
+	}
+	if c.MarkRead(overID) {
+		t.Error("已读的超额通知在解除状态更新后被重复标为未读")
+	}
+
+	// 调高预算回到正常区间后，超额通知消失。
+	if err := d.SetMonthlyBudgetTokens(30_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if c.Has(overID) || c.Has(warnID) {
+		t.Fatalf("预算恢复正常后仍残留通知：%+v", c.List())
+	}
+
+	// 任务预算独立于月度预算：超限提醒、暂停、解除与清除覆盖后消失。
+	if err := d.SetTaskBudgetTokens("#12", 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	taskID := "budget:task:#12"
+	taskItem, ok := notifFind(c.List(), taskID)
+	if !ok || taskItem.Kind != NotificationKindBudget || !strings.Contains(taskItem.Title, "#12") {
+		t.Fatalf("缺少任务预算超额通知：%+v ok=%v", taskItem, ok)
+	}
+	if _, dec := d.RecordUsageCall(UsageCall{
+		RequestID: "notif:bg:task", SessionID: SessionDev, ProjectID: ContactBotID,
+		TaskID: "#12", Round: 1, Role: RoleExecutor, Phase: UsagePhaseExecution,
+		Background: true, PromptTokens: 40, CompletionTokens: 4,
+	}); dec.Allowed {
+		t.Fatal("任务超限时后台请求应被拒绝")
+	}
+	taskItem, _ = notifFind(c.List(), taskID)
+	if !strings.Contains(taskItem.Body, "该任务后台执行已暂停") {
+		t.Fatalf("任务暂停通知文案不符：%q", taskItem.Body)
+	}
+	if !d.ReleaseTaskBudgetHold("#12") {
+		t.Fatal("解除任务预算暂停失败")
+	}
+	taskItem, _ = notifFind(c.List(), taskID)
+	if !strings.Contains(taskItem.Title, "已解除暂停") || !strings.Contains(taskItem.Body, "该任务后台执行已恢复") {
+		t.Fatalf("任务解除后通知不符：%+v", taskItem)
+	}
+	if err := d.ClearTaskBudgetTokens("#12"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Has(taskID) {
+		t.Fatal("清除任务预算覆盖后仍残留任务超额通知")
+	}
+	if !c.Locate(overID) && c.Has(overID) {
+		t.Fatal("超额通知定位异常")
+	}
+}
+
+func TestNotificationCrossRestartDedupesWiredSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wired-notifications.json")
+	a1 := NewApp()
+	st1 := attachWorkspaceStore(a1, path)
+	st1.debounce = time.Hour
+	d1 := a1.Demo()
+	w1 := sessionWorkspaceFor(a1)
+	s1 := delegateSceneFor(a1)
+	c1 := notificationCenterFor(a1)
+	if c1.LoadErr() != nil {
+		t.Fatalf("通知扩展错误：%v", c1.LoadErr())
+	}
+
+	if err := w1.SwitchTab(SessionMioMain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w1.AppendIncomingReply(SessionBotMain, "重启前未读回复"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s1.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Text: "交办：重启通知检查\n- 通过重启检查", RequestKey: "notif-restart-1",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("交办失败：%v", err)
+	}
+	taskID := res.Task.ID
+	if !s1.StartDelegatedTask(taskID) || !s1.AdvanceDelegatedTask(taskID) || !s1.ReviewDelegatedTaskRound(taskID, 1, true, "通过") {
+		t.Fatal("推进任务到待验收失败")
+	}
+	if err := d1.SetMonthlyBudgetTokens(13_000_000); err != nil {
+		t.Fatal(err)
+	}
+	beforeIDs := map[string]bool{}
+	for _, item := range c1.List() {
+		if beforeIDs[item.ID] {
+			t.Fatalf("重启前通知重复：%s", item.ID)
+		}
+		beforeIDs[item.ID] = true
+	}
+	budgetID := "budget:month:" + d1.UsageState().Month + ":warn"
+	if !beforeIDs[budgetID] || !beforeIDs["unread:"+SessionBotMain] {
+		t.Fatalf("重启前缺少预算或未读通知：%v", beforeIDs)
+	}
+	var awaitingID string
+	for _, item := range c1.List() {
+		if strings.HasPrefix(item.ID, "task-report:") && strings.Contains(item.Title, "待验收") {
+			awaitingID = item.ID
+		}
+	}
+	if awaitingID == "" {
+		t.Fatalf("重启前缺少任务待验收通知：%v", beforeIDs)
+	}
+	if !c1.MarkRead(budgetID) || !c1.MarkRead(awaitingID) {
+		t.Fatal("标记预算或任务通知已读失败")
+	}
+	if err := st1.Flush(); err != nil {
+		t.Fatalf("保存工作台失败：%v", err)
+	}
+
+	a2 := NewApp()
+	if st2 := attachWorkspaceStore(a2, path); st2.Status().LastError != "" {
+		t.Fatalf("重启加载错误：%s", st2.Status().LastError)
+	}
+	w2 := sessionWorkspaceFor(a2)
+	_ = delegateSceneFor(a2)
+	c2 := notificationCenterFor(a2)
+	if c2.LoadErr() != nil {
+		t.Fatalf("重启通知加载错误：%v", c2.LoadErr())
+	}
+	afterIDs := map[string]bool{}
+	for _, item := range c2.List() {
+		if afterIDs[item.ID] {
+			t.Fatalf("重启后通知重复：%s", item.ID)
+		}
+		afterIDs[item.ID] = true
+	}
+	if len(afterIDs) != len(beforeIDs) {
+		t.Fatalf("重启前后通知数量不同：%d -> %d", len(beforeIDs), len(afterIDs))
+	}
+	for id := range beforeIDs {
+		if !afterIDs[id] {
+			t.Errorf("重启后缺少通知 %s", id)
+		}
+	}
+	if w2.Unread(SessionBotMain) != 1 {
+		t.Fatalf("重启后会话未读 = %d，want 1", w2.Unread(SessionBotMain))
+	}
+	if got, ok := notifFind(c2.List(), budgetID); !ok || !got.Read {
+		t.Fatalf("重启后预算通知已读状态丢失：%+v ok=%v", got, ok)
+	}
+	if got, ok := notifFind(c2.List(), awaitingID); !ok || !got.Read {
+		t.Fatalf("重启后任务通知已读状态丢失：%+v ok=%v", got, ok)
+	}
+	if c2.MarkRead(budgetID) || c2.MarkRead(awaitingID) {
+		t.Error("重启后已读通知不应再次变为未读")
+	}
+	if c2.Ingest(Notification{ID: budgetID, Kind: NotificationKindBudget, Title: "重复"}) {
+		t.Error("重启后重复编号事件未被去重")
+	}
+	// 未读通知仍可正常已读并同步来源。
+	if !c2.MarkRead("unread:" + SessionBotMain) {
+		t.Fatal("重启后标记未读通知失败")
+	}
+	if w2.Unread(SessionBotMain) != 0 || c2.Has("unread:"+SessionBotMain) {
+		t.Fatal("重启后已读未同步清除来源未读")
+	}
+}
+
+func TestNotificationTargetDeletionAndNarrowLayout(t *testing.T) {
+	a := NewApp()
+	w := sessionWorkspaceFor(a)
+	c := notificationCenterFor(a)
+	created, err := w.NewSession(ContactBotID, RoleExecutor, "待删除通知会话")
+	if err != nil {
+		t.Fatalf("新建会话失败：%v", err)
+	}
+	if err := w.MarkUnread(created.ID); err != nil {
+		t.Fatalf("设置未读失败：%v", err)
+	}
+	if !c.Has("unread:" + created.ID) {
+		t.Fatal("新会话未读未进入通知")
+	}
+	if err := w.DeleteSession(created.ID); err != nil {
+		t.Fatalf("删除会话失败：%v", err)
+	}
+	if c.Has("unread:" + created.ID) {
+		t.Fatal("删除会话后未读通知仍存在")
+	}
+	if c.Locate("unread:" + created.ID) {
+		t.Fatal("已删除会话通知不应定位成功")
+	}
+	// 显式事件指向已删除目标时安全返回 false，不崩溃也不跳到无关任务。
+	stale := Notification{
+		ID: "task-report:deleted-task", Kind: NotificationKindResult,
+		Title: "任务 #999 已验收", Source: NotificationSource{TaskID: "#999", Page: 11},
+	}
+	if !c.Ingest(stale) {
+		t.Fatal("写入过期目标事件失败")
+	}
+	if c.Locate(stale.ID) {
+		t.Fatal("已删除任务目标不应定位成功")
+	}
+	if a.Page() != 1 {
+		t.Errorf("过期目标定位改变了当前页：%d", a.Page())
+	}
+
+	// 390 窄窗：入口可见，面板完整留在窗口内，可完成全部已读与关闭。
+	aNarrow := NewApp()
+	tn := testerFor(t, aNarrow, 390, 796)
+	tn.Frame()
+	if err := tn.Click("通知"); err != nil {
+		t.Fatalf("窄窗通知入口不可点：%v", err)
+	}
+	tn.Frame()
+	info, ok := tn.AccessByRole(ui.RoleDialog, "通知中心")
+	if !ok {
+		t.Fatal("窄窗未显示通知对话框")
+	}
+	b := info.Bounds
+	if b.X < 0 || b.Y < 0 || b.X+b.W > 390 || b.Y+b.H > 796 || b.W < 320 {
+		t.Fatalf("窄窗通知面板越界或过窄：%+v", b)
+	}
+	if err := tn.Click("全部已读"); err != nil {
+		t.Fatalf("窄窗全部已读失败：%v", err)
+	}
+	tn.Frame()
+	if notificationCenterFor(aNarrow).UnreadCount() != 0 {
+		t.Errorf("窄窗全部已读后未读 = %d", notificationCenterFor(aNarrow).UnreadCount())
+	}
+	if err := tn.Click("关闭通知"); err != nil {
+		t.Fatalf("窄窗关闭通知失败：%v", err)
+	}
+	tn.Frame()
+	if notificationCenterFor(aNarrow).IsOpen() {
+		t.Fatal("窄窗关闭后通知面板仍打开")
+	}
+	checkViewClean(t, tn)
+}
