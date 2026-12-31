@@ -26,16 +26,8 @@ func init() {
 	registerPage(15, "模型供应商与用量", p15Draw)
 }
 
-// p15Provider 是一条本地模拟的模型供应商。
-type p15Provider struct {
-	ID      string
-	Name    string
-	URL     string
-	Models  string
-	Latency int  // 直连的模拟延迟（毫秒）；网关为 0
-	Gateway bool // 仅本机回环网关
-	KeySet  bool // 是否已配置模拟凭据；不保存任何凭据内容
-}
+// p15Provider 是共享模型供应商类型在 15 页的别名（#132）。
+type p15Provider = ModelProvider
 
 // p15SeedProviders 是定稿 15 页的三条已接入供应商，文案与顺序保持一致。
 func p15SeedProviders() []p15Provider {
@@ -75,26 +67,6 @@ func p15EndpointLabel(raw string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
-// desc 返回供应商行的说明文字，以及是否使用等宽字体（本机网关）。
-func (p p15Provider) desc() (string, bool) {
-	if p.Gateway {
-		return p15EndpointLabel(p.URL) + " · 仅本机回环", true
-	}
-	models := strings.TrimSpace(p.Models)
-	if models == "" {
-		models = "自定义模型"
-	}
-	sep := " "
-	if strings.HasSuffix(models, "）") || strings.HasSuffix(models, ")") {
-		sep = ""
-	}
-	latency := p.Latency
-	if latency <= 0 {
-		latency = p15SimLatency(p.Name)
-	}
-	return "直连 · " + models + sep + "· 延迟 " + strconv.Itoa(latency) + "ms", false
-}
-
 // 编辑弹层的两种模式。
 const (
 	p15EditorAdd = iota
@@ -121,12 +93,19 @@ type p15State struct {
 	edTried  *ui.Signal[bool]
 }
 
-func newP15State() *p15State {
+func newP15State(a *App) *p15State {
+	c := (*ModelConfig)(nil)
+	if a != nil {
+		c = a.Demo().ensureModelConfig()
+	}
+	if c == nil {
+		c = newModelConfig()
+	}
 	return &p15State{
-		providers:      p15SeedProviders(),
+		providers:      append([]ModelProvider(nil), c.Providers...),
 		version:        ui.NewSignal(0),
-		remind80:       ui.NewSignal(true),
-		pauseOverspend: ui.NewSignal(true),
+		remind80:       ui.NewSignal(c.Remind80),
+		pauseOverspend: ui.NewSignal(c.PauseOverspend),
 		edOpen:         ui.NewSignal(false),
 		edName:         ui.NewSignal(""),
 		edURL:          ui.NewSignal(""),
@@ -137,10 +116,41 @@ func newP15State() *p15State {
 }
 
 func p15StateOf(a *App) *p15State {
-	if st, ok := a.Local("page15", func() any { return newP15State() }).(*p15State); ok && st != nil {
+	if st, ok := a.Local("page15", func() any { return newP15State(a) }).(*p15State); ok && st != nil {
 		return st
 	}
-	return newP15State()
+	return newP15State(a)
+}
+
+// p15SyncFromDemo 把共享模型配置的供应商和预算开关同步到本页状态。
+func p15SyncFromDemo(a *App, st *p15State) {
+	if a == nil || st == nil {
+		return
+	}
+	c := a.Demo().ensureModelConfig()
+	next := append([]ModelProvider(nil), c.Providers...)
+	if !providersEqual(st.providers, next) {
+		st.providers = next
+		st.version.Set(st.version.Peek() + 1)
+	}
+	if st.remind80.Peek() != c.Remind80 {
+		st.remind80.Set(c.Remind80)
+	}
+	if st.pauseOverspend.Peek() != c.PauseOverspend {
+		st.pauseOverspend.Set(c.PauseOverspend)
+	}
+}
+
+func providersEqual(a, b []ModelProvider) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // p15Errors 是编辑弹层四个字段的校验结果，空串表示该字段通过。
@@ -188,6 +198,9 @@ func p15ValidateURL(raw string) (string, bool, string) {
 	}
 	if parsed.User != nil {
 		return u, false, "接入地址不能包含账号或密码"
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return u, false, "接入地址不能包含查询参数或片段"
 	}
 	host := parsed.Hostname()
 	if host == "" {
@@ -346,7 +359,7 @@ func p15NextProviderID(st *p15State) string {
 
 // p15SubmitEditor 只在本地校验通过后把改动写进内存供应商列表；输入的 API Key
 // 只参与校验，从不写入供应商记录，随后清空。
-func p15SubmitEditor(st *p15State) {
+func p15SubmitEditor(a *App, st *p15State) {
 	name := strings.TrimSpace(st.edName.Peek())
 	rawURL := strings.TrimSpace(st.edURL.Peek())
 	models := strings.TrimSpace(st.edModels.Peek())
@@ -359,36 +372,52 @@ func p15SubmitEditor(st *p15State) {
 	hadKey := key != ""
 	mode, id := st.edMode, st.edID
 
+	var p ModelProvider
 	if mode == p15EditorEdit {
+		found := false
 		for i := range st.providers {
 			if st.providers[i].ID != id {
 				continue
 			}
-			p := st.providers[i]
-			p.Name = name
-			p.URL = normURL
-			p.Models = models
-			p.Gateway = loopback
-			if loopback {
-				p.Latency = 0
-			} else if p.Latency <= 0 {
-				p.Latency = p15SimLatency(name)
-			}
-			if hadKey {
-				p.KeySet = true
-			}
-			st.providers[i] = p
+			p = st.providers[i]
+			found = true
 			break
 		}
+		if !found {
+			return
+		}
 	} else {
-		p := p15Provider{
-			ID: p15NextProviderID(st), Name: name, URL: normURL, Models: models,
-			Gateway: loopback, KeySet: hadKey,
+		p = ModelProvider{ID: p15NextProviderID(st)}
+	}
+	p.Name = name
+	p.URL = normURL
+	p.Models = models
+	p.Gateway = loopback
+	if loopback {
+		p.Latency = 0
+	} else if p.Latency <= 0 {
+		p.Latency = p15SimLatency(name)
+	}
+	if hadKey {
+		p.KeySet = true
+	}
+	if a != nil {
+		if err := a.Demo().SaveModelProvider(p); err != nil {
+			st.edTried.Set(true)
+			return
 		}
-		if !loopback {
-			p.Latency = p15SimLatency(name)
+		st.providers = a.Demo().ModelProviders()
+	} else {
+		if mode == p15EditorEdit {
+			for i := range st.providers {
+				if st.providers[i].ID == id {
+					st.providers[i] = p
+					break
+				}
+			}
+		} else {
+			st.providers = append(st.providers, p)
 		}
-		st.providers = append(st.providers, p)
 	}
 
 	st.edOpen.Set(false)
@@ -400,6 +429,9 @@ func p15SubmitEditor(st *p15State) {
 // .settings-main 一致（上 32、左右 40、下 48）。
 func p15Draw(a *App) {
 	st := p15StateOf(a)
+	ui.Watch(a.DemoVersion().Get, func(_, _ uint64) {
+		p15SyncFromDemo(a, st)
+	})
 	c := palette(false)
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -411,10 +443,10 @@ func p15Draw(a *App) {
 		).Children(func() {
 			p15Head(st, c)
 			p15Providers(st, c)
-			p15Budget(st, c)
+			p15Budget(a, st, c)
 		})
 	})
-	p15EditorDialog(st, c)
+	p15EditorDialog(a, st, c)
 }
 
 // p15Head 是标题区：页标题、说明和「添加供应商」主按钮。
@@ -486,12 +518,28 @@ func p15ProviderRow(st *p15State, p p15Provider, c Colors) {
 }
 
 // p15Budget 是「月度预算与熔断」分区：用量条与两个开关。
-func p15Budget(st *p15State, c Colors) {
+func p15Budget(a *App, st *p15State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "月度预算与熔断").Style(s.LineHeight(1.5))
 		p15Usage(c)
-		p15ToggleRow("80% 用量提醒", "达到阈值时在顶栏轻提示，不中断当前任务", st.remind80, c)
-		p15ToggleRow("超额暂停后台巡检", "仍保留 Mio 日常对话与手动触发能力", st.pauseOverspend, c)
+		p15ToggleRow("80% 用量提醒", "达到阈值时在顶栏轻提示，不中断当前任务", st.remind80, func(v bool) {
+			if a != nil {
+				cfg := a.Demo().ensureModelConfig()
+				if cfg.Remind80 != v {
+					cfg.Remind80 = v
+					a.Demo().Touch()
+				}
+			}
+		}, c)
+		p15ToggleRow("超额暂停后台巡检", "仍保留 Mio 日常对话与手动触发能力", st.pauseOverspend, func(v bool) {
+			if a != nil {
+				cfg := a.Demo().ensureModelConfig()
+				if cfg.PauseOverspend != v {
+					cfg.PauseOverspend = v
+					a.Demo().Touch()
+				}
+			}
+		}, c)
 	})
 }
 
@@ -522,7 +570,7 @@ func p15Usage(c Colors) {
 }
 
 // p15ToggleRow 是一行预算开关：标题、说明和右侧 34×20 开关。
-func p15ToggleRow(title, desc string, on *ui.Signal[bool], c Colors) {
+func p15ToggleRow(title, desc string, on *ui.Signal[bool], onChange func(bool), c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
 		s.Padding(15, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
@@ -537,7 +585,10 @@ func p15ToggleRow(title, desc string, on *ui.Signal[bool], c Colors) {
 				s.TextColor(c.Subtle), s.MarginTop(3),
 			)
 		})
-		kitSwitch(false, on).Label(title)
+		sw := kitSwitch(false, on).Label(title)
+		if onChange != nil {
+			sw.OnChange(func() { onChange(on.Peek()) })
+		}
 	})
 }
 
@@ -567,7 +618,7 @@ func p15ErrorLine(st *p15State, pick func(p15Errors) string, c Colors) {
 
 // p15EditorDialog 是本地模拟的添加 / 配置供应商弹层。校验只在本地按格式进行，
 // 不访问网络；密钥输入使用密码框，只在本次校验时读取，提交、取消或关闭即清空。
-func p15EditorDialog(st *p15State, c Colors) {
+func p15EditorDialog(a *App, st *p15State, c Colors) {
 	// 点外面或按 Esc 关闭弹层时，同样立即丢弃输入的密钥和草稿字段。
 	ui.Watch(st.edOpen.Get, func(open, prev bool) {
 		if prev && !open {
@@ -581,85 +632,92 @@ func p15EditorDialog(st *p15State, c Colors) {
 			title = "配置供应商"
 		}
 		panel.Label(title).Style(
-			s.Width(440), s.Direction(s.Vertical), s.Padding(18), s.Gap(12), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(440), s.MaxHeight(s.Percent(92)),
+			s.Direction(s.Vertical), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
-		ui.Text(title).Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		ui.Text("仅本地模拟校验，不联网、不写入磁盘，也不会保存或回显真实凭据。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-			s.TextColor(c.Subtle),
-		)
-
-		// 名称
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p15FieldLabel("供应商名称（必填）", c)
-			in := kitInput(false, st.edName, "例如：Anthropic")
-			in.Label("供应商名称")
-			in.Style(s.Width(s.Fill))
-			in.AutoFocus()
-			in.OnSubmit(func() { p15SubmitEditor(st) })
-			p15ErrorLine(st, func(e p15Errors) string { return e.Name }, c)
-		})
-
-		// 接入地址
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p15FieldLabel("接入地址（必填）", c)
-			in := kitInput(false, st.edURL, "https://api.example.com/v1")
-			in.Label("接入地址")
-			in.Style(s.Width(s.Fill))
-			in.OnSubmit(func() { p15SubmitEditor(st) })
-			p15ErrorLine(st, func(e p15Errors) string { return e.URL }, c)
-		})
-
-		// 默认模型（可选）
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p15FieldLabel("默认模型（可选）", c)
-			in := kitInput(false, st.edModels, "例如：Claude Sonnet 4 / Haiku 4")
-			in.Label("默认模型")
-			in.Style(s.Width(s.Fill))
-			in.OnSubmit(func() { p15SubmitEditor(st) })
-			p15ErrorLine(st, func(e p15Errors) string { return e.Models }, c)
-		})
-
-		// API Key（密码框，仅本地格式校验）
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p15FieldLabel("API Key（仅本地校验）", c)
-			in := kitInput(false, st.edKey, p15KeyPlaceholder(st))
-			in.Label("API Key")
-			in.Password(true)
-			in.Style(s.Width(s.Fill))
-			in.OnSubmit(func() { p15SubmitEditor(st) })
-			p15ErrorLine(st, func(e p15Errors) string { return e.Key }, c)
-			ui.Text(p15KeyHint(st)).Style(
+		ui.Column().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+			s.Padding(18, 18, 12, 18), s.Gap(12),
+		).Children(func() {
+			ui.Text(title).Style(
+				s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+				s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text("仅本地校验，不联网；模拟供应商配置保存在本机演示数据，凭据不保存。").Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
-		})
 
-		// 校验结论
-		ui.Dynamic(func() {
-			if !st.edTried.Get() {
-				return
-			}
-			errs := p15ValidateEditor(st, st.edName.Get(), st.edURL.Get(), st.edModels.Get(), st.edKey.Get())
-			if errs.any() {
-				ui.Text("请修正标记的问题后再继续。").Style(
+			// 名称
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p15FieldLabel("供应商名称（必填）", c)
+				in := kitInput(false, st.edName, "例如：Anthropic")
+				in.Label("供应商名称")
+				in.Style(s.Width(s.Fill))
+				in.AutoFocus()
+				in.OnSubmit(func() { p15SubmitEditor(a, st) })
+				p15ErrorLine(st, func(e p15Errors) string { return e.Name }, c)
+			})
+
+			// 接入地址
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p15FieldLabel("接入地址（必填）", c)
+				in := kitInput(false, st.edURL, "https://api.example.com/v1")
+				in.Label("接入地址")
+				in.Style(s.Width(s.Fill))
+				in.OnSubmit(func() { p15SubmitEditor(a, st) })
+				p15ErrorLine(st, func(e p15Errors) string { return e.URL }, c)
+			})
+
+			// 默认模型（可选）
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p15FieldLabel("默认模型（可选）", c)
+				in := kitInput(false, st.edModels, "例如：Claude Sonnet 4 / Haiku 4")
+				in.Label("默认模型")
+				in.Style(s.Width(s.Fill))
+				in.OnSubmit(func() { p15SubmitEditor(a, st) })
+				p15ErrorLine(st, func(e p15Errors) string { return e.Models }, c)
+			})
+
+			// API Key（密码框，仅本地格式校验）
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p15FieldLabel("API Key（仅本地校验）", c)
+				in := kitInput(false, st.edKey, p15KeyPlaceholder(st))
+				in.Label("API Key")
+				in.Password(true)
+				in.Style(s.Width(s.Fill))
+				in.OnSubmit(func() { p15SubmitEditor(a, st) })
+				p15ErrorLine(st, func(e p15Errors) string { return e.Key }, c)
+				ui.Text(p15KeyHint(st)).Style(
 					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-					s.TextColor(kitToneText(false, kitToneErr)),
+					s.TextColor(c.Subtle),
 				)
-				return
-			}
-			ui.Text("本地校验通过 · 仅格式检查，未联网").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(kitToneText(false, kitToneOK)),
-			)
+			})
+
+			// 校验结论
+			ui.Dynamic(func() {
+				if !st.edTried.Get() {
+					return
+				}
+				errs := p15ValidateEditor(st, st.edName.Get(), st.edURL.Get(), st.edModels.Get(), st.edKey.Get())
+				if errs.any() {
+					ui.Text("请修正标记的问题后再继续。").Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.TextColor(kitToneText(false, kitToneErr)),
+					)
+					return
+				}
+				ui.Text("本地校验通过 · 仅格式检查，未联网").Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(kitToneText(false, kitToneOK)),
+				)
+			})
 		})
 
 		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.MarginTop(4),
+			s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(8),
+			s.Padding(12, 18, 18, 18),
 		).Children(func() {
 			kitButton(false, kitBtnSecondary, "取消", func() { p15CancelEditor(st) })
 			kitButton(false, kitBtnSecondary, "校验", func() { st.edTried.Set(true) })
@@ -667,7 +725,7 @@ func p15EditorDialog(st *p15State, c Colors) {
 			if editing {
 				primary = "保存"
 			}
-			kitButton(false, kitBtnPrimary, primary, func() { p15SubmitEditor(st) })
+			kitButton(false, kitBtnPrimary, primary, func() { p15SubmitEditor(a, st) })
 		})
 	})
 }

@@ -23,7 +23,6 @@ package main
 import (
 	"math"
 	"strconv"
-	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -47,8 +46,12 @@ const (
 	p04DisabledOpacity = 0.3
 )
 
-// p04Filters 是状态筛选的四个选项，顺序同定稿 04：全部、进行中、待审查、已完成。
-var p04Filters = [4]string{FilterAll, FilterDoing, FilterReviewing, FilterDone}
+// p04Filters 是状态筛选选项：保留定稿 04 的全部 / 进行中 / 待审查 / 已完成，
+// 并补齐 #128 流程状态（排队中、已暂停、待验收、已取消），顺序同看板分组。
+var p04Filters = [8]string{
+	FilterAll, FilterQueued, FilterDoing, FilterPaused,
+	FilterReviewing, FilterAwaitingAcceptance, FilterDone, FilterCancelled,
+}
 
 // p04Wash 是行与按钮 140ms 的底色和文字色过渡（定稿 transition 140ms ease）。
 var p04Wash = ui.Animate(&ui.Transition{
@@ -58,12 +61,25 @@ var p04Wash = ui.Animate(&ui.Transition{
 
 // p04State 是本页的本地状态，保存在 App.Local 里，切页后保留。
 type p04State struct {
-	createOpen *ui.Signal[bool]   // 「新建任务」浮层是否打开
-	title      *ui.Signal[string] // 新建任务的标题输入
+	createOpen     *ui.Signal[bool]                // 「新建任务」浮层是否打开
+	title          *ui.Signal[string]              // 新建任务的标题输入
+	project        *ui.Signal[string]              // 所属项目 Contact.ID
+	owner          *ui.Signal[string]              // 负责人 Contact.ID
+	criterionInput *ui.Signal[string]              // 新验收标准输入
+	criteria       *ui.Signal[*taskCreateCriteria] // 验收标准草稿
+	errorMsg       *ui.Signal[string]              // 表单校验提示
 }
 
 func newP04State() *p04State {
-	return &p04State{createOpen: ui.NewSignal(false), title: ui.NewSignal("")}
+	return &p04State{
+		createOpen:     ui.NewSignal(false),
+		title:          ui.NewSignal(""),
+		project:        ui.NewSignal(""),
+		owner:          ui.NewSignal(""),
+		criterionInput: ui.NewSignal(""),
+		criteria:       ui.NewSignal(&taskCreateCriteria{}),
+		errorMsg:       ui.NewSignal(""),
+	}
 }
 
 // p04StateOf 取本页状态，第一次调用时由 App.Local 建好。
@@ -191,7 +207,10 @@ func p04Head(a *App, st *p04State, c Colors) {
 				s.FontFeatures("tnum"), s.SingleLine(true),
 			)
 		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(
+			s.Align(s.Center), s.Justify(s.End), s.Gap(10),
+			s.Grow(1), s.MinWidth(0), s.Wrap(true),
+		).Children(func() {
 			p04Seg(a, c)
 			p04NewTask(a, st, c)
 		})
@@ -203,8 +222,9 @@ func p04Head(a *App, st *p04State, c Colors) {
 // 页面改了筛选再回到看板时仍保持一致。
 func p04Seg(a *App, c Colors) {
 	ui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2), s.Radius(kitRadiusField),
-		s.Background(c.Veil(0.04)), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Wrap(true),
+		s.Padding(2), s.Radius(kitRadiusField),
+		s.Background(c.Veil(0.04)), s.MinWidth(0),
 	).Role(ui.RoleTabList).Label("状态筛选").Children(func() {
 		for _, filter := range p04Filters {
 			filter := filter
@@ -233,68 +253,12 @@ func p04Seg(a *App, c Colors) {
 // p04NewTask 是页头的「新建任务」主按钮（.btn-pri，30px 高）和它的就地浮层。
 func p04NewTask(a *App, st *p04State, c Colors) {
 	btn := kitButtonWith(false, kitBtnPrimary, "新建任务", func() {
-		st.createOpen.Set(true)
+		p04CreateOpen(a, st)
 	}, func() {
 		icon("plus", 13, c.OnAccent())
 		ui.Text("新建任务")
 	}).Style(s.Height(30), s.Padding(0, 12))
 	p04CreatePopover(a, st, btn, c)
-}
-
-// p04CreatePopover 是新建任务的就地浮层：一个标题输入框、取消和新建。浮层挂在
-// 按钮下方靠右，Esc、点外面和「取消」都只关闭浮层；输入框在本页的静态分支里，
-// 不在看板列表的 Dynamic 内，输入时不会被重建或失焦。
-func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
-	ui.Popover(anchor, st.createOpen, func(panel ui.Element) {
-		panel.Role(ui.RoleDialog).Label("新建任务")
-		panel.Style(
-			s.Width(300), s.Padding(14), s.Radius(10),
-			s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
-			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}),
-			s.Gap(10),
-		)
-		ui.Text("新建任务").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		in := kitInput(false, st.title, "任务标题")
-		in.Label("任务标题")
-		in.AutoFocus()
-		in.OnSubmit(func() { p04Create(a, st) })
-		ui.Text("新任务进入「排队中」，负责人 Mio。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
-		)
-		ui.Row().Style(s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
-			kitButton(false, kitBtnSecondary, "取消", func() {
-				st.title.Set("")
-				st.createOpen.Set(false)
-			})
-			kitButton(false, kitBtnPrimary, "新建", func() { p04Create(a, st) }).
-				Style(s.Disabled(s.Opacity(0.45))).
-				Disabled(func() bool { return strings.TrimSpace(st.title.Get()) == "" })
-		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
-}
-
-// p04Create 新建一条本地演示任务：先校验标题非空，再交给 Demo.CreateTask。
-// 新任务默认进入「排队中」分组（位于全部筛选首组），因此建好后切到「全部」并跳到
-// 它所在的页，保证新建后立刻看得到；随后清空输入并关闭浮层。
-func p04Create(a *App, st *p04State) {
-	title := strings.TrimSpace(st.title.Peek())
-	if title == "" {
-		return
-	}
-	d := a.Demo()
-	t := d.CreateTask(title)
-	if t == nil {
-		return
-	}
-	st.title.Set("")
-	st.createOpen.Set(false)
-	d.SetBoardFilter(FilterAll)
-	if page := p04TaskPage(d, t.ID); page > 1 {
-		d.SetBoardPage(page)
-	}
 }
 
 // p04TaskPage 返回任务在「全部」筛选下所在的页码：按看板状态分组顺序
@@ -330,6 +294,18 @@ func p04Group(a *App, d *Demo, g TaskGroup, c Colors, compact func() bool) {
 					p04Shimmer(g.Label, c)
 				case TaskReviewing:
 					kitBeacon(false, kitToneWarn)
+					p04GroupLabel(g.Label, c)
+				case TaskQueued:
+					taskQueuedMark(c)
+					p04GroupLabel(g.Label, c)
+				case TaskPaused:
+					kitDot(false, kitToneWarn)
+					p04GroupLabel(g.Label, c)
+				case TaskAwaitingAcceptance:
+					kitDot(false, kitToneLive)
+					p04GroupLabel(g.Label, c)
+				case TaskCancelled:
+					kitDot(false, kitToneNeutral)
 					p04GroupLabel(g.Label, c)
 				default:
 					kitDot(false, kitToneOK)
@@ -419,10 +395,34 @@ func p04Row(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.SingleLine(true),
 		)
-		ui.Text(t.Title).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
-			s.TextColor(c.Ink), s.SingleLine(true),
-		)
+		if taskIsFlow(t) {
+			ui.Column().Style(s.Direction(s.Vertical), s.MinWidth(0), s.Gap(0)).Children(func() {
+				ui.Text(t.Title).Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+					s.TextColor(c.Ink), s.SingleLine(true),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+					ui.Text(taskProgressSummary(d, t)).Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+						s.FontFeatures("tnum"), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+					)
+					edit := ui.ButtonBase().Label("编辑任务 "+t.ID).Style(
+						s.Height(20), s.Padding(0, 6), s.Radius(kitRadiusSmall), s.NoShrink(true),
+						s.Background(s.Transparent), s.Cursor(s.CursorPointer),
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+						s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
+						s.Pressed(s.Background(c.Active())),
+					).OnClick(func() { taskEditOpen(a, d, t.ID) })
+					edit.Children(func() { ui.Text("编辑").Style(s.SingleLine(true)) })
+					taskEditPopover(a, t, edit, c)
+				})
+			})
+		} else {
+			ui.Text(t.Title).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.TextColor(c.Ink), s.SingleLine(true),
+			)
+		}
 		owner := ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0))
 		owner.Label(func() string {
 			if compact() {

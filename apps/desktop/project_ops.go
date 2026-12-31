@@ -160,21 +160,52 @@ func (d *Demo) CreateProject(cfg ProjectConfig) (*Contact, error) {
 		}
 		permission = parsed
 	}
-	model := strings.TrimSpace(cfg.DefaultModel)
-	if model == "" {
-		model = ProjectDefaultModel
+	c := d.ensureModelConfig()
+	globalDefault := resolveProjectDefault(c, "")
+	model := globalDefault.Model
+	effort := globalDefault.Effort
+	modelExplicit := strings.TrimSpace(cfg.DefaultModel) != ""
+	if modelExplicit {
+		clean, err := validateProjectModel(cfg.DefaultModel)
+		if err != nil {
+			return nil, err
+		}
+		model = clean
 	}
-	effort := ProjectDefaultEffort
-	if strings.TrimSpace(cfg.DefaultEffort) != "" {
+	effortExplicit := strings.TrimSpace(cfg.DefaultEffort) != ""
+	if effortExplicit {
 		parsed, err := NormalizeEffort(cfg.DefaultEffort)
 		if err != nil {
 			return nil, err
 		}
 		effort = parsed
 	}
-	roles, err := normalizeRoleOverrides(defaultRoles, cfg.Roles)
-	if err != nil {
-		return nil, err
+	roles := make(map[string]RoleConfig, len(longTermRoles))
+	for _, role := range longTermRoles {
+		roles[role] = resolveGlobalRole(c, role)
+	}
+	roleOverrides := map[string]RoleConfig{}
+	for role, rc := range cfg.Roles {
+		if !IsLongTermRole(role) {
+			return nil, fmt.Errorf("不支持的角色 %q（只支持四个长期角色）", role)
+		}
+		cur := roles[role]
+		modelPart := strings.TrimSpace(rc.Model)
+		if modelPart == "" {
+			modelPart = cur.Model
+		} else if _, err := validateProjectModel(modelPart); err != nil {
+			return nil, fmt.Errorf("角色 %s：%w", role, err)
+		}
+		effortPart := cur.Effort
+		if strings.TrimSpace(rc.Effort) != "" {
+			parsed, err := NormalizeEffort(rc.Effort)
+			if err != nil {
+				return nil, fmt.Errorf("角色 %s：%w", role, err)
+			}
+			effortPart = parsed
+		}
+		roles[role] = RoleConfig{Model: modelPart, Effort: effortPart}
+		roleOverrides[role] = roles[role]
 	}
 	id := d.nextProjectID()
 	profile := &ProjectProfile{
@@ -194,6 +225,16 @@ func (d *Demo) CreateProject(cfg ProjectConfig) (*Contact, error) {
 		Avatar:  avatar,
 		Profile: profile,
 	}
+	if modelExplicit || effortExplicit || len(roleOverrides) > 0 {
+		ov := ProjectModelOverride{Roles: roleOverrides}
+		if modelExplicit {
+			ov.DefaultModel = model
+		}
+		if effortExplicit {
+			ov.DefaultEffort = effort
+		}
+		c.ProjectOverrides[id] = ov
+	}
 	d.Contacts = append(d.Contacts, contact)
 	session, err := d.appendProjectSession(SessionSpec{
 		ProjectID: id,
@@ -202,9 +243,11 @@ func (d *Demo) CreateProject(cfg ProjectConfig) (*Contact, error) {
 	}, false)
 	if err != nil {
 		d.Contacts = d.Contacts[:len(d.Contacts)-1]
+		delete(c.ProjectOverrides, id)
 		return nil, err
 	}
 	_ = session
+	d.syncModelEffective()
 	d.bump()
 	return contact, nil
 }
@@ -252,21 +295,54 @@ func (d *Demo) UpdateProject(projectID string, cfg ProjectConfig) error {
 		}
 		permission = parsed
 	}
-	model := strings.TrimSpace(cfg.DefaultModel)
-	if model == "" {
-		model = profile.DefaultModel
+	cc := d.ensureModelConfig()
+	ov := cc.ProjectOverrides[projectID]
+	model := resolveProjectDefault(cc, projectID).Model
+	effort := resolveProjectDefault(cc, projectID).Effort
+	if strings.TrimSpace(cfg.DefaultModel) != "" {
+		clean, err := validateProjectModel(cfg.DefaultModel)
+		if err != nil {
+			return err
+		}
+		model = clean
+		ov.DefaultModel = clean
 	}
-	effort := profile.DefaultEffort
 	if strings.TrimSpace(cfg.DefaultEffort) != "" {
 		parsed, err := NormalizeEffort(cfg.DefaultEffort)
 		if err != nil {
 			return err
 		}
 		effort = parsed
+		ov.DefaultEffort = parsed
 	}
-	roles, err := normalizeRoleOverrides(profile.Roles, cfg.Roles)
-	if err != nil {
-		return err
+	roles := make(map[string]RoleConfig, len(longTermRoles))
+	for _, role := range longTermRoles {
+		roles[role] = resolveProjectRole(cc, d, projectID, role)
+	}
+	for role, rc := range cfg.Roles {
+		if !IsLongTermRole(role) {
+			return fmt.Errorf("不支持的角色 %q（只支持四个长期角色）", role)
+		}
+		cur := roles[role]
+		modelPart := strings.TrimSpace(rc.Model)
+		if modelPart == "" {
+			modelPart = cur.Model
+		} else if _, err := validateProjectModel(modelPart); err != nil {
+			return fmt.Errorf("角色 %s：%w", role, err)
+		}
+		effortPart := cur.Effort
+		if strings.TrimSpace(rc.Effort) != "" {
+			parsed, err := NormalizeEffort(rc.Effort)
+			if err != nil {
+				return fmt.Errorf("角色 %s：%w", role, err)
+			}
+			effortPart = parsed
+		}
+		roles[role] = RoleConfig{Model: modelPart, Effort: effortPart}
+		if ov.Roles == nil {
+			ov.Roles = map[string]RoleConfig{}
+		}
+		ov.Roles[role] = roles[role]
 	}
 	c.Name = name
 	c.Avatar = avatar
@@ -278,6 +354,10 @@ func (d *Demo) UpdateProject(projectID string, cfg ProjectConfig) error {
 	profile.DefaultModel = model
 	profile.DefaultEffort = effort
 	profile.Roles = roles
+	if ov.DefaultModel != "" || ov.DefaultEffort != "" || len(ov.Roles) > 0 {
+		cc.ProjectOverrides[projectID] = ov
+	}
+	d.syncModelEffective()
 	d.syncMainSessionTitle(projectID, name)
 	d.bump()
 	return nil
@@ -567,7 +647,7 @@ func (d *Demo) SetProjectRequireReview(projectID string, enabled bool) error {
 
 // SetProjectDefaultModel 设置项目默认模型与推理档位（供独立执行会话与兜底使用）。
 func (d *Demo) SetProjectDefaultModel(projectID, model, effort string) error {
-	_, profile, err := d.editableProject(projectID)
+	_, _, err := d.editableProject(projectID)
 	if err != nil {
 		return err
 	}
@@ -579,18 +659,22 @@ func (d *Demo) SetProjectDefaultModel(projectID, model, effort string) error {
 	if err != nil {
 		return err
 	}
-	if profile.DefaultModel == cleanModel && profile.DefaultEffort == canonical {
+	cc := d.ensureModelConfig()
+	ov := cc.ProjectOverrides[projectID]
+	if ov.DefaultModel == cleanModel && ov.DefaultEffort == canonical {
 		return nil
 	}
-	profile.DefaultModel = cleanModel
-	profile.DefaultEffort = canonical
+	ov.DefaultModel = cleanModel
+	ov.DefaultEffort = canonical
+	cc.ProjectOverrides[projectID] = ov
+	d.syncModelEffective()
 	d.bump()
 	return nil
 }
 
 // SetProjectRole 设置四个长期角色之一的模型与推理档位。
 func (d *Demo) SetProjectRole(projectID, role, model, effort string) error {
-	_, profile, err := d.editableProject(projectID)
+	_, _, err := d.editableProject(projectID)
 	if err != nil {
 		return err
 	}
@@ -605,14 +689,19 @@ func (d *Demo) SetProjectRole(projectID, role, model, effort string) error {
 	if err != nil {
 		return err
 	}
-	if profile.Roles == nil {
-		profile.Roles = cloneRoleConfigs(nil)
+	cc := d.ensureModelConfig()
+	ov := cc.ProjectOverrides[projectID]
+	if ov.Roles != nil {
+		if cur, ok := ov.Roles[role]; ok && cur.Model == cleanModel && cur.Effort == canonical {
+			return nil
+		}
 	}
-	current := profile.Roles[role]
-	if current.Model == cleanModel && current.Effort == canonical {
-		return nil
+	if ov.Roles == nil {
+		ov.Roles = map[string]RoleConfig{}
 	}
-	profile.Roles[role] = RoleConfig{Model: cleanModel, Effort: canonical}
+	ov.Roles[role] = RoleConfig{Model: cleanModel, Effort: canonical}
+	cc.ProjectOverrides[projectID] = ov
+	d.syncModelEffective()
 	d.bump()
 	return nil
 }

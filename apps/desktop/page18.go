@@ -156,6 +156,7 @@ func p18ModeAria(mode int) string {
 
 // p18Draw 画第 18 页。本页不套外壳，自己铺满整窗并应用深色主题。
 func p18Draw(a *App) {
+	updateFlowBind(a)
 	st := p18StateOf(a)
 	c := palette(false)
 	size := ui.Current().Size()
@@ -477,6 +478,35 @@ func p18UserBubble(text string, c Colors) {
 	})
 }
 
+// p18ReviewReply 按共享审批与模拟执行状态给审查回复文案，结果出现后不再
+// 停在等待批准。
+func p18ReviewReply(d *Demo) string {
+	if d == nil {
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+	current := strings.TrimSpace(d.Update.CurrentVersion)
+	ap := d.Approval(p18ApprovalID)
+	flow := d.UpdateFlowState()
+	if ap != nil && ap.Status == ApprovalRejected {
+		return "热更新已拒绝，未执行模拟，版本保持 " + current + "。"
+	}
+	if ap != nil && ap.Status != ApprovalApproved {
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+	switch flow.Phase {
+	case UpdateFlowRunning:
+		return "已批准热更新，正在本地模拟执行；不会执行真实命令或改动正式环境。"
+	case UpdateFlowFailed, UpdateFlowStale:
+		return "已批准热更新，但本地模拟执行失败：版本保持 " + current + "，可重试模拟执行。"
+	case UpdateFlowSucceeded:
+		return "本地模拟执行成功：已更新到 " + current + "，可在更新与审批队列回退到 " + flow.BaseVersion + "。"
+	case UpdateFlowRolledBack:
+		return "已回退到 " + current + "，会话、任务与草稿保留。"
+	default:
+		return "已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。"
+	}
+}
+
 // p18BotMessage 是 Mio 的回复：头像、时间、工具行与说明文字。
 func p18BotMessage(a *App, c Colors) {
 	p := palette(false)
@@ -514,19 +544,20 @@ func p18BotMessage(a *App, c Colors) {
 				)
 				icon("chevron-right", 14, p.Subtle)
 			})
-			ui.Text("已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。").Style(
+			ui.Text(p18ReviewReply(a.Demo())).Style(
 				s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")),
 			)
 		})
 	})
 }
 
-// p18ApprovalBlock 是对话底部的热更新确认卡（.tool-block）。状态取自共享的
-// hot-update-14：批准按钮调用 Demo.ResolveApproval，与 03/14 页同步。
+// p18ApprovalBlock 是对话底部的热更新确认卡（.tool-block）。审批来自共享的
+// hot-update-14，批准后进入模拟执行，与 03/14 页共用同一份流程结果。
 func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
 	d := a.Demo()
 	ap := d.Approval(p18ApprovalID)
+	flow := d.UpdateFlowState()
 	status := ApprovalPending
 	version := "v0.3.17"
 	if ap != nil && ap.Status != "" {
@@ -541,6 +572,14 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 	switch status {
 	case ApprovalApproved:
 		title = "热更新已批准"
+		switch flow.Phase {
+		case UpdateFlowSucceeded:
+			title = "热更新已完成"
+		case UpdateFlowFailed, UpdateFlowStale:
+			title = "热更新模拟失败"
+		case UpdateFlowRolledBack:
+			title = "热更新已回退"
+		}
 	case ApprovalRejected:
 		title = "热更新已拒绝"
 	}
@@ -555,13 +594,22 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 			s.Padding(0, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 		).Children(func() {
-			switch status {
-			case ApprovalApproved:
-				kitDot(false, kitToneOK)
-			case ApprovalRejected:
-				kitDot(false, kitToneErr)
-			default:
-				kitBeacon(false, kitToneWarn)
+			if status == ApprovalApproved && flow.Phase == UpdateFlowRunning {
+				kitSpinRing()
+			} else {
+				switch status {
+				case ApprovalApproved:
+					switch flow.Phase {
+					case UpdateFlowFailed, UpdateFlowStale:
+						kitDot(false, kitToneErr)
+					default:
+						kitDot(false, kitToneOK)
+					}
+				case ApprovalRejected:
+					kitDot(false, kitToneErr)
+				default:
+					kitBeacon(false, kitToneWarn)
+				}
 			}
 			ui.Text(title).Style(
 				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
@@ -579,27 +627,45 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 				ui.Row().Style(
 					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 				).Children(func() {
-					kitTouchButton(false, kitBtnSecondary, "稍后", func() { sl.postponed.Set(true) })
+					kitTouchButton(false, kitBtnSecondary, "稍后", func() { d.SetUpdateSnoozed(true) })
 					kitTouchButton(false, kitBtnPrimary, "批准热更新", func() {
-						a.Demo().ResolveApproval(p18ApprovalID, true)
+						updateFlowApprove(a, p18ApprovalID)
 					})
 				})
-				if sl.postponed.Get() {
+				if flow.Snoozed {
 					ui.Text("已稍后提醒 · 仍待确认").Style(
 						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
 					)
 				}
 				return
 			}
-			note := "已拒绝（本地模拟，未执行任何命令）"
-			col := kitToneText(false, kitToneErr)
-			if status == ApprovalApproved {
-				note = "已批准并热更新（本地模拟，未执行任何命令）"
+			if status == ApprovalRejected {
+				ui.Text("已拒绝（本地模拟，未执行任何命令）").Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)),
+				)
+				return
+			}
+			note := "模拟执行中（本地演示：未执行任何命令）"
+			col := kitToneText(false, kitToneLive)
+			switch flow.Phase {
+			case UpdateFlowSucceeded:
+				note = "模拟执行成功：已更新到 " + d.Update.CurrentVersion + "（本地模拟）"
 				col = kitToneText(false, kitToneOK)
+			case UpdateFlowFailed, UpdateFlowStale:
+				note = "模拟执行失败：版本保持 " + d.Update.CurrentVersion + "（本地模拟）"
+				col = kitToneText(false, kitToneErr)
+			case UpdateFlowRolledBack:
+				note = "已回退：当前运行 " + d.Update.CurrentVersion + "（本地模拟）"
+				col = p.Muted
 			}
 			ui.Text(note).Style(
 				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
 			)
+			if flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
+				kitTouchButton(false, kitBtnSecondary, "重试模拟执行", func() {
+					updateFlowRetry(a)
+				})
+			}
 		})
 	})
 }
@@ -840,9 +906,22 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	sub := "热更新待你确认"
 	switch ap := d.Approval(p18ApprovalID); {
 	case ap != nil && ap.Status == ApprovalApproved:
-		sub = "热更新已批准"
+		switch d.UpdateFlowState().Phase {
+		case UpdateFlowSucceeded:
+			sub = "已更新到 " + d.Update.CurrentVersion
+		case UpdateFlowFailed, UpdateFlowStale:
+			sub = "热更新模拟失败"
+		case UpdateFlowRolledBack:
+			sub = "已回退到 " + d.Update.CurrentVersion
+		default:
+			sub = "热更新已批准"
+		}
 	case ap != nil && ap.Status == ApprovalRejected:
 		sub = "热更新已拒绝"
+	default:
+		if d.UpdateFlowState().Snoozed {
+			sub = "热更新稍后提醒"
+		}
 	}
 	coordTitle, devTitle, reviewTitle := "统筹", "开发 · 侧栏重构", "独立审查 · #14"
 	if sess := d.Session(SessionCoord); sess != nil && strings.TrimSpace(sess.Title) != "" {
@@ -1067,8 +1146,8 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 				ui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MarginTop(4),
 				).Children(func() {
-					switch tone {
-					case kitToneLive:
+					switch {
+					case t.Status == TaskDoing:
 						kitSpinRing()
 						shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
 						ui.Text(statusText).Style(
@@ -1079,13 +1158,28 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 							}),
 							s.NoWrap(true), s.MaxLines(1),
 						)
-					case kitToneWarn:
+					case t.Status == TaskReviewing:
 						kitBeacon(false, kitToneWarn)
 						ui.Text(statusText).Style(
 							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
-					case kitToneOK:
+					case t.Status == TaskQueued:
+						taskQueuedMark(c)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					case tone == kitToneOK:
 						kitDot(false, kitToneOK)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					case tone == kitToneLive:
+						kitDot(false, kitToneLive)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					case tone == kitToneWarn:
+						kitDot(false, kitToneWarn)
 						ui.Text(statusText).Style(
 							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
 						)
@@ -1181,26 +1275,64 @@ func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 		})
 	})
 
-	// 底部操作条：退回修改 / 验收结案（写回共享任务 #12）。
-	done := t.Status == TaskDone
+	// 底部操作条：退回修改 / 验收结案（写回共享任务）。新流程任务按
+	// TaskAcceptance 条件阻止不允许的点击，旧样例 #12 保持原行为。
+	flow := taskIsFlow(t)
+	done := t.Status == TaskDone || t.Status == TaskCancelled
+	allowedReturn := true
+	acceptReady := true
+	if flow {
+		switch t.Status {
+		case TaskDoing, TaskReviewing, TaskAwaitingAcceptance:
+		default:
+			allowedReturn = false
+		}
+		acceptReady = a.Demo().TaskAcceptance(t.ID).Ready
+		if !acceptReady {
+			blockers := a.Demo().TaskAcceptance(t.ID).Blockers
+			ui.Text("未满足验收条件："+strings.Join(blockers, "；")).Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneWarn)),
+				s.Padding(0, 14, 6, 14),
+			)
+		}
+	}
+	acceptDisabled := done || (flow && !acceptReady)
 	ui.Row().Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 14, 12, 14),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line), s.Background(p.Ground),
 	).Children(func() {
-		kitTouchButton(false, kitBtnSecondary, "退回修改", func() {
+		returnBtn := kitTouchButton(false, kitBtnSecondary, "退回修改", func() {
+			if !allowedReturn {
+				return
+			}
+			if flow {
+				a.Demo().ReturnTaskRound(t.ID, t.Round, "")
+				return
+			}
 			a.Demo().ReturnTask(t.ID, "")
 		})
+		if !allowedReturn {
+			returnBtn.Style(s.Opacity(0.45))
+		}
+		returnBtn.Disabled(!allowedReturn)
 		accept := kitTouchButton(false, kitBtnPrimary, "验收结案", func() {
-			if done {
+			if acceptDisabled {
+				return
+			}
+			if flow {
+				if !a.Demo().TaskAcceptance(t.ID).Ready {
+					return
+				}
+				a.Demo().AcceptTaskRound(t.ID, t.Round, "")
 				return
 			}
 			a.Demo().AcceptTask(t.ID, "")
 		})
-		if done {
+		if acceptDisabled {
 			accept.Style(s.Opacity(0.45))
 		}
-		accept.Disabled(done)
+		accept.Disabled(acceptDisabled)
 	})
 }
 
@@ -1254,16 +1386,10 @@ func p18Task(d *Demo) *Task {
 	return &Task{ID: p18TaskID, Title: "侧栏与看板去杂乱", Status: TaskDoing, Round: 2, Owner: "RoamBlocks 工程 Bot", OwnerID: ContactBotID}
 }
 
-// p18TaskStatus 返回状态文字与语义色；进行中带旋转环，待审查呼吸点，已完成常亮点。
+// p18TaskStatus 返回状态文字与语义色；与看板、详情共用同一状态映射。
 func p18TaskStatus(t *Task) (string, kitTone) {
-	switch t.Status {
-	case TaskDone:
-		return fmt.Sprintf("已完成 · 第 %d 轮", t.Round), kitToneOK
-	case TaskReviewing:
-		return fmt.Sprintf("待审查 · 第 %d 轮", t.Round), kitToneWarn
-	default:
-		return fmt.Sprintf("进行中 · 第 %d 轮", t.Round), kitToneLive
-	}
+	label, tone := taskStatusLabel(t)
+	return fmt.Sprintf("%s · 第 %d 轮", label, roundAtLeastOne(t.Round)), tone
 }
 
 // p18Activity 返回活动记录。任务保持定稿默认（#12 第 2 轮未改动）时用定稿

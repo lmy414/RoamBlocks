@@ -747,7 +747,7 @@ func TestApprovalSharedAcrossReviewCardAndQueue(t *testing.T) {
 	if hot.Kind != "hot-update" || hot.TaskID != "#14" || hot.Title != "正式环境热更新" || hot.ChatTitle != "热更新到正式环境" || hot.Time != "19:31" {
 		t.Fatalf("unexpected hot approval identity: %+v", hot)
 	}
-	if hot.Command != "pi-roam --dir .local/pi-roam apply" || hot.RollbackNote != "保留上一版 v0.3.15（失败可一键恢复）" || hot.Scope != "当前工作台窗口 UI 插件，不重启会话进程" || hot.Hint != "批准前不会写入正式环境" {
+	if hot.Command != "pi-roam --dir .local/pi-roam apply" || hot.RollbackNote != "模拟成功后才保留当前版本快照，失败保持当前版本不变" || hot.Scope != "当前工作台窗口 UI 插件，不重启会话进程" || hot.Hint != "本地演示：批准只进入模拟执行，不执行真实命令，不改动正式环境" {
 		t.Fatalf("unexpected hot approval card copy: %+v", hot)
 	}
 	if hot.Summary != "RoamBlocks 工程 Bot 请求应用当前窗口 UI 插件，自动保留 v0.3.16 快照。" || hot.ReviewLine != "独立审查已通过" || !hot.ReviewOK {

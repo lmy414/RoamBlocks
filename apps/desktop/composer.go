@@ -47,12 +47,10 @@ const (
 	composerChunkSize = 45 * time.Millisecond
 )
 
-// The model and reasoning effort choices of the two dropdowns, from the
-// design's role settings (#07) and provider notes (#15).
-var (
-	composerModels  = []string{"Claude Sonnet 4", "Claude Opus 4", "Claude Haiku 4", "GPT-5"}
-	composerEfforts = []string{"低", "中", "高"}
-)
+// The reasoning effort labels of the composer dropdown share the role
+// settings' seven Pi effort levels (#07/#132). Model choices come from
+// the shared model catalog of Demo.ModelConfig.
+var composerEfforts = []string{"关闭", "极低", "低", "中", "高", "极高", "最大"}
 
 // composerAttachment is a synthetic local file the paperclip can attach.
 type composerAttachment struct {
@@ -162,20 +160,26 @@ func composer(a *App, placeholder string) {
 		composerSync(a, conv)
 	})
 
-	// The pills follow Demo's Session fields, which the menus set.
+	// The pills follow the shared model selection resolution (#132):
+	// session override, then project override, then global default.
 	model := ui.NewMemo(func() string {
 		a.DemoVersion().Get()
-		if sess := a.Demo().Session(conv.session); sess != nil && sess.Model != "" {
-			return sess.Model
+		if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" {
+			return cfg.Model
 		}
-		return composerModels[0]
+		return a.Demo().GlobalRole(RoleMain).Model
 	})
 	effort := ui.NewMemo(func() string {
 		a.DemoVersion().Get()
-		if sess := a.Demo().Session(conv.session); sess != nil && sess.Effort != "" {
-			return sess.Effort
+		if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Effort != "" {
+			return EffortLabel(cfg.Effort)
 		}
-		return composerEfforts[len(composerEfforts)-1]
+		return "高"
+	})
+	modelDisabled := ui.NewMemo(func() bool {
+		a.DemoVersion().Get()
+		cfg, _ := a.Demo().ResolveSessionModel(conv.session)
+		return cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model)
 	})
 	usage := composerUsage(page, sess)
 
@@ -206,7 +210,7 @@ func composer(a *App, placeholder string) {
 			s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
 		)).Children(func() {
 			composerField(a, conv, light, placeholder)
-			composerBar(a, conv, light, model, effort, usage)
+			composerBar(a, conv, light, model, effort, modelDisabled, usage)
 		})
 	})
 }
@@ -281,7 +285,7 @@ func (conv *composerConv) focusDraft() {
 
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
-func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], usage int) {
+func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
@@ -290,11 +294,20 @@ func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[
 			composerAttachButton(light, conv)
 		})
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-			composerSelectPill(light, "模型", model, composerModels, func(name string) {
+			ui.Show(func() bool { return modelDisabled.Get() }, func() {
+				ui.Text("模型已停用").Style(s.Of(
+					s.FontSize(kitSizeCaption), s.TextColor(kitToneText(light, kitToneWarn)),
+				))
+			})
+			composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+				return a.Demo().ModelCatalog()
+			}, func(name string) {
 				composerSetField(a, conv, true, name)
 				conv.focusDraft()
 			})
-			composerSelectPill(light, "推理档位", effort, composerEfforts, func(name string) {
+			composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
+				return composerEfforts
+			}, func(name string) {
 				composerSetField(a, conv, false, name)
 				conv.focusDraft()
 			})
@@ -331,7 +344,9 @@ func composerAttachButton(light bool, conv *composerConv) {
 
 // composerSelectPill is one dropdown pill of the bar: the current value
 // and a chevron, opening a menu of options with the current one checked.
-func composerSelectPill(light bool, label string, value *ui.Memo[string], options []string, choose func(string)) {
+// A disabled model keeps its name and shows an explicit note; every menu
+// offers "恢复继承" to clear only this session's override.
+func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string)) {
 	p := palette(light)
 	ui.Box().Style(s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
@@ -343,9 +358,39 @@ func composerSelectPill(light bool, label string, value *ui.Memo[string], option
 	)).Role(ui.RoleButton).Focusable().
 		Label(func() string { return label + "：" + value.Get() }).
 		PopoverMenuButton(func(m *ui.Menu) {
-			for _, name := range options {
+			names := options()
+			current := value.Peek()
+			seenCurrent := false
+			for _, name := range names {
 				name := name
-				m.Item(name).Checked(value.Peek() == name).OnClick(func() { choose(name) })
+				itemLabel := name
+				disabled := false
+				if isModel && !a.Demo().ModelAvailable(name) {
+					itemLabel = name + "（已停用）"
+					disabled = true
+				}
+				item := m.Item(itemLabel).Checked(current == name)
+				if disabled {
+					item.Disabled(true)
+				} else {
+					item.OnClick(func() { choose(name) })
+				}
+				if current == name {
+					seenCurrent = true
+				}
+			}
+			if isModel && current != "" && !seenCurrent {
+				m.Item(current + "（已停用）").Checked(true).Disabled(true)
+			}
+			m.Separator()
+			restore := m.Item("恢复继承").Subtitle("清除本会话的模型与推理指定")
+			if a.Demo().SessionModelOverridden(conv.session) {
+				restore.OnClick(func() {
+					_ = a.Demo().InheritSessionModel(conv.session)
+					conv.focusDraft()
+				})
+			} else {
+				restore.Disabled(true)
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
 		ui.Text(value).Style(s.Of(
@@ -356,24 +401,14 @@ func composerSelectPill(light bool, label string, value *ui.Memo[string], option
 }
 
 // composerSetField sets the session's model (model true) or reasoning
-// effort on Demo and notifies, so every page of the session follows.
+// effort override in the shared model config, so every page of the
+// session follows and inherited values stay inherited when restored.
 func composerSetField(a *App, conv *composerConv, model bool, name string) {
-	sess := a.Demo().Session(conv.session)
-	if sess == nil {
+	if a.Demo().Session(conv.session) == nil {
 		return
 	}
-	changed := false
-	if model {
-		if sess.Model != name {
-			sess.Model = name
-			changed = true
-		}
-	} else if sess.Effort != name {
-		sess.Effort = name
-		changed = true
-	}
-	if changed {
-		a.DemoChanged()
+	if err := a.Demo().SetSessionModelField(conv.session, model, name); err != nil {
+		return
 	}
 }
 
@@ -534,6 +569,9 @@ func (conv *composerConv) toggleAttachment(at composerAttachment) {
 // the draft is kept, so page 17 can send it after reconnecting.
 func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if composerOfflineFor(a, a.Page()).Peek() {
+		return false
+	}
+	if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model) {
 		return false
 	}
 	text = strings.TrimSpace(text)
