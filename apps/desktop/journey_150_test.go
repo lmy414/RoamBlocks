@@ -327,7 +327,8 @@ func s2j150HasTextContaining(tt *ui.Tester, sub string) bool {
 // Flow 2 · 聊天交办后台执行：先与 Mio 日常聊天，再明确交办给工程 Bot；切到
 // 其他会话或页面后再回到原会话。日常聊天不建单；交办生成任务和独立执行会话，
 // 主聊可继续使用，后台推进到待审查不自动结案，进度可从 Mio 与工程 Bot 追溯，
-// 原会话看到相同进度与依据，重启不重放或重复回报。
+// 原会话看到相同进度与依据。交办来源与回报受业务保护，普通消息编辑重发与
+// 重新生成保留全部后续轮次和业务记录，测试内重启不重放或重复回报。
 func testS2J150Flow2(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow2-delegate.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -348,6 +349,13 @@ func testS2J150Flow2(t *testing.T) {
 	if len(scene.Bindings) != 0 {
 		t.Fatalf("ordinary chat created delegate binding: %+v", scene.Bindings)
 	}
+	sess := d.Session(SessionMioMain)
+	if len(sess.Messages) < 2 {
+		t.Fatalf("ordinary chat messages missing: %d", len(sess.Messages))
+	}
+	ordinaryUser := sess.Messages[len(sess.Messages)-2]
+	ordinaryReply := sess.Messages[len(sess.Messages)-1]
+	ordinaryReplyText := composerMessageText(ordinaryReply)
 
 	// Explicit delegate from the Mio conversation.
 	s2j150Focus(t, tt, "消息")
@@ -372,7 +380,7 @@ func testS2J150Flow2(t *testing.T) {
 		t.Fatalf("delegated task criteria=%+v", task.Criteria)
 	}
 	binding, ok := scene.BindingForTask("#22")
-	if !ok || binding.SourceSessionID != SessionMioMain || binding.ProjectID != ContactBotID || binding.ExecSessionID == "" {
+	if !ok || binding.SourceSessionID != SessionMioMain || binding.ProjectID != ContactBotID || binding.ExecSessionID == "" || binding.SourceMessageID == "" {
 		t.Fatalf("delegate binding=%+v ok=%v", binding, ok)
 	}
 	if binding.ExecSessionID == SessionMioMain || binding.ExecSessionID == SessionBotMain {
@@ -412,11 +420,96 @@ func testS2J150Flow2(t *testing.T) {
 			if !ok || text != rep.Text {
 				t.Fatalf("report %s not delivered equally to %s: ok=%v text=%q want %q", rep.ID, sid, ok, text, rep.Text)
 			}
+			msg, _ := chatFindMessage(d.Session(sid), rep.MessageIDs[sid])
+			if msg == nil || !chatMessageProtected(a, sid, msg) || chatMessageCanEdit(a, sid, msg) || chatMessageCanRegenerate(a, sid, msg) || chatMessageCanRetry(a, sid, msg) {
+				t.Fatalf("report %s message in %s not protected: %+v", rep.ID, sid, msg)
+			}
 		}
 	}
 
 	// Close the dialog and keep talking in the main chat; task stays reviewing.
 	s2j150Click(t, tt, "关闭")
+	// #144 business protection: delegate source and reports only allow copy, and
+	// ordinary message operations preserve all business records.
+	srcMsg, _ := chatFindMessage(sess, binding.SourceMessageID)
+	if srcMsg == nil || srcMsg.Kind != MessageKindDelegateSource || !chatMessageProtected(a, SessionMioMain, srcMsg) ||
+		chatMessageCanEdit(a, SessionMioMain, srcMsg) || chatMessageCanRegenerate(a, SessionMioMain, srcMsg) || chatMessageCanRetry(a, SessionMioMain, srcMsg) {
+		t.Fatalf("delegate source message not protected: %+v", srcMsg)
+	}
+	srcBefore := composerMessageText(srcMsg)
+	conv := composerConvFor(a, 1)
+	if composerEditAndResend(a, conv, srcMsg.ID, "试图改写交办来源") {
+		t.Fatal("delegate source message allowed edit/resend")
+	}
+	lastReport := reports[len(reports)-1]
+	lastReportMsg, _ := chatFindMessage(sess, lastReport.MessageIDs[SessionMioMain])
+	lastReportText := composerMessageText(lastReportMsg)
+	if composerRegenerateMessage(a, conv, lastReportMsg) {
+		t.Fatal("delegate report allowed regenerate")
+	}
+	if composerMessageText(srcMsg) != srcBefore || composerMessageText(lastReportMsg) != lastReportText {
+		t.Fatal("business message changed while protected")
+	}
+	chatScrollToBottom(tt)
+	if !tt.HasText("交办来源") || !tt.HasText("交办回报") {
+		t.Fatalf("business source/report labels missing: %q", tt.Texts())
+	}
+	// Edit the earliest ordinary station message through the real inline editor:
+	// later turns and all business reports stay intact, a new reply and usage record appear.
+	usageBeforeEdit := len(d.UsageRecordsForSession(SessionMioMain))
+	beforeEditCount := len(sess.Messages)
+	s2j150BringIntoView(t, tt, "编辑重发")
+	tt.Frame()
+	s2j150Focus(t, tt, "编辑消息")
+	tt.Type("（已修订）")
+	s2j150BringIntoView(t, tt, "保存并重发")
+	tt.Frame()
+	if len(sess.Messages) != beforeEditCount+1 {
+		t.Fatalf("edit/resend messages=%d, want %d", len(sess.Messages), beforeEditCount+1)
+	}
+	if got := chatMessageDisplayMarkdown(ordinaryUser); !strings.Contains(got, "今天先聊界面动效") || !strings.Contains(got, "已修订") {
+		t.Fatalf("edited ordinary message=%q", got)
+	}
+	if ordinaryReply.ID == "" || composerMessageText(ordinaryReply) != ordinaryReplyText {
+		t.Fatalf("old ordinary reply changed by edit: %+v", ordinaryReply)
+	}
+	if len(scene.ReportsForTask("#22")) != 3 {
+		t.Fatalf("reports changed after edit: %d", len(scene.ReportsForTask("#22")))
+	}
+	s2j150CheckDelegateReports(t, a, d, scene, "#22", 3)
+	usageAfterEdit := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageAfterEdit) != usageBeforeEdit+1 || !strings.HasPrefix(usageAfterEdit[len(usageAfterEdit)-1].RequestID, "edit:") {
+		t.Fatalf("edit usage records=%+v, want one new edit:", usageAfterEdit)
+	}
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if sess.Running {
+		t.Fatal("edited reply still generating after advance")
+	}
+	// Regenerate a non-last ordinary reply by targeting it: business reports and
+	// later turns are preserved and each active regenerate records one usage row.
+	usageBeforeRegen := len(d.UsageRecordsForSession(SessionMioMain))
+	if !composerRegenerateMessage(a, conv, ordinaryReply) {
+		t.Fatal("regenerate ordinary reply failed")
+	}
+	tt.Frame()
+	if !ordinaryReply.Streaming || !sess.Running {
+		t.Fatalf("regenerate state streaming=%v running=%v", ordinaryReply.Streaming, sess.Running)
+	}
+	if composerRegenerateMessage(a, conv, ordinaryReply) {
+		t.Fatal("regenerate accepted while already generating")
+	}
+	s2j150CheckDelegateReports(t, a, d, scene, "#22", 3)
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if ordinaryReply.Streaming || sess.Running {
+		t.Fatalf("regenerated reply still streaming=%v running=%v", ordinaryReply.Streaming, sess.Running)
+	}
+	usageAfterRegen := d.UsageRecordsForSession(SessionMioMain)
+	if len(usageAfterRegen) != usageBeforeRegen+1 || !strings.HasPrefix(usageAfterRegen[len(usageAfterRegen)-1].RequestID, "regen:") {
+		t.Fatalf("regenerate usage records=%+v, want one new regen:", usageAfterRegen)
+	}
+	s2j150CheckDelegateReports(t, a, d, scene, "#22", 3)
 	s2j150Focus(t, tt, "消息")
 	tt.Type("后台推进时继续聊")
 	tt.Key(0, ui.KeyEnter)
@@ -450,6 +543,10 @@ func testS2J150Flow2(t *testing.T) {
 	}
 	if len(scene2.ReportsForTask("#22")) != reportCountBefore {
 		t.Fatalf("restart changed report count: %d -> %d", reportCountBefore, len(scene2.ReportsForTask("#22")))
+	}
+	s2j150CheckDelegateReports(t, a2, d2, scene2, "#22", reportCountBefore)
+	if got := chatMessageDisplayMarkdown(ordinaryUserAfterRestart(d2)); !strings.Contains(got, "已修订") {
+		t.Fatalf("restart lost edited ordinary message: %q", got)
 	}
 	if d2.Task("#22") == nil || d2.Task("#22").Status != TaskReviewing {
 		t.Fatalf("restart lost task state: %+v", d2.Task("#22"))
@@ -730,8 +827,9 @@ func testS2J150Flow3(t *testing.T) {
 }
 
 // Flow 4 · 多会话并行保留草稿和工具：两个会话各自输入未发送草稿、切换右栏工具
-// 并滚动现场，来回切换会话与重启后各自保留草稿、消息滚动、已选工具和面板状态，
-// 不把草稿或消息串到另一会话。
+// 并滚动现场，覆盖文件、历史、浏览器与终端工具下的滚轮滚动，来回切换会话与
+// 测试内重启后各自保留草稿、消息滚动、已选工具和面板状态，不把草稿或消息串到
+// 另一会话。
 func testS2J150Flow4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow4-parallel-drafts.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -776,6 +874,46 @@ func testS2J150Flow4(t *testing.T) {
 	}
 	if d.Draft(SessionMioMain) != "Mio 独立草稿甲" || a.CurrentSessionID() != SessionMioMain || a.Page() != 1 {
 		t.Fatalf("Mio tool switch changed session/draft: page=%d session=%q draft=%q", a.Page(), a.CurrentSessionID(), d.Draft(SessionMioMain))
+	}
+
+	// Issue #199: browser and terminal tools no longer block main-chat wheel
+	// scrolling, and switching tools still preserves draft, scroll and session.
+	s2j150ClickRole(t, tt, ui.RoleTab, "浏览器")
+	if d.Session(SessionMioMain).PaneTab != PaneBrowser || !s2j150Role(t, tt, ui.RoleTab, "浏览器").Selected {
+		t.Fatalf("Mio browser tool=%q", d.Session(SessionMioMain).PaneTab)
+	}
+	if !tt.HasText("Mio Preview") {
+		t.Fatalf("Mio browser panel body missing: %q", tt.Texts())
+	}
+	if got := w.ScrollOffset(SessionMioMain); got != mioScroll {
+		t.Fatalf("Mio browser switch changed scroll: %v -> %v", mioScroll, got)
+	}
+	tt.Scroll(ui.Point{X: 560, Y: 380}, 0, -120)
+	tt.Frame()
+	mioBrowserScroll := w.ScrollOffset(SessionMioMain)
+	if mioBrowserScroll == mioScroll || mioBrowserScroll < 0 {
+		t.Fatalf("Mio chat did not scroll under browser tool: %v -> %v", mioScroll, mioBrowserScroll)
+	}
+	mioScroll = mioBrowserScroll
+	s2j150ClickRole(t, tt, ui.RoleTab, "终端")
+	if d.Session(SessionMioMain).PaneTab != PaneTerminal || !s2j150Role(t, tt, ui.RoleTab, "终端").Selected {
+		t.Fatalf("Mio terminal tool=%q", d.Session(SessionMioMain).PaneTab)
+	}
+	if !tt.HasText("Memory: 186.4M") {
+		t.Fatalf("Mio terminal panel body missing: %q", tt.Texts())
+	}
+	if got := w.ScrollOffset(SessionMioMain); got != mioScroll {
+		t.Fatalf("Mio terminal switch changed scroll: %v -> %v", mioScroll, got)
+	}
+	tt.Scroll(ui.Point{X: 560, Y: 380}, 0, 60)
+	tt.Frame()
+	mioTerminalScroll := w.ScrollOffset(SessionMioMain)
+	if mioTerminalScroll == mioScroll || mioTerminalScroll < 0 {
+		t.Fatalf("Mio chat did not scroll under terminal tool: %v -> %v", mioScroll, mioTerminalScroll)
+	}
+	mioScroll = mioTerminalScroll
+	if d.Draft(SessionMioMain) != "Mio 独立草稿甲" || a.CurrentSessionID() != SessionMioMain || w.ScrollOffset(SessionMioMain) != mioScroll {
+		t.Fatalf("Mio browser/terminal switch lost draft/session/scroll: draft=%q scroll=%v", d.Draft(SessionMioMain), w.ScrollOffset(SessionMioMain))
 	}
 
 	// Switch to the development execution conversation through the sidebar.
@@ -829,7 +967,7 @@ func testS2J150Flow4(t *testing.T) {
 		t.Fatalf("dev tool switch changed scroll: %v -> %v", devScroll, got)
 	}
 	// The dev tool/draft/scroll changes never touch the Mio session.
-	if d.Draft(SessionMioMain) != "Mio 独立草稿甲" || d.Session(SessionMioMain).PaneTab != PaneFiles || w.ScrollOffset(SessionMioMain) != mioScroll {
+	if d.Draft(SessionMioMain) != "Mio 独立草稿甲" || d.Session(SessionMioMain).PaneTab != PaneTerminal || w.ScrollOffset(SessionMioMain) != mioScroll {
 		t.Fatalf("dev changes touched Mio: draft=%q tool=%q scroll=%v", d.Draft(SessionMioMain), d.Session(SessionMioMain).PaneTab, w.ScrollOffset(SessionMioMain))
 	}
 
@@ -847,11 +985,11 @@ func testS2J150Flow4(t *testing.T) {
 	if tt.HasText("开发独立草稿乙") {
 		t.Fatalf("dev draft leaked into Mio: %q", tt.Texts())
 	}
-	if !s2j150Role(t, tt, ui.RoleTab, "文件").Selected || d.Session(SessionMioMain).PaneTab != PaneFiles {
+	if !s2j150Role(t, tt, ui.RoleTab, "终端").Selected || d.Session(SessionMioMain).PaneTab != PaneTerminal {
 		t.Fatalf("Mio tool not restored: %q", d.Session(SessionMioMain).PaneTab)
 	}
-	if !tt.HasText("ui/tone/sidebar.css") {
-		t.Fatalf("Mio files panel body missing: %q", tt.Texts())
+	if !tt.HasText("Memory: 186.4M") {
+		t.Fatalf("Mio terminal panel body missing: %q", tt.Texts())
 	}
 	if len(d.Session(SessionMioMain).Messages) != mioMsgs {
 		t.Fatalf("Mio messages changed: %d -> %d", mioMsgs, len(d.Session(SessionMioMain).Messages))
@@ -916,7 +1054,7 @@ func testS2J150Flow4(t *testing.T) {
 	if d2.Draft(SessionMioMain) != "Mio 独立草稿甲" || !tt2.HasText("Mio 独立草稿甲") {
 		t.Fatalf("restored Mio draft=%q", d2.Draft(SessionMioMain))
 	}
-	if d2.Session(SessionMioMain).PaneTab != PaneFiles || !s2j150Role(t, tt2, ui.RoleTab, "文件").Selected {
+	if d2.Session(SessionMioMain).PaneTab != PaneTerminal || !s2j150Role(t, tt2, ui.RoleTab, "终端").Selected {
 		t.Fatalf("restored Mio tool=%q", d2.Session(SessionMioMain).PaneTab)
 	}
 	if got := w2.ScrollOffset(SessionMioMain); got != mioScroll {
@@ -931,9 +1069,10 @@ func testS2J150Flow4(t *testing.T) {
 }
 
 // Flow 5 · 确认记忆、创建计划、执行回传：从聊天生成候选记忆，确认前不参与
-// 引用，到记忆中心确认后再次提问只引用已确认记忆并保留来源与版本。到定时页
-// 新建一次性计划并指定回传会话，推进模拟时钟到点执行；结果只回传对应会话，
-// 测试内重启后记忆、候选来源、计划和执行结果保留且不重复执行。
+// 引用，到记忆中心确认后再次提问只引用已确认记忆并保留来源与版本。记忆来源与
+// 计划结果消息受业务保护。到定时页新建一次性计划并指定回传会话，推进模拟时钟
+// 到点执行；结果只回传对应会话，测试内重启后记忆、候选来源、计划和执行结果
+// 保留且不重复执行。
 func testS2J150Flow5(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow5-memory-schedule.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -983,6 +1122,18 @@ func testS2J150Flow5(t *testing.T) {
 	}
 	if !tt.HasText("已生成记忆候选：资料代号为蓝杉三角") {
 		t.Fatalf("candidate chat toast missing: %q", tt.Texts())
+	}
+	// #144 business protection: the memory source message only allows copy.
+	if !chatMessageProtected(a, SessionMioMain, userMsg) || chatMessageCanEdit(a, SessionMioMain, userMsg) || chatMessageCanRegenerate(a, SessionMioMain, userMsg) || chatMessageCanRetry(a, SessionMioMain, userMsg) {
+		t.Fatalf("memory source message not protected: %+v", userMsg)
+	}
+	sourceTextBefore := composerMessageText(userMsg)
+	convMio := composerConvFor(a, 1)
+	if composerEditAndResend(a, convMio, userMsg.ID, "改写记忆来源") {
+		t.Fatal("memory source message allowed edit/resend")
+	}
+	if composerMessageText(userMsg) != sourceTextBefore {
+		t.Fatal("memory source message text changed")
 	}
 
 	// Before station confirmation the pending candidate is not cited or echoed.
@@ -1119,6 +1270,18 @@ func testS2J150Flow5(t *testing.T) {
 	}
 	if len(d.Session(SessionMioMain).Messages) != mioMsgsBefore {
 		t.Fatalf("Mio messages changed by Bot schedule: %d -> %d", mioMsgsBefore, len(d.Session(SessionMioMain).Messages))
+	}
+	schedMsg := d.Session(SessionBotMain).Messages[botMsgsBefore]
+	if schedMsg == nil || schedMsg.Kind != MessageKindScheduleResult || !chatMessageProtected(a, SessionBotMain, schedMsg) ||
+		chatMessageCanEdit(a, SessionBotMain, schedMsg) || chatMessageCanRegenerate(a, SessionBotMain, schedMsg) || chatMessageCanRetry(a, SessionBotMain, schedMsg) {
+		t.Fatalf("schedule result message not protected: %+v", schedMsg)
+	}
+	schedBefore := composerMessageText(schedMsg)
+	if composerEditAndResend(a, composerConvFor(a, 5), schedMsg.ID, "改写计划结果") || composerRegenerateMessage(a, composerConvFor(a, 5), schedMsg) {
+		t.Fatal("schedule result message allowed ordinary chat operations")
+	}
+	if composerMessageText(schedMsg) != schedBefore {
+		t.Fatal("schedule result message text changed")
 	}
 	// The completed one-shot cannot be run again immediately.
 	if btn, ok := tt.AccessByRole(ui.RoleButton, "立即模拟执行：一次性巡检"); !ok || !btn.Disabled {
@@ -1814,7 +1977,8 @@ func TestSecondStageJourney150Capture(t *testing.T) {
 // Flow 7 · 断线保留草稿、重连去重：先交办任务保留任务回报消息，模拟断线时
 // 通知中心显示连接异常且任务通知可见。输入并重复发送时草稿与附件保留，测试内
 // 重启后读回离线状态、失败开关和待重试请求，重连先失败一次再重试恢复并清除
-// 连接异常通知，任务消息仍可见，同一次请求只产生一条消息和一条模拟回复。
+// 连接异常通知，任务消息仍可见，同一次请求只产生一条消息和一条模拟回复，并
+// 核对结构化消息附件与合成附件芯片显示。
 func testS2J150Flow7(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow7-offline-dedupe.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -1998,6 +2162,12 @@ func testS2J150Flow7(t *testing.T) {
 	if sent.Origin != OriginUser || composerMessageText(sent) != "同一次请求的离线草稿\n附件：guard.log" {
 		t.Fatalf("sent message=%+v text=%q", sent, composerMessageText(sent))
 	}
+	if len(sent.Attachments) != 1 || sent.Attachments[0].Name != "guard.log" {
+		t.Fatalf("sent structured attachments=%+v, want guard.log", sent.Attachments)
+	}
+	if len(sessionWorkspaceFor(a2).Attachments(SessionMioMain)) != 0 {
+		t.Fatalf("pending attachments not cleared: %+v", sessionWorkspaceFor(a2).Attachments(SessionMioMain))
+	}
 	tt2.Key(0, ui.KeyEnter)
 	tt2.Frame()
 	if len(d2.Session(SessionMioMain).Messages) != seed+2 {
@@ -2011,6 +2181,13 @@ func testS2J150Flow7(t *testing.T) {
 	reply := d2.Session(SessionMioMain).Messages[seed+1]
 	if reply.Origin != OriginMock || len(d2.Session(SessionMioMain).Messages) != seed+2 {
 		t.Fatalf("reply=%+v total=%d", reply, len(d2.Session(SessionMioMain).Messages))
+	}
+	chatScrollToBottom(tt2)
+	if !tt2.HasExactText("合成附件：guard.log") || tt2.HasExactText("附件：guard.log") {
+		t.Fatalf("attachment chip rendering wrong: %q", tt2.Texts())
+	}
+	if !s2j150HasTextContaining(tt2, "本地模拟回复（Mio）") {
+		t.Fatalf("scenario reply rendering missing: %q", tt2.Texts())
 	}
 	if conn2.RequestByID(reqID) != nil {
 		t.Fatalf("request not cleaned after completion: %+v", conn2.RequestByID(reqID))
@@ -2060,4 +2237,77 @@ func s2j150NotifClick(t *testing.T, tt *ui.Tester, label string, w, h float32) {
 		tt.Scroll(ui.Point{X: w - 36, Y: h / 2}, 0, 140)
 	}
 	t.Fatalf("notification click %q: %v; texts %q", label, last, tt.Texts())
+}
+
+func s2j150BringIntoView(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	chat, ok := tt.AccessNamed("对话消息")
+	if !ok {
+		t.Fatalf("conversation scroll missing: %q", tt.Texts())
+	}
+	center := ui.Point{X: chat.Bounds.X + chat.Bounds.W/2, Y: chat.Bounds.Y + chat.Bounds.H/2}
+	var lastErr error
+	for i := 0; i < 24; i++ {
+		if err := tt.Click(label); err == nil {
+			return
+		} else {
+			lastErr = err
+		}
+		info, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("missing %q: %q", label, tt.Texts())
+		}
+		top := chat.Bounds.Y + 8
+		dy := info.Bounds.Y - (chat.Bounds.Y + 80)
+		if info.Bounds.Y >= top {
+			dy = info.Bounds.Y - (chat.Bounds.Y + chat.Bounds.H - 100)
+		}
+		if dy > -8 && dy < 8 {
+			dy = 60
+		}
+		tt.Scroll(center, 0, dy)
+		tt.Frame()
+		tt.Frame()
+	}
+	t.Fatalf("could not bring %q into view: %v; texts %q", label, lastErr, tt.Texts())
+}
+
+func s2j150CheckDelegateReports(t *testing.T, a *App, d *Demo, scene *DelegateScene, taskID string, want int) {
+	t.Helper()
+	reports := scene.ReportsForTask(taskID)
+	if len(reports) != want {
+		t.Fatalf("reports for %s=%d, want %d", taskID, len(reports), want)
+	}
+	seen := map[string]bool{}
+	for _, rep := range reports {
+		if rep == nil || rep.ID == "" || rep.Text == "" || rep.DedupeKey == "" || seen[rep.DedupeKey] {
+			t.Fatalf("invalid or duplicate report: %+v", rep)
+		}
+		seen[rep.DedupeKey] = true
+		for sid, mid := range rep.MessageIDs {
+			msg, _ := chatFindMessage(d.Session(sid), mid)
+			if msg == nil || composerMessageText(msg) != rep.Text {
+				t.Fatalf("report %s message in %s missing or changed: %+v", rep.ID, sid, msg)
+			}
+			if !chatMessageProtected(a, sid, msg) || chatMessageCanEdit(a, sid, msg) || chatMessageCanRegenerate(a, sid, msg) || chatMessageCanRetry(a, sid, msg) {
+				t.Fatalf("report %s message in %s lost business protection: %+v", rep.ID, sid, msg)
+			}
+		}
+	}
+}
+
+func ordinaryUserAfterRestart(d *Demo) *Message {
+	if d == nil {
+		return nil
+	}
+	sess := d.Session(SessionMioMain)
+	if sess == nil {
+		return nil
+	}
+	for _, m := range sess.Messages {
+		if m != nil && m.Origin == OriginUser && strings.Contains(composerMessageText(m), "今天先聊界面动效") {
+			return m
+		}
+	}
+	return nil
 }
