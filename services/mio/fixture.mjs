@@ -12,12 +12,14 @@ const WebSocket = createRequire(import.meta.url)("ws");
 export async function fixture(t, options = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "mio-test-"));
 	const root = join(dir, "repo");
+	const data = join(dir, "data");
+	mkdirSync(data);
 	mkdirSync(root);
 	const token = randomBytes(32).toString("hex");
 	const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 	let service;
 	const open = async () => {
-		service = await start({ file: join(dir, "db"), token, trustedRoots: [root], ...options });
+		service = await start({ file: join(data, "db"), token, trustedRoots: [root], ...options });
 	};
 	t.after(async () => {
 		await service?.close();

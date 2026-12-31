@@ -155,7 +155,10 @@ test("未知投递结果保留，重启只查原请求，附件和会话身份�
 	assert.equal(calls.length, 1);
 	assert.equal(recovered[0].requestId, calls[0].requestId);
 	assert.equal(recovered[0].nativeSessionId, "private");
-	assert.equal(recovered[0].attachments[0].data, "YQ==");
+	assert.deepEqual(recovered[0].attachments, []);
+	assert.deepEqual(recovered[0].memories, []);
+	assert.deepEqual(recovered[0].history, []);
+	assert.equal(recovered[0].text, "");
 	assert.equal((await read("message.list", { sessionId })).items.length, 2);
 });
 
@@ -269,4 +272,63 @@ test("离线编辑仅限未执行的任务，越权和旧版本拒绝修改", as
 	await call("task.edit", params, p.id);
 	await call("task.edit", params, p.id, "again", "CONFLICT");
 	assert.equal((await read("task.get", { id: m.id }, p.id)).text, "新要求");
+});
+
+test("显式自动模式限次返工，独立复审后仍待站长验收", async (t) => {
+	const { runtime, calls } = adapter();
+	const { call, read, root } = await fixture(t, { runtime });
+	const p = await call("project.create", {
+		...project,
+		roots: [root],
+		reviewMode: "automatic",
+		maxReworks: 1,
+	});
+	const first = await call("task.assign", assign, p.id);
+	const get = () => read("task.get", { id: first.id }, p.id);
+	const result = await until(get, (t) => t.state === "acceptance");
+	assert.equal(result.round, 2);
+	assert.equal(calls.length, 4);
+	const q = await call("project.update", { revision: 1, changes: { maxReworks: 0 } }, p.id);
+	const second = await call("task.assign", assign, q.id);
+	const held = await until(
+		() => read("task.get", { id: second.id }, q.id),
+		(v) => v.state === "rework",
+	);
+	assert.equal(held.round, 1);
+	assert.match(held.reason, /上限/);
+});
+test("运行时恢复自动接续积压，遗忘后原请求恢复不携带记忆正文", async (t) => {
+	const { runtime, calls, recovered } = adapter();
+	let online = false;
+	runtime.status = () => ({ available: online });
+	runtime.run = async (job, ctx) => {
+		calls.push(job);
+		ctx.emit({ type: "bound", nativeSessionId: "main-native" });
+		throw Error("断线");
+	};
+	const { call, read, restart, dir } = await fixture(t, { runtime });
+	const m = await call("memory.add", {
+		sessionId: "main",
+		title: "约定",
+		text: "eraseAfterUse",
+		source: null,
+		confirm: true,
+	});
+	const msg = await call("message.send", { sessionId: "main", text: "你好" });
+	assert.equal(msg.state, "queued");
+	online = true;
+	const get = () => read("message.get", { id: msg.id, sessionId: "main" });
+	const pending = await until(get, (v) => v.state === "uncertain");
+	assert.equal(calls[0].memories[0].text, "eraseAfterUse");
+	await call("memory.forget", { id: m.id, revision: 1 });
+	await restart();
+	const { readFileSync } = await import("node:fs");
+	const { join } = await import("node:path");
+	assert.doesNotMatch(readFileSync(join(dir, "data", "db")).toString(), /eraseAfterUse/);
+	await call("message.recover", ref(pending));
+	await until(get, (v) => v.state === "completed");
+	assert.equal(recovered.length, 1);
+	assert.deepEqual(recovered[0].memories, []);
+	assert.deepEqual(recovered[0].history, []);
+	assert.equal(calls.length, 1);
 });

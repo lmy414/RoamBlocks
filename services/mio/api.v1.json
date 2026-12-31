@@ -151,6 +151,17 @@
               "reviewed"
             ]
           },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
           "description": {
             "type": "string",
             "minLength": 0,
@@ -167,6 +178,8 @@
           "permissions",
           "roots",
           "release",
+          "reviewMode",
+          "maxReworks",
           "description",
           "avatar"
         ],
@@ -231,6 +244,17 @@
                   "reviewed"
                 ]
               },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
               "description": {
                 "type": "string",
                 "minLength": 0,
@@ -247,6 +271,8 @@
               "permissions",
               "roots",
               "release",
+              "reviewMode",
+              "maxReworks",
               "description",
               "avatar"
             ],
@@ -395,6 +421,17 @@
                     "reviewed"
                   ]
                 },
+                "reviewMode": {
+                  "enum": [
+                    "manual",
+                    "automatic"
+                  ]
+                },
+                "maxReworks": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
                 "botId": {
                   "type": "string",
                   "minLength": 1,
@@ -428,6 +465,8 @@
                 "permissions",
                 "roots",
                 "release",
+                "reviewMode",
+                "maxReworks",
                 "botId",
                 "grantVersion",
                 "state"
@@ -573,6 +612,17 @@
                         "reviewed"
                       ]
                     },
+                    "reviewMode": {
+                      "enum": [
+                        "manual",
+                        "automatic"
+                      ]
+                    },
+                    "maxReworks": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 3
+                    },
                     "botId": {
                       "type": "string",
                       "minLength": 1,
@@ -606,6 +656,8 @@
                     "permissions",
                     "roots",
                     "release",
+                    "reviewMode",
+                    "maxReworks",
                     "botId",
                     "grantVersion",
                     "state"
@@ -760,6 +812,17 @@
               "reviewed"
             ]
           },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
           "botId": {
             "type": "string",
             "minLength": 1,
@@ -793,6 +856,8 @@
           "permissions",
           "roots",
           "release",
+          "reviewMode",
+          "maxReworks",
           "botId",
           "grantVersion",
           "state"
@@ -912,6 +977,17 @@
                   "reviewed"
                 ]
               },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
               "botId": {
                 "type": "string",
                 "minLength": 1,
@@ -945,6 +1021,8 @@
               "permissions",
               "roots",
               "release",
+              "reviewMode",
+              "maxReworks",
               "botId",
               "grantVersion",
               "state"
@@ -1037,6 +1115,17 @@
               "manual",
               "reviewed"
             ]
+          },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
           }
         },
         "required": [
@@ -1155,6 +1244,17 @@
               "reviewed"
             ]
           },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
           "botId": {
             "type": "string",
             "minLength": 1,
@@ -1188,6 +1288,8 @@
           "permissions",
           "roots",
           "release",
+          "reviewMode",
+          "maxReworks",
           "botId",
           "grantVersion",
           "state"
@@ -1307,6 +1409,17 @@
                   "reviewed"
                 ]
               },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
               "botId": {
                 "type": "string",
                 "minLength": 1,
@@ -1340,6 +1453,8 @@
               "permissions",
               "roots",
               "release",
+              "reviewMode",
+              "maxReworks",
               "botId",
               "grantVersion",
               "state"
@@ -1440,6 +1555,17 @@
                   "manual",
                   "reviewed"
                 ]
+              },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
               }
             },
             "required": [],
@@ -1562,6 +1688,17 @@
               "reviewed"
             ]
           },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
           "botId": {
             "type": "string",
             "minLength": 1,
@@ -1595,6 +1732,8 @@
           "permissions",
           "roots",
           "release",
+          "reviewMode",
+          "maxReworks",
           "botId",
           "grantVersion",
           "state"
@@ -1714,6 +1853,17 @@
                   "reviewed"
                 ]
               },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
               "botId": {
                 "type": "string",
                 "minLength": 1,
@@ -1747,6 +1897,8 @@
               "permissions",
               "roots",
               "release",
+              "reviewMode",
+              "maxReworks",
               "botId",
               "grantVersion",
               "state"
@@ -1896,6 +2048,17 @@
               "reviewed"
             ]
           },
+          "reviewMode": {
+            "enum": [
+              "manual",
+              "automatic"
+            ]
+          },
+          "maxReworks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
           "botId": {
             "type": "string",
             "minLength": 1,
@@ -1929,6 +2092,8 @@
           "permissions",
           "roots",
           "release",
+          "reviewMode",
+          "maxReworks",
           "botId",
           "grantVersion",
           "state"
@@ -2048,6 +2213,17 @@
                   "reviewed"
                 ]
               },
+              "reviewMode": {
+                "enum": [
+                  "manual",
+                  "automatic"
+                ]
+              },
+              "maxReworks": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
               "botId": {
                 "type": "string",
                 "minLength": 1,
@@ -2081,6 +2257,8 @@
               "permissions",
               "roots",
               "release",
+              "reviewMode",
+              "maxReworks",
               "botId",
               "grantVersion",
               "state"
@@ -14997,248 +15175,6 @@
       "scope": "optional",
       "write": true
     },
-    "search": {
-      "description": "查询项目、会话、任务、消息、记忆、计划和设置",
-      "params": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "kind": {
-            "enum": [
-              "project",
-              "session",
-              "task",
-              "message",
-              "memory",
-              "plan",
-              "node",
-              "model",
-              "approval",
-              "notification"
-            ]
-          },
-          "after": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "result": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "project",
-                    "session",
-                    "task",
-                    "message",
-                    "memory",
-                    "plan",
-                    "node",
-                    "model",
-                    "approval",
-                    "notification"
-                  ]
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 80,
-                  "pattern": "^[a-zA-Z0-9_-]+$"
-                },
-                "projectId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 80,
-                      "pattern": "^[a-zA-Z0-9_-]+$"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "sessionId": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 80,
-                      "pattern": "^[a-zA-Z0-9_-]+$"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "label": {
-                  "type": "string",
-                  "minLength": 0,
-                  "maxLength": 200
-                },
-                "revision": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
-                }
-              },
-              "required": [
-                "kind",
-                "id",
-                "projectId",
-                "sessionId",
-                "label",
-                "revision"
-              ],
-              "additionalProperties": false
-            },
-            "maxItems": 100
-          },
-          "next": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "items",
-          "next"
-        ],
-        "additionalProperties": false
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "result": {
-            "type": "object",
-            "properties": {
-              "items": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "project",
-                        "session",
-                        "task",
-                        "message",
-                        "memory",
-                        "plan",
-                        "node",
-                        "model",
-                        "approval",
-                        "notification"
-                      ]
-                    },
-                    "id": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 80,
-                      "pattern": "^[a-zA-Z0-9_-]+$"
-                    },
-                    "projectId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 80,
-                          "pattern": "^[a-zA-Z0-9_-]+$"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "sessionId": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 80,
-                          "pattern": "^[a-zA-Z0-9_-]+$"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "label": {
-                      "type": "string",
-                      "minLength": 0,
-                      "maxLength": 200
-                    },
-                    "revision": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 9007199254740991
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "id",
-                    "projectId",
-                    "sessionId",
-                    "label",
-                    "revision"
-                  ],
-                  "additionalProperties": false
-                },
-                "maxItems": 100
-              },
-              "next": {
-                "anyOf": [
-                  {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "items",
-              "next"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "additionalProperties": false
-      },
-      "scope": "optional",
-      "write": false
-    },
     "notification.list": {
       "description": "列出未读消息、审批、预算及任务回报",
       "params": {
@@ -23104,6 +23040,248 @@
       "scope": "optional",
       "write": true
     },
+    "search": {
+      "description": "查询项目、会话、任务、消息、记忆、计划和设置",
+      "params": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "kind": {
+            "enum": [
+              "project",
+              "session",
+              "task",
+              "message",
+              "memory",
+              "plan",
+              "node",
+              "model",
+              "approval",
+              "notification"
+            ]
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "project",
+                    "session",
+                    "task",
+                    "message",
+                    "memory",
+                    "plan",
+                    "node",
+                    "model",
+                    "approval",
+                    "notification"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[a-zA-Z0-9_-]+$"
+                },
+                "projectId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "pattern": "^[a-zA-Z0-9_-]+$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "sessionId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "pattern": "^[a-zA-Z0-9_-]+$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 200
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "projectId",
+                "sessionId",
+                "label",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 100
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "project",
+                        "session",
+                        "task",
+                        "message",
+                        "memory",
+                        "plan",
+                        "node",
+                        "model",
+                        "approval",
+                        "notification"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "pattern": "^[a-zA-Z0-9_-]+$"
+                    },
+                    "projectId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80,
+                          "pattern": "^[a-zA-Z0-9_-]+$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sessionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80,
+                          "pattern": "^[a-zA-Z0-9_-]+$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 200
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "projectId",
+                    "sessionId",
+                    "label",
+                    "revision"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 100
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "items",
+              "next"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "optional",
+      "write": false
+    },
     "events.read": {
       "description": "按全局递增序号补读事件",
       "params": {
@@ -23395,6 +23573,129 @@
         "additionalProperties": false
       },
       "scope": "global",
+      "write": false
+    },
+    "search.files": {
+      "description": "按文件名查找已授权项目目录内的文件，最多检查 64 个目录和 4096 项",
+      "params": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rootId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "pattern": "^[a-zA-Z0-9_-]+$"
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "rootId",
+                "path",
+                "size"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 100
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "rootId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "pattern": "^[a-zA-Z0-9_-]+$"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "rootId",
+                    "path",
+                    "size"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 100
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "items",
+              "truncated"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
       "write": false
     }
   },

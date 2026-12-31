@@ -48,7 +48,7 @@ export interface Runtime {
 	models(): Offer[];
 	// 每次提交、恢复均先校验原生绑定，发出 bound，再发送内容。写任务必须回传完整提交摘要。
 	run(job: Job, context: Context): Promise<Reply>;
-	// 仅查原请求。交付未知时返回 null，禁止再次提交。
+	// 仅查原请求。交付未知时返回 null，禁止再次提交。恢复不提供正文、历史、记忆、附件或写权限。
 	recover(job: Job, context: Context): Promise<Reply | null>;
 	stop(job: Job, context: Context): Promise<void>;
 	close(): Promise<void>;

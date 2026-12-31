@@ -142,9 +142,16 @@ function subscribe(service, ws, stream) {
 const idOrMethod = { type: "string", maxLength: 128 };
 export async function start(options) {
 	const { token, port = 0 } = options;
-	check(typeof token === "string" && /^[\w-]{32,128}$/.test(token), "缺少有效的本地身份凭据");
+	let service;
+	try {
+		check(typeof token === "string" && /^[\w-]{32,128}$/.test(token), "缺少有效的本地身份凭据");
+		service = new Gateway(options);
+	} catch (e) {
+		await options.runtime?.close();
+		throw e;
+	}
 	const bearer = Buffer.from(`Bearer ${token}`);
-	const service = new Gateway(options);
+
 	const sockets = new Set();
 	const wss = new WebSocketServer({ noServer: true, maxPayload: maxFrame, perMessageDeflate: false });
 	const server = createServer((req, res) => {
@@ -159,7 +166,8 @@ export async function start(options) {
 			if (req.method === "GET" && req.url === "/v1/contract") return contract(service);
 			check(req.method === "POST" && req.url === "/v1/rpc", "入口不存在", "NOT_FOUND");
 			const input = await body(req);
-			if (input?.method?.startsWith?.("workspace.")) conn.projectId = input.projectId;
+			if (input?.method?.startsWith?.("workspace.") || input?.method === "search.files")
+				conn.projectId = input.projectId;
 			return service.call(input, req.headers["idempotency-key"], conn.signal);
 		};
 		service.track(

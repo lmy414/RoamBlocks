@@ -109,3 +109,23 @@ test("计划到点运行并回传到原专题", async (t) => {
 	assert.equal((await read("message.list", { sessionId: session.id })).items.length, 2);
 	assert.equal((await read("message.list", { sessionId: "main" })).items.length, 0);
 });
+
+test("取消已到点的离线计划，回传和消息停止状态一致", async (t) => {
+	let now = Date.now();
+	const { call, read, restart } = await fixture(t, { clock: () => now });
+	const plan = await call("plan.create", {
+		sessionId: "main",
+		at: now + 1000,
+		intervalMs: null,
+		action: "agent",
+		text: "离线计划",
+	});
+	now += 2000;
+	const get = () => read("plan.get", { id: plan.id });
+	const due = await until(get, (p) => p.lastRun);
+	await call("plan.state", { id: due.id, revision: due.revision, state: "cancelled" });
+	await restart();
+	const run = (await read("plan.runs", { id: plan.id })).items[0];
+	assert.equal(run.state, "stopped");
+	assert.equal((await read("message.get", { sessionId: "main", id: run.messageId })).state, "stopped");
+});

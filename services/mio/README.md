@@ -52,6 +52,25 @@ node cli.mjs "$data"
 | `operations.test.mjs` | [版本切换](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/scripts/release.mjs#L464-L510) 要求目标匹配，执行现场空闲。[回执核对](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/github-loop/publish.mjs#L47-L66) 校验实际版本。独立服务只向受控接入点提交审批编号并核对回执。 |
 
 运行 `node --test operations.test.mjs` 验证目录监听、重复事件、审批、预算通知和版本回退。用临时目录和受控版本状态验证，未执行安装或激活。
+| `release.mjs`、`receipt.mjs` 和 `release.test.mjs` | [版本切换目标检查](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/scripts/release.mjs#L464-L490) 和 [激活回执](https://github.com/lmy414/RoamBlocks/blob/fed3f0b/github-loop/publish.mjs#L47-L66) 要求来源和状态一致。交接改为可信目录中的独立请求与回执。未确认时保留待核实状态。 |
+
+### 本机版本交接
+
+配置文件可指定 `release.directory` 和 `release.manifests`。前者是服务端专用绝对路径，后者以版本号为键，值为同目录 `<版本>.manifest.json` 的 SHA-256 摘要。执行方维护 `state.json`，字段为 `current`、`previous` 和 `next`。未准备的目标用 `null`。
+
+站长批准后，服务只创建一次 `<审批编号>.request.json`。独立执行方核实来源和目标，完成操作并更新实际状态，再由本机受信任的执行方调用下列工具。
+
+```bash
+node receipt.mjs "$config" "$approvalId" success
+```
+
+失败且原版本保留时使用 `failed`。客户端随后调用 `release.reconcile`，带原审批编号和最新版本号。没有回执时继续等待，禁止换编号重试。运行 `node --test release.test.mjs` 可在空目录验证交接、回执冲突和保留原版本。
+
+### 任务和记忆
+
+项目默认手动审查。设置 `reviewMode: "automatic"` 并开启开发、复盘和审查权限后，执行回报自动进入独立审查。审查退回时按 `maxReworks` 限次返工，最多 3 次。超出后等待站长决定。暂停和预算仍在每轮执行前核验。
+
+遗忘移除记忆本身、历史版本和对应缓存。原聊天、原生运行时历史和已生成的回答仍按各自的权限保存。恢复时只查询原请求身份，不重新注入记忆或历史。
 
 每轮独立审查都使用新会话，长期审查角色只保留回报。写任务的审查必须核对原工作树、分支和提交。站长从 `task.board` 查询全局进度，可按私人主聊、项目主聊或执行会话定位同一任务。任务仅在首次执行前可编辑，重开沿用原执行身份。
 

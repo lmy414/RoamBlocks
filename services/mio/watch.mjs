@@ -28,9 +28,12 @@ export class Watchers {
 			try {
 				for (const root of rootsFor(this.service, n.projectId)) {
 					const handle = watch(root, { persistent: false }, () => {
- if(entry.timer)return
- entry.timer=setTimeout(()=>{entry.timer=null;this.changed(n.id,entry)},50)
-});
+						if (entry.timer) return;
+						entry.timer = setTimeout(() => {
+							entry.timer = null;
+							this.changed(n.id, entry);
+						}, 50);
+					});
 					entry.handles.push(handle);
 					handle.on("error", () => this.failure(n.id, entry));
 				}
@@ -71,7 +74,7 @@ export class Watchers {
 	}
 	stop(id) {
 		clearTimeout(this.open.get(id).timer);
-for (const h of this.open.get(id).handles) h.close();
+		for (const h of this.open.get(id).handles) h.close();
 		this.open.delete(id);
 	}
 	close() {

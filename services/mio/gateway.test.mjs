@@ -138,5 +138,5 @@ test("现场只传授权，数据不落重放表，撤权后停止订阅", async
 	await call("workspace.input", params, p.id, "first", "FORBIDDEN");
 	await close();
 	assert.ok(revoked && closed);
-	assert.doesNotMatch(readFileSync(join(dir, "db")).toString(), /terminal-input|terminal-output/);
+	assert.doesNotMatch(readFileSync(join(dir, "data", "db")).toString(), /terminal-input|terminal-output/);
 });

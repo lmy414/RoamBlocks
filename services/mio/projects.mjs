@@ -38,6 +38,8 @@ const policy = {
 	permissions: arr(enumeration(...capabilities)),
 	roots: arr(str(2048), 32),
 	release: enumeration("manual", "reviewed"),
+	reviewMode: enumeration("manual", "automatic"),
+	maxReworks: int(0, 3),
 };
 const profile = { name: str(120), botName: str(120), description: str(2000, 0), avatar: str(100, 0) };
 export const fields = { id, projectId: nullable(id), revision: int(1), createdAt: int(), updatedAt: int() };
@@ -56,6 +58,8 @@ export const projectDefaults = {
 	permissions: [],
 	roots: [],
 	release: "manual",
+	reviewMode: "manual",
+	maxReworks: 2,
 };
 const changes = obj({ ...profile, ...policy }, []);
 function key(path) {
@@ -82,10 +86,12 @@ export function rootsFor(service, projectId) {
 		return check(false, "目录授权失效", "FORBIDDEN");
 	});
 }
-export function trustedRoots(paths) {
+export function trustedRoots(paths, protectedPaths) {
 	const map = new Map();
+	const protectedRoots = protectedPaths.filter(Boolean).map((p) => key(realpathSync.native(p)));
 	for (const path of paths) {
 		const { real, identity } = rootInfo(path);
+		check(!protectedRoots.some((p) => overlaps(key(real), p)), "项目根与服务文件或配置重叠", "FORBIDDEN");
 		map.set(real, identity);
 	}
 	return map;
@@ -164,7 +170,7 @@ register(
 		const { project: p, store, params, service } = ctx;
 		check(Object.keys(params.changes).length, "缺少修改项");
 		const next = settings(service, { ...p, ...params.changes }, p.id);
-		const changed = ["roots", "permissions", "loops", "release"].some(
+		const changed = ["roots", "permissions", "loops", "release", "reviewMode", "maxReworks"].some(
 			(k) => JSON.stringify(p[k]) !== JSON.stringify(next[k]),
 		);
 		const grantVersion = p.grantVersion + Number(changed);

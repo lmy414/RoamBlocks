@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { event, request } from "./gateway.mjs";
 import { enumeration, errors, id, int, methods, obj, str } from "./schema.mjs";
+import { fileSearch } from "./search.mjs";
 
 export function contract(service) {
 	const error = obj({
@@ -11,7 +12,7 @@ export function contract(service) {
 		]),
 	});
 	const api = Object.fromEntries(
-		Object.entries(service?.methods ?? methods).map(([name, spec]) => {
+		Object.entries(service?.methods ?? { ...methods, "search.files": fileSearch }).map(([name, spec]) => {
 			const { description, params, result, scope, capability, write } = spec;
 			return [name, { description, params, result, response: obj({ result }), scope, capability, write }];
 		}),

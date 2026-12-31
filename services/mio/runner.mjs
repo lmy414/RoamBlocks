@@ -114,6 +114,45 @@ function build(service, kind, item, session, project, model) {
 	}
 	return job;
 }
+function dispatchIdentity(job, grantVersion) {
+	const {
+		id,
+		kind,
+		projectId,
+		botId,
+		sessionId,
+		nativeSessionId,
+		taskId,
+		round,
+		requestId,
+		role,
+		model,
+		startedAt,
+		branch,
+		tree,
+		head,
+		reviewerSessionId,
+	} = job;
+	return {
+		id,
+		kind,
+		projectId,
+		botId,
+		sessionId,
+		nativeSessionId,
+		taskId,
+		round,
+		requestId,
+		role,
+		model,
+		startedAt,
+		branch,
+		tree,
+		head,
+		reviewerSessionId,
+		grantVersion,
+	};
+}
 function bind(store, job, event) {
 	const session = store.get("session", job.sessionId, job.projectId);
 	check(
@@ -222,11 +261,20 @@ export class Runner {
 		this.timer.unref();
 		this.store.transaction(() => {
 			this.store.db.exec(
-				"CREATE TABLE IF NOT EXISTS dispatches(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fragments(id TEXT PRIMARY KEY,text TEXT NOT NULL)",
+				"PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS dispatches(id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fragments(id TEXT PRIMARY KEY,text TEXT NOT NULL)",
 			);
+			for (const row of this.store.db
+				.prepare("SELECT id,data FROM dispatches WHERE json_type(data,'$.history') IS NOT NULL")
+				.all()) {
+				const job = JSON.parse(row.data);
+				this.store.db
+					.prepare("UPDATE dispatches SET data=? WHERE id=?")
+					.run(encode(dispatchIdentity(job, job.grantVersion)), row.id);
+			}
 			for (const kind of ["message", "task"]) {
 				for (const item of this.store.all(kind, undefined, (x) => activeStates.includes(x.state))) {
 					this.store.update(kind, item, { state: "uncertain", reason: "服务中断，待核对原请求" });
+					if (kind === "message") resultForPlan(this.store, item, "uncertain");
 				}
 			}
 		});
@@ -261,6 +309,10 @@ export class Runner {
 		const { service, store } = this;
 		const project = item.projectId ? store.get("project", item.projectId, null) : null;
 		if (project?.state && project.state !== "active") return;
+		if (type === "message") {
+			const r = planRun(store, item);
+			if (r && store.get("plan", r.planId, item.projectId).state === "paused") return;
+		}
 		const recover = item.state === "uncertain";
 		if (recover && item.reason) return;
 		if (this.stopping.has(item.jobId)) return;
@@ -305,8 +357,12 @@ export class Runner {
 		if (saved) {
 			check(saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
 			job.nativeSessionId = session.nativeSessionId;
+			job.history = [];
+			job.memories = [];
+			job.text = "";
+			job.grant = { roots: project ? rootsFor(service, project.id) : [], permissions: [], write: false };
 		}
-		job.attachments = files(store, item);
+		job.attachments = recover ? [] : files(store, item);
 		const next = store.transaction(() => {
 			if (!recover) {
 				const quote = service.usage.quote({
@@ -324,7 +380,7 @@ export class Runner {
 				}
 				store.db
 					.prepare("INSERT INTO dispatches VALUES(?,?)")
-					.run(job.id, encode({ ...job, attachments: [], grantVersion: project?.grantVersion ?? 0 }));
+					.run(job.id, encode(dispatchIdentity(job, project?.grantVersion ?? 0)));
 			}
 			return store.update(type, item, { state: kind === "review" ? "reviewing" : "running", reason: null });
 		});
@@ -433,14 +489,14 @@ export class Runner {
 				const current = this.store.get(type, item.id, pid);
 				if (activeStates.includes(current.state))
 					this.store.update(type, current, { state: "uncertain", reason: "项目授权已变化" });
+				if (type === "message") resultForPlan(this.store, current, "uncertain");
 			});
 			this.stop(job.id);
 		}
 	}
-	async close() {
+	dispose() {
 		this.closed = true;
 		clearInterval(this.timer);
 		for (const run of this.running.values()) run.controller.abort();
-		await this.service.runtime?.close();
 	}
 }

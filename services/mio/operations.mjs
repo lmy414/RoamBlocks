@@ -259,7 +259,13 @@ register(
 
 function version(service) {
 	check(service.release, "未配置版本适配器", "UNAVAILABLE");
-	const version = service.release.status();
+	let version;
+	try {
+		version = service.release.status();
+	} catch (e) {
+		if (e.code) throw e;
+		check(false, "版本信息不可用", "UNAVAILABLE");
+	}
 	validate(release, version);
 	return version;
 }
@@ -304,6 +310,7 @@ function applyRelease(ctx, a) {
 	);
 	check(
 		!service.runner.running.size &&
+			!store.all("message", undefined, (m) => ["running", "uncertain"].includes(m.state)).length &&
 			!store.all("task", undefined, (t) => ["running", "reviewing", "uncertain"].includes(t.state)).length,
 		"仍有未核实的任务",
 		"CONFLICT",
@@ -335,12 +342,7 @@ function applyRelease(ctx, a) {
 					reason = "操作失败，保留原版本";
 				}
 			} catch {
-				try {
-					if (version(service).current === a.original) {
-						state = "failed";
-						reason = "操作失败，保留原版本";
-					}
-				} catch {}
+				reason = "等待版本回执核对";
 			}
 			store.transaction(() => {
 				store.update("approval", next, { state, reason });
@@ -373,7 +375,11 @@ register(
 			check(a.grantVersion === ctx.project.grantVersion, "授权已变化", "CONFLICT");
 			source = store.get("signal", a.target, projectId);
 			const n = store.get("node", source.nodeId, projectId);
-			check(n.enabled && source.state === "pending", "节点或审批已失效", "CONFLICT");
+			check(
+				n.enabled && n.action !== "collect" && n.criteria === source.criteria && source.state === "pending",
+				"节点或审批已失效",
+				"CONFLICT",
+			);
 		}
 		if (p.decision === "approve") {
 			if (!source) return applyRelease(ctx, a);
@@ -393,7 +399,19 @@ register(
 	(ctx) => {
 		const a = ctx.store.get("approval", ctx.params.id, null);
 		check(a.state === "uncertain" && a.revision === ctx.params.revision, "无待核实操作", "CONFLICT");
+		const receipt = ctx.service.release?.readReceipt?.({
+			id: a.id,
+			kind: a.kind,
+			from: a.original,
+			target: a.target,
+		});
+		check(receipt && receipt.id === a.id, "缺少原操作的有效回执", "UNAVAILABLE");
 		const v = version(ctx.service);
+		check(
+			receipt.current === v.current && receipt.failed === (v.current === a.original),
+			"回执与版本不匹配",
+			"CONFLICT",
+		);
 		check(
 			v.current === a.original || (v.current === a.target && v.previous === a.original),
 			"版本回执不符",

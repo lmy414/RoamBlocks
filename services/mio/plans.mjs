@@ -145,11 +145,29 @@ register(
 	obj({ ...revision, state: enumeration("active", "paused", "cancelled") }),
 	plan,
 	(ctx) => {
-		const p = editable(ctx);
 		const state = ctx.params.state;
+		const p = state === "cancelled" ? ctx.store.get("plan", ctx.params.id, ctx.projectId) : editable(ctx);
+		check(p.revision === ctx.params.revision, "计划已变更", "CONFLICT");
 		check(state !== p.state, "计划状态未变化", "CONFLICT");
 		const changes = { state };
-		if (state === "cancelled") Object.assign(changes, { override: null, nextAt: null });
+		if (state === "cancelled") {
+			Object.assign(changes, { override: null, nextAt: null });
+			for (const r of ctx.store.all(
+				"planRun",
+				p.projectId,
+				(r) => r.planId === p.id && r.state === "queued",
+			)) {
+				const m = ctx.store.get("message", r.messageId, p.projectId);
+				if (m.state === "queued") {
+					ctx.store.update("message", m, { state: "stopped", reason: null });
+					resultForPlan(ctx.store, m, "stopped");
+				} else if (m.state === "running") {
+					ctx.store.update("message", m, { state: "uncertain", reason: "等待原生停止确认" });
+					resultForPlan(ctx.store, m, "uncertain");
+					ctx.afterCommit(() => ctx.service.stop(m.jobId));
+				}
+			}
+		}
 		return ctx.store.update("plan", p, changes);
 	},
 	scopedChange,

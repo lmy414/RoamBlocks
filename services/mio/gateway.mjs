@@ -1,6 +1,6 @@
-import { Watchers } from "./watch.mjs";
-import "./search.mjs";
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { initOperations } from "./operations.mjs";
 import { rootsFor, trustedRoots } from "./projects.mjs";
 import { Runner } from "./runner.mjs";
@@ -19,7 +19,9 @@ import {
 	str,
 	validate,
 } from "./schema.mjs";
+import { fileSearch, searchFiles } from "./search.mjs";
 import { Store } from "./store.mjs";
+import { Watchers } from "./watch.mjs";
 
 export const request = obj({ method: str(128), projectId: id, params: { type: "object" } }, [
 	"method",
@@ -60,13 +62,29 @@ register(
 );
 export const workspaceEvent = obj({ id, kind: id, action: id });
 export class Gateway {
-	constructor({ file, clock, workspace, runtime, release, trustedRoots: roots = [], browser, terminal }) {
-		this.trustedRoots = trustedRoots(roots);
+	constructor({
+		file,
+		clock,
+		workspace,
+		runtime,
+		release,
+		trustedRoots: roots = [],
+		browser,
+		terminal,
+		protectedPaths = [],
+	}) {
+		this.trustedRoots = trustedRoots(roots, [
+			dirname(file),
+			fileURLToPath(new URL(".", import.meta.url)),
+			browser?.executable,
+			terminal?.executable,
+			...protectedPaths,
+		]);
 		this.store = new Store(file, clock);
 		this.runtime = runtime;
 		this.connections = new Set();
 		this.listeners = new Set();
-		this.methods = { ...methods };
+		this.methods = { ...methods, "search.files": fileSearch };
 		this.streams = {};
 		this.pending = new Set();
 		this.revoking = new Map();
@@ -98,7 +116,7 @@ export class Gateway {
 			}
 		} catch (e) {
 			this.watchers?.close();
-			this.runner?.close();
+			this.runner?.dispose();
 			this.store.close();
 			throw e;
 		}
@@ -204,8 +222,13 @@ export class Gateway {
 		const ctx = this.context(project, signal, key ?? randomUUID());
 		let result;
 		try {
-			result = await this.workspace.call(input.method, input.params, ctx);
+			check(this.workspace, "工作现场未连接", "UNAVAILABLE");
+			result =
+				input.method === "search.files"
+					? await searchFiles(this.workspace, input.params, ctx)
+					: await this.workspace.call(input.method, input.params, ctx);
 		} catch (e) {
+			if (e instanceof Fault) throw e;
 			if (Object.hasOwn(errors, e.code) && e.code !== "UNAUTHENTICATED")
 				throw new Fault(e.code, "现场操作失败");
 			throw e;
@@ -222,13 +245,14 @@ export class Gateway {
 	async close() {
 		for (const connection of this.connections) connection.cancel();
 		this.watchers.close();
-		await this.runner.close();
+		this.runner.dispose();
+		const results = await Promise.allSettled([
+			Promise.resolve().then(() => this.runtime?.close()),
+			Promise.resolve().then(() => this.workspace?.close()),
+		]);
 		await Promise.allSettled([...this.pending]);
-		try {
-			await this.workspace?.close();
-		} finally {
-			this.store.close();
-		}
+		this.store.close();
+		if (results.some((r) => r.status === "rejected")) throw Error("适配器关闭失败");
 	}
 	wake() {
 		this.runner.wake();

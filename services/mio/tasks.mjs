@@ -364,18 +364,7 @@ register(
 			"独立审查未授权",
 			"FORBIDDEN",
 		);
-		const result = move(
-			ctx.store,
-			t,
-			{
-				state: "reviewQueued",
-				reviewSessionId: storeReview(ctx.store, t),
-				jobId: randomUUID(),
-				reason: null,
-				grantVersion: ctx.project.grantVersion,
-			},
-			"提交独立审查",
-		);
+		const result = queueReview(ctx.store, t, ctx.project);
 		ctx.afterCommit(() => ctx.service.wake());
 		return result;
 	},
@@ -389,25 +378,7 @@ register(
 	(ctx) => {
 		const t = current(ctx, ["rework", "acceptance", "hold"]);
 		check(ctx.params.text.trim(), "请填写返工理由");
-		const result = move(
-			ctx.store,
-			t,
-			{
-				round: t.round + 1,
-				state: "queued",
-				jobId: randomUUID(),
-				reason: null,
-				report: null,
-				evidence: null,
-				head: null,
-				reviewSessionId: null,
-				review: clean(ctx.params.text),
-				verdict: null,
-				acceptance: null,
-				grantVersion: ctx.project.grantVersion,
-			},
-			ctx.params.text,
-		);
+		const result = queueRework(ctx.store, t, ctx.project, ctx.params.text);
 		ctx.afterCommit(() => ctx.service.wake());
 		return result;
 	},
@@ -432,6 +403,41 @@ register(
 	},
 	projectChange,
 );
+function queueReview(store, t, project) {
+	return move(
+		store,
+		t,
+		{
+			state: "reviewQueued",
+			reviewSessionId: storeReview(store, t),
+			jobId: randomUUID(),
+			reason: null,
+			grantVersion: project.grantVersion,
+		},
+		"提交独立审查",
+	);
+}
+function queueRework(store, t, project, text) {
+	return move(
+		store,
+		t,
+		{
+			round: t.round + 1,
+			state: "queued",
+			jobId: randomUUID(),
+			reason: null,
+			report: null,
+			evidence: null,
+			head: null,
+			reviewSessionId: null,
+			review: clean(text),
+			verdict: null,
+			acceptance: null,
+			grantVersion: project.grantVersion,
+		},
+		text,
+	);
+}
 export function finishTask(store, t, job, reply) {
 	const session = store.get("session", job.sessionId, job.projectId);
 	const text = clean(reply.text);
@@ -460,7 +466,23 @@ export function finishTask(store, t, job, reply) {
 			reason: null,
 		};
 	}
+	const project = store.get("project", t.projectId, null);
+	check(
+		project.state === "active" && project.grantVersion === t.grantVersion && !t.paused,
+		"项目授权变化",
+		"FORBIDDEN",
+	);
+	const automatic =
+		project.reviewMode === "automatic" &&
+		project.loops.development &&
+		project.loops.improvement &&
+		project.permissions.includes("review");
 	const result = move(store, t, patch, text, session.id);
+	if (automatic && result.state === "reviewReady") queueReview(store, result, project);
+	if (automatic && result.state === "rework") {
+		if (t.round <= project.maxReworks) queueRework(store, result, project, text);
+		else move(store, result, { reason: "达到自动返工上限，请站长决定" }, "已达到自动返工上限");
+	}
 	append(store, session, "assistant", text, { jobId: job.id, taskId: t.id });
 	notify(store, t.projectId, "task", t.id, `${t.title} · ${result.state}`);
 }
