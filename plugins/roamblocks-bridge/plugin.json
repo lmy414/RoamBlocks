@@ -1,0 +1,15 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "dev.roamblocks.bridge",
+  "version": "0.1.0",
+  "title": "Mio",
+  "description": "Mio 独立服务原生会话桥接",
+  "default": "on",
+  "requires": [
+    "pi.sessions",
+    "pi.harness",
+    "pi.files",
+    "pi.providers",
+    "pi.environments"
+  ]
+}
