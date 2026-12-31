@@ -5,6 +5,7 @@ package main
 // 查看预算与暂停记录。
 
 import (
+	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -48,6 +49,41 @@ func usageBlockedNotice(a *App, taskID string, light bool, c Colors) {
 				s.TextColor(c.Subtle),
 			)
 		})
+	})
+}
+
+// usageTopReminderCompact 是窄窗顶栏的紧凑用量提醒：保留与宽屏相同的
+// 无障碍名称、完整提示和点击进入第 15 页的行为，只缩短可见文字，避免
+// 挤占窄窗顶栏空间。
+func usageTopReminderCompact(a *App, p Colors) {
+	if a == nil || a.Demo() == nil {
+		return
+	}
+	rem := a.Demo().UsageReminder()
+	if strings.TrimSpace(rem.Text) == "" {
+		return
+	}
+	tone := kitToneWarn
+	short := fmt.Sprintf("用量 %d%%", a.Demo().MonthlyBudgetStatus().Percent)
+	if rem.Level == UsageLevelError {
+		tone = kitToneErr
+		short = "预算超限"
+	}
+	el := ui.Row().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+		s.Height(36), s.Padding(0, 8), s.Radius(kitRadiusSmall),
+		s.Background(p.Veil(0.06)), s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(p.Veil(0.10))),
+	)).Role(ui.RoleButton).Focusable().Label("用量提醒：" + rem.Text).Tooltip(rem.Text).
+		OnClick(func() { a.GoTo(15) })
+	el.Children(func() {
+		kitDot(false, tone)
+		ui.Text(short).Style(
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+			s.TextColor(kitToneText(false, tone)), s.FontFeatures("tnum"),
+			s.NoWrap(true), s.MaxLines(1),
+		)
 	})
 }
 
