@@ -204,8 +204,16 @@ func tabsSessionTitle(a *App, sessionID, fallback string) func() string {
 		d := a.Demo()
 		_ = a.DemoVersion().Get()
 		if d != nil {
-			if sess := d.Session(sessionID); sess != nil && sess.Title != "" {
-				return sess.Title
+			if sess := d.Session(sessionID); sess != nil {
+				// The project Bot tab follows the contact's saved name (#81).
+				if sess.Kind == SessionKindBot {
+					if c := d.Contact(sess.ContactID); c != nil && c.Name != "" {
+						return c.Name
+					}
+				}
+				if sess.Title != "" {
+					return sess.Title
+				}
 			}
 		}
 		return fallback
@@ -215,8 +223,15 @@ func tabsSessionTitle(a *App, sessionID, fallback string) func() string {
 func tabsTitleNow(a *App, sessionID, fallback string) string {
 	d := a.Demo()
 	if d != nil {
-		if sess := d.Session(sessionID); sess != nil && sess.Title != "" {
-			return sess.Title
+		if sess := d.Session(sessionID); sess != nil {
+			if sess.Kind == SessionKindBot {
+				if c := d.Contact(sess.ContactID); c != nil && c.Name != "" {
+					return c.Name
+				}
+			}
+			if sess.Title != "" {
+				return sess.Title
+			}
 		}
 	}
 	return fallback
@@ -345,6 +360,8 @@ func tabsTopChrome(a *App) {
 		page := a.Page()
 		st := tabsStateFor(a)
 		_ = st.rev.Get()
+		// Follow a local demo Bot removal/restore from page 12 (#81).
+		_ = p12BotRemoved(a)
 		tabsDrawTop(a, page, st)
 	})
 }
@@ -407,6 +424,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 						}
 						for _, sess := range sessions {
 							if sess == nil || sess.Kind == SessionKindMio {
+								continue
+							}
+							// A locally removed demo Bot (#81) hides its tab until restored.
+							if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
 								continue
 							}
 							if tabsClosable(sess.Kind) && st.closed[sess.ID] {
@@ -495,7 +516,7 @@ func tabsHomeTab(a *App, p Colors, active bool) {
 		el = el.Current(ui.CurrentPage)
 	}
 	el.Children(func() {
-		tabsSessionIcon(SessionKindMio, p.Muted)
+		tabsSessionIcon(a, SessionKindMio, p.Muted)
 		ui.Text(title).Style(s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
@@ -533,7 +554,7 @@ func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *t
 		})
 	}
 	el.Children(func() {
-		tabsSessionIcon(kind, col)
+		tabsSessionIcon(a, kind, col)
 		ui.Text(title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Ellipsis("…"))
 		if closable {
 			tabsTabClose(a, p, active, title, func() {
@@ -547,12 +568,16 @@ func tabsSessionTab(a *App, p Colors, sessionID, kind string, active bool, st *t
 // tabsSessionIcon draws the leading icon or avatar of a session tab: the
 // Mio avatar, the engineering Bot avatar, the branch for 统筹, the live spin
 // ring for 开发, the shield for 独立审查.
-func tabsSessionIcon(kind string, col s.Color) {
+func tabsSessionIcon(a *App, kind string, col s.Color) {
 	switch kind {
 	case SessionKindMio:
 		avatar(true, 16)
 	case SessionKindBot:
-		avatar(false, 14)
+		// The project Bot tab follows Demo.Contact.Avatar (#81).
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			p12ContactAvatar(a, ContactBotID, 14)
+		})
 	case SessionKindCoord:
 		icon("git-branch", 14, col)
 	case SessionKindDev:
@@ -627,6 +652,9 @@ func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 	var closed []*Session
 	for _, sess := range d.Tabs() {
 		if sess == nil {
+			continue
+		}
+		if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
 			continue
 		}
 		if tabsClosable(sess.Kind) && st.closed[sess.ID] && sess.ID != active {
