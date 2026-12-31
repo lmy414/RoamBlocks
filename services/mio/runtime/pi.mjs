@@ -24,22 +24,33 @@ export async function loadPi(root) {
 	return { api, server, sessions, files };
 }
 
+export const attachmentLimits = Object.freeze({
+	mimeTypes: Object.freeze(["text/plain", "text/markdown", "text/csv", "application/json"]),
+	maxItems: 20,
+	maxBytesPerItem: 51200,
+	maxBytesTotal: 204800,
+	maxLinesPerItem: 2000,
+	maxNameLength: 128,
+});
 export function validateAttachments(items) {
-	if (!Array.isArray(items) || items.length > 20)
+	const limits = attachmentLimits;
+	if (!Array.isArray(items) || items.length > limits.maxItems)
 		throw Object.assign(Error("附件数量超限"), { code: "LIMIT", beforeSubmit: true });
 	for (const file of items) {
 		if (
 			!file ||
-			!/^[\p{L}\p{N}_-][\p{L}\p{N}_ .-]{0,127}$/u.test(file.name) ||
+			typeof file.name !== "string" ||
+			file.name.length > limits.maxNameLength ||
+			!/^[\p{L}\p{N}_-][\p{L}\p{N}_ .-]*$/u.test(file.name) ||
 			/[ .]$/.test(file.name) ||
-			!/^(text\/(?:plain|markdown|csv)|application\/json)$/.test(file.mime) ||
+			!limits.mimeTypes.includes(file.mime) ||
 			typeof file.data !== "string"
 		)
 			throw Object.assign(Error("仅支持 UTF-8 文本附件"), { code: "INVALID_ARGUMENT", beforeSubmit: true });
 		const bytes = Buffer.from(file.data, "base64");
 		if (
-			bytes.length > Math.min(50 * 1024, Math.floor((200 * 1024) / items.length)) ||
-			bytes.toString().split("\n").length > 2000
+			bytes.length > Math.min(limits.maxBytesPerItem, Math.floor(limits.maxBytesTotal / items.length)) ||
+			bytes.toString().split("\n").length > limits.maxLinesPerItem
 		)
 			throw Object.assign(Error("附件超出原生提及预算"), { code: "LIMIT", beforeSubmit: true });
 		if (

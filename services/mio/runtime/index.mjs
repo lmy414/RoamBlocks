@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { connect, validateAttachments } from "./pi.mjs";
 import { ensure, failure, storage } from "./scope.mjs";
-export { validateAttachments };
+export { validateAttachments, attachmentLimits } from "./pi.mjs";
 
 function prompt(job, paths) {
 	const parts = [];

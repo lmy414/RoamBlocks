@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
 	allow,
 	constant,
+	contribute,
 	defineFacet,
 	deny,
 	forbidden,
@@ -36,6 +37,7 @@ import { type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Bridge, Task, Receipt } from "./contract.ts";
 import { bridgePlugin } from "./plugin.ts";
 import { projectFile } from "./files.ts";
+import { launch } from "./launch.ts";
 
 type Identity = {
 	session: SessionId;
@@ -188,6 +190,15 @@ async function verify(ctx: Ctx<PiRoamPrincipal>, id: Identity, update = false) {
 
 export default defineFacet((host) => {
 	const active = new Map<string, Active>();
+	contribute(host, bridgePlugin.id("managed"), (self) => {
+		self.open(
+			async () => launch(),
+			async (stop) => {
+				active.clear();
+				await stop();
+			},
+		);
+	});
 	host.serve(
 		Task,
 		({ session }, _principal, _admitted, self) => {

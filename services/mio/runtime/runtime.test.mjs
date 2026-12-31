@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createRuntime, validateAttachments } from "./index.mjs";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
+import { launch } from "../../../plugins/roamblocks-bridge/launch.ts";
+import { createRuntime, validateAttachments, attachmentLimits } from "./index.mjs";
 import { projectFile } from "../../../plugins/roamblocks-bridge/files.ts";
 
 test("未配置原生运行时仍可查询和关闭", async () => {
@@ -23,6 +28,8 @@ test("未配置原生运行时仍可查询和关闭", async () => {
 test("附件在上传前校验编码和原生提及预算", () => {
 	const file = { name: "测试.txt", mime: "text/plain", data: "YWJj" };
 	validateAttachments([file]);
+	assert.ok(attachmentLimits.mimeTypes.includes(file.mime));
+	assert.equal(JSON.parse(JSON.stringify(attachmentLimits)).maxItems, 20);
 	for (const bad of [
 		{ name: "../ab" },
 		{ mime: "application/pdf" },
@@ -34,10 +41,19 @@ test("附件在上传前校验编码和原生提及预算", () => {
 			code: "INVALID_ARGUMENT",
 			beforeSubmit: true,
 		});
-	assert.throws(() => validateAttachments([{ ...file, data: Buffer.alloc(51201).toString("base64") }]), {
+	assert.throws(
+		() =>
+			validateAttachments([
+				{ ...file, data: Buffer.alloc(attachmentLimits.maxBytesPerItem + 1).toString("base64") },
+			]),
+		{
+			code: "LIMIT",
+		},
+	);
+	assert.throws(() => validateAttachments(Array(attachmentLimits.maxItems + 1).fill(file)), {
 		code: "LIMIT",
+		beforeSubmit: true,
 	});
-	assert.throws(() => validateAttachments(Array(21).fill(file)), { code: "LIMIT", beforeSubmit: true });
 });
 
 test("项目工具仅暴露授权路径，读写权限独立", (t) => {
@@ -60,4 +76,50 @@ test("项目工具仅暴露授权路径，读写权限独立", (t) => {
 	assert.throws(() => act("list", "", false, []));
 	act("replace", "folder/safe.md", true);
 	assert.deepEqual([...changed], ["folder/safe.md"]);
+});
+
+test("托管进程只在显式配置下启动，关闭后释放监听", { timeout: 30000 }, async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "mio-managed-")));
+	const directory = join(base, "data");
+	const config = join(base, "config.json");
+	mkdirSync(directory);
+	const server = createServer();
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const { port } = server.address();
+	server.close();
+	await once(server, "close");
+	writeFileSync(config, JSON.stringify({ port, runtime: {} }));
+	const prior = { MIO_BRIDGE_START: process.env.MIO_BRIDGE_START, MIO_TOKEN: process.env.MIO_TOKEN };
+	process.env.MIO_BRIDGE_START = JSON.stringify({
+		entry: join(import.meta.dirname, "managed.mjs"),
+		directory,
+		config,
+	});
+	const token = randomUUID() + randomUUID();
+	process.env.MIO_TOKEN = token;
+	const stop = launch();
+	t.after(async () => {
+		await stop();
+		for (const [key, value] of Object.entries(prior)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+	});
+	const get = () =>
+		fetch("http://127.0.0.1:" + port + "/v1/rpc", {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: "Bearer " + token },
+			body: JSON.stringify({ method: "service.status", params: {} }),
+			signal: AbortSignal.timeout(2000),
+		});
+	let response;
+	for (let i = 0; i < 100 && !response; i++) {
+		response = await get().catch(() => undefined);
+		if (!response) await wait(100);
+	}
+	assert.equal((await response.json()).result.available, false);
+	await stop();
+	await assert.rejects(get());
 });
