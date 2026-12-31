@@ -72,9 +72,15 @@ const (
 	// shellOverlayZ is the z-index of a registered page overlay (08, 12).
 	shellOverlayZ = 90
 
-	shellFadeDur     = 240 * time.Millisecond
-	shellFadeDelay   = 260 * time.Millisecond
-	shellPaneFadeDur = 220 * time.Millisecond
+	// Sidebar content fade (design v12 inset-shell.mjs .sb-inner): folding
+	// fades out at once over 220ms with cubic-bezier(0.4, 0, 1, 1), unfolding
+	// waits 260ms then fades in over 240ms with the inset curve, and reduced
+	// motion fades over 150ms ease both ways with the width jumping at once.
+	shellFadeOutDur     = 220 * time.Millisecond
+	shellFadeInDur      = 240 * time.Millisecond
+	shellFadeInDelay    = 260 * time.Millisecond
+	shellFadeReducedDur = 150 * time.Millisecond
+	shellPaneFadeDur    = 220 * time.Millisecond
 )
 
 // Page roles the shell keys on. The numbers follow the design's 01..18.
@@ -130,18 +136,34 @@ var shellHoverMotion = ui.Animate(&ui.Transition{
 })
 
 // shellSidebarMotion animates the 240px <-> 0px sidebar width over 580ms with
-// the design's inset curve.
+// the design's inset curve. Under reduce motion the framework jumps it to its
+// target at once, so nothing slides or scales.
 var shellSidebarMotion = ui.Animate(&ui.Transition{
 	Width:     true,
 	Animation: ui.Animation{Duration: kitDurReveal, Ease: kitEaseInset()},
 })
 
-// shellSidebarFadeMotion fades the sidebar content in late while it opens
-// (240ms after a 260ms delay); the shell also hides it from input at once
-// while folded.
-var shellSidebarFadeMotion = ui.Animate(&ui.Transition{
+// shellSidebarFadeOutMotion fades the sidebar content out at once over 220ms
+// with the design's fold curve (cubic-bezier(0.4, 0, 1, 1), no delay). It is
+// the base transition of the sidebar, which applies while folded.
+var shellSidebarFadeOutMotion = ui.Animate(&ui.Transition{
 	Opacity:   true,
-	Animation: ui.Animation{Duration: shellFadeDur, Delay: shellFadeDelay, Ease: kitEaseInset()},
+	Animation: ui.Animation{Duration: shellFadeOutDur, Ease: ui.CubicBezier(0.4, 0, 1, 1)},
+})
+
+// shellSidebarFadeInMotion fades the sidebar content in over 240ms after the
+// 260ms delay while it opens, with the inset curve (design .sb-inner).
+var shellSidebarFadeInMotion = ui.Animate(&ui.Transition{
+	Opacity:   true,
+	Animation: ui.Animation{Duration: shellFadeInDur, Delay: shellFadeInDelay, Ease: kitEaseInset()},
+})
+
+// shellSidebarReducedFadeMotion is the sidebar content fade while the desktop
+// asks for less motion: 150ms ease (CSS ease, cubic-bezier(0.25, 0.1, 0.25, 1))
+// both ways, no delay and no movement (design prefers-reduced-motion).
+var shellSidebarReducedFadeMotion = ui.Animate(&ui.Transition{
+	Opacity:   true,
+	Animation: ui.Animation{Duration: shellFadeReducedDur, Ease: ui.CubicBezier(0.25, 0.1, 0.25, 1)},
 })
 
 // shellPaneMotion animates the right card's width as the panel opens and
@@ -230,10 +252,15 @@ type shellUnfoldKey struct {
 // shellState is the shell's per-App state, stored once in App.Local so every
 // App (and every test) gets its own signals.
 type shellState struct {
-	folded     *ui.Signal[bool] // hand-folded preference, persisted
-	drawerOpen *ui.Signal[bool] // narrow-window drawer
-	closedPage *ui.Signal[int]  // page whose right card the user closed (0 none)
-	unfoldKey  *ui.Signal[shellUnfoldKey]
+	folded       *ui.Signal[bool] // hand-folded preference, persisted
+	drawerOpen   *ui.Signal[bool] // narrow-window drawer
+	toolViewOpen *ui.Signal[bool] // narrow-window current-page tools/details sheet
+	closedPage   *ui.Signal[int]  // page whose right card the user closed (0 none)
+	unfoldKey    *ui.Signal[shellUnfoldKey]
+
+	// pendingTool is the page whose narrow tools/details sheet opens once the
+	// drawer has closed (so the sheet captures the page's focus to restore).
+	pendingTool int
 
 	prefsPath string
 	prefsMu   sync.Mutex
@@ -250,11 +277,12 @@ func shellStateFor(a *App) *shellState {
 func newShellState() *shellState {
 	path := shellPrefsPath()
 	return &shellState{
-		folded:     ui.NewSignal(readShellFolded(path)),
-		drawerOpen: ui.NewSignal(false),
-		closedPage: ui.NewSignal(0),
-		unfoldKey:  ui.NewSignal(shellUnfoldKey{}),
-		prefsPath:  path,
+		folded:       ui.NewSignal(readShellFolded(path)),
+		drawerOpen:   ui.NewSignal(false),
+		toolViewOpen: ui.NewSignal(false),
+		closedPage:   ui.NewSignal(0),
+		unfoldKey:    ui.NewSignal(shellUnfoldKey{}),
+		prefsPath:    path,
 	}
 }
 
@@ -439,10 +467,20 @@ func (a *App) PanelOpen() bool {
 // restores the width of the main card; changing page resets the panel to open
 // (see shellView).
 func (a *App) TogglePanel() {
+	st := shellStateFor(a)
+	if st.lastWidth > 0 && st.lastWidth <= shellNarrowMax {
+		// The right card is hidden on narrow windows; the tools/details
+		// sheet closes through this toggle and never changes the desktop
+		// panel state, so widening restores the original layout.
+		st.pendingTool = 0
+		if st.toolViewOpen.Peek() {
+			st.toolViewOpen.Set(false)
+		}
+		return
+	}
 	if !a.HasPanel() {
 		return
 	}
-	st := shellStateFor(a)
 	page := a.Page()
 	if st.closedPage.Peek() == page {
 		st.closedPage.Set(0)
@@ -517,13 +555,23 @@ func shellView(a *App, next func()) {
 	ui.Watch(func() int { return a.Page() }, func(page, prev int) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
+			// A page switch closes the narrow tools/details sheet and returns
+			// to the page's original layout.
+			st.pendingTool = 0
+			if st.toolViewOpen.Peek() {
+				st.toolViewOpen.Set(false)
+				st.drawerOpen.Set(false)
+			}
 		}
 	})
-	// Leaving the narrow layout closes the drawer so it does not reopen by
-	// itself on the way back.
+	// Leaving the narrow layout closes the drawer and the tools/details
+	// sheet so neither reopens by itself on the way back, and widening
+	// restores the desktop right card.
 	ui.Watch(func() bool { return size.Get().Width <= shellNarrowMax }, func(narrow, prev bool) {
 		if !narrow {
 			st.drawerOpen.Set(false)
+			st.pendingTool = 0
+			st.toolViewOpen.Set(false)
 		}
 	})
 
@@ -830,4 +878,7 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 		})
 	})
 	drawMobileDrawer(a, st, page, th, size, safe)
+	if shellNarrowToolAvailable(a, page) {
+		drawMobileToolSheet(a, st, page, th, size, safe)
+	}
 }

@@ -310,10 +310,14 @@ func drawOwnerButton(th shellColors) {
 
 // drawSidebar draws the collapsible sidebar next to the rail. Its width
 // animates between 240 and 0 with the 580ms inset curve; its content fades
-// visually and is hidden from input and assistive technology at once while
-// folded (the design sets inert / aria-hidden on the folded sidebar).
+// out at once over 220ms while folding and in over 240ms after 260ms while
+// unfolding, or over 150ms ease both ways when the desktop asks for less
+// motion (width jumps at once then). Like the design's inert / aria-hidden on
+// the folded sidebar, it is hidden from input and assistive technology at once.
 func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 	p := th.p
+	c := ui.Current()
+	folded := func() bool { return geom().folded }
 	outer := ui.Box().Style(s.Of(
 		s.Width(func() float32 { return geom().sidebarWidth }),
 		s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip),
@@ -325,14 +329,18 @@ func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 			s.Direction(s.Vertical),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
 			s.Opacity(func() float32 {
-				if geom().folded {
+				if folded() {
 					return 0
 				}
 				return 1
 			}),
-			shellSidebarFadeMotion,
+			// As CSS uses the transition of the rule it goes to, folding keeps
+			// the base fold fade-out and unfolding or less motion switches to
+			// the transition of the state it enters.
+			shellSidebarFadeOutMotion,
+			s.When(func() bool { return !c.Preferences().ReduceMotion && !folded() }, shellSidebarFadeInMotion),
+			s.When(func() bool { return c.Preferences().ReduceMotion }, shellSidebarReducedFadeMotion),
 		))
-		folded := func() bool { return geom().folded }
 		inner.IgnoreInput(folded).AccessHidden(folded)
 		inner.Children(func() {
 			if isSettingsPage(page) {
@@ -366,23 +374,45 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 			shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 		})
 		shellGroupTitle(th.p, "项目 Bots")
-		// RoamBlocks 工程 Bot: contact row with the running task count.
-		shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { a.GoTo(5) }, func() {
-			shellIconSlot(18, func() { avatar(false, 18) })
-			shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
-				ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
-					kitCount(th.light, demoRunningText(a))
+		// RoamBlocks 工程 Bot: contact row with the running task count. Its
+		// avatar and name follow Demo.Contact (#81), a secondary press opens
+		// the page 12 Bot menu overlay in the design's position, and a local
+		// demo removal (#81) hides the row and tree until restored.
+		ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
+			botRow := shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { a.GoTo(5) }, func() {
+				shellIconSlot(18, func() {
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						p12ContactAvatar(a, ContactBotID, 18)
+					})
+				})
+				shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
+					ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
+						kitCount(th.light, demoRunningText(a))
+					})
 				})
 			})
+			botRow.Label(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"))
+			botRow.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 1 {
+					p12OpenBotMenu(a)
+				}
+			})
+			// Nested sessions: 统筹 → 开发 · 侧栏重构 / 独立审查 · #14.
+			tree := ui.Column().Style(s.Of(
+				s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
+				s.BorderWidth(0, 0, 0, 1), s.BorderColor(th.p.Line),
+				s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
+			))
+			tree.Children(func() {
+				drawSessionSubs(a, th, page, 36, a.GoTo)
+			})
 		})
-		// Nested sessions: 统筹 → 开发 · 侧栏重构 / 独立审查 · #14.
-		tree := ui.Column().Style(s.Of(
-			s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
-			s.BorderWidth(0, 0, 0, 1), s.BorderColor(th.p.Line),
-			s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
-		))
-		tree.Children(func() {
-			drawSessionSubs(a, th, page, 36, a.GoTo)
+		ui.Show(func() bool { return p12BotRemoved(a) }, func() {
+			shellRow(th, 36, false, "恢复 RoamBlocks 工程 Bot", func() { p12RestoreBot(a) }, func() {
+				shellIconSlot(18, func() { icon("rotate-ccw", 18, th.p.Muted) })
+				shellRowText("恢复 RoamBlocks 工程 Bot")
+			})
 		})
 		shellRow(th, 36, false, "新建项目 Bot", func() { a.GoTo(12) }, func() {
 			shellIconSlot(18, func() { icon("plus", 18, th.p.Muted) })
@@ -669,6 +699,10 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				closeBtn.Children(func() { icon("x", 18, p.Muted) })
 			})
 
+			if spec, ok := shellNarrowToolEntry(a, page); ok {
+				drawMobileDrawerToolEntry(a, st, page, th, spec)
+			}
+
 			if isSettingsPage(page) {
 				drawBackToWorkspaceRow(a, th, kitTouchHeight, nav)
 				shellGroupTitle(p, "设置")
@@ -681,21 +715,49 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				shellIconSlot(18, func() { avatar(true, 18) })
 				shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 			})
-			shellRow(th, kitTouchHeight, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { nav(5) }, func() {
-				shellIconSlot(18, func() { avatar(false, 18) })
-				shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
-					ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
-						kitCount(th.light, demoRunningText(a))
+			// The narrow drawer's project Bot row mirrors the desktop sidebar
+			// (#81): avatar/name follow Demo.Contact, a secondary press opens the
+			// page 12 Bot menu, and a local demo removal hides the row until
+			// restored. The design has no long-press gesture; only the secondary
+			// click (context menu) is wired here.
+			ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
+				botRow := shellRow(th, kitTouchHeight, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { nav(5) }, func() {
+					shellIconSlot(18, func() {
+						ui.Dynamic(func() {
+							_ = a.DemoVersion().Get()
+							p12ContactAvatar(a, ContactBotID, 18)
+						})
+					})
+					shellRowLabelDynamic(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"), func() {
+						ui.Show(func() bool { return demoRunningCount(a) > 0 }, func() {
+							kitCount(th.light, demoRunningText(a))
+						})
 					})
 				})
+				botRow.Label(demoContactName(a, ContactBotID, "RoamBlocks 工程 Bot"))
+				botRow.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 1 {
+						st.drawerOpen.Set(false)
+						p12OpenBotMenuAt(a, ev.Window.X, ev.Window.Y)
+					}
+				})
+				tree := ui.Column().Style(s.Of(
+					s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
+					s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+					s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
+				))
+				tree.Children(func() {
+					drawSessionSubs(a, th, page, kitTouchHeight, nav)
+				})
 			})
-			tree := ui.Column().Style(s.Of(
-				s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
-				s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-				s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
-			))
-			tree.Children(func() {
-				drawSessionSubs(a, th, page, kitTouchHeight, nav)
+			ui.Show(func() bool { return p12BotRemoved(a) }, func() {
+				shellRow(th, kitTouchHeight, false, "恢复 RoamBlocks 工程 Bot", func() {
+					p12RestoreBot(a)
+					st.drawerOpen.Set(false)
+				}, func() {
+					shellIconSlot(18, func() { icon("rotate-ccw", 18, th.p.Muted) })
+					shellRowText("恢复 RoamBlocks 工程 Bot")
+				})
 			})
 			shellRow(th, kitTouchHeight, false, "新建项目 Bot", func() { nav(12) }, func() {
 				shellIconSlot(18, func() { icon("plus", 18, p.Muted) })
