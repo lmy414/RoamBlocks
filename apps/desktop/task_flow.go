@@ -647,6 +647,15 @@ func recordCommitLocked(t *Task, rec *TaskExecutionRecord, commitID, message str
 	return true, true
 }
 
+func resetTaskCriteriaForNewRound(t *Task) {
+	if t == nil {
+		return
+	}
+	for i := range t.Criteria {
+		t.Criteria[i].Done = false
+	}
+}
+
 func taskOwnerAuthor(t *Task) (string, string) {
 	if t.OwnerID != "" || t.Owner != "" {
 		id, name := t.OwnerID, t.Owner
@@ -768,11 +777,12 @@ func startReworkLocked(t *Task, reason, returnedBy, oldState string, keepReviewL
 	flow.LastReturnFrom = oldRound
 	flow.LastReturnReason = reason
 
-	// 新一轮不继承上一轮的检查、文件与审查证据。
+	// 新一轮不继承上一轮的检查、文件、审查证据与验收标准勾选。
 	t.Checks = nil
 	t.ChecksOK = false
 	t.Files = nil
 	t.ReviewOK = false
+	resetTaskCriteriaForNewRound(t)
 	if !keepReviewLine {
 		t.ReviewLine = ""
 	}
@@ -1023,8 +1033,12 @@ func (d *Demo) CreateTaskFlow(title, ownerID, sessionID string) *Task {
 	if ownerID == "" {
 		ownerID = ContactMioID
 	}
+	d.initProjectModel()
 	contact := d.Contact(ownerID)
 	if contact == nil {
+		return nil
+	}
+	if contact.Kind == ContactKindBot && d.ProjectArchived(ownerID) {
 		return nil
 	}
 	var sess *Session
@@ -1040,6 +1054,9 @@ func (d *Demo) CreateTaskFlow(title, ownerID, sessionID string) *Task {
 		}
 	}
 	if sess.ContactID != ownerID {
+		return nil
+	}
+	if sess.Archived || sessionProjectArchived(d, sess) {
 		return nil
 	}
 
@@ -1204,6 +1221,7 @@ func (d *Demo) ReopenTask(taskID, reason string) bool {
 	t.Files = nil
 	t.ReviewOK = false
 	t.ReviewLine = ""
+	resetTaskCriteriaForNewRound(t)
 	t.Status = TaskQueued
 	eventText := "重新打开任务"
 	if reason != "" {
@@ -1275,7 +1293,8 @@ func (d *Demo) AddTaskCriterion(taskID, text string) bool {
 	return true
 }
 
-// EditTaskCriterion 修改指定验收标准的文本；索引越界、空文本或终态返回 false。
+// EditTaskCriterion 修改指定验收标准的文本；同文幂等且保留勾选状态，
+// 改为新标准时清除已勾选并拒绝与清单中其他标准重复，需重新确认后才可验收。
 func (d *Demo) EditTaskCriterion(taskID string, index int, text string) bool {
 	t := d.Task(taskID)
 	if t == nil {
@@ -1291,7 +1310,13 @@ func (d *Demo) EditTaskCriterion(taskID string, index int, text string) bool {
 	if t.Criteria[index].Text == text {
 		return true
 	}
+	for i, c := range t.Criteria {
+		if i != index && c.Text == text {
+			return false
+		}
+	}
 	t.Criteria[index].Text = text
+	t.Criteria[index].Done = false
 	d.bump()
 	return true
 }
@@ -1569,6 +1594,72 @@ func executionForRead(t *Task) *TaskExecutionRecord {
 	return executionFromTask(t, round)
 }
 
+// taskProjectID 返回任务所属项目 Bot 的编号；Mio 或无法归属时返回空串。
+func (d *Demo) taskProjectID(t *Task) string {
+	if d == nil || t == nil {
+		return ""
+	}
+	projectOf := func(contactID string) string {
+		if contactID == "" {
+			return ""
+		}
+		c := d.Contact(contactID)
+		if c != nil && c.Kind == ContactKindBot && c.Profile != nil {
+			return c.ID
+		}
+		return ""
+	}
+	if id := projectOf(t.OwnerID); id != "" {
+		return id
+	}
+	if s := d.Session(t.SessionID); s != nil {
+		if id := projectOf(s.ContactID); id != "" {
+			return id
+		}
+	}
+	if t.Flow != nil {
+		if rec := t.Flow.execution(roundAtLeastOne(t.Round)); rec != nil {
+			if id := projectOf(rec.ContactID); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// reviewIdentity 返回任务审查事件与审查记录使用的身份：
+// 所属项目优先选该项目未归档的独立审查会话；没有可用会话时使用该项目独立的
+// 模拟审查身份，绝不借用其他项目的固定会话（如 RoamBlocks 的 SessionReview）。
+func (d *Demo) reviewIdentity(t *Task) (authorID, author, reviewerID, reviewer string) {
+	d.initProjectModel()
+	projectID := d.taskProjectID(t)
+	if projectID != "" {
+		project := d.Contact(projectID)
+		authorID, author = projectID, projectID
+		if project != nil && strings.TrimSpace(project.Name) != "" {
+			author = project.Name
+		}
+		if !d.ProjectArchived(projectID) {
+			for _, s := range d.ActiveSessionsByRole(projectID, RoleReviewer) {
+				if s == nil || s.Archived || sessionProjectArchived(d, s) {
+					continue
+				}
+				label := strings.TrimSpace(s.RoleLabel)
+				if label == "" {
+					label = SessionRoleDisplay(RoleReviewer)
+				}
+				return authorID, author, s.ID, label
+			}
+		}
+		return authorID, author, "sim-review-" + projectID, "独立审查 · " + author
+	}
+	authorID, author = taskOwnerAuthor(t)
+	if strings.TrimSpace(author) == "" {
+		author = authorID
+	}
+	return authorID, author, "sim-review-local", "独立审查"
+}
+
 // ReviewTask 记录指定轮次的独立审查结论。轮次必须是当前轮；通过进入待验收，
 // 退回自动开启同一执行会话的下一轮返工。过期轮次或冲突结论不修改状态，
 // 相同轮次相同结论重复提交幂等。
@@ -1633,10 +1724,11 @@ func (d *Demo) ReviewTask(taskID string, round int, passed bool, note string) bo
 	if t.Status != TaskReviewing {
 		return false
 	}
+	authorID, author, reviewerID, reviewer := d.reviewIdentity(t)
 	rec.Review = &TaskReview{
 		Round:      round,
-		ReviewerID: SessionReview,
-		Reviewer:   "独立审查",
+		ReviewerID: reviewerID,
+		Reviewer:   reviewer,
 		Passed:     passed,
 		Note:       note,
 		Time:       "刚刚",
@@ -1654,13 +1746,13 @@ func (d *Demo) ReviewTask(taskID string, round int, passed bool, note string) bo
 		if note != "" {
 			text += "：" + note
 		}
-		appendTaskEvent(t, ContactBotID, "RoamBlocks 工程 Bot", text, EventViewBoth)
+		appendTaskEvent(t, authorID, author, text, EventViewBoth)
 		d.bump()
 		return true
 	}
 	rec.State = ExecutionReviewFailed
 	rec.ReturnReason = note
-	rec.ReturnedBy = "独立审查"
+	rec.ReturnedBy = reviewer
 	rec.ReturnedAt = "刚刚"
 	t.ReviewOK = false
 	reason := note
@@ -1670,7 +1762,7 @@ func (d *Demo) ReviewTask(taskID string, round int, passed bool, note string) bo
 	} else {
 		t.ReviewLine = "独立审查退回：" + reason
 	}
-	appendTaskEvent(t, ContactBotID, "RoamBlocks 工程 Bot",
+	appendTaskEvent(t, authorID, author,
 		fmt.Sprintf("第 %d 轮独立审查退回：%s", round, reason), EventViewBoth)
 	startReworkLocked(t, reason, "独立审查", ExecutionReviewFailed, true)
 	d.bump()

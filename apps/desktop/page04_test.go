@@ -417,7 +417,7 @@ func TestP04BoardCreate(t *testing.T) {
 
 	// 打开浮层：输入框自动获得焦点。
 	p04Click(t, tt, "新建任务")
-	if !tt.HasExactText("新任务进入「进行中」，负责人 Mio。") {
+	if !tt.HasExactText("新任务进入「排队中」，负责人 Mio。") {
 		t.Fatalf("popover content missing; texts %q", tt.Texts())
 	}
 	if !tt.Focused("任务标题") {

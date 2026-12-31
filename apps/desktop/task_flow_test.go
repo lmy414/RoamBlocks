@@ -356,11 +356,23 @@ func TestTaskFlowReviewAcceptanceAndConditions(t *testing.T) {
 	if len(task.Checks) != 0 || len(task.Files) != 0 || task.ChecksOK {
 		t.Fatal("new round should start clean")
 	}
+	for i, c := range task.Criteria {
+		if c.Done {
+			t.Fatalf("criterion %d should be unchecked after rework: %+v", i, task.Criteria)
+		}
+	}
 	if !d.RecordTaskCheck(task.ID, "go test", "通过", true) || !task.ChecksOK || len(task.Checks) != 1 {
 		t.Fatalf("check update failed: %+v checksOK=%v", task.Checks, task.ChecksOK)
 	}
 	if !d.SubmitTaskExecution(task.ID, "第二轮提交") || !d.ReviewTask(task.ID, 2, true, "复审通过") {
 		t.Fatal("second round submit/review failed")
+	}
+	st = d.TaskAcceptance(task.ID)
+	if st.Ready {
+		t.Fatalf("rework round must re-confirm criteria before accept: %+v", st)
+	}
+	if !d.ToggleCriterion(task.ID, 0) || !d.SetCriterion(task.ID, 1, true) {
+		t.Fatal("re-confirm criteria failed")
 	}
 	st = d.TaskAcceptance(task.ID)
 	if !st.Ready {
@@ -707,6 +719,11 @@ func TestTaskFlowReopenAndEdits(t *testing.T) {
 		len(task.Checks) != 0 || len(task.Files) != 0 || task.Flow.AcceptedAt != "" {
 		t.Fatalf("reopened task state = %+v flow=%+v", task, task.Flow)
 	}
+	for i, c := range task.Criteria {
+		if c.Done {
+			t.Fatalf("criterion %d should be unchecked after reopen: %+v", i, task.Criteria)
+		}
+	}
 	cur := d.ExecutionRecord(task.ID, 2)
 	if cur == nil || cur.State != ExecutionQueued || cur.SessionID != SessionCoord || cur.Round != 2 {
 		t.Fatalf("reopened execution = %+v", cur)
@@ -755,6 +772,12 @@ func TestTaskFlowReopenAndEdits(t *testing.T) {
 	if !d.SimulateTaskExecution(task.ID) || !d.ReviewTask(task.ID, 2, true, "") {
 		t.Fatal("second round flow failed")
 	}
+	if d.TaskAcceptance(task.ID).Ready {
+		t.Fatalf("second round must re-confirm criteria before accept: %+v", d.TaskAcceptance(task.ID))
+	}
+	if !d.ToggleCriterion(task.ID, 0) {
+		t.Fatal("reconfirm criterion failed")
+	}
 	if !d.TaskAcceptance(task.ID).Ready {
 		t.Fatalf("second round acceptance should be ready: %+v", d.TaskAcceptance(task.ID))
 	}
@@ -783,6 +806,20 @@ func TestTaskFlowReopenAndEdits(t *testing.T) {
 	rev = d.Revision()
 	if !d.AddTaskCriterion(edit.ID, "标准一") || d.Revision() != rev {
 		t.Fatal("duplicate criterion text should be idempotent")
+	}
+	if !d.ToggleCriterion(edit.ID, 0) || !edit.Criteria[0].Done {
+		t.Fatal("toggle criterion failed")
+	}
+	// 同文编辑幂等且保留勾选；改为新标准须清勾并拒绝与其他标准重复。
+	rev = d.Revision()
+	if !d.EditTaskCriterion(edit.ID, 0, "标准一") || !edit.Criteria[0].Done || d.Revision() != rev {
+		t.Fatal("same text edit should keep done and not bump")
+	}
+	if d.EditTaskCriterion(edit.ID, 0, "标准二") || d.Revision() != rev || !edit.Criteria[0].Done || edit.Criteria[0].Text != "标准一" {
+		t.Fatal("duplicate criterion edit should fail without change")
+	}
+	if !d.EditTaskCriterion(edit.ID, 0, "标准一改") || edit.Criteria[0].Done || d.Revision() == rev {
+		t.Fatal("changed criterion must clear done")
 	}
 	if !d.EditTaskCriterion(edit.ID, 1, "标准二改") || edit.Criteria[1].Text != "标准二改" {
 		t.Fatal("EditTaskCriterion failed")
@@ -935,6 +972,234 @@ func TestTaskFlowBoardGroupsNewStatuses(t *testing.T) {
 	}
 	if !d.SetBoardFilter(FilterAll) {
 		t.Fatal("reset filter failed")
+	}
+}
+
+// TestTaskFlowMultiProjectReviewIdentityAndArchive covers 不同项目的审查身份、事件归属与归档拒绝。
+func TestTaskFlowMultiProjectReviewIdentityAndArchive(t *testing.T) {
+	d := newDemo()
+	projA, err := d.CreateProject(DefaultProjectConfig("Alpha Bot", "owner/alpha"))
+	if err != nil {
+		t.Fatalf("CreateProject Alpha: %v", err)
+	}
+	projB, err := d.CreateProject(DefaultProjectConfig("Beta Bot", "owner/beta"))
+	if err != nil {
+		t.Fatalf("CreateProject Beta: %v", err)
+	}
+	mainA := d.ActiveSessionsByRole(projA.ID, RoleMain)
+	mainB := d.ActiveSessionsByRole(projB.ID, RoleMain)
+	if len(mainA) != 1 || len(mainB) != 1 {
+		t.Fatalf("project main sessions: A=%d B=%d", len(mainA), len(mainB))
+	}
+	reviewA, err := d.CreateSession(projA.ID, RoleReviewer, "独立审查 · Alpha")
+	if err != nil {
+		t.Fatalf("CreateSession reviewer A: %v", err)
+	}
+
+	// 项目 A 有未归档 reviewer 会话：退回分支使用 A 的 reviewer 与项目事件作者。
+	taskA := tfCreate(t, d, "Alpha 任务", projA.ID, mainA[0].ID)
+	if !d.StartTask(taskA.ID) || !d.SimulateTaskExecution(taskA.ID) {
+		t.Fatal("Alpha setup failed")
+	}
+	if !d.ReviewTask(taskA.ID, 1, false, "Alpha 需返工") {
+		t.Fatal("Alpha review fail failed")
+	}
+	recA := d.ExecutionRecord(taskA.ID, 1)
+	if recA == nil || recA.Review == nil || recA.Review.Passed ||
+		recA.Review.ReviewerID != reviewA.ID || recA.Review.Reviewer != "独立审查" {
+		t.Fatalf("Alpha review identity = %+v", recA)
+	}
+	if recA.Review.ReviewerID == SessionReview || recA.Review.ReviewerID == "" {
+		t.Fatalf("Alpha borrowed RoamBlocks reviewer: %+v", recA.Review)
+	}
+	evA := taskA.Timeline[len(taskA.Timeline)-1]
+	if evA.AuthorID != projA.ID || evA.Author != projA.Name || strings.Contains(evA.Author, "RoamBlocks") {
+		t.Fatalf("Alpha review event identity = %+v", evA)
+	}
+	if taskA.Round != 2 || taskA.Status != TaskDoing || taskA.SessionID != mainA[0].ID {
+		t.Fatalf("Alpha rework state = %+v", taskA)
+	}
+
+	// 项目 B 未建 reviewer 会话：通过分支使用 B 独立的模拟审查身份与项目事件作者。
+	taskB := tfCreate(t, d, "Beta 任务", projB.ID, mainB[0].ID)
+	if !d.StartTask(taskB.ID) || !d.SimulateTaskExecution(taskB.ID) {
+		t.Fatal("Beta setup failed")
+	}
+	if !d.ReviewTask(taskB.ID, 1, true, "Beta 通过") {
+		t.Fatal("Beta review pass failed")
+	}
+	recB := d.ExecutionRecord(taskB.ID, 1)
+	wantSimB := "sim-review-" + projB.ID
+	if recB == nil || recB.Review == nil || !recB.Review.Passed ||
+		recB.Review.ReviewerID != wantSimB || !strings.Contains(recB.Review.Reviewer, projB.Name) {
+		t.Fatalf("Beta review identity = %+v", recB)
+	}
+	if recB.Review.ReviewerID == SessionReview || recB.Review.ReviewerID == reviewA.ID {
+		t.Fatalf("Beta borrowed another project reviewer: %+v", recB.Review)
+	}
+	evB := taskB.Timeline[len(taskB.Timeline)-1]
+	if evB.AuthorID != projB.ID || evB.Author != projB.Name || strings.Contains(evB.Author, "RoamBlocks") {
+		t.Fatalf("Beta review event identity = %+v", evB)
+	}
+	if taskB.SessionID != mainB[0].ID || d.TaskFlow(taskB.ID).Executions[0].SessionID != mainB[0].ID {
+		t.Fatalf("Beta session linkage broken: %+v", taskB)
+	}
+	// 两个项目的任务记录互不串：A 的 reviewer 不应出现在 B，B 的身份也不等于 A。
+	if recA.Review.ReviewerID == recB.Review.ReviewerID || recB.Review.ReviewerID == reviewA.ID {
+		t.Fatalf("project review identities collided: A=%+v B=%+v", recA.Review, recB.Review)
+	}
+
+	// RoamBlocks 项目本身继续使用其未归档 SessionReview 作为审查身份。
+	rbTask := tfCreate(t, d, "RoamBlocks 任务", ContactBotID, SessionCoord)
+	if !d.StartTask(rbTask.ID) || !d.SimulateTaskExecution(rbTask.ID) || !d.ReviewTask(rbTask.ID, 1, true, "") {
+		t.Fatal("RoamBlocks review failed")
+	}
+	rbReview := d.ExecutionRecord(rbTask.ID, 1).Review
+	if rbReview == nil || rbReview.ReviewerID != SessionReview || rbReview.Reviewer != "独立审查" {
+		t.Fatalf("RoamBlocks review identity = %+v", rbReview)
+	}
+	rbEvent := rbTask.Timeline[len(rbTask.Timeline)-1]
+	if rbEvent.AuthorID != ContactBotID || rbEvent.Author != "RoamBlocks 工程 Bot" {
+		t.Fatalf("RoamBlocks event identity = %+v", rbEvent)
+	}
+
+	// 无项目归属的 Mio 任务使用本地模拟审查身份，不借 RoamBlocks 的 SessionReview。
+	mioTask := tfCreate(t, d, "Mio 任务", ContactMioID, SessionMioMain)
+	if !d.StartTask(mioTask.ID) || !d.SimulateTaskExecution(mioTask.ID) || !d.ReviewTask(mioTask.ID, 1, true, "") {
+		t.Fatal("Mio task review failed")
+	}
+	mioReview := d.ExecutionRecord(mioTask.ID, 1).Review
+	if mioReview == nil || mioReview.ReviewerID != "sim-review-local" || mioReview.ReviewerID == SessionReview {
+		t.Fatalf("Mio review identity = %+v", mioReview)
+	}
+	if ev := mioTask.Timeline[len(mioTask.Timeline)-1]; ev.AuthorID != ContactMioID || ev.Author != "Mio" || strings.Contains(ev.Author, "RoamBlocks") {
+		t.Fatalf("Mio review event identity = %+v", ev)
+	}
+
+	// 归档 A 的 reviewer 会话后：该会话不能被 CreateTaskFlow 绑定，新审查回退到 A 自己的模拟身份。
+	if err := d.ArchiveSession(reviewA.ID); err != nil {
+		t.Fatalf("ArchiveSession reviewer A: %v", err)
+	}
+	if d.CreateTaskFlow("归档会话任务", projA.ID, reviewA.ID) != nil {
+		t.Fatal("CreateTaskFlow should reject archived session")
+	}
+	taskA2 := tfCreate(t, d, "Alpha 二次任务", projA.ID, mainA[0].ID)
+	if !d.StartTask(taskA2.ID) || !d.SimulateTaskExecution(taskA2.ID) || !d.ReviewTask(taskA2.ID, 1, true, "") {
+		t.Fatal("Alpha fallback review failed")
+	}
+	recA2 := d.ExecutionRecord(taskA2.ID, 1)
+	wantSimA := "sim-review-" + projA.ID
+	if recA2 == nil || recA2.Review == nil || recA2.Review.ReviewerID != wantSimA ||
+		!strings.Contains(recA2.Review.Reviewer, projA.Name) || recA2.Review.ReviewerID == reviewA.ID {
+		t.Fatalf("Alpha archived reviewer fallback = %+v", recA2)
+	}
+	if ev := taskA2.Timeline[len(taskA2.Timeline)-1]; ev.AuthorID != projA.ID || ev.Author != projA.Name {
+		t.Fatalf("Alpha fallback event identity = %+v", ev)
+	}
+
+	// 归档项目后不能再为它新建任务（即使会话本身未标归档）；恢复后允许。
+	if err := d.ArchiveProject(projB.ID); err != nil {
+		t.Fatalf("ArchiveProject Beta: %v", err)
+	}
+	if d.CreateTaskFlow("归档项目任务", projB.ID, mainB[0].ID) != nil {
+		t.Fatal("CreateTaskFlow should reject archived project")
+	}
+	if err := d.RestoreProject(projB.ID); err != nil {
+		t.Fatalf("RestoreProject Beta: %v", err)
+	}
+	if restoredTask := d.CreateTaskFlow("恢复后任务", projB.ID, mainB[0].ID); restoredTask == nil || restoredTask.OwnerID != projB.ID {
+		t.Fatalf("CreateTaskFlow after restore = %+v", restoredTask)
+	}
+}
+
+// TestTaskFlowCriterionEditAndRoundReset covers 编辑标准清勾、同文幂等、去重与返工/重开清勾。
+func TestTaskFlowCriterionEditAndRoundReset(t *testing.T) {
+	d := newDemo()
+	task := tfCreate(t, d, "标准编辑", ContactBotID, SessionCoord)
+	if !d.AddTaskCriterion(task.ID, "标准一") || !d.AddTaskCriterion(task.ID, "标准二") {
+		t.Fatal("add criteria failed")
+	}
+	if !d.ToggleCriterion(task.ID, 0) || !task.Criteria[0].Done {
+		t.Fatal("toggle criterion failed")
+	}
+	rev := d.Revision()
+	if !d.EditTaskCriterion(task.ID, 0, "标准一") || !task.Criteria[0].Done || d.Revision() != rev {
+		t.Fatal("same text should be idempotent and keep done")
+	}
+	if d.EditTaskCriterion(task.ID, 0, "标准二") || d.Revision() != rev || !task.Criteria[0].Done || task.Criteria[1].Text != "标准二" {
+		t.Fatal("duplicate criterion text should be rejected without change")
+	}
+	if !d.EditTaskCriterion(task.ID, 0, "标准一改") || task.Criteria[0].Done || d.Revision() == rev {
+		t.Fatal("changed standard must clear done and bump")
+	}
+	if task.Criteria[1].Text != "标准二" || task.Criteria[1].Done {
+		t.Fatalf("other criterion mutated: %+v", task.Criteria)
+	}
+	// 编辑后重新勾选，再返工：新一轮必须清掉上一轮勾选，重新确认后验收。
+	if !d.ToggleCriterion(task.ID, 0) || !d.ToggleCriterion(task.ID, 1) {
+		t.Fatal("re-toggle failed")
+	}
+	if !d.StartTask(task.ID) || !d.SimulateTaskExecution(task.ID) || !d.ReviewTask(task.ID, 1, true, "") {
+		t.Fatal("round 1 flow failed")
+	}
+	if !d.TaskAcceptance(task.ID).Ready {
+		t.Fatalf("round 1 should be ready: %+v", d.TaskAcceptance(task.ID))
+	}
+	if !d.ReturnTask(task.ID, "返工清勾") || task.Round != 2 {
+		t.Fatal("return for rework failed")
+	}
+	for i, c := range task.Criteria {
+		if c.Done {
+			t.Fatalf("rework round criterion %d kept done: %+v", i, task.Criteria)
+		}
+	}
+	if !d.SimulateTaskExecution(task.ID) || !d.ReviewTask(task.ID, 2, true, "") {
+		t.Fatal("round 2 flow failed")
+	}
+	if d.TaskAcceptance(task.ID).Ready {
+		t.Fatal("rework round should require re-confirm")
+	}
+	if !d.ToggleCriterion(task.ID, 0) || !d.ToggleCriterion(task.ID, 1) {
+		t.Fatal("round 2 re-confirm failed")
+	}
+	if !d.TaskAcceptance(task.ID).Ready || !d.AcceptTask(task.ID, "二轮通过") {
+		t.Fatalf("round 2 accept failed: %+v", d.TaskAcceptance(task.ID))
+	}
+	// 已结案重新打开：标准勾选清空，新轮仍需重新确认后验收。
+	if !d.ReopenTask(task.ID, "重开复验") || task.Status != TaskQueued || task.Round != 3 {
+		t.Fatalf("reopen state = %+v", task)
+	}
+	for i, c := range task.Criteria {
+		if c.Done {
+			t.Fatalf("reopened criterion %d kept done: %+v", i, task.Criteria)
+		}
+	}
+	if !d.StartTask(task.ID) || !d.SimulateTaskExecution(task.ID) || !d.ReviewTask(task.ID, 3, true, "") {
+		t.Fatal("round 3 flow failed")
+	}
+	if d.TaskAcceptance(task.ID).Ready {
+		t.Fatal("reopened round should require re-confirm")
+	}
+	if !d.ToggleCriterion(task.ID, 0) || !d.ToggleCriterion(task.ID, 1) {
+		t.Fatal("round 3 re-confirm failed")
+	}
+	if !d.AcceptTask(task.ID, "三轮通过") || task.Status != TaskDone {
+		t.Fatal("round 3 accept failed")
+	}
+
+	// 审查退回同样清掉上一轮勾选，需要重新确认。
+	reviewTask := tfCreate(t, d, "审查退回清勾", ContactBotID, SessionCoord)
+	if !d.AddTaskCriterion(reviewTask.ID, "审查标准") || !d.ToggleCriterion(reviewTask.ID, 0) {
+		t.Fatal("review task criteria setup failed")
+	}
+	if !d.StartTask(reviewTask.ID) || !d.SimulateTaskExecution(reviewTask.ID) {
+		t.Fatal("review task setup failed")
+	}
+	if !d.ReviewTask(reviewTask.ID, 1, false, "需重新确认") || reviewTask.Round != 2 {
+		t.Fatal("review fail rework failed")
+	}
+	if reviewTask.Criteria[0].Done {
+		t.Fatalf("review-fail rework kept criterion done: %+v", reviewTask.Criteria)
 	}
 }
 
