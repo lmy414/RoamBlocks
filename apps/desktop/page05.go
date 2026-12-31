@@ -131,27 +131,42 @@ var p05Routes = []p05PreviewRoute{
 	},
 }
 
-// p05State 是本页的本地演示状态，保存在 App.Local 里，每个 App 各自一份。
-// 它只被右栏预览、整窗全宽浮层和本页动作读取，不触碰真实浏览器或网络。
+// p05State 是一个项目的浏览器本地演示状态（#141 按项目隔离）：由
+// projectToolsStore 按项目保存，并随 #130 工作台扩展存档。只被右栏预览、
+// 整窗全宽浮层和本页动作读取，不触碰真实浏览器或网络；不保存凭据。
 type p05State struct {
-	rev      *ui.Signal[uint64]
-	fullOpen *ui.Signal[bool] // 全宽预览浮层的独立开关；不触发右栏重建
-	route    int              // 当前合成地址在 p05Routes 的下标
-	hist     []int            // 本地前进后退历史
-	pos      int              // 当前地址在 hist 的下标
-	mobile   bool             // 手机视口；默认桌面
-	full     bool             // 全宽预览浮层（与 fullOpen 同步，供测试/读取）
-	reloads  int              // 本地刷新次数（状态栏展示）
-	shots    int              // 本地截屏回传次数
+	rev        *ui.Signal[uint64]
+	fullOpen   *ui.Signal[bool] // 全宽预览浮层的独立开关；不触发右栏重建
+	route      int              // 当前合成地址在 p05Routes 的下标
+	hist       []int            // 本地前进后退历史
+	pos        int              // 当前地址在 hist 的下标
+	mobile     bool             // 手机视口；默认桌面
+	full       bool             // 全宽预览浮层（与 fullOpen 同步，供测试/读取）
+	reloads    int              // 本地刷新次数（状态栏展示）
+	shots      int              // 本地截屏回传次数
+	shotTarget string           // 最近一次截屏目标会话（按项目保留）
+	onChange   func()           // 现场修改后通知工作台存储 Touch
 }
 
-func p05StateFor(a *App) *p05State {
-	st, ok := a.Local("p05.state", func() any {
-		return &p05State{rev: ui.NewSignal(uint64(0)), fullOpen: ui.NewSignal(false), hist: []int{0}}
-	}).(*p05State)
-	if !ok || st == nil {
-		return &p05State{rev: ui.NewSignal(uint64(0)), fullOpen: ui.NewSignal(false), hist: []int{0}}
+func newP05State(shotTarget string, onChange func()) *p05State {
+	return &p05State{
+		rev:        ui.NewSignal(uint64(0)),
+		fullOpen:   ui.NewSignal(false),
+		hist:       []int{0},
+		shotTarget: shotTarget,
+		onChange:   onChange,
 	}
+}
+
+// p05StateFor 返回当前会话所属项目的浏览器现场（#141）。
+func p05StateFor(a *App) *p05State {
+	if a == nil {
+		return newP05State("", nil)
+	}
+	return projectToolsStoreFor(a).browserFor(projectToolsProjectID(a))
+}
+
+func (st *p05State) normalize() {
 	if st.rev == nil {
 		st.rev = ui.NewSignal(uint64(0))
 	}
@@ -168,13 +183,95 @@ func p05StateFor(a *App) *p05State {
 	if st.route < 0 || st.route >= len(p05Routes) {
 		st.route = 0
 	}
-	return st
 }
 
 func (st *p05State) bump() {
 	if st.rev != nil {
 		st.rev.Set(st.rev.Peek() + 1)
 	}
+}
+
+func (st *p05State) changed() {
+	st.bump()
+	if st.onChange != nil {
+		st.onChange()
+	}
+}
+
+func (st *p05State) snapshot() *p05BrowserSnapshot {
+	if st == nil {
+		return nil
+	}
+	return &p05BrowserSnapshot{
+		Route:      st.route,
+		Hist:       append([]int(nil), st.hist...),
+		Pos:        st.pos,
+		Mobile:     st.mobile,
+		Reloads:    st.reloads,
+		Shots:      st.shots,
+		ShotTarget: st.shotTarget,
+	}
+}
+
+func p05StateFromSnapshot(snap *p05BrowserSnapshot, defaultTarget string, onChange func()) *p05State {
+	target := defaultTarget
+	if snap == nil {
+		return newP05State(target, onChange)
+	}
+	if snap.ShotTarget != "" {
+		target = snap.ShotTarget
+	}
+	st := newP05State(target, onChange)
+	st.route = snap.Route
+	st.hist = append([]int(nil), snap.Hist...)
+	st.pos = snap.Pos
+	st.mobile = snap.Mobile
+	st.reloads = snap.Reloads
+	st.shots = snap.Shots
+	st.normalize()
+	return st
+}
+
+func (st *p05State) resetTo(defaultTarget string) {
+	if st == nil {
+		return
+	}
+	st.route = 0
+	st.hist = []int{0}
+	st.pos = 0
+	st.mobile = false
+	st.reloads = 0
+	st.shots = 0
+	st.shotTarget = defaultTarget
+	st.full = false
+	if st.fullOpen != nil {
+		st.fullOpen.Set(false)
+	}
+	st.bump()
+}
+
+func (st *p05State) queryState() ProjectBrowserState {
+	if st == nil {
+		return ProjectBrowserState{}
+	}
+	out := ProjectBrowserState{
+		RouteIndex:       st.route,
+		Position:         st.pos,
+		CanBack:          st.canBack(),
+		CanForward:       st.canForward(),
+		Mobile:           st.mobile,
+		Viewport:         st.viewportLabel(),
+		ScreenshotTarget: st.shotTarget,
+		Reloads:          st.reloads,
+		Shots:            st.shots,
+	}
+	out.Path = st.routeAt().Path
+	for _, i := range st.hist {
+		if i >= 0 && i < len(p05Routes) {
+			out.History = append(out.History, p05Routes[i].Path)
+		}
+	}
+	return out
 }
 
 func (st *p05State) routeAt() p05PreviewRoute {
@@ -198,7 +295,7 @@ func (st *p05State) navigate(idx int) bool {
 	st.pos = len(st.hist) - 1
 	st.route = idx
 	st.reloads = 0
-	st.bump()
+	st.changed()
 	return true
 }
 
@@ -209,7 +306,7 @@ func (st *p05State) back() bool {
 	st.pos--
 	st.route = st.hist[st.pos]
 	st.reloads = 0
-	st.bump()
+	st.changed()
 	return true
 }
 
@@ -220,13 +317,13 @@ func (st *p05State) forward() bool {
 	st.pos++
 	st.route = st.hist[st.pos]
 	st.reloads = 0
-	st.bump()
+	st.changed()
 	return true
 }
 
 func (st *p05State) refresh() {
 	st.reloads++
-	st.bump()
+	st.changed()
 }
 
 func (st *p05State) setMobile(on bool) {
@@ -234,7 +331,7 @@ func (st *p05State) setMobile(on bool) {
 		return
 	}
 	st.mobile = on
-	st.bump()
+	st.changed()
 }
 
 func (st *p05State) setFull(on bool) {
@@ -538,7 +635,7 @@ func p05OpenTerminal(a *App, st *p05State) {
 	if st != nil {
 		st.setFull(false)
 	}
-	workspaceSelectTool(a, PaneTerminal)
+	projectToolsSelectTool(a, PaneTerminal)
 }
 
 // ---------------------------------------------------------------------------
@@ -816,15 +913,24 @@ func p05Screenshot(a *App, st *p05State) {
 	if st == nil {
 		return
 	}
-	st.shots++
 	d := a.Demo()
 	if d == nil {
 		return
 	}
-	sessionID := workspaceCurrentSessionID(a)
-	if sessionID == "" || d.Session(sessionID) == nil {
-		return
+	projectID := projectToolsProjectID(a)
+	sessionID := projectToolsActiveSessionID(a)
+	// 确保模拟截屏发回当前会话；当前会话不可用时退回本项目保留的截屏目标。
+	if sessionID == "" || d.Session(sessionID) == nil || projectToolsKeyForSession(d, sessionID) != projectID {
+		if st.shotTarget != "" && d.Session(st.shotTarget) != nil &&
+			projectToolsKeyForSession(d, st.shotTarget) == projectID {
+			sessionID = st.shotTarget
+		} else {
+			return
+		}
 	}
+	st.shots++
+	st.shotTarget = sessionID
+	st.changed()
 	route := st.routeAt()
 	device := "桌面 1440×900"
 	if st.mobile {

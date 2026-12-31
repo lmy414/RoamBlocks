@@ -102,33 +102,131 @@ type p09Term struct {
 	preedit string // 输入法组合中的临时显示
 }
 
-// p09State is the page's local state, stored in App.Local("page09").
+// p09State 是一个项目的终端现场（#141 按项目隔离），由 projectToolsStore
+// 按项目创建并随 #130 工作台扩展保存。只保存标签元数据和当前标签，不保存
+// 任何屏幕内容、密码或用户键入的字符。
 type p09State struct {
 	rev      *ui.Signal[int]
 	expanded *ui.Signal[bool]
 	terms    []*p09Term
 	active   int
+	onChange func()
 }
 
-func newP09State() *p09State {
+func newP09State() *p09State { return newP09StateWith(nil, nil) }
+
+func newP09StateWith(snap *p09TerminalSnapshot, onChange func()) *p09State {
+	if snap == nil {
+		return &p09State{
+			rev:      ui.NewSignal(0),
+			expanded: ui.NewSignal(false),
+			terms:    []*p09Term{p09InitialTerm()},
+			onChange: onChange,
+		}
+	}
+	terms := make([]*p09Term, 0, len(snap.Tabs))
+	for _, tab := range snap.Tabs {
+		term := &p09Term{
+			id:    tab.ID,
+			label: tab.Label,
+			user:  tab.User,
+			path:  tab.Path,
+			mode:  p09ModePrompt,
+		}
+		if term.user == "" {
+			term.user = "demo@local"
+		}
+		if term.path == "" {
+			term.path = "~/app"
+		}
+		if tab.ID == "term-prod" {
+			base := p09InitialTerm()
+			term.user = base.user
+			term.path = base.path
+			term.mode = base.mode
+			term.lines = append([]p09Line(nil), base.lines...)
+		}
+		terms = append(terms, term)
+	}
+	if len(terms) == 0 {
+		terms = []*p09Term{p09InitialTerm()}
+	}
+	active := snap.Active
+	if active < 0 || active >= len(terms) {
+		active = 0
+	}
 	return &p09State{
 		rev:      ui.NewSignal(0),
 		expanded: ui.NewSignal(false),
-		terms:    []*p09Term{p09InitialTerm()},
+		terms:    terms,
+		active:   active,
+		onChange: onChange,
 	}
 }
 
 func p09StateOf(a *App) *p09State {
-	if st, ok := a.Local("page09", func() any { return newP09State() }).(*p09State); ok && st != nil {
-		return st
+	if a == nil {
+		return newP09State()
 	}
-	return newP09State()
+	return projectToolsStoreFor(a).terminalFor(projectToolsProjectID(a))
 }
 
-func (st *p09State) touch() { st.rev.Set(st.rev.Peek() + 1) }
+func (st *p09State) snapshot() *p09TerminalSnapshot {
+	if st == nil {
+		return nil
+	}
+	out := &p09TerminalSnapshot{Active: st.active, Tabs: make([]p09TerminalTabSnapshot, 0, len(st.terms))}
+	for _, t := range st.terms {
+		if t == nil {
+			continue
+		}
+		out.Tabs = append(out.Tabs, p09TerminalTabSnapshot{
+			ID: t.id, Label: t.label, User: t.user, Path: t.path,
+		})
+	}
+	return out
+}
+
+func (st *p09State) resetTo(_ *p09TerminalSnapshot) {
+	if st == nil {
+		return
+	}
+	st.terms = []*p09Term{p09InitialTerm()}
+	st.active = 0
+	st.touch()
+}
+
+// p09TabsChanged 在标签结构变化时通知工作台存储落盘（只含标签元数据）。
+func (st *p09State) tabsChanged() {
+	if st != nil && st.onChange != nil {
+		st.onChange()
+	}
+}
+
+func (st *p09State) queryState() ProjectTerminalState {
+	if st == nil {
+		return ProjectTerminalState{}
+	}
+	out := ProjectTerminalState{Active: st.active}
+	for i, t := range st.terms {
+		if t == nil {
+			continue
+		}
+		out.Tabs = append(out.Tabs, ProjectTerminalTab{
+			ID: t.id, Label: t.label, User: t.user, Path: t.path, Active: i == st.active,
+		})
+	}
+	return out
+}
+
+func (st *p09State) touch() {
+	if st != nil && st.rev != nil {
+		st.rev.Set(st.rev.Peek() + 1)
+	}
+}
 
 func (st *p09State) setExpanded(v bool) {
-	if st.expanded.Peek() != v {
+	if st != nil && st.expanded != nil && st.expanded.Peek() != v {
 		st.expanded.Set(v)
 	}
 }
@@ -228,9 +326,27 @@ func p09NewTerminal(st *p09State) {
 		return
 	}
 	n := len(st.terms)
-	st.terms = append(st.terms, p09NewMockTerm(n))
+	if n < 1 {
+		n = 1
+	}
+	for {
+		term := p09NewMockTerm(n)
+		dup := false
+		for _, t := range st.terms {
+			if t != nil && t.id == term.id {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			st.terms = append(st.terms, term)
+			break
+		}
+		n++
+	}
 	st.active = len(st.terms) - 1
 	st.touch()
+	st.tabsChanged()
 }
 
 func p09SelectTerm(st *p09State, idx int) {
@@ -239,6 +355,7 @@ func p09SelectTerm(st *p09State, idx int) {
 	}
 	st.active = idx
 	st.touch()
+	st.tabsChanged()
 }
 
 func p09ClearTerm(st *p09State) {
@@ -458,7 +575,9 @@ func p09Draw(a *App) {
 				ui.Show(narrow, func() {
 					p09NarrowEntry(st, p)
 				})
-				chatTurns(a)
+				if projectToolsActiveSessionID(a) == SessionBotMain {
+					chatTurns(a)
+				}
 			})
 		})
 		composer(a, "发消息，@ 或 /")
@@ -472,7 +591,7 @@ func p09SeedMessages(a *App, narrow func() bool) {
 	if d == nil {
 		return
 	}
-	sess := d.Session(SessionBotMain)
+	sess := projectToolsPageSession(a, SessionBotMain)
 	if sess == nil {
 		return
 	}
@@ -584,7 +703,7 @@ func p09OpenBrowser(a *App, st *p09State) {
 	if st != nil {
 		st.setExpanded(false)
 	}
-	workspaceSelectTool(a, PaneBrowser)
+	projectToolsSelectTool(a, PaneBrowser)
 }
 
 // ---------------------------------------------------------------------------

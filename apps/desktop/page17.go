@@ -133,68 +133,32 @@ func p17EnsureHistorySeed(a *App, st *p17State) {
 	})
 }
 
-// p17Draw 画主卡片 52px 顶栏以下的内容：离线横幅、可滚动会话和 #63 输入器。
-// 离线横幅与输入器占位只绑定离线信号，不订阅每次按键都会变化的演示版本，
-// 避免输入草稿时重建输入框。
+// p17EnsureConnectionSeed 在页面 17 首次进入时把共享模拟连接置为离线，
+// 保留 v12 的离线恢复示例；同一工作台只播一次，切换工具、搜索或重连后
+// 不会被再次覆盖。
+func p17EnsureConnectionSeed(a *App) {
+	ui.Watch(func() bool { return a.Page() == p17Page }, func(active, _ bool) {
+		if !active {
+			return
+		}
+		connectionStoreFor(a).SeedOfflineOnce()
+	})
+}
+
+// p17Draw 画主卡片 52px 顶栏以下的内容：可滚动会话和 #63 输入器。
+// 离线横幅由公共连接组件在外壳主卡片顶部绘制（#138），桌面与窄窗一致。
 func p17Draw(a *App) {
 	p := palette(false)
 	st := p17StateOf(a)
-	offline := p17Offline(a)
 	p17EnsureHistorySeed(a, st)
+	p17EnsureConnectionSeed(a)
 
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
 		s.Background(p.Card), s.Font(kitFontSans), s.Overflow(s.Clip),
 	)).Children(func() {
-		ui.Show(func() bool { return offline.Get() }, func() {
-			p17OfflineBanner(a, p)
-		})
 		p17Chat(a, p, st)
-		ui.Dynamic(func() {
-			placeholder := p17OnlinePlaceholder
-			if offline.Get() {
-				placeholder = p17OfflinePlaceholder
-			}
-			composer(a, placeholder)
-		})
-	})
-}
-
-// p17OfflineBanner 是 38px 的离线提示条（.offline-strip）：警告灯、提示文字和
-// 「立即重连」次级按钮。重连只把本页输入器的离线开关关掉，不触碰真实桥接。
-func p17OfflineBanner(a *App, p Colors) {
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Height(p17BannerHeight), s.NoShrink(true),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-		s.PaddingLeft(p17BannerPadH), s.PaddingRight(p17BannerPadH),
-		s.Background(p17OfflineBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p17OfflineLine),
-	)).Role(ui.RoleStatus).Children(func() {
-		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-			s.Grow(1), s.MinWidth(0),
-		)).Children(func() {
-			kitBeacon(false, kitToneWarn)
-			ui.Text(p17OfflineBannerText).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
-				s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
-			))
-		})
-		reconnect := ui.Box().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
-			s.Height(26), s.PaddingLeft(10), s.PaddingRight(10), s.Radius(kitRadiusSmall),
-			s.NoShrink(true), s.Background(p.Veil(0.06)), s.TextColor(p.Muted),
-			s.Cursor(s.CursorPointer), p17HoverMotion,
-			s.Hover(s.Background(p.Veil(0.10)), s.TextColor(p.Ink)),
-			s.Pressed(s.Background(p.Veil(0.14)), s.TextColor(p.Ink), s.Scale(0.96)),
-		)).Role(ui.RoleButton).Focusable().Label(p17ReconnectLabel).OnClick(func() {
-			composerSetOffline(a, false)
-		})
-		reconnect.Children(func() {
-			icon("rotate-ccw", 12, p.Muted)
-			ui.Text(p17ReconnectLabel).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted), s.NoWrap(true),
-			))
-		})
+		composer(a, p17OnlinePlaceholder)
 	})
 }
 

@@ -370,19 +370,117 @@ var p10SidebarMore = []string{
 	".pg-ellipsis { color: var(--ink-3); }",
 }
 
-// p10Task 返回开发会话关联的任务（#12），会话未记录时回落到 #12。
+// p10Task 返回当前 Demo 会话关联的任务；优先当前会话 TaskID 且属于同一
+// 项目，其次取当前项目含改动/执行记录的任务，默认项目回落到 #12。
 func p10Task(d *Demo) *Task {
 	if d == nil {
 		return nil
 	}
-	id := p10DefaultTaskID
-	if sess := d.Session(p10SessionID); sess != nil && sess.TaskID != "" {
-		id = sess.TaskID
+	sessionID := d.SessionID
+	if sessionID == "" {
+		sessionID = p10SessionID
 	}
-	if task := d.Task(id); task != nil {
-		return task
+	projectID := projectToolsKeyForSession(d, sessionID)
+	sess := d.Session(sessionID)
+	if sess != nil && sess.TaskID != "" {
+		if t := d.Task(sess.TaskID); t != nil && p10TaskBelongsToProject(d, t, projectID) {
+			return t
+		}
 	}
-	return d.Task(p10DefaultTaskID)
+	if projectID == ContactBotID && d.Session(p10SessionID) != nil {
+		if t := d.Task(p10DefaultTaskID); t != nil {
+			return t
+		}
+	}
+	if t := p10ProjectTask(d, projectID); t != nil {
+		return t
+	}
+	if projectID == ContactBotID {
+		return d.Task(p10DefaultTaskID)
+	}
+	return nil
+}
+
+func p10TaskBelongsToProject(d *Demo, t *Task, projectID string) bool {
+	if d == nil || t == nil {
+		return false
+	}
+	if projectID == "" {
+		projectID = ContactBotID
+	}
+	pid := d.taskProjectID(t)
+	if pid == "" {
+		if c := d.Contact(t.OwnerID); c != nil && c.Kind == ContactKindBot {
+			pid = c.ID
+		}
+	}
+	if pid == "" {
+		pid = projectToolsKeyForSession(d, t.SessionID)
+	}
+	return pid == projectID
+}
+
+func p10TaskHasExecutionFiles(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	if len(t.Files) > 0 {
+		return true
+	}
+	if t.Flow != nil {
+		for _, rec := range t.Flow.Executions {
+			if rec != nil && len(rec.Files) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// p10ProjectTask 返回项目最近一条含改动/执行记录的任务，没有时取最近任务。
+func p10ProjectTask(d *Demo, projectID string) *Task {
+	if d == nil {
+		return nil
+	}
+	var withFiles, latest *Task
+	for _, t := range d.Tasks {
+		if t == nil || t.Status == TaskCancelled || !p10TaskBelongsToProject(d, t, projectID) {
+			continue
+		}
+		latest = t
+		if p10TaskHasExecutionFiles(t) {
+			withFiles = t
+		}
+	}
+	if withFiles != nil {
+		return withFiles
+	}
+	return latest
+}
+
+func p10TaskForProject(a *App, projectID string, _ string) *Task {
+	if a == nil {
+		return nil
+	}
+	d := a.Demo()
+	if d == nil {
+		return nil
+	}
+	if projectID == "" {
+		projectID = projectToolsProjectID(a)
+	}
+	if projectToolsProjectID(a) == projectID {
+		if t := p10Task(d); t != nil && p10TaskBelongsToProject(d, t, projectID) {
+			return t
+		}
+	}
+	if t := p10ProjectTask(d, projectID); t != nil {
+		return t
+	}
+	if projectID == ContactBotID {
+		return d.Task(p10DefaultTaskID)
+	}
+	return nil
 }
 
 func p10Worktree(task *Task) string {
@@ -390,6 +488,32 @@ func p10Worktree(task *Task) string {
 		return task.Worktree
 	}
 	return p10DefaultTree
+}
+
+func p10WorktreeForProject(a *App, projectID string, task *Task) string {
+	if task != nil && task.Worktree != "" {
+		return task.Worktree
+	}
+	if projectID == "" || projectID == ContactBotID {
+		return p10DefaultTree
+	}
+	return "wt/" + p10SafePathSegment(projectID)
+}
+
+func p10SafePathSegment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "project"
+	}
+	return b.String()
 }
 
 func p10TaskLink(sess *Session, task *Task) string {
@@ -424,39 +548,97 @@ func p10SampleFor(path string) p10Sample {
 	}
 }
 
-// p10ChangedFiles 返回任务 #12 的变更文件，增删数取演示模型的值，差异行取本地
-// 合成样本。
-func p10ChangedFiles(a *App) []p10File {
-	var d *Demo
-	if a != nil {
-		d = a.Demo()
-	}
-	task := p10Task(d)
-	if task == nil {
+// p10ChangedFilesFor 汇集一个项目全部任务（含各轮模拟执行记录）的改动文件，
+// 保持任务顺序与去重；默认项目的 #12 仍返回原有三个定稿文件。
+func p10ChangedFilesFor(a *App, projectID string) []p10File {
+	if a == nil {
 		return nil
 	}
-	out := make([]p10File, 0, len(task.Files))
-	for _, cf := range task.Files {
-		sample := p10SampleFor(cf.Path)
+	d := a.Demo()
+	if d == nil {
+		return nil
+	}
+	if projectID == "" {
+		projectID = ContactBotID
+	}
+	order := make([]string, 0, 8)
+	stats := map[string][2]int{}
+	add := func(path string, add, del int) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		if _, ok := stats[path]; !ok {
+			order = append(order, path)
+		}
+		stats[path] = [2]int{add, del}
+	}
+	for _, t := range d.Tasks {
+		if t == nil || !p10TaskBelongsToProject(d, t, projectID) {
+			continue
+		}
+		for _, cf := range t.Files {
+			add(cf.Path, cf.Add, cf.Del)
+		}
+		if t.Flow != nil {
+			for _, rec := range t.Flow.Executions {
+				if rec == nil {
+					continue
+				}
+				for _, f := range rec.Files {
+					if f != nil {
+						add(f.Path, f.Add, f.Del)
+					}
+				}
+			}
+		}
+	}
+	out := make([]p10File, 0, len(order))
+	for _, path := range order {
+		sample := p10SampleFor(path)
+		st := stats[path]
 		out = append(out, p10File{
-			Path: cf.Path, Add: cf.Add, Del: cf.Del, Changed: true,
+			Path: path, Add: st[0], Del: st[1], Changed: true,
 			Diff: sample.Diff, More: sample.More,
 		})
 	}
 	return out
 }
 
-// p10AllFiles 返回「全部文件」范围的合成工作区列表：包含全部变更文件及其
-// 增删数，其余为同工作树的静态文件（无统计）。
-func p10AllFiles(a *App) []p10File {
-	changed := p10ChangedFiles(a)
+// p10ChangedFiles 兼容旧调用：返回当前项目（按当前会话归属）的变更文件。
+func p10ChangedFiles(a *App) []p10File {
+	return p10ChangedFilesFor(a, projectToolsProjectID(a))
+}
+
+// p10WorkspaceOrderForProject 返回「全部文件」的合成工作区顺序：默认项目沿用
+// 定稿静态列表；其他项目使用按项目编号生成的独立合成路径，不串内容。
+func p10WorkspaceOrderForProject(a *App, projectID string) []string {
+	if projectID == "" || projectID == ContactBotID {
+		return p10WorkspaceOrder
+	}
+	base := "project/" + p10SafePathSegment(projectID)
+	return []string{
+		base + "/README.md",
+		base + "/src/main.go",
+		base + "/docs/notes.md",
+	}
+}
+
+// p10AllFilesFor 返回项目「全部文件」：项目合成静态文件 + 变更文件 + 定位加入
+// 的合成路径（每个项目分开保存）。
+func p10AllFilesFor(a *App, projectID string) []p10File {
+	if projectID == "" {
+		projectID = ContactBotID
+	}
+	changed := p10ChangedFilesFor(a, projectID)
 	byPath := make(map[string]p10File, len(changed))
 	for _, f := range changed {
 		byPath[f.Path] = f
 	}
-	out := make([]p10File, 0, len(p10WorkspaceOrder)+len(changed))
-	seen := make(map[string]bool, len(p10WorkspaceOrder))
-	for _, path := range p10WorkspaceOrder {
+	order := p10WorkspaceOrderForProject(a, projectID)
+	out := make([]p10File, 0, len(order)+len(changed))
+	seen := make(map[string]bool, len(order))
+	for _, path := range order {
 		seen[path] = true
 		if f, ok := byPath[path]; ok {
 			out = append(out, f)
@@ -465,21 +647,68 @@ func p10AllFiles(a *App) []p10File {
 		sample := p10SampleFor(path)
 		out = append(out, p10File{Path: path, Diff: sample.Diff, More: sample.More})
 	}
-	// 演示模型里若有顺序表之外的变更文件，也追加到末尾，保证全部文件包含它们。
 	for _, f := range changed {
 		if !seen[f.Path] {
+			seen[f.Path] = true
 			out = append(out, f)
+		}
+	}
+	if a != nil {
+		if st := projectToolsStoreFor(a).filesFor(projectID); st != nil {
+			for _, path := range st.extra {
+				if strings.TrimSpace(path) == "" || seen[path] {
+					continue
+				}
+				seen[path] = true
+				sample := p10SampleFor(path)
+				out = append(out, p10File{Path: path, Diff: sample.Diff, More: sample.More})
+			}
 		}
 	}
 	return out
 }
 
-// p10ScopeFiles 返回当前范围（0 变更、1 全部文件）的文件列表。
-func p10ScopeFiles(a *App, scope int) []p10File {
+// p10AllFiles 兼容旧调用：返回当前项目的全部文件。
+func p10AllFiles(a *App) []p10File {
+	return p10AllFilesFor(a, projectToolsProjectID(a))
+}
+
+// p10ScopeFilesFor 返回项目在指定范围（0 变更、1 全部文件）的文件列表。
+func p10ScopeFilesFor(a *App, projectID string, scope int) []p10File {
 	if scope == 1 {
-		return p10AllFiles(a)
+		return p10AllFilesFor(a, projectID)
 	}
-	return p10ChangedFiles(a)
+	return p10ChangedFilesFor(a, projectID)
+}
+
+// p10ScopeFiles 兼容旧调用。
+func p10ScopeFiles(a *App, scope int) []p10File {
+	return p10ScopeFilesFor(a, projectToolsProjectID(a), scope)
+}
+
+func p10DefaultSelectedFor(a *App, projectID string) string {
+	if projectID == "" || projectID == ContactBotID {
+		return p10DefaultFile
+	}
+	if changed := p10ChangedFilesFor(a, projectID); len(changed) > 0 {
+		return changed[0].Path
+	}
+	if order := p10WorkspaceOrderForProject(a, projectID); len(order) > 0 {
+		return order[0]
+	}
+	return ""
+}
+
+func p10StateEffectivePath(a *App, projectID string, st *p10State) string {
+	if st == nil {
+		return ""
+	}
+	files := p10ScopeFilesFor(a, projectID, st.scope.Peek())
+	_, f, ok := p10EffectiveFile(files, st.selected.Peek())
+	if !ok {
+		return ""
+	}
+	return f.Path
 }
 
 // p10EffectiveFile 在当前范围里定位选中的文件；选中文件不在当前范围时回退到
@@ -500,11 +729,17 @@ func p10SelectFile(st *p10State, path string) {
 	if st == nil {
 		return
 	}
+	changed := false
 	if st.selected.Peek() != path {
 		st.selected.Set(path)
+		changed = true
 	}
 	if cur := st.expanded.Peek(); cur != "" && cur != path {
 		st.expanded.Set("")
+		changed = true
+	}
+	if changed {
+		st.touchStore()
 	}
 }
 
@@ -514,12 +749,14 @@ func p10ToggleFold(st *p10State, path string) {
 	}
 	if st.expanded.Peek() == path {
 		st.expanded.Set("")
+		st.touchStore()
 		return
 	}
 	if st.selected.Peek() != path {
 		st.selected.Set(path)
 	}
 	st.expanded.Set(path)
+	st.touchStore()
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +766,7 @@ func p10ToggleFold(st *p10State, path string) {
 // 之下：工作树条、文件列表、Diff 视图与底部状态条。
 func p10PanelDraw(a *App) {
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() { p10OpenBrowser(a) })
+	projectID := projectToolsProjectID(a)
 	st := p10StateFor(a)
 	c := palette(false)
 	key := func() string {
@@ -537,9 +775,10 @@ func p10PanelDraw(a *App) {
 		selected := st.selected.Get()
 		expanded := st.expanded.Get()
 		var b strings.Builder
-		fmt.Fprintf(&b, "scope=%d|sel=%s|exp=%s|wt=%s|",
-			scope, selected, expanded, p10Worktree(p10Task(a.Demo())))
-		for _, f := range p10ScopeFiles(a, scope) {
+		fmt.Fprintf(&b, "project=%s|scope=%d|sel=%s|exp=%s|wt=%s|",
+			projectID, scope, selected, expanded,
+			p10WorktreeForProject(a, projectID, p10TaskForProject(a, projectID, selected)))
+		for _, f := range p10ScopeFilesFor(a, projectID, scope) {
 			fmt.Fprintf(&b, "%s:%d:%d:%t;", f.Path, f.Add, f.Del, f.Changed)
 		}
 		return b.String()
@@ -550,13 +789,14 @@ func p10PanelDraw(a *App) {
 }
 
 func p10PanelBody(a *App, st *p10State, c Colors) {
+	projectID := projectToolsProjectID(a)
 	scope := st.scope.Peek()
 	selected := st.selected.Peek()
 	expanded := st.expanded.Peek()
-	task := p10Task(a.Demo())
-	worktree := p10Worktree(task)
-	files := p10ScopeFiles(a, scope)
-	changedCount := len(p10ChangedFiles(a))
+	task := p10TaskForProject(a, projectID, selected)
+	worktree := p10WorktreeForProject(a, projectID, task)
+	files := p10ScopeFilesFor(a, projectID, scope)
+	changedCount := len(p10ChangedFilesFor(a, projectID))
 	_, current, ok := p10EffectiveFile(files, selected)
 
 	ui.Column().Style(
@@ -594,7 +834,34 @@ func p10WtBar(st *p10State, c Colors, worktree string, changedCount int) {
 				s.SingleLine(true), s.Ellipsis("…"),
 			)
 		})
-		kitSegmented(false, []string{fmt.Sprintf("变更 %d", changedCount), "全部文件"}, st.scope)
+		p10ScopeSegmented(st, c, changedCount)
+	})
+}
+
+// p10ScopeSegmented 与 kitSegmented 外观一致，但切换范围时通知项目现场落盘。
+func p10ScopeSegmented(st *p10State, c Colors, changedCount int) ui.Element {
+	options := []string{fmt.Sprintf("变更 %d", changedCount), "全部文件"}
+	p := palette(false)
+	return ui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2), s.Radius(kitRadiusField),
+		s.Background(p.Veil(0.04)), s.NoShrink(true),
+	).Children(func() {
+		for i, label := range options {
+			idx := i
+			el := ui.Button("").Style(
+				s.Height(24), s.Padding(0, 10), s.Radius(5), s.NoShrink(true),
+				s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Background(s.Transparent), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.Background(s.Transparent), s.TextColor(p.Muted)),
+				s.Pressed(s.Background(p.Veil(0.06))),
+				s.Checked(s.Background(p.Elevated), s.TextColor(p.Ink)),
+			).Checked(func() bool { return st.scope.Get() == idx }).Label(label).OnClick(func() {
+				st.setScope(idx)
+			})
+			el.Children(func() { ui.Text(label) })
+		}
 	})
 }
 
@@ -795,6 +1062,23 @@ func p10FoldButton(st *p10State, c Colors, file p10File, expanded bool) {
 
 // p10StatusBar 画右栏底部状态条（.br-status-bar）：高 32、顶部细线、12px 三级
 // 文字；右侧 kbd-chip 切至内置浏览器（第 5 页），并绑定 Ctrl/⌘+B。
+func p10RepoLabel(a *App) string {
+	if a == nil {
+		return p10DefaultRepo
+	}
+	projectID := projectToolsProjectID(a)
+	if projectID == "" || projectID == ContactBotID {
+		return p10DefaultRepo
+	}
+	dir := ""
+	if prof := a.Demo().ProjectProfile(projectID); prof != nil && strings.TrimSpace(prof.Dir) != "" {
+		dir = strings.TrimSpace(prof.Dir)
+	} else {
+		dir = "project/" + p10SafePathSegment(projectID)
+	}
+	return dir + " · 独立工作树"
+}
+
 func p10StatusBar(a *App, c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(p10StatusH), s.NoShrink(true),
@@ -802,10 +1086,28 @@ func p10StatusBar(a *App, c Colors) {
 		s.PaddingLeft(p10PanelPadH), s.PaddingRight(p10PanelPadH),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line),
 	).Children(func() {
-		ui.Text(p10DefaultRepo).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
-			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
-		)
+		if a != nil && a.HasProjectToolOrigin() {
+			back := ui.ButtonBase().Label("返回原操作").OnClick(func() { a.ReturnToOrigin() })
+			back.Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true),
+				s.Height(p10StatusH), s.Padding(0), s.Background(s.Transparent),
+				s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
+				s.Cursor(s.CursorPointer), p10Wash,
+				s.Hover(s.TextColor(c.Ink)),
+			)).Children(func() {
+				icon("arrow-left", 12, c.Muted)
+				ui.Text("返回原操作").Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.NoWrap(true),
+				)
+			})
+		} else {
+			ui.Text(p10RepoLabel(a)).Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
+				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
+			)
+		}
+
 		chip := ui.ButtonBase().Label(p10BrowserChip).OnClick(func() { p10OpenBrowser(a) })
 		chip.KeyShortcuts(ui.Cmd, ui.KeyB).Tooltip(p10BrowserChip)
 		chip.Style(

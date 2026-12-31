@@ -235,9 +235,9 @@ func p03Avatar(a *App, sess *Session, size float32) {
 func p03Block(a *App, c Colors, b Block) {
 	switch b.Kind {
 	case BlockToolRow:
-		p03ToolRow(c, b)
+		p03ToolRow(a, c, b)
 	case BlockToolBlock:
-		p03ToolBlock(c, b)
+		p03ToolBlock(a, c, b)
 	case BlockProse:
 		p03Prose(c, p03ProseText(b.Text))
 	case BlockApproval:
@@ -258,7 +258,7 @@ func p03Block(a *App, c Colors, b Block) {
 
 // p03ToolRow 画折叠的工具调用行（.tool-row）：14px 图标、等宽命令文字、右侧
 // 行数与右向箭头。最小高 30、内边距 4×8、圆角 6，悬停浅色底。
-func p03ToolRow(c Colors, b Block) {
+func p03ToolRow(a *App, c Colors, b Block) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.MinHeight(30), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 		s.Padding(4, 8), s.Radius(6), s.Background(s.Transparent), p03Wash,
@@ -283,12 +283,35 @@ func p03ToolRow(c Colors, b Block) {
 			}
 			icon("chevron-right", 13, c.Subtle)
 		})
+		if path := projectToolsPathFromText(b.Text); path != "" {
+			p03DiffButton(a, c, path)
+		}
 	})
+}
+
+func p03DiffButton(a *App, c Colors, path string) ui.Element {
+	btn := ui.ButtonBase().Label("查看 Diff").Tooltip(path).OnClick(func() {
+		a.LocateChatFile(SessionReview, path)
+	})
+	btn.Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.NoShrink(true),
+		s.Height(22), s.Padding(0, 6), s.Radius(5),
+		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
+		s.Cursor(s.CursorPointer), p03Wash,
+		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
+		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
+	)).Children(func() {
+		ui.Text("查看 Diff").Style(
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.NoWrap(true),
+		)
+	})
+	return btn
 }
 
 // p03ToolBlock 画工具结果块（.tool-block）：井色底、8px 圆角、细线边框；头部高
 // 34 带图标、等宽命令、耗时与结果图标，正文是等宽输出（可选中复制）。
-func p03ToolBlock(c Colors, b Block) {
+func p03ToolBlock(a *App, c Colors, b Block) {
 	headH := float32(p03ToolHeadH)
 	ui.Column().Style(
 		s.Width(s.Fill), s.Direction(s.Vertical),
@@ -327,6 +350,9 @@ func p03ToolBlock(c Colors, b Block) {
 					icon("chevron-down", 13, c.Subtle)
 				}
 			})
+			if path := projectToolsPathFromText(b.Text); path != "" {
+				p03DiffButton(a, c, path)
+			}
 		})
 		if len(b.Output) > 0 {
 			ui.Column().Style(
