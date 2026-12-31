@@ -1,0 +1,803 @@
+package main
+
+// #63 · The shared chat composer and the locally sent turns.
+//
+// composer draws the bottom input of the seven chat pages (01, 02, 03,
+// 05, 09, 10 and 17): the draft field with the system input method, the
+// paperclip menu of synthetic local attachments, the model and reasoning
+// effort menus, the context usage ring and the send or stop button.
+// chatTurns draws the pages' locally sent messages and the simulated
+// streaming reply at the end of the conversation.
+//
+// Every change is local demo state: the draft, messages, model, effort
+// and running flag live in a.Demo() (#60), and the composer's own
+// a.Local state holds the input signal, pending attachments and the
+// chunk timer. Nothing talks to a model, a session, the network or the
+// disk. Pages draw their seed messages and their own floating pill or
+// toast, call chatTurns at the end of their scroll column, and call
+// composer in their bottom dock.
+//
+// Integration:
+//
+//	// Once per chat page view, after its dock's floating pill or toast:
+//	composer(a, "发消息，@ 或 /")
+//	// At the end of the chat column, after the page's own seed messages:
+//	chatTurns(a)
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	composerMaxWidth  = 680 // the card's widest, centered in the main card
+	composerHeight    = 94  // 12 + 24 input + 12 gap + 36 bar + 8 + 2 borders
+	composerGutter    = 28  // the dock's side padding
+	composerBottom    = 16  // the dock's bottom padding
+	composerRadius    = 12  // the card's corners
+	composerBubbleMax = 530 // 78% of the 680 chat column
+	composerInputH    = 24  // one line high, scrolls past it
+	composerBarH      = 36  // the paperclip's 36px room sets the bar's height
+	composerChunkSize = 45 * time.Millisecond
+)
+
+// The model and reasoning effort choices of the two dropdowns, from the
+// design's role settings (#07) and provider notes (#15).
+var (
+	composerModels  = []string{"Claude Sonnet 4", "Claude Opus 4", "Claude Haiku 4", "GPT-5"}
+	composerEfforts = []string{"低", "中", "高"}
+)
+
+// composerAttachment is a synthetic local file the paperclip can attach.
+type composerAttachment struct {
+	Name string
+	Meta string
+}
+
+// composerSamples are the attachments the paperclip menu offers; nothing
+// is read from disk.
+var composerSamples = []composerAttachment{
+	{Name: "截图 · 1440×900.png", Meta: "412 KB"},
+	{Name: "guard.log", Meta: "18 KB"},
+	{Name: "sidebar.diff", Meta: "6 KB"},
+}
+
+// composerUsageByPage is the context usage each design page shows. Pages
+// 05, 09 and 17 share the bot-main session but each shows its own value
+// (31%, 33%, 34%).
+var composerUsageByPage = map[int]int{
+	1: 28, 2: 46, 3: 19, 5: 31, 8: 28, 9: 33, 10: 41, 17: 34,
+}
+
+// composerSessionID maps a page to the Demo session (#60) whose draft,
+// messages, model and effort it shows. Pages 5, 9 and 17 share bot-main.
+func composerSessionID(page int) string {
+	switch page {
+	case 2:
+		return SessionCoord
+	case 3:
+		return SessionReview
+	case 10:
+		return SessionDev
+	case 5, 9, 17:
+		return SessionBotMain
+	default:
+		return SessionMioMain
+	}
+}
+
+// composerConv is the composer's own state for one Demo session, kept in
+// a.Local so pages that share the session (05, 09, 17) share it too.
+type composerConv struct {
+	session string
+	// draft mirrors Demo's session draft for the text area.
+	draft *ui.Signal[string]
+	// sending mirrors Demo's session Running flag: stop button while true.
+	sending *ui.Signal[bool]
+	// attach lists the pending synthetic attachments.
+	attach *ui.Signal[[]composerAttachment]
+	// field is the mounted draft field, to give the focus back after a
+	// button or menu action.
+	field ui.Element
+	// ctx is the window's context, for timers and the clipboard.
+	ctx *ui.Context
+	// stream is the simulated reply being chunked into Demo, nil at rest.
+	stream *composerStream
+	// replies counts the simulated replies this session has started.
+	replies int
+}
+
+// composerStream is one simulated reply being appended to Demo chunk by
+// chunk through Context.After, so the UI thread sets every signal.
+type composerStream struct {
+	full   []rune
+	shown  int
+	cancel func()
+	done   bool
+}
+
+// composerConvFor returns the composer state of the conversation the
+// page shows, making it from Demo's draft and running flag on first use.
+func composerConvFor(a *App, page int) *composerConv {
+	session := composerSessionID(page)
+	return a.Local("composer/"+session, func() any {
+		d := a.Demo()
+		draft := ""
+		running := false
+		if sess := d.Session(session); sess != nil {
+			draft = sess.Draft
+			running = sess.Running
+		}
+		return &composerConv{
+			session: session,
+			draft:   ui.NewSignal(draft),
+			sending: ui.NewSignal(running),
+			attach:  ui.NewSignalFunc[[]composerAttachment](nil, slices.Equal[[]composerAttachment]),
+		}
+	}).(*composerConv)
+}
+
+// composer draws the page's bottom input: the centered card at most 680
+// DIPs wide and 94 high, 16 DIPs above the bottom edge of the main card.
+// placeholder is the page's own, such as「发消息，@ 或 /」. The page draws
+// its floating pill or undo toast above the call.
+func composer(a *App, placeholder string) {
+	page := a.Page()
+	light := page == 1
+	p := palette(light)
+	conv := composerConvFor(a, page)
+	conv.ctx = ui.Current()
+	sess := a.Demo().Session(conv.session)
+
+	// Keep the text area and the stop button in step with the shared
+	// Demo state: a draft another component sets, and Running, which
+	// page 02 opens true on (the design's stop state).
+	ui.Watch(a.DemoVersion().Get, func(_, _ uint64) {
+		composerSync(a, conv)
+	})
+
+	// The pills follow Demo's Session fields, which the menus set.
+	model := ui.NewMemo(func() string {
+		a.DemoVersion().Get()
+		if sess := a.Demo().Session(conv.session); sess != nil && sess.Model != "" {
+			return sess.Model
+		}
+		return composerModels[0]
+	})
+	effort := ui.NewMemo(func() string {
+		a.DemoVersion().Get()
+		if sess := a.Demo().Session(conv.session); sess != nil && sess.Effort != "" {
+			return sess.Effort
+		}
+		return composerEfforts[len(composerEfforts)-1]
+	})
+	usage := composerUsage(page, sess)
+
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
+		s.PaddingLeft(composerGutter), s.PaddingRight(composerGutter), s.PaddingBottom(composerBottom),
+		s.Gap(8),
+	)).Children(func() {
+		// Attached samples sit in a wrapping row above the card, so the
+		// card keeps its 94 DIPs whether or not anything is attached.
+		ui.Show(func() bool { return len(conv.attach.Get()) > 0 }, func() {
+			ui.Row().Style(s.Of(
+				s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Wrap(true), s.Gap(6), s.Align(s.Center),
+			)).Children(func() {
+				ui.For(func() []composerAttachment { return conv.attach.Get() },
+					func(at composerAttachment) string { return at.Name },
+					func(at composerAttachment) {
+						composerAttachmentChip(light, at, func() {
+							conv.toggleAttachment(at)
+							conv.focusDraft()
+						})
+					})
+			})
+		})
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
+			s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
+			s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
+		)).Children(func() {
+			composerField(a, conv, light, placeholder)
+			composerBar(a, conv, light, model, effort, usage)
+		})
+	})
+}
+
+// composerSync copies Demo's draft and Running flag into the local
+// signals, setting only what differs.
+func composerSync(a *App, conv *composerConv) {
+	sess := a.Demo().Session(conv.session)
+	if sess == nil {
+		return
+	}
+	if conv.sending.Peek() != sess.Running {
+		conv.sending.Set(sess.Running)
+	}
+	if conv.draft.Peek() != sess.Draft {
+		conv.draft.Set(sess.Draft)
+	}
+}
+
+// composerUsage is the context percentage a page shows: the design's
+// value for its pages, else Demo's session value.
+func composerUsage(page int, sess *Session) int {
+	if pct, ok := composerUsageByPage[page]; ok {
+		return pct
+	}
+	if sess != nil && sess.ContextPct > 0 {
+		return sess.ContextPct
+	}
+	return 0
+}
+
+// composerField is the draft text area: the system input method composes
+// in it, Enter sends, Shift+Enter breaks the line, and while an input
+// method composes its keys stay its own (MyGo's TextArea keeps them from
+// OnTextKey).
+func composerField(a *App, conv *composerConv, light bool, placeholder string) {
+	p := palette(light)
+	field := ui.TextArea(conv.draft).Placeholder(placeholder)
+	field.Label("消息")
+	field.Style(s.Of(
+		s.Width(s.Fill), s.Height(composerInputH), s.MinHeight(0), s.MinWidth(0), s.NoShrink(true),
+		s.Padding(0, 4), s.Radius(0), s.Overflow(s.Clip),
+		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Hover(s.BorderColor(s.Transparent)),
+		s.Focused(s.BorderColor(s.Transparent)),
+		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(p.Ink),
+		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
+	))
+	field.OnChange(func() {
+		a.Demo().SetDraft(conv.session, conv.draft.Peek())
+	})
+	field.OnTextKey(func(k ui.TextKey) bool {
+		if k.Key != ui.KeyEnter || (k.Mods != 0 && k.Mods != ui.Cmd) {
+			return false
+		}
+		if composerSubmit(a, conv, k.Text()) {
+			k.SetText("")
+		}
+		return true
+	})
+	field.Focus()
+	conv.field = field.Element
+}
+
+// focusDraft gives the keyboard focus back to the mounted draft field,
+// so typing goes on after a button or menu action.
+func (conv *composerConv) focusDraft() {
+	if conv.field.Valid() {
+		conv.field.Focus()
+	}
+}
+
+// composerBar is the card's bottom row: the paperclip on the left, and
+// the model, effort, usage ring and send or stop button on the right.
+func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], usage int) {
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+	)).Children(func() {
+		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
+			composerAttachButton(light, conv)
+		})
+		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
+			composerSelectPill(light, "模型", model, composerModels, func(name string) {
+				composerSetField(a, conv, true, name)
+				conv.focusDraft()
+			})
+			composerSelectPill(light, "推理档位", effort, composerEfforts, func(name string) {
+				composerSetField(a, conv, false, name)
+				conv.focusDraft()
+			})
+			composerContextRing(light, usage)
+			composerSendButton(a, conv, light)
+		})
+	})
+}
+
+// composerAttachButton is the 36×36 paperclip button: it opens the menu of
+// synthetic local files, each a checkable attachment.
+func composerAttachButton(light bool, conv *composerConv) {
+	p := palette(light)
+	ui.Box().Style(s.Of(
+		s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Muted),
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
+	)).Role(ui.RoleButton).Focusable().Label("添加附件").Tooltip("添加本地模拟附件").
+		PopoverMenuButton(func(m *ui.Menu) {
+			for _, at := range composerSamples {
+				at := at
+				attached := conv.hasAttachment(at.Name)
+				m.Item(at.Name).Subtitle(at.Meta).Checked(attached).OnClick(func() {
+					conv.toggleAttachment(at)
+					conv.focusDraft()
+				})
+			}
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
+		icon("paperclip", 15, p.Muted)
+	})
+}
+
+// composerSelectPill is one dropdown pill of the bar: the current value
+// and a chevron, opening a menu of options with the current one checked.
+func composerSelectPill(light bool, label string, value *ui.Memo[string], options []string, choose func(string)) {
+	p := palette(light)
+	ui.Box().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
+		s.PaddingLeft(8), s.PaddingRight(8), s.Radius(kitRadiusSmall),
+		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Muted),
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
+		s.Focused(s.Background(p.Active()), s.TextColor(p.Ink)),
+	)).Role(ui.RoleButton).Focusable().
+		Label(func() string { return label + "：" + value.Get() }).
+		PopoverMenuButton(func(m *ui.Menu) {
+			for _, name := range options {
+				name := name
+				m.Item(name).Checked(value.Peek() == name).OnClick(func() { choose(name) })
+			}
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
+		ui.Text(value).Style(s.Of(
+			s.FontSize(kitSizeCaption), s.MaxWidth(150), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
+		))
+		icon("chevron-down", 13, p.Muted)
+	})
+}
+
+// composerSetField sets the session's model (model true) or reasoning
+// effort on Demo and notifies, so every page of the session follows.
+func composerSetField(a *App, conv *composerConv, model bool, name string) {
+	sess := a.Demo().Session(conv.session)
+	if sess == nil {
+		return
+	}
+	changed := false
+	if model {
+		if sess.Model != name {
+			sess.Model = name
+			changed = true
+		}
+	} else if sess.Effort != name {
+		sess.Effort = name
+		changed = true
+	}
+	if changed {
+		a.DemoChanged()
+	}
+}
+
+// composerContextRing is the 16px usage ring and its percentage, from the
+// design's .ctx-ring.
+func composerContextRing(light bool, usage int) {
+	p := palette(light)
+	track := p.Veil(0.14)
+	if light {
+		track = p.Veil(0.16)
+	}
+	ui.Row().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+		s.PaddingLeft(6), s.PaddingRight(6), s.NoShrink(true),
+	)).Children(func() {
+		ui.Box().Style(s.Of(s.Width(16), s.Height(16), s.NoShrink(true))).
+			Label(fmt.Sprintf("上下文用量 %d%%", usage)).
+			Draw(func(painter *ui.Painter, r ui.Rect) {
+				drawComposerRing(painter, r, usage, track, p.Subtle)
+			})
+		ui.Text(fmt.Sprintf("%d%%", usage)).Style(s.Of(
+			s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum"),
+		))
+	})
+}
+
+// drawComposerRing draws the design's ring: a 6-DIP circle at 1.8 DIP
+// around the 16px box, the progress arc from the top clockwise.
+func drawComposerRing(p *ui.Painter, r ui.Rect, pct int, track, arc s.Color) {
+	const (
+		stroke float32 = 1.8
+		radius float32 = 6
+	)
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	p.StrokePolyline(ringArc(cx, cy, radius, 0, 2*math.Pi, 40), stroke, track)
+	if pct <= 0 {
+		return
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	p.StrokePolyline(ringArc(cx, cy, radius, -math.Pi/2, 2*math.Pi*float64(pct)/100, max(3, pct*36/100)), stroke, arc)
+}
+
+// ringArc samples an arc into a polyline for Painter.StrokePolyline, whose
+// round caps and joins match the design's stroke-linecap.
+func ringArc(cx, cy, radius float32, start, sweep float64, steps int) [][2]float32 {
+	pts := make([][2]float32, 0, steps+1)
+	for i := 0; i <= steps; i++ {
+		a := start + sweep*float64(i)/float64(steps)
+		pts = append(pts, [2]float32{
+			cx + radius*float32(math.Cos(a)),
+			cy + radius*float32(math.Sin(a)),
+		})
+	}
+	return pts
+}
+
+// composerSendButton is the 28px round button: an arrow up on the ink
+// fill at rest, a square on a 12% wash while Demo's session is running
+// (the stop state of the design).
+func composerSendButton(a *App, conv *composerConv, light bool) {
+	p := palette(light)
+	ui.Box().Style(s.Dynamic(func() s.Attr {
+		if conv.sending.Get() {
+			return s.Of(
+				s.Width(28), s.Height(28), s.Radius(999), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Background(p.Veil(0.12)),
+				s.Hover(s.Background(p.Veil(0.18))),
+				s.Pressed(s.Background(p.Veil(0.22)), s.Scale(0.96)),
+			)
+		}
+		return s.Of(
+			s.Width(28), s.Height(28), s.Radius(999), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), kitButtonMotion,
+			s.Background(p.Ink),
+			s.Hover(s.Background(p.Ink.Alpha(0.9))),
+			s.Pressed(s.Background(p.Ink.Alpha(0.82)), s.Scale(0.96)),
+		)
+	})).Role(ui.RoleButton).Focusable().
+		Label(func() string {
+			if conv.sending.Get() {
+				return "停止生成"
+			}
+			return "发送"
+		}).OnClick(func() {
+		if conv.sending.Peek() {
+			composerStop(a, conv)
+		} else {
+			composerSubmit(a, conv, conv.draft.Peek())
+		}
+		conv.focusDraft()
+	}).Children(func() {
+		ui.Show(func() bool { return conv.sending.Get() }, func() {
+			icon("square", 11, p.Ink)
+		}, func() {
+			icon("arrow-up", 14, p.Card)
+		})
+	})
+}
+
+// composerAttachmentChip is one pending attachment above the card: its
+// name, size and a remove button.
+func composerAttachmentChip(light bool, at composerAttachment, remove func()) {
+	p := palette(light)
+	ui.Row().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Height(28),
+		s.PaddingLeft(8), s.PaddingRight(4), s.NoShrink(true),
+		s.Radius(kitRadiusSmall), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
+	)).Children(func() {
+		icon("paperclip", 12, p.Muted)
+		ui.Text(at.Name).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Ink)))
+		ui.Text(at.Meta).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+		ui.Box().Style(s.Of(
+			s.Width(22), s.Height(22), s.Radius(kitRadiusSmall), s.Align(s.Center), s.Justify(s.Center),
+			s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
+		)).Role(ui.RoleButton).Focusable().Label("移除附件 " + at.Name).OnClick(remove).Children(func() {
+			icon("x", 11, p.Subtle)
+		})
+	})
+}
+
+// hasAttachment reports whether the sample named name is attached.
+func (conv *composerConv) hasAttachment(name string) bool {
+	for _, at := range conv.attach.Peek() {
+		if at.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// toggleAttachment adds the sample to the pending attachments, or takes
+// it off when it is already there.
+func (conv *composerConv) toggleAttachment(at composerAttachment) {
+	conv.attach.Update(func(list []composerAttachment) []composerAttachment {
+		out := make([]composerAttachment, 0, len(list)+1)
+		removed := false
+		for _, have := range list {
+			if have.Name == at.Name {
+				removed = true
+				continue
+			}
+			out = append(out, have)
+		}
+		if !removed {
+			out = append(out, at)
+		}
+		return out
+	})
+}
+
+// composerSubmit sends the draft through Demo (#60): SendDraft appends
+// the user message and clears the draft, then a simulated reply streams
+// in through StartMockReply and AppendMockReplyChunk. It reports whether
+// the message was sent. While the page is offline nothing is sent and
+// the draft is kept, so page 17 can send it after reconnecting.
+func composerSubmit(a *App, conv *composerConv, text string) bool {
+	if composerOfflineFor(a, a.Page()).Peek() {
+		return false
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || conv.sending.Peek() {
+		return false
+	}
+	if attached := conv.attach.Peek(); len(attached) > 0 {
+		names := make([]string, len(attached))
+		for i, at := range attached {
+			names[i] = at.Name
+		}
+		text += "\n附件：" + strings.Join(names, "、")
+	}
+	d := a.Demo()
+	if !d.SetDraft(conv.session, text) || !d.SendDraft(conv.session) {
+		return false
+	}
+	conv.draft.Set("")
+	conv.attach.Set(nil)
+	if d.StartMockReply(conv.session) == nil {
+		return true
+	}
+	conv.startReply(a)
+	return true
+}
+
+// composerOfflineFor returns the offline flag of the page's composer:
+// page 17 (offline and recovery) opens offline, the other chat pages
+// online. While offline, sending keeps the draft and sends nothing.
+func composerOfflineFor(a *App, page int) *ui.Signal[bool] {
+	return a.Local(fmt.Sprintf("composer/offline/%d", page), func() any {
+		return ui.NewSignal(page == 17)
+	}).(*ui.Signal[bool])
+}
+
+// composerSetOffline marks the current page's composer offline or back
+// online. Page 17 calls composerSetOffline(a, false) from its reconnect
+// action so the draft kept while offline can be sent; passing true puts
+// it back offline for the demo.
+func composerSetOffline(a *App, offline bool) {
+	composerOfflineFor(a, a.Page()).Set(offline)
+}
+
+// composerOffline reports whether the current page's composer is offline.
+func composerOffline(a *App) bool {
+	return composerOfflineFor(a, a.Page()).Peek()
+}
+
+// composerStop stops the simulated reply: the timer is cancelled and
+// Demo marks the streaming message Stopped and the session not Running.
+func composerStop(a *App, conv *composerConv) {
+	conv.cancelStream()
+	a.Demo().StopGeneration(conv.session)
+}
+
+// composerRetry starts another simulated reply for the conversation.
+func composerRetry(a *App, conv *composerConv) {
+	if conv.sending.Peek() || a.Demo().Session(conv.session) == nil {
+		return
+	}
+	conv.cancelStream()
+	if a.Demo().StartMockReply(conv.session) == nil {
+		return
+	}
+	conv.startReply(a)
+}
+
+// startReply schedules the chunks of the next canned reply.
+func (conv *composerConv) startReply(a *App) {
+	conv.replies++
+	st := &composerStream{full: []rune(composerReply(conv.replies))}
+	conv.stream = st
+	conv.schedule(a, st)
+}
+
+// schedule appends one chunk after composerChunkSize, then schedules the
+// next, until the reply is whole or the pointer has moved on.
+func (conv *composerConv) schedule(a *App, st *composerStream) {
+	if st.done || conv.stream != st {
+		return
+	}
+	if conv.ctx == nil {
+		// No window context (a detached test): finish at once.
+		rest := string(st.full[st.shown:])
+		st.shown = len(st.full)
+		if rest != "" {
+			a.Demo().AppendMockReplyChunk(conv.session, rest)
+		}
+		a.Demo().FinishMockReply(conv.session)
+		st.done = true
+		conv.stream = nil
+		return
+	}
+	st.cancel = conv.ctx.After(composerChunkSize, func() {
+		if st.done || conv.stream != st {
+			return
+		}
+		n := 2 + (st.shown*5+1)%4
+		if st.shown+n > len(st.full) {
+			n = len(st.full) - st.shown
+		}
+		if n > 0 {
+			a.Demo().AppendMockReplyChunk(conv.session, string(st.full[st.shown:st.shown+n]))
+			st.shown += n
+		}
+		if st.shown >= len(st.full) {
+			a.Demo().FinishMockReply(conv.session)
+			st.done = true
+			conv.stream = nil
+			return
+		}
+		conv.schedule(a, st)
+	})
+}
+
+// cancelStream stops the chunk timer; the Demo message keeps what was
+// already appended.
+func (conv *composerConv) cancelStream() {
+	st := conv.stream
+	if st == nil {
+		return
+	}
+	conv.stream = nil
+	st.done = true
+	if st.cancel != nil {
+		st.cancel()
+		st.cancel = nil
+	}
+}
+
+// composerReply is the canned text of the n-th simulated reply. The
+// replies say plainly that they are local demo text.
+func composerReply(n int) string {
+	replies := [...]string{
+		"这是本地模拟的流式回复：界面只演示本机交互，不会连接真实模型，也不会改动真实会话、文件或服务。",
+		"已收到。可以试试停止生成、切换模型或推理档位，或者点回形针添加一份本地模拟附件。",
+		"本地演示完成：草稿和消息只保存在前端演示状态里，右侧面板和页面正文由对应页面提供。",
+	}
+	if n < 1 {
+		n = 1
+	}
+	return replies[(n-1)%len(replies)]
+}
+
+// chatTurns draws the locally sent turns of the page's conversation at
+// the end of its scroll column: the user's messages (Origin user) and
+// the simulated replies (Origin mock), streaming or settled. Pages draw
+// their seed messages above it and call chatTurns last.
+func chatTurns(a *App) {
+	page := a.Page()
+	light := page == 1
+	conv := composerConvFor(a, page)
+	// The snapshot changes when a local turn changes, and not when the
+	// draft does: typing bumps Demo's version on every keystroke.
+	snapshot := func() string {
+		a.DemoVersion().Get()
+		sess := a.Demo().Session(conv.session)
+		if sess == nil {
+			return ""
+		}
+		var b strings.Builder
+		for _, m := range sess.Messages {
+			if m.Origin != OriginUser && m.Origin != OriginMock {
+				continue
+			}
+			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%s|%s\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Author, m.Time)
+			b.WriteString(composerMessageText(m))
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	ui.DynamicOn(snapshot, func(string) {
+		sess := a.Demo().Session(conv.session)
+		if sess == nil {
+			return
+		}
+		for _, m := range sess.Messages {
+			if m.Origin != OriginUser && m.Origin != OriginMock {
+				continue
+			}
+			composerTurn(a, conv, light, m)
+		}
+	})
+}
+
+// composerMessageText joins the prose blocks of a message; the other
+// block kinds belong to the pages' seed messages.
+func composerMessageText(m *Message) string {
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range m.Blocks {
+		if b.Kind == BlockProse && b.Text != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// composerTurn draws one locally sent turn: the user's message in the
+// right-aligned elevated bubble, a mock reply as its author's message
+// with the avatar, the streaming text and the copy and retry actions.
+func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
+	p := palette(light)
+	text := composerMessageText(m)
+	if m.FromUser || m.Origin == OriginUser {
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
+			ui.Text(text).Selectable().Style(s.Of(
+				s.MaxWidth(composerBubbleMax), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
+				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
+			))
+		})
+		return
+	}
+	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
+		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
+			avatar(m.Author == "Mio", 24)
+			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
+			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+		})
+		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
+			switch {
+			case m.Streaming && text == "":
+				ui.Text("正在生成…").Style(s.Of(s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Subtle)))
+			case m.Streaming:
+				ui.Text(text + " ▍").Selectable().Style(s.Of(
+					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
+				))
+			default:
+				ui.Text(text).Selectable().Style(s.Of(
+					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
+				))
+				if m.Stopped {
+					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
+				}
+			}
+			if !m.Streaming {
+				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
+					composerActionButton(light, "复制", "copy", func() {
+						if conv.ctx != nil {
+							conv.ctx.WriteClipboard(text)
+						}
+						conv.focusDraft()
+					})
+					composerActionButton(light, "重试", "rotate-ccw", func() {
+						composerRetry(a, conv)
+						conv.focusDraft()
+					})
+				})
+			}
+		})
+	})
+}
+
+// composerActionButton is a 26px quiet action under a local reply.
+func composerActionButton(light bool, label, iconName string, onClick func()) {
+	p := palette(light)
+	ui.Box().Style(s.Of(
+		s.Width(26), s.Height(26), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Subtle),
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
+	)).Role(ui.RoleButton).Focusable().Label(label).Tooltip(label).OnClick(onClick).Children(func() {
+		icon(iconName, 14, p.Subtle)
+	})
+}
