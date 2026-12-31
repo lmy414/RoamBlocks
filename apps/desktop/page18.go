@@ -1,0 +1,1364 @@
+package main
+
+// 第 18 页「移动端 390px 套页 · 对话、抽屉与折叠看板」（#82）。
+//
+// 定稿：design/mio-ui v12 的 18-mobile-responsive-kit/18-Mobile-Responsive-Kit.html
+// 与参考实图 18.webp（1440×900，深色）。本页不套 #61 外壳，自行画整个窗口：
+//
+//   - 顶部 44px 说明栏：手机图标、标题、副标题与「390 × 796」标签；
+//   - 宽窗口（> 768px）：三幅 390×796 手机并排对照，分别是对话与工具流、
+//     会话抽屉（84% · 328px）和任务详情（72px 渐隐折叠），间距 36px。窗口
+//     比 1290×866 更小时整体等比缩放居中，不横向溢出；
+//   - 窄窗口（<= 768px）：只显示一幅 390×796 手机，顶部三段切换「对话 /
+//     抽屉 / 详情」，三个状态都能到达；手机内部按钮也能切换：对话左上菜单
+//     打开抽屉，右上按钮进入任务详情，详情左上返回对话，抽屉遮罩 / Esc 关闭；
+//   - 交互：模拟审批走 #60 共享的 hot-update-14（批准热更新调
+//     Demo.ResolveApproval，与 03/14 页同步；「稍后」只记本页状态）；任务
+//     详情读共享任务 #12，退回修改 / 验收结案 / 返回看板都写回 Demo；说明可
+//     折叠展开；抽屉搜索只过滤本地演示行；发送消息只追加本页的合成气泡。
+//
+// 全部为 MyGo 原生 UI，无 WebView、无 Web 资源、无真实数据读写；重启后只
+// 保留演示默认值。
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func init() {
+	registerPage(18, "移动端 390px 套页 · 对话、抽屉与折叠看板", p18Draw)
+}
+
+const (
+	// p18NarrowMax 是单幅 390px 布局的窗口宽度上限，与 #61 外壳的窄窗口一致。
+	p18NarrowMax = 768
+	// p18PhoneW / p18PhoneH 是定稿手机的尺寸 390×796。
+	p18PhoneW = float32(390)
+	p18PhoneH = float32(796)
+	// p18DrawerW 是手机内会话抽屉的宽度：390 的 84% ≈ 328（上限 360）。
+	p18DrawerW = float32(328)
+	// p18PhoneGap 是三幅手机的横向间距、p18PhoneLabelH 是上方标签行高。
+	p18PhoneGap    = float32(36)
+	p18PhoneLabelH = float32(18)
+	// p18WideRowW / p18WideRowH 是三幅手机加标签的整体尺寸 1242×822。
+	p18WideRowW = 3*p18PhoneW + 2*p18PhoneGap
+	p18WideRowH = p18PhoneLabelH + 8 + p18PhoneH
+
+	// p18ApprovalID 与共享演示审批 hot-update-14 同名（#60）。
+	p18ApprovalID = "hot-update-14"
+	// p18TaskID 与共享演示任务 #12 同名（#60）。
+	p18TaskID = "#12"
+
+	// p18NarrowControlsH 是窄窗口三段切换行的高度。
+	p18NarrowControlsH = float32(40)
+
+	// 三种手机状态。
+	p18ModeChat = iota
+	p18ModeDrawer
+	p18ModeDetail
+)
+
+// p18Slot 是一幅手机的本地状态。宽屏三幅与窄屏一幅各自保存，切页后保留。
+type p18Slot struct {
+	mode      *ui.Signal[int]    // p18ModeChat / p18ModeDrawer / p18ModeDetail
+	expanded  *ui.Signal[bool]   // 验收说明是否展开（去掉 72px 渐隐）
+	moreOpen  *ui.Signal[bool]   // 详情右上「更多」菜单
+	postponed *ui.Signal[bool]   // 「稍后」只记本页，不写共享审批
+	query     *ui.Signal[string] // 抽屉搜索框
+	draft     *ui.Signal[string] // 对话输入草稿
+	sent      *ui.Signal[*p18SentList]
+}
+
+// p18SentList 是本页追加的站长消息列表；用指针满足 Signal 的可比较要求。
+type p18SentList struct {
+	Items []string
+}
+
+func newP18Slot(mode int) *p18Slot {
+	return &p18Slot{
+		mode:      ui.NewSignal(mode),
+		expanded:  ui.NewSignal(false),
+		moreOpen:  ui.NewSignal(false),
+		postponed: ui.NewSignal(false),
+		query:     ui.NewSignal(""),
+		draft:     ui.NewSignal(""),
+		sent:      ui.NewSignal(&p18SentList{}),
+	}
+}
+
+// p18State 是本页状态，挂在 App.Local("page18") 上。
+type p18State struct {
+	wide   [3]*p18Slot
+	narrow *p18Slot
+}
+
+func newP18State() *p18State {
+	return &p18State{
+		wide:   [3]*p18Slot{newP18Slot(p18ModeChat), newP18Slot(p18ModeDrawer), newP18Slot(p18ModeDetail)},
+		narrow: newP18Slot(p18ModeChat),
+	}
+}
+
+func p18StateOf(a *App) *p18State {
+	st, _ := a.Local("page18", func() any { return newP18State() }).(*p18State)
+	return st
+}
+
+// p18AllSlots 返回所有手机状态，供 Esc 统一处理。
+func (st *p18State) all() []*p18Slot {
+	return []*p18Slot{st.wide[0], st.wide[1], st.wide[2], st.narrow}
+}
+
+// p18Escape 是 Esc 键的统一处理：先收起「更多」菜单，再关闭所有打开的抽屉。
+// 只读 Peek，避免在事件处理里建立绑定。
+func p18Escape(st *p18State) {
+	for _, sl := range st.all() {
+		if sl.moreOpen.Peek() {
+			sl.moreOpen.Set(false)
+			return
+		}
+	}
+	for _, sl := range st.all() {
+		if sl.mode.Peek() == p18ModeDrawer {
+			sl.mode.Set(p18ModeChat)
+		}
+	}
+}
+
+// p18ModeLabel 返回某个手机状态的外部标签与图标（定稿的 phone-label）。
+func p18ModeLabel(mode int) (iconName, text string) {
+	switch mode {
+	case p18ModeDrawer:
+		return "sidebar", "侧栏抽屉（84% · 328px）"
+	case p18ModeDetail:
+		return "kanban", "任务详情与 72px 渐隐折叠"
+	default:
+		return "message-square", "对话与工具流"
+	}
+}
+
+// p18ModeAria 返回手机容器的无障碍名称（定稿的 aria-label）。
+func p18ModeAria(mode int) string {
+	switch mode {
+	case p18ModeDrawer:
+		return "移动端侧栏抽屉"
+	case p18ModeDetail:
+		return "移动端任务详情"
+	default:
+		return "移动端对话"
+	}
+}
+
+// p18Draw 画第 18 页。本页不套外壳，自己铺满整窗并应用深色主题。
+func p18Draw(a *App) {
+	st := p18StateOf(a)
+	c := palette(false)
+	size := ui.Current().Size()
+
+	ui.Shortcut(0, ui.KeyEscape, func() { p18Escape(st) })
+
+	ui.Themed(kitTheme(false)).Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Ground),
+	).Children(func() {
+		ui.Dynamic(func() {
+			// 订阅共享演示状态（审批与任务）与窗口尺寸，变化时整页重建。
+			_ = a.DemoVersion().Get()
+			sz := size.Get()
+			narrow := sz.Width <= p18NarrowMax
+			ui.Column().Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+				s.Background(c.Ground), s.Font(kitFontSans), s.TextColor(c.Ink),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				p18Header(c, narrow)
+				if narrow {
+					p18NarrowStage(a, st, c, sz)
+				} else {
+					p18WideStage(a, st, c, sz)
+				}
+			})
+		})
+	})
+}
+
+// p18Header 是顶部 44px 说明栏：左侧手机图标、标题、副标题，右侧 390 × 796 标签。
+func p18Header(c Colors, narrow bool) {
+	p := palette(false)
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(44), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Padding(0, 14), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		s.Background(p.Ground),
+	).Children(func() {
+		ui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+			s.PaddingLeft(14), s.Grow(1), s.MinWidth(0),
+		).Children(func() {
+			icon("smartphone", 15, c.Ink)
+			ui.Text("移动端 390px 响应式套页").Style(
+				s.FontSize(13), s.FontWeight(s.Semibold), s.LineHeight(1.5),
+				s.TextColor(c.Ink), s.NoWrap(true), s.MaxLines(1), s.NoShrink(true),
+			)
+			if !narrow {
+				ui.Text("桌面会话实时同步 · 触控目标 ≥ 44px · 输入字号 16px").Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.NoWrap(true), s.MaxLines(1), s.MinWidth(0),
+				)
+			}
+		})
+		ui.Row().Style(s.PaddingRight(6), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(
+				s.Height(20), s.Padding(0, 7), s.Radius(4),
+				s.Background(c.Veil(0.05)), s.Direction(s.Horizontal), s.Align(s.Center),
+			).Children(func() {
+				ui.Text("390 × 796").Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontFeatures("tnum"), s.NoWrap(true),
+				)
+			})
+		})
+	})
+}
+
+// p18WideStage 是宽窗口的三幅对照。整体 1242×822，居中；窗口不足时等比缩小。
+// 缩放以行盒中心为原点：先算好视觉目标位置，再反推布局左上角，避免溢出时
+// 居中失效把第三幅挤出右边界。
+func p18WideStage(a *App, st *p18State, c Colors, sz ui.Size) {
+	p := palette(false)
+	availW := sz.Width - 48
+	availH := sz.Height - 44 - 32
+	scale := float32(1)
+	if availW > 0 && availW/p18WideRowW < scale {
+		scale = availW / p18WideRowW
+	}
+	if availH > 0 && availH/p18WideRowH < scale {
+		scale = availH / p18WideRowH
+	}
+	if scale < 0.1 {
+		scale = 0.1
+	}
+	targetLeft := float32(24) + (availW-p18WideRowW*scale)/2
+	targetTop := float32(16) + (availH-p18WideRowH*scale)/2
+	left := targetLeft - p18WideRowW/2*(1-scale)
+	top := targetTop - p18WideRowH/2*(1-scale)
+	ui.Box().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+		s.Position(s.Relative), s.Background(p.Ground), s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Row().Style(
+			s.Position(s.Absolute), s.Left(left), s.Top(top),
+			s.Width(p18WideRowW), s.Height(p18WideRowH), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(p18PhoneGap),
+			s.Scale(scale),
+		).Children(func() {
+			for _, slot := range st.wide {
+				sl := slot
+				mode := sl.mode.Get()
+				ui.Column().Style(
+					s.Width(p18PhoneW), s.Direction(s.Vertical), s.Align(s.Center), s.Gap(8),
+					s.NoShrink(true),
+				).Children(func() {
+					p18PhoneLabel(mode, c)
+					p18Phone(a, sl, mode, c)
+				})
+			}
+		})
+	})
+}
+
+// p18PhoneLabel 是手机上方的 12px 小标签。
+func p18PhoneLabel(mode int, c Colors) {
+	iconName, text := p18ModeLabel(mode)
+	ui.Row().Style(
+		s.Height(p18PhoneLabelH), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.NoShrink(true),
+	).Children(func() {
+		icon(iconName, 13, c.Subtle)
+		ui.Text(text).Style(
+			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true),
+		)
+	})
+}
+
+// p18NarrowStage 是窄窗口的单幅布局：顶部三段切换，下面的手机高度适应剩余
+// 可用高度（390×796 时为 708，390×900 时封顶 796），不产生整页滚动；手机内
+// 的输入区与底部导航固定，正文自己滚动。
+func p18NarrowStage(a *App, st *p18State, c Colors, sz ui.Size) {
+	p := palette(false)
+	p18NarrowControls(st, c)
+	availH := sz.Height - 44 - p18NarrowControlsH - 4
+	phoneH := availH
+	if phoneH > p18PhoneH {
+		phoneH = p18PhoneH
+	}
+	if phoneH < 240 {
+		phoneH = 240
+	}
+	phoneW := float32(p18PhoneW)
+	if sz.Width < phoneW {
+		phoneW = sz.Width
+	}
+	ui.Column().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(p.Ground),
+		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Start), s.PaddingBottom(4),
+	).Children(func() {
+		sl := st.narrow
+		mode := sl.mode.Get()
+		p18PhoneSized(a, sl, mode, c, phoneW, phoneH)
+	})
+}
+
+// p18NarrowControls 是窄窗口顶部的 对话 / 抽屉 / 详情 三段切换。
+func p18NarrowControls(st *p18State, c Colors) {
+	p := palette(false)
+	sl := st.narrow
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(p18NarrowControlsH), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(p.Ground),
+	).Children(func() {
+		ui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2),
+			s.Radius(kitRadiusField), s.Background(c.Veil(0.04)), s.NoShrink(true),
+		).Children(func() {
+			options := []struct {
+				mode int
+				text string
+			}{
+				{p18ModeChat, "对话"},
+				{p18ModeDrawer, "抽屉"},
+				{p18ModeDetail, "详情"},
+			}
+			for _, o := range options {
+				opt := o
+				el := ui.Button("").Style(
+					s.Height(28), s.Padding(0, 16), s.Radius(5), s.NoShrink(true),
+					s.BorderWidth(0), s.BorderColor(s.Transparent),
+					s.Background(s.Transparent), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Cursor(s.CursorPointer), kitButtonMotion,
+					s.Hover(s.Background(s.Transparent), s.TextColor(p.Muted)),
+					s.Pressed(s.Background(c.Veil(0.06))),
+					s.Checked(s.Background(p.Elevated), s.TextColor(p.Ink)),
+				).Checked(func() bool { return sl.mode.Get() == opt.mode }).
+					Label("切换状态：" + opt.text).
+					OnClick(func() { sl.mode.Set(opt.mode) })
+				el.Children(func() {
+					ui.Text(opt.text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5))
+				})
+			}
+		})
+	})
+}
+
+// p18Phone 画宽窗口里定稿尺寸的 390×796 手机。
+func p18Phone(a *App, sl *p18Slot, mode int, c Colors) {
+	p18PhoneSized(a, sl, mode, c, p18PhoneW, p18PhoneH)
+}
+
+// p18PhoneSized 画一台手机：圆角 18、1px 强边、裁剪内容。宽窗口传 390×796，
+// 窄窗口传适应可用高度的尺寸。
+func p18PhoneSized(a *App, sl *p18Slot, mode int, c Colors, width, height float32) {
+	p := palette(false)
+	phone := ui.Column().Style(
+		s.Width(width), s.Height(height), s.NoShrink(true),
+		s.Direction(s.Vertical), s.Background(p.Card), s.Radius(18),
+		s.BorderWidth(1), s.BorderColor(p.Strong), s.Overflow(s.Clip),
+		s.Position(s.Relative), s.Font(kitFontSans),
+	).Role(ui.RoleRegion).Label(p18ModeAria(mode))
+	phone.Children(func() {
+		switch mode {
+		case p18ModeDrawer:
+			p18DrawerPhone(a, sl, c)
+		case p18ModeDetail:
+			p18DetailPhone(a, sl, c)
+		default:
+			p18ChatPhone(a, sl, c)
+		}
+	})
+}
+
+// p18TopBar 是手机的 48px 顶栏。
+func p18TopBar(c Colors, left, title, right func()) {
+	p := palette(false)
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(48), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Padding(0, 6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		s.Background(p.Ground),
+	).Children(func() {
+		left()
+		title()
+		right()
+	})
+}
+
+// p18TouchButton 是 44×44 的顶栏图标按钮（.m-touch）。
+func p18TouchButton(label, iconName string, onClick func()) ui.Element {
+	p := palette(false)
+	return ui.Button("").Style(
+		s.Width(44), s.Height(44), s.MinWidth(44), s.MinHeight(44), s.NoShrink(true),
+		s.Radius(8), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.TextColor(p.Muted), s.Cursor(s.CursorPointer), kitButtonMotion,
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+		s.Pressed(s.Background(p.Active()), s.Scale(0.96)),
+	).Label(label).OnClick(onClick).Children(func() {
+		icon(iconName, 18, p.Muted)
+	})
+}
+
+// p18ChatPhone 画「对话与工具流」状态：顶栏、消息区、热更新卡、输入区与底部五栏。
+func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
+	p := palette(false)
+	p18TopBar(c,
+		func() {
+			p18TouchButton("打开侧栏", "sidebar", func() { sl.mode.Set(p18ModeDrawer) })
+		},
+		func() {
+			ui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.NoShrink(true),
+			).Children(func() {
+				avatar(true, 20)
+				ui.Text("Mio").Style(
+					s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink), s.NoWrap(true),
+				)
+			})
+		},
+		func() {
+			p18TouchButton("打开看板", "panel-right", func() { sl.mode.Set(p18ModeDetail) })
+		},
+	)
+
+	ui.Column().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
+		s.Padding(14, 14, 10, 14), s.Gap(14), s.Overflow(s.Clip),
+	).Children(func() {
+		ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(14),
+			).Children(func() {
+				p18UserBubble("帮我看下 #12 审查通过没，通过的话发我结论。", c)
+				p18BotMessage(a, c)
+				ui.Dynamic(func() {
+					for _, text := range sl.sent.Get().Items {
+						p18UserBubble(text, c)
+					}
+				})
+			})
+		})
+		p18ApprovalBlock(a, sl, c)
+	})
+
+	p18Composer(a, sl, c)
+	p18NavBar(a, c)
+}
+
+// p18UserBubble 是右对齐的站长消息气泡（.msg-user，最大宽 86%）。
+func p18UserBubble(text string, c Colors) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End),
+	).Children(func() {
+		ui.Box().Style(
+			s.MaxWidth(310), s.Padding(10, 14), s.Radius(12),
+			s.Background(c.Elevated), s.Direction(s.Vertical),
+		).Children(func() {
+			ui.Text(text).Style(
+				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(c.Ink),
+			)
+		})
+	})
+}
+
+// p18BotMessage 是 Mio 的回复：头像、时间、工具行与说明文字。
+func p18BotMessage(a *App, c Colors) {
+	p := palette(false)
+	ui.Column().Style(
+		s.Direction(s.Vertical), s.Gap(10), s.Width(s.Fill),
+	).Children(func() {
+		ui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+		).Children(func() {
+			avatar(true, 22)
+			ui.Text("Mio").Style(
+				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
+			)
+			ui.Text("19:32").Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.FontFeatures("tnum"),
+			)
+		})
+		ui.Column().Style(
+			s.Direction(s.Vertical), s.Gap(10), s.Width(s.Fill),
+		).Children(func() {
+			row := ui.Button("").Style(
+				s.Width(s.Fill), s.MinHeight(44), s.Padding(0, 12), s.Radius(6),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.BorderColor(p.Strong)),
+			).Label("独立审查 #14 · 通过").OnClick(func() { a.GoTo(3) })
+			row.Children(func() {
+				icon("shield", 14, p.Muted)
+				ui.Text("独立审查 #14 · 通过").Style(
+					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1),
+					s.TextAlign(s.Start),
+				)
+				icon("chevron-right", 14, p.Subtle)
+			})
+			ui.Text("已核实：独立审查 #14 全部通过，桌面与手机实测无溢出。现等待你在电脑或手机上点「批准热更新」。").Style(
+				s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")),
+			)
+		})
+	})
+}
+
+// p18ApprovalBlock 是对话底部的热更新确认卡（.tool-block）。状态取自共享的
+// hot-update-14：批准按钮调用 Demo.ResolveApproval，与 03/14 页同步。
+func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
+	p := palette(false)
+	d := a.Demo()
+	ap := d.Approval(p18ApprovalID)
+	status := ApprovalPending
+	version := "v0.3.17"
+	if ap != nil && ap.Status != "" {
+		status = ap.Status
+	}
+	if av := strings.TrimSpace(d.Update.AvailableVersion); av != "" {
+		version = av
+	} else if cv := strings.TrimSpace(d.Update.CurrentVersion); cv != "" {
+		version = cv
+	}
+	title := "热更新待确认"
+	switch status {
+	case ApprovalApproved:
+		title = "热更新已批准"
+	case ApprovalRejected:
+		title = "热更新已拒绝"
+	}
+
+	ui.Column().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Radius(8),
+		s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
+		s.Overflow(s.Clip), s.Direction(s.Vertical),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(40), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Padding(0, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		).Children(func() {
+			switch status {
+			case ApprovalApproved:
+				kitDot(false, kitToneOK)
+			case ApprovalRejected:
+				kitDot(false, kitToneErr)
+			default:
+				kitBeacon(false, kitToneWarn)
+			}
+			ui.Text(title).Style(
+				s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Ink),
+			)
+			ui.Spacer()
+			ui.Text(version).Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.FontFeatures("tnum"),
+			)
+		})
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(10, 12), s.Direction(s.Vertical), s.Gap(8),
+		).Children(func() {
+			if status == ApprovalPending {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				).Children(func() {
+					kitTouchButton(false, kitBtnSecondary, "稍后", func() { sl.postponed.Set(true) })
+					kitTouchButton(false, kitBtnPrimary, "批准热更新", func() {
+						a.Demo().ResolveApproval(p18ApprovalID, true)
+					})
+				})
+				if sl.postponed.Get() {
+					ui.Text("已稍后提醒 · 仍待确认").Style(
+						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					)
+				}
+				return
+			}
+			note := "已拒绝（本地模拟，未执行任何命令）"
+			col := kitToneText(false, kitToneErr)
+			if status == ApprovalApproved {
+				note = "已批准并热更新（本地模拟，未执行任何命令）"
+				col = kitToneText(false, kitToneOK)
+			}
+			ui.Text(note).Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
+			)
+		})
+	})
+}
+
+// p18Composer 是对话底部的模型条与输入行。
+func p18Composer(a *App, sl *p18Slot, c Colors) {
+	p := palette(false)
+	model, effort, pct := "Claude Sonnet 4", "高", 28
+	if sess := a.Demo().Session(SessionMioMain); sess != nil {
+		if strings.TrimSpace(sess.Model) != "" {
+			model = sess.Model
+		}
+		if strings.TrimSpace(sess.Effort) != "" {
+			effort = sess.Effort
+		}
+		if sess.ContextPct > 0 {
+			pct = sess.ContextPct
+		}
+	}
+	send := func() { p18Send(sl) }
+
+	ui.Column().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Direction(s.Vertical), s.Gap(8),
+		s.Padding(8, 12, 12, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
+		s.Background(p.Ground),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+			s.Justify(s.SpaceBetween), s.Padding(0, 2),
+		).Children(func() {
+			ui.Row().Style(
+				s.Height(30), s.Padding(0, 8), s.Radius(6),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+			).Children(func() {
+				ui.Text(model+" · "+effort).Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted), s.NoWrap(true),
+				)
+				icon("chevron-down", 13, p.Muted)
+			})
+			ui.Row().Style(
+				s.Height(30), s.Padding(0, 6), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+			).Children(func() {
+				ring := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
+				ring.Draw(func(pt *ui.Painter, r ui.Rect) {
+					drawComposerRing(pt, r, pct, p.Veil(0.14), p.Subtle)
+				})
+				ui.Text(fmt.Sprintf("%d%%", pct)).Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+					s.FontFeatures("tnum"), s.NoWrap(true),
+				)
+			})
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.MinHeight(44), s.Direction(s.Horizontal), s.Align(s.Center),
+			s.Gap(8), s.Padding(0, 4, 0, 12), s.Radius(12),
+			s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
+		).Children(func() {
+			in := ui.TextInput(sl.draft).Placeholder("发消息…")
+			in.Style(
+				s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0),
+				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Font(kitFontSans), s.FontSize(16), s.TextColor(p.Ink),
+				s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink),
+				s.SelectionColor(p.Ink.Alpha(0.2)),
+			)
+			in.Label("发消息")
+			in.OnSubmit(send)
+			btn := ui.Button("").Style(
+				s.Width(36), s.Height(36), s.Radius(kitRadiusPill), s.NoShrink(true),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(p.Ink), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.Background(p.Ink.Alpha(0.9))),
+				s.Pressed(s.Background(p.Ink.Alpha(0.82)), s.Scale(0.96)),
+			).Label("发送").OnClick(send)
+			btn.Children(func() { icon("arrow-up", 16, p.OnAccent()) })
+		})
+	})
+}
+
+// p18Send 把草稿作为本页追加的站长气泡；空草稿忽略。只改本页状态。
+func p18Send(sl *p18Slot) {
+	text := strings.TrimSpace(sl.draft.Peek())
+	if text == "" {
+		return
+	}
+	prev := sl.sent.Peek().Items
+	next := make([]string, len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = text
+	sl.sent.Set(&p18SentList{Items: next})
+	sl.draft.Set("")
+}
+
+// p18NavBar 是手机底部 56px 五栏导航：对话、看板、定时、记忆、设置。
+func p18NavBar(a *App, c Colors) {
+	p := palette(false)
+	tabs := []struct {
+		label string
+		icon  string
+		page  int
+	}{
+		{"对话", "message-square", 1},
+		{"看板", "kanban", 4},
+		{"定时", "clock", 6},
+		{"记忆", "brain", 13},
+		{"设置", "settings", 7},
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(56), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
+		s.Background(p.Card),
+	).Children(func() {
+		for i, tab := range tabs {
+			t := tab
+			active := i == 0
+			col := p.Subtle
+			weight := s.Regular
+			if active {
+				col = p.Ink
+			}
+			el := ui.Button("").Style(
+				s.Grow(1), s.Height(55), s.MinHeight(44), s.NoShrink(true),
+				s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(2),
+				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.TextColor(col), s.Cursor(s.CursorPointer),
+			).Label(t.label).OnClick(func() { a.GoTo(t.page) })
+			el.Children(func() {
+				icon(t.icon, 18, col)
+				ui.Text(t.label).Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(weight), s.LineHeight(1.5),
+					s.TextColor(col), s.NoWrap(true),
+				)
+			})
+		}
+	})
+}
+
+// p18DrawerPhone 是「会话抽屉」状态：顶栏仍在 DOM 里，但被全屏遮罩与 328px
+// 抽屉盖住。点遮罩或按 Esc 回到对话。
+func p18DrawerPhone(a *App, sl *p18Slot, c Colors) {
+	p18TopBar(c,
+		func() { p18TouchButton("打开侧栏", "sidebar", func() {}) },
+		func() {
+			ui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.NoShrink(true),
+			).Children(func() {
+				avatar(true, 20)
+				ui.Text("Mio").Style(
+					s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(palette(false).Ink), s.NoWrap(true),
+				)
+			})
+		},
+		func() { p18TouchButton("打开看板", "panel-right", func() {}) },
+	)
+
+	closeDrawer := func() { sl.mode.Set(p18ModeChat) }
+	scrim := ui.Box().Style(
+		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+		s.Background(s.RGBA(0, 0, 0, 0.58)), s.Direction(s.Horizontal),
+		s.Align(s.Stretch), s.Justify(s.Start), s.ZIndex(5),
+	).Label("抽屉遮罩").OnClick(closeDrawer)
+	scrim.Children(func() {
+		p18DrawerPanel(a, sl, c)
+	})
+}
+
+// p18DrawerPanel 是遮罩上的 328px 会话抽屉面板。
+func p18DrawerPanel(a *App, sl *p18Slot, c Colors) ui.Element {
+	p := palette(false)
+	panel := ui.Column().Style(
+		s.Width(p18DrawerW), s.Height(s.Fill), s.NoShrink(true),
+		s.Direction(s.Vertical), s.Padding(8, 0), s.Background(p.Card),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.Strong),
+	).Role(ui.RoleRegion).Label("会话抽屉")
+	// Blank clicks inside the drawer must not reach the closing scrim.
+	panel.OnClick(func() {})
+	panel.Children(func() {
+		p18DrawerSearch(sl, c)
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			p18DrawerRows(a, sl, c)
+		})
+	})
+	return panel
+}
+
+// p18DrawerSearch 是抽屉顶部 38px 搜索框（真实的本地过滤输入）。
+func p18DrawerSearch(sl *p18Slot, c Colors) {
+	p := palette(false)
+	ui.Row().Style(
+		s.Height(38), s.NoShrink(true), s.Margin(12, 12, 8, 12), s.Padding(0, 10),
+		s.Radius(7), s.Background(c.Veil(0.035)), s.Direction(s.Horizontal),
+		s.Align(s.Center), s.Gap(8),
+	).Children(func() {
+		icon("search", 15, p.Subtle)
+		in := ui.TextInput(sl.query).Placeholder("搜索会话或任务…")
+		in.Style(
+			s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0),
+			s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+			s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink),
+			s.SelectionColor(p.Ink.Alpha(0.2)),
+		)
+		in.Label("搜索会话或任务")
+	})
+}
+
+// p18DrawerRows 是抽屉里的 Mio 与项目 Bots 行，按搜索词过滤。
+func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
+	p := palette(false)
+	d := a.Demo()
+	q := strings.ToLower(strings.TrimSpace(sl.query.Get()))
+	hit := func(parts ...string) bool {
+		if q == "" {
+			return true
+		}
+		for _, part := range parts {
+			if strings.Contains(strings.ToLower(part), q) {
+				return true
+			}
+		}
+		return false
+	}
+
+	mioName := "Mio"
+	if ct := d.Contact(ContactMioID); ct != nil && ct.Name != "" {
+		mioName = ct.Name
+	}
+	botName := "RoamBlocks 工程 Bot"
+	if ct := d.Contact(ContactBotID); ct != nil && ct.Name != "" {
+		botName = ct.Name
+	}
+	sub := "热更新待你确认"
+	switch ap := d.Approval(p18ApprovalID); {
+	case ap != nil && ap.Status == ApprovalApproved:
+		sub = "热更新已批准"
+	case ap != nil && ap.Status == ApprovalRejected:
+		sub = "热更新已拒绝"
+	}
+	coordTitle, devTitle, reviewTitle := "统筹", "开发 · 侧栏重构", "独立审查 · #14"
+	if sess := d.Session(SessionCoord); sess != nil && strings.TrimSpace(sess.Title) != "" {
+		coordTitle = sess.Title
+	}
+	if sess := d.Session(SessionDev); sess != nil && strings.TrimSpace(sess.Title) != "" {
+		devTitle = sess.Title
+	}
+	if sess := d.Session(SessionReview); sess != nil && strings.TrimSpace(sess.Title) != "" {
+		reviewTitle = sess.Title
+	}
+
+	mioShown := hit(mioName, sub, "刚刚")
+	botNameMatch := hit(botName)
+	coordShown := hit(coordTitle) || botNameMatch
+	devShown := hit(devTitle) || botNameMatch
+	reviewShown := hit(reviewTitle) || botNameMatch
+	botShown := hit(botName, "侧栏重构 · 审查中") || coordShown || devShown || reviewShown
+
+	if !mioShown && !botShown {
+		ui.Text("没有匹配的会话或任务").Style(
+			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle), s.Padding(14, 14),
+		)
+		return
+	}
+
+	// Mio 区
+	if mioShown {
+		ui.Column().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 8, 10, 8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line), s.MarginBottom(4),
+		).Children(func() {
+			row := ui.Button("").Style(
+				s.Width(s.Fill), s.MinHeight(48), s.Padding(8), s.Radius(7),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
+				s.Background(p.Active()), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.Background(p.Active())),
+			).Label(mioName).OnClick(func() { a.GoTo(1) })
+			row.Children(func() {
+				avatar(true, 28)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+						s.Justify(s.SpaceBetween), s.Gap(6),
+					).Children(func() {
+						ui.Text(mioName).Style(
+							s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+							s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.MinWidth(0),
+						)
+						ui.Text("刚刚").Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+							s.FontFeatures("tnum"), s.NoShrink(true),
+						)
+					})
+					ui.Text(sub).Style(
+						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+						s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
+					)
+				})
+			})
+		})
+	}
+
+	// 项目 Bots 区
+	if botShown {
+		ui.Column().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
+		).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(10, 14, 4, 14), s.NoShrink(true),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			).Children(func() {
+				ui.Text("项目 Bots").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				)
+				plus := ui.Button("").Style(
+					s.Width(28), s.Height(28), s.Radius(6), s.NoShrink(true),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+					s.Cursor(s.CursorPointer), kitButtonMotion,
+					s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+				).Label("新建项目 Bot").OnClick(func() { a.GoTo(12) })
+				plus.Children(func() { icon("plus", 15, p.Muted) })
+			})
+			ui.ScrollView().Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+			).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill), s.Padding(2, 8, 0, 8), s.Direction(s.Vertical),
+				).Children(func() {
+					botRow := ui.Button("").Style(
+						s.Width(s.Fill), s.MinHeight(48), s.Padding(7, 8), s.Radius(7),
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
+						s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+						s.Cursor(s.CursorPointer), kitButtonMotion,
+						s.Hover(s.Background(p.Hover())),
+					).Label(botName).OnClick(func() { a.GoTo(5) })
+					botRow.Children(func() {
+						avatar(false, 28)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
+							ui.Row().Style(
+								s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+								s.Justify(s.SpaceBetween), s.Gap(6),
+							).Children(func() {
+								ui.Text(botName).Style(
+									s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+									s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
+								)
+								ui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
+								).Children(func() {
+									kitBeacon(false, kitToneLive)
+									ui.Text(fmt.Sprintf("%d", d.RunningCount(ContactBotID))).Style(
+										s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+										s.FontFeatures("tnum"),
+									)
+								})
+							})
+							ui.Text("侧栏重构 · 审查中").Style(
+								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+								s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
+							)
+						})
+					})
+
+					// 统筹 -> 缩进的开发与独立审查。
+					if coordShown || devShown || reviewShown {
+						ui.Column().Style(
+							s.Width(s.Fill), s.NoShrink(true), s.Margin(2, 0, 6, 18), s.PaddingLeft(9),
+							s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+							s.Direction(s.Vertical), s.Gap(1),
+						).Children(func() {
+							if coordShown {
+								p18SubRow(coordTitle, func() { icon("git-branch", 13, p.Muted) },
+									func() { a.GoTo(2) })
+							}
+							if devShown || reviewShown {
+								ui.Column().Style(
+									s.Width(s.Fill), s.NoShrink(true), s.Margin(1, 0, 4, 12), s.PaddingLeft(9),
+									s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+									s.Direction(s.Vertical), s.Gap(1),
+								).Children(func() {
+									if devShown {
+										p18SubRow(devTitle, func() { kitSpinRing() }, func() { a.GoTo(10) })
+									}
+									if reviewShown {
+										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { a.GoTo(3) })
+									}
+								})
+							}
+						})
+					}
+				})
+			})
+		})
+	}
+}
+
+// p18SubRow 是抽屉里 44px 的缩进子会话行（.sub-row）。
+func p18SubRow(label string, leading, onClick func()) {
+	p := palette(false)
+	row := ui.Button("").Style(
+		s.Width(s.Fill), s.Height(44), s.Padding(0, 8), s.Radius(6),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Cursor(s.CursorPointer), kitButtonMotion,
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+	).Label(label).OnClick(onClick)
+	row.Children(func() {
+		leading()
+		ui.Text(label).Style(
+			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextAlign(s.Start),
+		)
+	})
+}
+
+// p18DetailPhone 是「任务详情与 72px 渐隐折叠」状态。
+func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
+	p := palette(false)
+	t := p18Task(a.Demo())
+
+	p18TopBar(c,
+		func() {
+			p18TouchButton("返回看板", "arrow-left", func() {
+				a.Demo().BackToBoard()
+				sl.mode.Set(p18ModeChat)
+			})
+		},
+		func() {
+			ui.Text(t.ID+" 任务详情").Style(
+				s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+				s.FontFeatures("tnum"), s.NoWrap(true),
+			)
+		},
+		func() {
+			p18TouchButton("更多", "more-horizontal", func() {
+				sl.moreOpen.Set(!sl.moreOpen.Peek())
+			})
+		},
+	)
+
+	if sl.moreOpen.Get() {
+		p18MoreMenu(a, sl, c, t)
+	}
+
+	ui.ScrollView().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill), s.Direction(s.Vertical),
+			s.Padding(14, 14, 10, 14), s.Gap(12),
+		).Children(func() {
+			// 标题、状态与负责人。
+			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
+				ui.Text(t.Title).Style(
+					s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+				)
+				statusText, tone := p18TaskStatus(t)
+				ui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MarginTop(4),
+				).Children(func() {
+					switch tone {
+					case kitToneLive:
+						kitSpinRing()
+						shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.TextColor(func() s.Color {
+								k := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(shimmer.Get())))
+								return c.Muted.Mix(c.Ink, k)
+							}),
+							s.NoWrap(true), s.MaxLines(1),
+						)
+					case kitToneWarn:
+						kitBeacon(false, kitToneWarn)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					case kitToneOK:
+						kitDot(false, kitToneOK)
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					default:
+						ui.Text(statusText).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted), s.NoWrap(true),
+						)
+					}
+					ui.Text("·").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
+					ui.Text(t.Owner).Style(
+						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+						s.SingleLine(true), s.MinWidth(0),
+					)
+				})
+			})
+
+			// 验收说明：默认 72px 渐隐折叠，点按钮展开 / 收起。
+			ui.Column().Style(
+				s.Width(s.Fill), s.Direction(s.Vertical), s.PaddingTop(10),
+				s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
+			).Children(func() {
+				ui.Text("验收说明").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.TextColor(p.Subtle), s.MarginBottom(6),
+				)
+				if sl.expanded.Get() {
+					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
+						ui.Text(p18DetailText).Style(
+							s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
+						)
+					})
+				} else {
+					ui.Column().Style(
+						s.Width(s.Fill), s.Direction(s.Vertical), s.MaxHeight(256), s.Overflow(s.Clip),
+					).Mask(ui.Mask{Image: p18FoldMask(p18DetailText)}).Children(func() {
+						ui.Text(p18DetailText).Style(
+							s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#D4D4D8")), s.Width(s.Fill),
+						)
+					})
+				}
+				label, chevron := "展开全部说明", "chevron-down"
+				if sl.expanded.Get() {
+					label, chevron = "收起说明", "chevron-up"
+				}
+				expanded := sl.expanded
+				fold := ui.Button("").Style(
+					s.Width(s.Fill), s.Height(44), s.NoShrink(true),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+					s.Background(s.Transparent), s.BorderWidth(1, 0, 1, 0), s.BorderColor(p.Line),
+					s.Cursor(s.CursorPointer), kitButtonMotion,
+					s.Hover(s.Background(p.Hover())),
+				).Label(label).OnClick(func() { expanded.Set(!expanded.Peek()) })
+				fold.Children(func() {
+					icon(chevron, 14, c.Muted)
+					ui.Text(label).Style(
+						s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+						s.TextColor(c.Muted), s.NoWrap(true),
+					)
+				})
+			})
+
+			// 活动记录。
+			author, tm, activity := p18Activity(t)
+			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
+				ui.Text("活动记录").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.TextColor(p.Subtle), s.MarginBottom(8),
+				)
+				ui.Row().Style(
+					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(10),
+				).Children(func() {
+					p18AuthorAvatar(t.OwnerID, 20, c)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
+						ui.Row().Style(
+							s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+							s.Justify(s.SpaceBetween), s.Gap(8),
+						).Children(func() {
+							ui.Text(author).Style(
+								s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+								s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0),
+							)
+							ui.Text(tm).Style(
+								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+								s.FontFeatures("tnum"), s.NoShrink(true),
+							)
+						})
+						ui.Text(activity).Style(
+							s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(p.Muted), s.MarginTop(2),
+						)
+					})
+				})
+			})
+		})
+	})
+
+	// 底部操作条：退回修改 / 验收结案（写回共享任务 #12）。
+	done := t.Status == TaskDone
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 14, 12, 14),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line), s.Background(p.Ground),
+	).Children(func() {
+		kitTouchButton(false, kitBtnSecondary, "退回修改", func() {
+			a.Demo().ReturnTask(t.ID, "")
+		})
+		accept := kitTouchButton(false, kitBtnPrimary, "验收结案", func() {
+			if done {
+				return
+			}
+			a.Demo().AcceptTask(t.ID, "")
+		})
+		if done {
+			accept.Style(s.Opacity(0.45))
+		}
+		accept.Disabled(done)
+	})
+}
+
+// p18MoreMenu 是详情右上「更多」的小菜单：复制任务编号或回到对话。
+func p18MoreMenu(a *App, sl *p18Slot, c Colors, t *Task) {
+	p := palette(false)
+	item := func(label, iconName string, onClick func()) {
+		row := ui.Button("").Style(
+			s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(6),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+			s.Cursor(s.CursorPointer), kitButtonMotion,
+			s.Hover(s.Background(p.Hover())),
+		).Label(label).OnClick(onClick)
+		row.Children(func() {
+			icon(iconName, 14, p.Muted)
+			ui.Text(label).Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Ink),
+			)
+		})
+	}
+	ui.Column().Style(
+		s.Position(s.Absolute), s.Top(44), s.Right(8), s.Width(160), s.ZIndex(20),
+		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
+		s.Radius(kitRadiusInner), s.Padding(6), s.Direction(s.Vertical), s.Gap(2),
+		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.32)}),
+	).Children(func() {
+		item("复制任务编号", "copy", func() {
+			ui.Current().WriteClipboard(t.ID)
+			sl.moreOpen.Set(false)
+		})
+		item("回到对话", "message-square", func() {
+			sl.moreOpen.Set(false)
+			sl.mode.Set(p18ModeChat)
+		})
+	})
+}
+
+// p18DetailText 是定稿第 18 页任务详情里的验收说明全文（5 条）。
+const p18DetailText = "1. 物理隔离 Mio 与项目 Bots，执行会话缩进挂在统筹下方。\n" +
+	"2. 遵循 Tone UI v1.3 90/9/1 无框层级，清理嵌套边框卡片。\n" +
+	"3. 长按或右键项目 Bot 直接打开 Bot 设置，不占用顶栏。\n" +
+	"4. 长输出与长说明使用 72px 渐隐折叠，确保手机端下一区块开头始终可见，不截断关键验收条件与费用限额。\n" +
+	"5. 独立审查通过后由站长手动确认热更新，自动保留上一版快照。"
+
+// p18Task 返回共享任务 #12；演示数据缺失时退回合成的定稿值，避免空指针。
+func p18Task(d *Demo) *Task {
+	if t := d.Task(p18TaskID); t != nil {
+		return t
+	}
+	return &Task{ID: p18TaskID, Title: "侧栏与看板去杂乱", Status: TaskDoing, Round: 2, Owner: "RoamBlocks 工程 Bot", OwnerID: ContactBotID}
+}
+
+// p18TaskStatus 返回状态文字与语义色；进行中带旋转环，待审查呼吸点，已完成常亮点。
+func p18TaskStatus(t *Task) (string, kitTone) {
+	switch t.Status {
+	case TaskDone:
+		return fmt.Sprintf("已完成 · 第 %d 轮", t.Round), kitToneOK
+	case TaskReviewing:
+		return fmt.Sprintf("待审查 · 第 %d 轮", t.Round), kitToneWarn
+	default:
+		return fmt.Sprintf("进行中 · 第 %d 轮", t.Round), kitToneLive
+	}
+}
+
+// p18Activity 返回活动记录。任务保持定稿默认（#12 第 2 轮未改动）时用定稿
+// 19:31 的记录文字；在别处被退回 / 结案 / 追加记录后改为显示最新一条事件。
+func p18Activity(t *Task) (author, tm, text string) {
+	author, tm, text = t.Owner, "19:31", "第 2 轮补证已提交，等待验收。"
+	if author == "" {
+		author = "RoamBlocks 工程 Bot"
+	}
+	changed := t.Status != TaskDoing || t.Round != 2 || len(t.Timeline) != 14
+	if changed && len(t.Timeline) > 0 {
+		ev := t.Timeline[len(t.Timeline)-1]
+		if ev.Author != "" {
+			author = ev.Author
+		}
+		if ev.Time != "" {
+			tm = ev.Time
+		}
+		if ev.Text != "" {
+			text = ev.Text
+		}
+	}
+	return author, tm, text
+}
+
+// p18AuthorAvatar 按作者画活动记录头像：Mio 徽记、工程 Bot 符号，其他用 20px 墨色圆徽。
+func p18AuthorAvatar(authorID string, size float32, c Colors) {
+	switch authorID {
+	case ContactMioID:
+		avatar(true, size)
+	case ContactBotID:
+		avatar(false, size)
+	default:
+		ui.Box().Style(
+			s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(c.Ink),
+		).Children(func() {
+			ui.Text("M").Style(
+				s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold), s.TextColor(c.Ground),
+			)
+		})
+	}
+}
+
+// p18FoldMask 复现定稿 .fold-mask 的 72px 渐隐遮罩：遮罩覆盖内容高度 h，
+// 最后 72 DIP 由实心渐变到透明（h 不超过 72 时整段按 h/72 透明度淡出）。
+func p18FoldMask(text string) ui.LinearGradient {
+	const (
+		maxHeight = float32(256)
+		fade      = float32(72)
+		lineH     = float32(kitSizeBody) * 1.65
+	)
+	h := float32(p18DetailLines(text)) * lineH
+	if h > maxHeight {
+		h = maxHeight
+	}
+	if h <= 0 {
+		h = fade
+	}
+	if h > fade {
+		solid := (h - fade) / h
+		return ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+			{Color: s.RGB(0, 0, 0), At: 0},
+			{Color: s.RGB(0, 0, 0), At: solid},
+			{Color: s.Transparent, At: 1},
+		}}
+	}
+	return ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+		{Color: s.RGBA(0, 0, 0, h/fade), At: 0},
+		{Color: s.Transparent, At: 1},
+	}}
+}
+
+// p18DetailLines 估算验收说明在 360 宽文档流里的行数，用于决定遮罩比例：
+// 中日韩字符按 13 DIP，西文按 6.8 DIP，空格按 3.5 DIP，换行符分段。
+func p18DetailLines(text string) int {
+	const width = float32(360)
+	lines, x := 1, float32(0)
+	for _, r := range text {
+		if r == '\n' {
+			lines++
+			x = 0
+			continue
+		}
+		var w float32
+		switch {
+		case r == ' ':
+			w = 3.5
+		case r >= 0x2E80:
+			w = kitSizeBody
+		default:
+			w = 6.8
+		}
+		if x+w > width {
+			lines++
+			x = 0
+		}
+		x += w
+	}
+	return lines
+}

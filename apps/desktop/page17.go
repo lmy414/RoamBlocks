@@ -513,7 +513,12 @@ func p17DrawPanel(a *App) {
 	p17EnsureHistorySeed(a, st)
 
 	// 其它页或测试改了 Demo 的共享查询时，把本地输入框同步过来。
-	ui.Watch(func() string { return a.Demo().HistoryQuery }, func(q, _ string) {
+	// 读 DemoVersion 信号才能订阅共享查询的变化；只在值不同步时写本地
+	// 输入信号，不重建输入框，因此正在编辑的焦点与光标保持不动。
+	ui.Watch(func() string {
+		_ = a.DemoVersion().Get()
+		return a.Demo().HistoryQuery
+	}, func(q, _ string) {
 		if st.query.Peek() != q {
 			st.query.Set(q)
 		}
