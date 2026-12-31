@@ -12,7 +12,10 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	assert.equal((await fetch(url)).status, 401);
 	assert.equal((await fetch(url, { headers: { ...headers, origin: "http://example.invalid" } })).status, 403);
 	const { result } = await (await fetch(url, { headers })).json();
-	assert.deepEqual(result, JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url))));
+	const all = JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url)));
+	for (const key of Object.keys(all.methods)) if (key.startsWith("workspace.")) delete all.methods[key];
+	all.websocket.streams.methods = {};
+	assert.deepEqual(result, all);
 	await call("session.topic", { title: "主题", actorId: "agent" }, undefined, "new", "INVALID_ARGUMENT");
 	await read("session.topic", { title: "主题" }, undefined, "INVALID_ARGUMENT");
 	await read("session.get", { sessionId: "main" }, "other", "NOT_FOUND");
@@ -139,4 +142,36 @@ test("现场只传授权，数据不落重放表，撤权后停止订阅", async
 	await close();
 	assert.ok(revoked && closed);
 	assert.doesNotMatch(readFileSync(join(dir, "data", "db")).toString(), /terminal-input|terminal-output/);
+});
+
+test("离线专题、停止、隐藏与记忆合并通过同一接口恢复", async (t) => {
+	const { call, read } = await fixture(t);
+	const template = await read("project.template");
+	assert.deepEqual(template.permissions, []);
+	const s = await call("session.topic", { title: "新话题" });
+	const sessionId = s.id;
+	await call("session.edit", { id: s.id, revision: 1, title: "专题" });
+	const sent = await call("message.send", { sessionId, text: "暂存" });
+	const stopped = await call("message.stop", { id: sent.id, revision: 1, sessionId });
+	const hidden = await call("message.hide", {
+		sessionId,
+		id: sent.id,
+		revision: stopped.revision,
+		hidden: true,
+	});
+	assert.equal((await read("message.list", { sessionId })).items.length, 0);
+	await call("message.hide", { sessionId, id: sent.id, revision: hidden.revision, hidden: false });
+	const base = { sessionId, source: null, confirm: true };
+	const first = await call("memory.add", { ...base, title: "偏好", text: "阅读" });
+	const second = await call("memory.add", { ...base, title: "计划", text: "听书" });
+	const merged = await call("memory.merge", {
+		id: first.id,
+		revision: 1,
+		other: { id: second.id, revision: 1 },
+		title: "偏好",
+		text: "阅读和听书",
+	});
+	assert.equal(merged.revision, 2);
+	assert.equal((await read("memory.list", { sessionId, state: "active" })).items.length, 1);
+	assert.equal((await read("plan.list", { sessionId })).items.length, 0);
 });

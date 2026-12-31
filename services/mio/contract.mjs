@@ -1,8 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { event, request } from "./gateway.mjs";
+import { apiList } from "./api-list.mjs";
+import { event, payloads, request } from "./gateway.mjs";
 import { enumeration, errors, id, int, methods, obj, str } from "./schema.mjs";
 import { fileSearch } from "./search.mjs";
+import { contract as workspace } from "./workspace/contract.mjs";
 
 export function contract(service) {
 	const error = obj({
@@ -11,8 +13,10 @@ export function contract(service) {
 			"message",
 		]),
 	});
+	const full = { ...methods, "search.files": fileSearch };
+	for (const [name, spec] of Object.entries(workspace.methods)) full[name] = { ...spec, scope: "project" };
 	const api = Object.fromEntries(
-		Object.entries(service?.methods ?? { ...methods, "search.files": fileSearch }).map(([name, spec]) => {
+		Object.entries(service?.methods ?? full).map(([name, spec]) => {
 			const { description, params, result, scope, capability, write } = spec;
 			return [name, { description, params, result, response: obj({ result }), scope, capability, write }];
 		}),
@@ -40,6 +44,7 @@ export function contract(service) {
 				first: obj({ after: int() }),
 				ready: obj({ ready: enumeration(true), cursor: int() }),
 				event,
+				payloads,
 				frame: obj({ event }),
 				ordering: "ready 后先补读，再按全局 seq 递增推送。断线后用最后已应用的 seq 重新订阅。",
 			},
@@ -47,7 +52,7 @@ export function contract(service) {
 				path: "/v1/stream",
 				first: obj({ method: str(128), projectId: id, params: { type: "object" } }),
 				methods: Object.fromEntries(
-					Object.entries(service?.streams ?? {}).map(([name, spec]) => [
+					Object.entries(service?.streams ?? workspace.streams).map(([name, spec]) => [
 						name,
 						{ ...spec, frame: obj({ event: spec.event }) },
 					]),
@@ -57,9 +62,12 @@ export function contract(service) {
 	};
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	const json = `${JSON.stringify(contract(), null, 2)}\n`;
-	const file = new URL("./api.v1.json", import.meta.url);
-	if (process.argv.includes("--check")) {
-		if (readFileSync(file, "utf8") !== json) throw Error("请重新生成契约");
-	} else writeFileSync(file, json);
+	const api = contract();
+	const files = { "api.v1.json": `${JSON.stringify(api, null, 2)}\n`, "API.md": apiList(api) };
+	for (const [name, text] of Object.entries(files)) {
+		const file = new URL(name, import.meta.url);
+		if (process.argv.includes("--check")) {
+			if (readFileSync(file, "utf8").replaceAll("\r\n", "\n") !== text) throw Error(`请重新生成 ${name}`);
+		} else writeFileSync(file, text);
+	}
 }

@@ -375,3 +375,43 @@ export function recordUsage(service, job, event) {
 export function initUsage(store) {
 	return new UsageStore(store.db);
 }
+
+const cost = obj({ billed: amount, estimated: amount, unknownCalls: int(), complete: bool });
+register(
+	"usage.summary",
+	"汇总项目月度或单项任务用量、审查轮次及返工次数",
+	obj({ taskId: id, month: { type: "string", pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" } }, []),
+	obj({
+		cost,
+		calls: int(),
+		input: int(),
+		output: int(),
+		durationMs: int(),
+		reviews: int(),
+		reworkRounds: { type: "array", items: int(1) },
+		revisionRequests: int(),
+	}),
+	(ctx) => {
+		const { service, params: p, store, projectId } = ctx;
+		check(!p.month || !p.taskId, "请选择项目月份或任务");
+		if (p.taskId) store.get("task", p.taskId, projectId);
+		const result = p.taskId
+			? service.usage.taskSummary(p.taskId)
+			: service.usage.projectSummary(projectId, p.month ?? monthKey(store.now()));
+		const { totals } = result;
+		const tasks = p.taskId
+			? [{ reviews: result.reviews.length, reworkRounds: result.reworkRounds, decisions: result.decisions }]
+			: result.tasks;
+		return {
+			cost: totals.cost,
+			calls: totals.calls,
+			input: totals.tokens.input,
+			output: totals.tokens.output,
+			durationMs: totals.durationMs,
+			reviews: tasks.reduce((sum, t) => sum + t.reviews, 0),
+			reworkRounds: tasks.flatMap((t) => t.reworkRounds),
+			revisionRequests: tasks.reduce((sum, t) => sum + t.decisions.revise, 0),
+		};
+	},
+	project,
+);

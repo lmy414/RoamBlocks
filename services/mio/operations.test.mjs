@@ -35,7 +35,12 @@ test("监听按来源去重，按问题合单，扩大能力需站长审批", as
 	assert.equal(a.id, feature.approvalId);
 	await call("approval.decide", { id: a.id, revision: 1, decision: "approve" }, p.id);
 	assert.equal((await read("task.list", {}, p.id)).items.length, 2);
+	assert.equal((await read("watch.list", {}, p.id)).items.length, 2);
 	const notifications = await read("notification.inbox", { unread: true });
+	assert.equal(
+		(await read("notification.list", { unread: true }, p.id)).items.length,
+		notifications.items.length,
+	);
 	const notice = notifications.items[0];
 	await call("notification.read", { id: notice.id, revision: notice.revision }, p.id);
 	assert.equal(
@@ -113,4 +118,53 @@ test("真实目录事件只进入监听会话，暂停后不再接收", async (t
 		"授权目录发生变化",
 	);
 	assert.equal((await read("task.list", {}, p.id)).items.length, 0);
+});
+
+test("过期审批退回历史，原编号不得批准，允许新申请和新来源", async (t) => {
+	let now = Date.now();
+	const release = { status: () => ({ current: "a", previous: null, next: "b" }) };
+	const { call, read } = await fixture(t, { clock: () => now, release });
+	const update = await call("release.request", { kind: "update", target: "b" });
+	await call("approval.decide", { id: update.id, revision: 1, decision: "defer" });
+	const p = await call("project.create", {
+		name: "项目",
+		botName: "工程",
+		permissions: ["watch", "execute"],
+		loops: { development: true, collection: true, improvement: false },
+	});
+	const n = await call(
+		"node.create",
+		{ name: "反馈", channel: "feedback", enabled: true, action: "review", criteria: "测试" },
+		p.id,
+	);
+	const event = {
+		nodeId: n.id,
+		source: "e1",
+		kind: "feature",
+		subject: "feature",
+		title: "新功能",
+		text: "建议",
+	};
+	const old = await call("watch.ingest", event, p.id);
+	now += 86400001;
+	await call(
+		"approval.decide",
+		{ id: update.id, revision: 2, decision: "approve" },
+		undefined,
+		"old",
+		"CONFLICT",
+	);
+	await call(
+		"approval.decide",
+		{ id: old.approvalId, revision: 1, decision: "approve" },
+		p.id,
+		"old-task",
+		"CONFLICT",
+	);
+	const next = await call("release.request", { kind: "update", target: "b" });
+	assert.notEqual(next.id, update.id);
+	const again = await call("watch.ingest", { ...event, source: "e2" }, p.id);
+	assert.notEqual(again.approvalId, old.approvalId);
+	assert.equal((await read("approval.list", { state: "expired" })).items[0].id, update.id);
+	assert.equal((await read("approval.inbox")).items.length, 2);
 });

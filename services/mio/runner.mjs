@@ -72,10 +72,12 @@ function build(service, kind, item, session, project, model) {
 		.map((m) => ({ role: m.role, text: m.text }));
 	const text = task ? `${item.text}\n验收条件：${item.criteria}` : item.text;
 	const grant = {
-		roots: project ? rootsFor(service, project.id) : [],
+		roots: project && task ? rootsFor(service, project.id) : [],
 		permissions: project
-			? project.permissions.filter(
-					(k) => k === "execute" || (kind === "execute" && k === "write" && item.write),
+			? project.permissions.filter((k) =>
+					kind === "review"
+						? k === "review"
+						: kind === "execute" && (k === "execute" || (k === "write" && item.write)),
 				)
 			: [],
 		write: kind === "execute" && item.write,
@@ -414,8 +416,16 @@ export class Runner {
 				check(current.jobId === job.id && activeStates.includes(current.state), "原请求状态变化", "CONFLICT");
 				const session = store.get("session", job.sessionId, job.projectId);
 				check(run.bound && session.nativeSessionId === job.nativeSessionId, "缺少原生会话绑定");
-				if (type === "task") finishTask(store, current, job, reply);
-				else {
+				if (type === "task") {
+					finishTask(store, current, job, reply);
+					if (job.kind === "review") {
+						const rows = store.db
+							.prepare("SELECT call_id FROM usage_calls WHERE call_id LIKE ? ORDER BY rowid DESC LIMIT 1")
+							.all(`${job.id}#%`);
+						if (rows.length)
+							service.usage.attachVerdict(rows[0].call_id, { decision: reply.verdict, head: job.head });
+					}
+				} else {
 					store.update("message", current, { state: "completed", reason: null });
 					resultForPlan(store, current, "completed", clean(reply.text));
 					append(store, session, "assistant", reply.text, { jobId: job.id });

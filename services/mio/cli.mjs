@@ -1,23 +1,36 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { connectRuntime } from "./connect.mjs";
 import { createRelease } from "./release.mjs";
+import { arr, bool, int, obj, str, validate } from "./schema.mjs";
 import { start } from "./server.mjs";
 
 async function main() {
 	const dir = process.argv[2];
 	if (!dir) throw Error("需要独立数据目录");
 	const config = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], "utf8")) : {};
+	validate(
+		obj(
+			{
+				trustedRoots: arr(str(2048)),
+				workspace: bool,
+				port: int(0, 65535),
+				release: { type: "object" },
+				browser: { type: "object" },
+				terminal: { type: "object" },
+				runtime: { type: "object" },
+			},
+			[],
+		),
+		config,
+	);
 	const { trustedRoots, browser, terminal, port } = config;
 	const release = config.release ? createRelease(config.release) : undefined;
 	const workspace = config.workspace ? await import("./workspace/index.mjs") : undefined;
 	let runtime;
 	if (config.runtime) {
 		const api = await import("./runtime/index.mjs");
-		try {
-			runtime = await api.createRuntime(config.runtime);
-		} catch {
-			console.error("运行时暂不可用，已启用离线服务");
-		}
+		runtime = connectRuntime(api.createRuntime, config.runtime);
 	}
 	const protectedPaths = [
 		process.argv[3],

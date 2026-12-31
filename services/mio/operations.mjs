@@ -32,7 +32,16 @@ const approval = obj({
 	kind: enumeration("task", "update", "rollback"),
 	target: str(120),
 	title: str(160),
-	state: enumeration("pending", "deferred", "rejected", "approved", "running", "failed", "uncertain"),
+	state: enumeration(
+		"pending",
+		"deferred",
+		"rejected",
+		"approved",
+		"running",
+		"failed",
+		"uncertain",
+		"expired",
+	),
 	reason: nullable(str(512)),
 	expiresAt: int(),
 	original: nullable(str(80)),
@@ -80,6 +89,24 @@ register("approval.inbox", "汇总待处理审批", page(), list(approval), (ctx
 		["pending", "deferred", "uncertain"].includes(a.state),
 	),
 );
+export function expireApprovals(store) {
+	const expired = store.all(
+		"approval",
+		undefined,
+		(a) => ["pending", "deferred"].includes(a.state) && a.expiresAt <= store.now(),
+	);
+	if (!expired.length) return;
+	store.transaction(() => {
+		for (const a of expired) {
+			store.update("approval", a, { state: "expired", reason: "审批已过期" });
+			if (a.kind === "task") {
+				const source = store.get("signal", a.target, a.projectId);
+				if (source.state === "pending" && source.approvalId === a.id)
+					store.update("signal", source, { state: "rejected" });
+			}
+		}
+	});
+}
 function approvalFor(store, projectId, fields) {
 	const a = store.add("approval", projectId, {
 		...fields,

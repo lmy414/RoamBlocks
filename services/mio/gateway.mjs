@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initOperations } from "./operations.mjs";
+import { expireApprovals, initOperations } from "./operations.mjs";
 import { rootsFor, trustedRoots } from "./projects.mjs";
 import { Runner } from "./runner.mjs";
 import {
@@ -27,10 +27,31 @@ export const request = obj({ method: str(128), projectId: id, params: { type: "o
 	"method",
 	"params",
 ]);
+const records = [
+	"project",
+	"session",
+	"attachment",
+	"draft",
+	"message",
+	"task",
+	"step",
+	"memory",
+	"memoryHistory",
+	"model",
+	"modelPolicy",
+	"budget",
+	"notification",
+	"plan",
+	"planRun",
+	"approval",
+	"signal",
+	"node",
+];
+const topics = records.flatMap((kind) => [`${kind}.created`, `${kind}.changed`]);
 export const event = obj({
 	seq: int(1),
 	projectId: nullable(id),
-	type: str(128),
+	type: { enum: [...topics, "job.progress", "memory.forgotten", "usage.changed", "workspace.changed"] },
 	at: int(),
 	data: obj({ id, revision: int(), kind: str(64), action: str(64) }, ["id"]),
 });
@@ -61,6 +82,13 @@ register(
 	({ service, store }) => ({ ...service.status(), workspace: !!service.workspace, cursor: store.cursor() }),
 );
 export const workspaceEvent = obj({ id, kind: id, action: id });
+export const payloads = {
+	records: obj({ id, revision: int(1) }),
+	"job.progress": obj({ id }),
+	"memory.forgotten": obj({ id }),
+	"usage.changed": obj({ id }),
+	"workspace.changed": workspaceEvent,
+};
 export class Gateway {
 	constructor({
 		file,
@@ -123,7 +151,9 @@ export class Gateway {
 	}
 	status() {
 		try {
-			return this.runtime?.status() ?? { available: false, reason: "运行时未连接" };
+			const status = this.runtime?.status();
+			if (!status) return { available: false, reason: "运行时未连接" };
+			return status.available === true ? { available: true } : { available: false, reason: "运行时暂不可用" };
 		} catch {
 			return { available: false, reason: "运行时不可用" };
 		}
@@ -162,8 +192,8 @@ export class Gateway {
 		const project = pid ? this.store.get("project", pid, null) : null;
 		if (spec.capability) {
 			check(project?.permissions.includes(spec.capability), "缺少项目授权", "FORBIDDEN");
-			check(!this.revoking.has(pid), "现场正在释放或释放失败", "UNAVAILABLE");
 			rootsFor(this, pid);
+			check(!this.revoking.has(pid), "现场正在释放或释放失败", "UNAVAILABLE");
 		}
 		validate(spec.params, input.params);
 		return project;
@@ -183,11 +213,13 @@ export class Gateway {
 		validate(request, input, "request");
 		const spec = Object.hasOwn(this.methods, input.method) ? this.methods[input.method] : null;
 		const project = this.authorize(input, spec);
+
 		check(!this.switching || !spec.write, "版本切换中", "UNAVAILABLE");
 		if (spec.write) validate(id, key, "Idempotency-Key");
 		else check(!key, "读取请求无需幂等编号");
 		check(!signal.aborted, "请求已取消", "CANCELLED");
 		const store = this.store;
+		if (/^(approval|release|watch)\./.test(input.method)) expireApprovals(this.store);
 		const after = [];
 		const ctx = {
 			store,

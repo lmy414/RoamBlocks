@@ -15815,7 +15815,8 @@
               "approved",
               "running",
               "failed",
-              "uncertain"
+              "uncertain",
+              "expired"
             ]
           },
           "after": {
@@ -15899,7 +15900,8 @@
                     "approved",
                     "running",
                     "failed",
-                    "uncertain"
+                    "uncertain",
+                    "expired"
                   ]
                 },
                 "reason": {
@@ -16045,7 +16047,8 @@
                         "approved",
                         "running",
                         "failed",
-                        "uncertain"
+                        "uncertain",
+                        "expired"
                       ]
                     },
                     "reason": {
@@ -16216,7 +16219,8 @@
                     "approved",
                     "running",
                     "failed",
-                    "uncertain"
+                    "uncertain",
+                    "expired"
                   ]
                 },
                 "reason": {
@@ -16362,7 +16366,8 @@
                         "approved",
                         "running",
                         "failed",
-                        "uncertain"
+                        "uncertain",
+                        "expired"
                       ]
                     },
                     "reason": {
@@ -18160,7 +18165,8 @@
               "approved",
               "running",
               "failed",
-              "uncertain"
+              "uncertain",
+              "expired"
             ]
           },
           "reason": {
@@ -18280,7 +18286,8 @@
                   "approved",
                   "running",
                   "failed",
-                  "uncertain"
+                  "uncertain",
+                  "expired"
                 ]
               },
               "reason": {
@@ -18437,7 +18444,8 @@
               "approved",
               "running",
               "failed",
-              "uncertain"
+              "uncertain",
+              "expired"
             ]
           },
           "reason": {
@@ -18557,7 +18565,8 @@
                   "approved",
                   "running",
                   "failed",
-                  "uncertain"
+                  "uncertain",
+                  "expired"
                 ]
               },
               "reason": {
@@ -18706,7 +18715,8 @@
               "approved",
               "running",
               "failed",
-              "uncertain"
+              "uncertain",
+              "expired"
             ]
           },
           "reason": {
@@ -18826,7 +18836,8 @@
                   "approved",
                   "running",
                   "failed",
-                  "uncertain"
+                  "uncertain",
+                  "expired"
                 ]
               },
               "reason": {
@@ -22924,6 +22935,201 @@
       "scope": "optional",
       "write": false
     },
+    "usage.summary": {
+      "description": "汇总项目月度或单项任务用量、审查轮次及返工次数",
+      "params": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          },
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "cost": {
+            "type": "object",
+            "properties": {
+              "billed": {
+                "type": "number",
+                "minimum": 0
+              },
+              "estimated": {
+                "type": "number",
+                "minimum": 0
+              },
+              "unknownCalls": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "billed",
+              "estimated",
+              "unknownCalls",
+              "complete"
+            ],
+            "additionalProperties": false
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reviews": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reworkRounds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "revisionRequests": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "cost",
+          "calls",
+          "input",
+          "output",
+          "durationMs",
+          "reviews",
+          "reworkRounds",
+          "revisionRequests"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "cost": {
+                "type": "object",
+                "properties": {
+                  "billed": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "estimated": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "unknownCalls": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "complete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "billed",
+                  "estimated",
+                  "unknownCalls",
+                  "complete"
+                ],
+                "additionalProperties": false
+              },
+              "calls": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "input": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "output": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reviews": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reworkRounds": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "revisionRequests": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "cost",
+              "calls",
+              "input",
+              "output",
+              "durationMs",
+              "reviews",
+              "reworkRounds",
+              "revisionRequests"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "write": false
+    },
     "job.progress": {
       "description": "读取当前请求的最新生成片段",
       "params": {
@@ -23328,9 +23534,48 @@
                   ]
                 },
                 "type": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
+                  "enum": [
+                    "project.created",
+                    "project.changed",
+                    "session.created",
+                    "session.changed",
+                    "attachment.created",
+                    "attachment.changed",
+                    "draft.created",
+                    "draft.changed",
+                    "message.created",
+                    "message.changed",
+                    "task.created",
+                    "task.changed",
+                    "step.created",
+                    "step.changed",
+                    "memory.created",
+                    "memory.changed",
+                    "memoryHistory.created",
+                    "memoryHistory.changed",
+                    "model.created",
+                    "model.changed",
+                    "modelPolicy.created",
+                    "modelPolicy.changed",
+                    "budget.created",
+                    "budget.changed",
+                    "notification.created",
+                    "notification.changed",
+                    "plan.created",
+                    "plan.changed",
+                    "planRun.created",
+                    "planRun.changed",
+                    "approval.created",
+                    "approval.changed",
+                    "signal.created",
+                    "signal.changed",
+                    "node.created",
+                    "node.changed",
+                    "job.progress",
+                    "memory.forgotten",
+                    "usage.changed",
+                    "workspace.changed"
+                  ]
                 },
                 "at": {
                   "type": "integer",
@@ -23425,9 +23670,48 @@
                       ]
                     },
                     "type": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 128
+                      "enum": [
+                        "project.created",
+                        "project.changed",
+                        "session.created",
+                        "session.changed",
+                        "attachment.created",
+                        "attachment.changed",
+                        "draft.created",
+                        "draft.changed",
+                        "message.created",
+                        "message.changed",
+                        "task.created",
+                        "task.changed",
+                        "step.created",
+                        "step.changed",
+                        "memory.created",
+                        "memory.changed",
+                        "memoryHistory.created",
+                        "memoryHistory.changed",
+                        "model.created",
+                        "model.changed",
+                        "modelPolicy.created",
+                        "modelPolicy.changed",
+                        "budget.created",
+                        "budget.changed",
+                        "notification.created",
+                        "notification.changed",
+                        "plan.created",
+                        "plan.changed",
+                        "planRun.created",
+                        "planRun.changed",
+                        "approval.created",
+                        "approval.changed",
+                        "signal.created",
+                        "signal.changed",
+                        "node.created",
+                        "node.changed",
+                        "job.progress",
+                        "memory.forgotten",
+                        "usage.changed",
+                        "workspace.changed"
+                      ]
                     },
                     "at": {
                       "type": "integer",
@@ -23697,6 +23981,2158 @@
       "scope": "project",
       "capability": "workspace.files.read",
       "write": false
+    },
+    "workspace.roots": {
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "rootId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          },
+          "required": [
+            "rootId",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 256
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rootId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "required": [
+                "rootId",
+                "name"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 256
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
+      "write": false
+    },
+    "workspace.files.list": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "rootId",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "file",
+                "directory"
+              ]
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "name",
+            "kind",
+            "size"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 4096
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "directory"
+                  ]
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "size"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 4096
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
+      "write": false
+    },
+    "workspace.files.read": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "rootId",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "text": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1048576
+          }
+        },
+        "required": [
+          "version",
+          "size",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "text": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 1048576
+              }
+            },
+            "required": [
+              "version",
+              "size",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
+      "write": false
+    },
+    "workspace.files.download": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "offset"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "data": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1398104
+          },
+          "final": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "size",
+          "offset",
+          "data",
+          "final"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "data": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 1398104
+              },
+              "final": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "version",
+              "size",
+              "offset",
+              "data",
+              "final"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
+      "write": false
+    },
+    "workspace.files.write": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1048576
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "expected",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "version",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              }
+            },
+            "required": [
+              "version",
+              "size"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.write",
+      "write": true
+    },
+    "workspace.files.upload": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "uploadId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "data": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1398104
+          },
+          "final": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "expected",
+          "offset",
+          "data",
+          "final"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "uploadId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "final": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "uploadId",
+              "offset",
+              "final"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "final": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "version",
+              "size",
+              "final"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "uploadId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8388608
+                  },
+                  "final": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "uploadId",
+                  "offset",
+                  "final"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8388608
+                  },
+                  "final": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "version",
+                  "size",
+                  "final"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.write",
+      "write": true
+    },
+    "workspace.files.mkdir": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "rootId",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.write",
+      "write": true
+    },
+    "workspace.files.rename": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "expected": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "to",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.write",
+      "write": true
+    },
+    "workspace.files.remove": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "expected": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.write",
+      "write": true
+    },
+    "workspace.files.diff": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "text": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1048576
+          }
+        },
+        "required": [
+          "rootId",
+          "path",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "patch": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4194304
+          }
+        },
+        "required": [
+          "version",
+          "patch"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "patch": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 4194304
+              }
+            },
+            "required": [
+              "version",
+              "patch"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.files.read",
+      "write": false
+    },
+    "workspace.terminal.open": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 400
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 200
+          }
+        },
+        "required": [
+          "rootId",
+          "cols",
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 400
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 200
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "exited"
+            ]
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "rootId",
+          "cols",
+          "rows",
+          "status",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "rootId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "cols": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 400
+              },
+              "rows": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 200
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "exited"
+                ]
+              },
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "rootId",
+              "cols",
+              "rows",
+              "status",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.terminal",
+      "write": true
+    },
+    "workspace.terminal.list": {
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "rootId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "cols": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 400
+            },
+            "rows": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 200
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "running",
+                "exited"
+              ]
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "rootId",
+            "cols",
+            "rows",
+            "status",
+            "seq"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 8
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "rootId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "cols": {
+                  "type": "integer",
+                  "minimum": 10,
+                  "maximum": 400
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 200
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "exited"
+                  ]
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "rootId",
+                "cols",
+                "rows",
+                "status",
+                "seq"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.terminal",
+      "write": false
+    },
+    "workspace.terminal.input": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.terminal",
+      "write": true
+    },
+    "workspace.terminal.resize": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 400
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 200
+          }
+        },
+        "required": [
+          "id",
+          "cols",
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cols": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 400
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 200
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "exited"
+            ]
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "rootId",
+          "cols",
+          "rows",
+          "status",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "rootId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "cols": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 400
+              },
+              "rows": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 200
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "exited"
+                ]
+              },
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "rootId",
+              "cols",
+              "rows",
+              "status",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.terminal",
+      "write": true
+    },
+    "workspace.terminal.stop": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.terminal",
+      "write": true
+    },
+    "workspace.browser.open": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 160,
+            "maximum": 1920
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 1080
+          }
+        },
+        "required": [
+          "url",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 160,
+            "maximum": 1920
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 1080
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "width",
+          "height",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 160,
+                "maximum": 1920
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 1080
+              },
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "width",
+              "height",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": true
+    },
+    "workspace.browser.list": {
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 160,
+              "maximum": 1920
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 1080
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "url",
+            "width",
+            "height",
+            "seq"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 8
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "url": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 160,
+                  "maximum": 1920
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 1080
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "url",
+                "width",
+                "height",
+                "seq"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": false
+    },
+    "workspace.browser.navigate": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "goto",
+              "back",
+              "forward",
+              "reload"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "id",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 160,
+            "maximum": 1920
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 1080
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "width",
+          "height",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 160,
+                "maximum": 1920
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 1080
+              },
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "width",
+              "height",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": true
+    },
+    "workspace.browser.input": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "input": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "move",
+                      "down",
+                      "up"
+                    ]
+                  },
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1919
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1079
+                  },
+                  "modifiers": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  "button": {
+                    "type": "string",
+                    "enum": [
+                      "left",
+                      "right",
+                      "middle",
+                      "none"
+                    ]
+                  },
+                  "buttons": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 7
+                  },
+                  "clickCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3
+                  }
+                },
+                "required": [
+                  "type",
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "wheel"
+                    ]
+                  },
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1919
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1079
+                  },
+                  "modifiers": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  "deltaX": {
+                    "type": "integer",
+                    "minimum": -5000,
+                    "maximum": 5000
+                  },
+                  "deltaY": {
+                    "type": "integer",
+                    "minimum": -5000,
+                    "maximum": 5000
+                  }
+                },
+                "required": [
+                  "type",
+                  "x",
+                  "y",
+                  "deltaX",
+                  "deltaY"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "keyDown",
+                      "keyUp"
+                    ]
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "keyCode": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  "modifiers": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 32
+                  }
+                },
+                "required": [
+                  "type",
+                  "key",
+                  "code",
+                  "keyCode"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "composition"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 2048
+                  },
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2048
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2048
+                  }
+                },
+                "required": [
+                  "type",
+                  "text",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "commit"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 2048
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": true
+    },
+    "workspace.browser.resize": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 160,
+            "maximum": 1920
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 1080
+          }
+        },
+        "required": [
+          "id",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 160,
+            "maximum": 1920
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 1080
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "width",
+          "height",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 160,
+                "maximum": 1920
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 1080
+              },
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "url",
+              "width",
+              "height",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": true
+    },
+    "workspace.browser.close": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "scope": "project",
+      "capability": "workspace.browser",
+      "write": true
     }
   },
   "websocket": {
@@ -23798,9 +26234,48 @@
             ]
           },
           "type": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
+            "enum": [
+              "project.created",
+              "project.changed",
+              "session.created",
+              "session.changed",
+              "attachment.created",
+              "attachment.changed",
+              "draft.created",
+              "draft.changed",
+              "message.created",
+              "message.changed",
+              "task.created",
+              "task.changed",
+              "step.created",
+              "step.changed",
+              "memory.created",
+              "memory.changed",
+              "memoryHistory.created",
+              "memoryHistory.changed",
+              "model.created",
+              "model.changed",
+              "modelPolicy.created",
+              "modelPolicy.changed",
+              "budget.created",
+              "budget.changed",
+              "notification.created",
+              "notification.changed",
+              "plan.created",
+              "plan.changed",
+              "planRun.created",
+              "planRun.changed",
+              "approval.created",
+              "approval.changed",
+              "signal.created",
+              "signal.changed",
+              "node.created",
+              "node.changed",
+              "job.progress",
+              "memory.forgotten",
+              "usage.changed",
+              "workspace.changed"
+            ]
           },
           "at": {
             "type": "integer",
@@ -23847,6 +26322,103 @@
         ],
         "additionalProperties": false
       },
+      "payloads": {
+        "records": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        "job.progress": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "memory.forgotten": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "usage.changed": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "workspace.changed": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "kind": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "action": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      },
       "frame": {
         "type": "object",
         "properties": {
@@ -23872,9 +26444,48 @@
                 ]
               },
               "type": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
+                "enum": [
+                  "project.created",
+                  "project.changed",
+                  "session.created",
+                  "session.changed",
+                  "attachment.created",
+                  "attachment.changed",
+                  "draft.created",
+                  "draft.changed",
+                  "message.created",
+                  "message.changed",
+                  "task.created",
+                  "task.changed",
+                  "step.created",
+                  "step.changed",
+                  "memory.created",
+                  "memory.changed",
+                  "memoryHistory.created",
+                  "memoryHistory.changed",
+                  "model.created",
+                  "model.changed",
+                  "modelPolicy.created",
+                  "modelPolicy.changed",
+                  "budget.created",
+                  "budget.changed",
+                  "notification.created",
+                  "notification.changed",
+                  "plan.created",
+                  "plan.changed",
+                  "planRun.created",
+                  "planRun.changed",
+                  "approval.created",
+                  "approval.changed",
+                  "signal.created",
+                  "signal.changed",
+                  "node.created",
+                  "node.changed",
+                  "job.progress",
+                  "memory.forgotten",
+                  "usage.changed",
+                  "workspace.changed"
+                ]
               },
               "at": {
                 "type": "integer",
@@ -23956,7 +26567,438 @@
         ],
         "additionalProperties": false
       },
-      "methods": {}
+      "methods": {
+        "workspace.terminal.output": {
+          "capability": "workspace.terminal",
+          "params": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "after": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "after"
+            ],
+            "additionalProperties": false
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "output"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "data": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 262144
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "seq",
+                  "data"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "gap"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "seq"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "exit"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "code": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 2147483647
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "seq",
+                  "code"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "frame": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "output"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "data": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 262144
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id",
+                      "seq",
+                      "data"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "gap"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id",
+                      "seq"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "exit"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "code": {
+                        "type": "integer",
+                        "minimum": -1,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id",
+                      "seq",
+                      "code"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "workspace.browser.frames": {
+          "capability": "workspace.browser",
+          "params": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "event": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "frame"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 160,
+                    "maximum": 1920
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 1080
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "jpeg"
+                    ]
+                  },
+                  "data": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4194304
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "seq",
+                  "url",
+                  "width",
+                  "height",
+                  "format",
+                  "data"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "closed"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "seq"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "frame": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "frame"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      },
+                      "width": {
+                        "type": "integer",
+                        "minimum": 160,
+                        "maximum": 1920
+                      },
+                      "height": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 1080
+                      },
+                      "format": {
+                        "type": "string",
+                        "enum": [
+                          "jpeg"
+                        ]
+                      },
+                      "data": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4194304
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id",
+                      "seq",
+                      "url",
+                      "width",
+                      "height",
+                      "format",
+                      "data"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "closed"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id",
+                      "seq"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
     }
   }
 }

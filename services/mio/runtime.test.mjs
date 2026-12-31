@@ -97,6 +97,11 @@ test("从主聊交办到返工复审，原执行会话、分支和目录稳定",
 	for (const sessionId of ["main", main.id])
 		assert.deepEqual((await read("task.board", { sessionId })).items[0], closed);
 	assert.equal((await read("usage.list", { taskId: first.id }, p.id)).items.length, 4);
+	const totals = await read("usage.summary", { taskId: first.id }, p.id);
+	assert.equal(totals.cost.billed, 0.004);
+	assert.equal(totals.revisionRequests, 1);
+	assert.equal(totals.reviews, 2);
+	assert.deepEqual(totals.reworkRounds, [2]);
 	assert.equal((await read("task.list", { originId: "main" }, p.id)).items.length, 1);
 	const steps = await read("task.steps", { id: first.id }, p.id);
 	assert.equal(steps.items.filter((s) => s.verdict === "revise").length, 1);
@@ -331,4 +336,41 @@ test("运行时恢复自动接续积压，遗忘后原请求恢复不携带记�
 	assert.deepEqual(recovered[0].memories, []);
 	assert.deepEqual(recovered[0].history, []);
 	assert.equal(calls.length, 1);
+});
+
+test("模型目录、白名单、生成片段和原生停止受同一会话约束", async (t) => {
+	const { runtime } = adapter();
+	let stopped = false;
+	runtime.stop = async () => {
+		stopped = true;
+	};
+	runtime.run = async (_job, ctx) => {
+		ctx.emit({ type: "bound", nativeSessionId: "main" });
+		ctx.emit({ type: "delta", text: "正在生成" });
+		await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve, { once: true }));
+		return { text: "已结束" };
+	};
+	const { call, read } = await fixture(t, { runtime });
+	assert.equal((await read("model.catalog")).length, 3);
+	const policy = await call("model.policy", {
+		allowed: [{ provider: "local", model: "a" }],
+		auto: false,
+		revision: 0,
+	});
+	assert.deepEqual(await read("model.policyGet"), policy);
+	const sessionId = "main";
+	await call("model.set", {
+		role: "private",
+		sessionId,
+		model: { provider: "local", model: "a" },
+		revision: 0,
+	});
+	assert.equal((await read("model.list")).items.length, 1);
+	const sent = await call("message.send", { sessionId, text: "继续" });
+	const get = () => read("message.get", { sessionId, id: sent.id });
+	const running = await until(get, (m) => m.state === "running");
+	assert.equal((await read("job.progress", { id: sent.jobId })).text, "正在生成");
+	await call("message.stop", { sessionId, id: sent.id, revision: running.revision });
+	await until(get, (m) => m.state === "stopped");
+	assert.ok(stopped);
 });
