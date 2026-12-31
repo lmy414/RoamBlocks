@@ -827,9 +827,9 @@ func testS2J150Flow3(t *testing.T) {
 }
 
 // Flow 4 · 多会话并行保留草稿和工具：两个会话各自输入未发送草稿、切换右栏工具
-// 并滚动现场，覆盖文件、历史、浏览器与终端工具下的滚轮滚动，来回切换会话与
-// 测试内重启后各自保留草稿、消息滚动、已选工具和面板状态，不把草稿或消息串到
-// 另一会话。
+// 并滚动现场，覆盖文件、历史、浏览器与终端工具下的滚轮滚动，以及 390x796 与
+// 桌面宽度缩放保持同一状态，来回切换会话与测试内重启后各自保留草稿、消息滚动、
+// 已选工具和面板状态，不把草稿或消息串到另一会话。
 func testS2J150Flow4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow4-parallel-drafts.json")
 	r := s2j150Launch(t, path, 1440, 900)
@@ -914,6 +914,29 @@ func testS2J150Flow4(t *testing.T) {
 	mioScroll = mioTerminalScroll
 	if d.Draft(SessionMioMain) != "Mio 独立草稿甲" || a.CurrentSessionID() != SessionMioMain || w.ScrollOffset(SessionMioMain) != mioScroll {
 		t.Fatalf("Mio browser/terminal switch lost draft/session/scroll: draft=%q scroll=%v", d.Draft(SessionMioMain), w.ScrollOffset(SessionMioMain))
+	}
+	// #149 narrow width uses the same workspace state: resizing to 390x796 and
+	// back keeps the session, draft, remembered tool, scroll and panel.
+	tt.Resize(390, 796)
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 1 || a.CurrentSessionID() != SessionMioMain || d.Session(SessionMioMain).PaneTab != PaneTerminal || d.Draft(SessionMioMain) != "Mio 独立草稿甲" {
+		t.Fatalf("narrow resize lost Mio state: page=%d session=%q tool=%q draft=%q", a.Page(), a.CurrentSessionID(), d.Session(SessionMioMain).PaneTab, d.Draft(SessionMioMain))
+	}
+	if got := w.ScrollOffset(SessionMioMain); got != mioScroll {
+		t.Fatalf("narrow resize changed Mio scroll: %v -> %v", mioScroll, got)
+	}
+	if field, ok := tt.AccessByRole(ui.RoleTextField, "消息"); !ok || field.Value != "Mio 独立草稿甲" {
+		t.Fatalf("narrow composer missing draft: %+v ok=%v", field, ok)
+	}
+	tt.Resize(1440, 900)
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 1 || a.CurrentSessionID() != SessionMioMain || d.Session(SessionMioMain).PaneTab != PaneTerminal || !s2j150Role(t, tt, ui.RoleTab, "终端").Selected || !tt.HasText("Memory: 186.4M") {
+		t.Fatalf("wide restore lost Mio tool/panel: page=%d session=%q tool=%q", a.Page(), a.CurrentSessionID(), d.Session(SessionMioMain).PaneTab)
+	}
+	if got := w.ScrollOffset(SessionMioMain); got != mioScroll {
+		t.Fatalf("wide restore changed Mio scroll: %v -> %v", mioScroll, got)
 	}
 
 	// Switch to the development execution conversation through the sidebar.
