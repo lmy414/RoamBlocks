@@ -2,10 +2,13 @@ import { contract } from "./contract.mjs";
 import { check, fail, grants, safe, select } from "./access.mjs";
 import { createFiles } from "./files.mjs";
 
+import { createTerminals } from "./terminal.mjs";
+
 export { contract };
 
-export function createWorkspace({ roots, emit }) {
+export function createWorkspace({ roots, emit, terminal }) {
 	const files = createFiles();
+	const terminals = createTerminals(terminal, roots);
 	let closed = false;
 	function authorize(method, params, context, table) {
 		if (closed) fail("UNAVAILABLE");
@@ -20,6 +23,13 @@ export function createWorkspace({ roots, emit }) {
 				return grants(roots, context).map(({ rootId, name }) => ({ rootId, name }));
 			}
 			const [, kind, action] = method.split(".");
+			if (kind === "terminal") {
+				const result = await terminals.call(action, params, context);
+				if (contract.methods[method].write && action !== "input") {
+					await emit(projectId, "workspace.changed", { kind, action, id: params.id ?? result.id });
+				}
+				return result;
+			}
 			if (kind !== "files") fail("UNAVAILABLE");
 			const { root, rootId } = select(roots, context, params.rootId);
 			const result = files.call(action, root, params, projectId);
@@ -31,16 +41,22 @@ export function createWorkspace({ roots, emit }) {
 			safe(error);
 		}
 	}
-	function subscribe(method, params, context) {
-		authorize(method, params, context, contract.streams);
-		fail("UNAVAILABLE");
+	function subscribe(method, params, context, send) {
+		try {
+			authorize(method, params, context, contract.streams);
+			if (method === "workspace.terminal.output") return terminals.subscribe(params, context, send);
+			fail("UNAVAILABLE");
+		} catch (error) {
+			safe(error);
+		}
 	}
 	function revoke(projectId) {
 		files.revoke(projectId);
+		return terminals.revoke(projectId);
 	}
 	function close() {
 		closed = true;
-		revoke();
+		return revoke();
 	}
 	return { call, subscribe, revoke, close };
 }
