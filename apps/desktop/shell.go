@@ -263,6 +263,9 @@ type shellState struct {
 	// pendingTool is the page whose narrow tools/details sheet opens once the
 	// drawer has closed (so the sheet captures the page's focus to restore).
 	pendingTool int
+	// keepToolPage is the page whose newly opened narrow tool sheet must stay
+	// open across the page switch of a file locate action (#141); 0 means none.
+	keepToolPage int
 
 	prefsPath string
 	prefsMu   sync.Mutex
@@ -558,8 +561,15 @@ func shellView(a *App, next func()) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
 			// A page switch closes the narrow tools/details sheet and returns
-			// to the page's original layout.
+			// to the page's original layout, unless a #141 file locate just
+			// opened this page to show its tool sheet.
 			st.pendingTool = 0
+			if st.keepToolPage == page && st.toolViewOpen.Peek() {
+				st.keepToolPage = 0
+				st.drawerOpen.Set(false)
+				return
+			}
+			st.keepToolPage = 0
 			if st.toolViewOpen.Peek() {
 				st.toolViewOpen.Set(false)
 				st.drawerOpen.Set(false)
@@ -573,6 +583,7 @@ func shellView(a *App, next func()) {
 		if !narrow {
 			st.drawerOpen.Set(false)
 			st.pendingTool = 0
+			st.keepToolPage = 0
 			st.toolViewOpen.Set(false)
 		}
 	})
