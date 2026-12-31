@@ -116,7 +116,7 @@ test("现场只传授权，数据不落重放表，撤权后停止订阅", async
 			close() {},
 		}),
 	};
-	const { call, root, subscribe, close, dir } = await fixture(t, { workspace });
+	const { call, root, subscribe, close, dir } = await fixture(t, { workspace, mockWorkspace: true });
 	const p = await call("project.create", {
 		name: "一",
 		botName: "工程",
@@ -147,9 +147,11 @@ test("现场只传授权，数据不落重放表，撤权后停止订阅", async
 test("离线专题、停止、隐藏与记忆合并通过同一接口恢复", async (t) => {
 	const { call, read } = await fixture(t);
 	const template = await read("project.template");
+	assert.deepEqual((await read("project.list")).items, []);
 	assert.deepEqual(template.permissions, []);
 	const s = await call("session.topic", { title: "新话题" });
 	const sessionId = s.id;
+	assert.deepEqual(await read("session.get", { sessionId }), s);
 	await call("session.edit", { id: s.id, revision: 1, title: "专题" });
 	const sent = await call("message.send", { sessionId, text: "暂存" });
 	const stopped = await call("message.stop", { id: sent.id, revision: 1, sessionId });

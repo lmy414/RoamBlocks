@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,11 @@ import { start } from "./server.mjs";
 
 const WebSocket = createRequire(import.meta.url)("ws");
 export async function fixture(t, options = {}) {
+	const record = (method) => {
+		if (method.startsWith("workspace.") && options.mockWorkspace) return;
+		if (process.env.MIO_API_EVIDENCE)
+			appendFileSync(process.env.MIO_API_EVIDENCE, `${JSON.stringify([method, t.name])}\n`);
+	};
 	const dir = mkdtempSync(join(tmpdir(), "mio-test-"));
 	const root = join(dir, "repo");
 	const data = join(dir, "data");
@@ -39,6 +44,7 @@ export async function fixture(t, options = {}) {
 		const { result, error } = await res.json();
 		if (expected) assert.equal(error?.code, expected, method);
 		else assert.equal(error, undefined, `${method} ${JSON.stringify(error)}`);
+		if (!expected) record(method);
 		return result;
 	};
 	const read = (m, p, pid, error) => call(m, p, pid, null, error);
@@ -63,7 +69,9 @@ export async function fixture(t, options = {}) {
 							resolve();
 						};
 					});
-				return queue.shift();
+				const next = queue.shift();
+				if (next.event && input.method) record(input.method);
+				return next;
 			},
 		};
 	};

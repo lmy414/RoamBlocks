@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node cli.mjs",
-    "test": "node --test *.test.mjs",
+    "test": "node verify-api.mjs",
     "contract": "node contract.mjs"
   },
   "dependencies": {

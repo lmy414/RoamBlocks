@@ -47,6 +47,9 @@ Pi 适配器由 #173 提供。接入后，配置文件的 `runtime` 对象传给
 
 ## 接口入口
 
+`npm test` 从集成测试收集成功调用的方法和用例名称，双向核对契约和[实测记录](api-evidence.json)。受控工作现场替身的专用接口不计入证据。配置 `MIO_TERMINAL` 和 `MIO_BROWSER` 后运行 `node verify-api.mjs --record` 更新完整记录。普通 CI 验证可执行的接口，缺少本机工具时跳过其专用测试。
+
+
 [中文接口清单](API.md)列出各接口、权限、事件、错误和验证状态。[机器契约](api.v1.json)包含全部内置接口和工作现场。开启 `workspace` 时，`GET /v1/contract` 与静态文件一致。关闭时省略 `workspace.*` 和现场订阅。`search.files` 仍在主服务注册，缺少现场时返回 `UNAVAILABLE`。HTTP 统一调用 `POST /v1/rpc`，请求体为 JSON。写操作须提供 `Idempotency-Key`，同一次请求始终使用原编号和原参数。
 
 ```json

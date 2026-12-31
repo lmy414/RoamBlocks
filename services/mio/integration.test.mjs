@@ -25,6 +25,18 @@ test("实际工作现场接入授权、文件检索和差异", { skip: !installe
 	assert.equal((await read("workspace.files.read", ref, p.id)).version, written.version);
 	assert.match((await read("workspace.files.diff", { ...ref, text: "文本" }, p.id)).patch, /文本/);
 	const results = await read("search.files", { query: "note" }, p.id);
+	const listing = await read("workspace.files.list", { rootId, path: "docs" }, p.id);
+	assert.equal(listing[0].name, "note.txt");
+	const download = await read("workspace.files.download", { ...ref, offset: 0 }, p.id);
+	assert.equal(Buffer.from(download.data, "base64").toString(), "private-body");
+	const upload = { rootId, path: "docs/upload.bin" };
+	const committed = await call(
+		"workspace.files.upload",
+		{ ...upload, expected: null, offset: 0, data: "YQ==", final: true },
+		p.id,
+	);
+	await call("workspace.files.rename", { ...upload, to: "docs/new.bin", expected: committed.version }, p.id);
+	await call("workspace.files.remove", { rootId, path: "docs/new.bin", expected: committed.version }, p.id);
 	assert.equal(results.items[0].path, ref.path);
 	await call("project.update", { revision: 1, changes: { permissions: [] } }, p.id);
 	await read("search.files", { query: "note" }, p.id, "FORBIDDEN");
@@ -60,7 +72,17 @@ test(
 		await call("workspace.terminal.input", { id: terminal.id, text: "size\r" }, p.id);
 		let text = "";
 		while (!text.includes("80x24")) text += (await output.next()).event.data;
+		assert.equal((await read("workspace.terminal.list", {}, p.id))[0].id, terminal.id);
+		const sized = await call("workspace.terminal.resize", { id: terminal.id, cols: 66, rows: 30 }, p.id);
+		assert.equal(sized.cols, 66);
+		const spare = await call("workspace.terminal.open", { rootId, cols: 80, rows: 24 }, p.id);
+		await call("workspace.terminal.stop", { id: spare.id }, p.id);
 		const tab = await call("workspace.browser.open", { url, width: 640, height: 480 }, p.id);
+		const resized = await call("workspace.browser.resize", { id: tab.id, width: 320, height: 240 }, p.id);
+		assert.equal(resized.width, 320);
+		await call("workspace.browser.input", { id: tab.id, input: { type: "move", x: 4, y: 4 } }, p.id);
+		await call("workspace.browser.navigate", { id: tab.id, action: "goto", url: `${url}/next` }, p.id);
+		assert.equal((await read("workspace.browser.list", {}, p.id))[0].id, tab.id);
 		const frames = await stream("workspace.browser.frames", { id: tab.id });
 		const frame = (await frames.next()).event;
 		assert.equal(frame.format, "jpeg");
@@ -134,6 +156,7 @@ test(
 		await call("project.state", { revision: 1, state: "paused" }, a.id);
 		await done;
 		assert.equal((await read("workspace.browser.list", {}, b.id))[0].id, tabs[2].id);
+		await call("workspace.browser.close", { id: tabs[2].id }, b.id);
 		await close();
 		assert.deepEqual(
 			readdirSync(isolated).filter((v) => v.startsWith("mio-browser-")),

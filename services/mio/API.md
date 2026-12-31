@@ -2,7 +2,7 @@
 
 [机器契约](api.v1.json)给出每个方法的入参、结果、响应包装与错误。[接线说明](README.md)包含启动配置、示例和重连流程。
 
-以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。模块表示工作现场独立测试覆盖。Agent 调用使用受控运行时，版本交接使用独立临时目录。
+以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。Agent 调用使用受控运行时，版本交接使用独立临时目录。
 
 ## 入口
 
@@ -92,29 +92,29 @@
 | `usage.summary` | 汇总项目月度或单项任务用量、审查轮次及返工次数 | 项目 | 读 | 站长 | 联测 |
 | `watch.ingest` | 接收项目反馈，按来源去重、按问题合单 | 项目 | 写 | 站长 | 联测 |
 | `watch.list` | 查看监听证据、来源和关联委托 | 项目 | 读 | 站长 | 联测 |
-| `workspace.browser.close` | 关闭标签 | 项目 | 写 | workspace.browser | 模块 |
+| `workspace.browser.close` | 关闭标签 | 项目 | 写 | workspace.browser | 联测 |
 | `workspace.browser.frames` | 订阅 JPEG 帧 | 项目 | 订阅 | workspace.browser | 联测 |
-| `workspace.browser.input` | 提交鼠标、键盘或输入法事件 | 项目 | 写 | workspace.browser | 模块 |
+| `workspace.browser.input` | 提交鼠标、键盘或输入法事件 | 项目 | 写 | workspace.browser | 联测 |
 | `workspace.browser.list` | 列出标签 | 项目 | 读 | workspace.browser | 联测 |
-| `workspace.browser.navigate` | 导航或刷新 | 项目 | 写 | workspace.browser | 模块 |
+| `workspace.browser.navigate` | 导航或刷新 | 项目 | 写 | workspace.browser | 联测 |
 | `workspace.browser.open` | 打开隔离标签 | 项目 | 写 | workspace.browser | 联测 |
-| `workspace.browser.resize` | 调整视口 | 项目 | 写 | workspace.browser | 模块 |
+| `workspace.browser.resize` | 调整视口 | 项目 | 写 | workspace.browser | 联测 |
 | `workspace.files.diff` | 比较本机文件和候选文本 | 项目 | 读 | workspace.files.read | 联测 |
-| `workspace.files.download` | 按偏移取二进制块 | 项目 | 读 | workspace.files.read | 模块 |
-| `workspace.files.list` | 列目录及版本 | 项目 | 读 | workspace.files.read | 模块 |
+| `workspace.files.download` | 按偏移取二进制块 | 项目 | 读 | workspace.files.read | 联测 |
+| `workspace.files.list` | 列目录及版本 | 项目 | 读 | workspace.files.read | 联测 |
 | `workspace.files.mkdir` | 创建目录 | 项目 | 写 | workspace.files.write | 联测 |
 | `workspace.files.read` | 读取文本及版本 | 项目 | 读 | workspace.files.read | 联测 |
-| `workspace.files.remove` | 按版本删除 | 项目 | 写 | workspace.files.write | 模块 |
-| `workspace.files.rename` | 按版本重命名 | 项目 | 写 | workspace.files.write | 模块 |
-| `workspace.files.upload` | 分块续传并提交 | 项目 | 写 | workspace.files.write | 模块 |
+| `workspace.files.remove` | 按版本删除 | 项目 | 写 | workspace.files.write | 联测 |
+| `workspace.files.rename` | 按版本重命名 | 项目 | 写 | workspace.files.write | 联测 |
+| `workspace.files.upload` | 分块续传并提交 | 项目 | 写 | workspace.files.write | 联测 |
 | `workspace.files.write` | 按版本写入文本 | 项目 | 写 | workspace.files.write | 联测 |
 | `workspace.roots` | 列出项目授权根 | 项目 | 读 | workspace.files.read | 联测 |
 | `workspace.terminal.input` | 写入终端 | 项目 | 写 | workspace.terminal | 联测 |
-| `workspace.terminal.list` | 列出终端状态 | 项目 | 读 | workspace.terminal | 模块 |
+| `workspace.terminal.list` | 列出终端状态 | 项目 | 读 | workspace.terminal | 联测 |
 | `workspace.terminal.open` | 创建受限终端 | 项目 | 写 | workspace.terminal | 联测 |
 | `workspace.terminal.output` | 订阅终端输出及回放 | 项目 | 订阅 | workspace.terminal | 联测 |
-| `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 模块 |
-| `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 模块 |
+| `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 联测 |
+| `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 联测 |
 
 ## 业务事件
 

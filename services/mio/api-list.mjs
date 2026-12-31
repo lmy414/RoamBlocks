@@ -25,19 +25,9 @@ const tools = {
 	"workspace.terminal.output": "订阅终端输出及回放",
 	"workspace.browser.frames": "订阅 JPEG 帧",
 };
-const integratedTools = new Set([
-	"workspace.roots",
-	"workspace.files.read",
-	"workspace.files.write",
-	"workspace.files.mkdir",
-	"workspace.files.diff",
-	"workspace.terminal.open",
-	"workspace.terminal.input",
-	"workspace.browser.open",
-	"workspace.browser.list",
-	"workspace.terminal.output",
-	"workspace.browser.frames",
-]);
+
+import evidence from "./api-evidence.json" with { type: "json" };
+
 const scopes = { project: "项目", global: "全局", optional: "私人或项目" };
 export function apiList(api) {
 	const lines = [
@@ -45,7 +35,7 @@ export function apiList(api) {
 		"",
 		"[机器契约](api.v1.json)给出每个方法的入参、结果、响应包装与错误。[接线说明](README.md)包含启动配置、示例和重连流程。",
 		"",
-		"以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。模块表示工作现场独立测试覆盖。Agent 调用使用受控运行时，版本交接使用独立临时目录。",
+		"以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。Agent 调用使用受控运行时，版本交接使用独立临时目录。",
 		"",
 		"## 入口",
 		"",
@@ -67,7 +57,7 @@ export function apiList(api) {
 	for (const [name, spec] of entries) {
 		const desc = spec.description ?? tools[name];
 		if (!desc) throw Error(`缺少接口说明 ${name}`);
-		const state = name.startsWith("workspace.") && !integratedTools.has(name) ? "模块" : "联测";
+		const state = Object.hasOwn(evidence, name) && evidence[name].length ? "联测" : "未测";
 		const op = spec.event ? "订阅" : spec.write ? "写" : "读";
 		lines.push(
 			`| \`${name}\` | ${desc} | ${scopes[spec.scope] ?? "项目"} | ${op} | ${spec.capability ?? "站长"} | ${state} |`,
