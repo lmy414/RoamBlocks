@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -54,7 +55,106 @@ const (
 	nodesEventLogMax        = 12
 	nodesEventVisibleMax    = 6
 	nodesEventDispatchedMax = 512
+
+	// nodesTerminalLabelMax 与 project_tools.go 的终端标签长度上限一致；
+	// 主机名拼接 nodesTerminalSuffix（6 个字符）后不得超过该上限。
+	nodesTerminalLabelMax = 80
+	nodesTerminalSuffix   = " · zsh"
+	nodesHostNameMax      = nodesTerminalLabelMax - 6
+	nodesHostDescMax      = 200
+	nodesCloudAddrMax     = 120
 )
+
+// 以下正则只匹配明显凭据，配合普通说明放行（例如「密码仅输入 PTY，不落盘」）。
+var (
+	nodesURLUserInfoRe    = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://([^/\s?#@]*)@`)
+	nodesSensitiveParamRe = regexp.MustCompile(`(?i)[?&#](?:access_?token|refresh_?token|auth_?token|id_?token|token|password|passwd|pwd|pass|secret|client_?secret|api_?key|apikey|access_?key|secret_?key|signature|sig|credential|credentials|authorization|session_?id|key)=[^&#\s]+`)
+	nodesCredAssignRe     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(?:access_?token|refresh_?token|auth_?token|id_?token|password|passwd|pwd|secret|client_?secret|api_?key|apikey|access_?key|secret_?key|authorization|passphrase|token)\s*[:=]\s*["']?[^\s,;"'<>]+`)
+	nodesBearerRe         = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,}`)
+	nodesTokenShapeRe     = regexp.MustCompile(`(?i)(?:\bgh[pousr]_[a-z0-9]{20,}|\bgithub_pat_[a-z0-9_]{20,}|\bnpm_[a-z0-9]{30,}|\bAKIA[0-9A-Z]{16}|\bsk-[a-z0-9_-]{16,}|\bxox[baprs]-[a-z0-9-]{10,}|\beyJ[a-z0-9_-]{10,}\.eyJ[a-z0-9_-]{10,}\.[a-z0-9_-]{10,})`)
+	nodesPrivateKeyRe     = regexp.MustCompile(`(?i)-----begin(?: [a-z0-9]+)? private key-----|private key-----|putty-user-key-file-|openssh-key-v1`)
+)
+
+// nodesContainsCredential 检测连接说明或示例地址中的明确凭据：带密码/令牌的
+// URL 用户信息、敏感查询参数或片段、私钥块、Bearer/Basic 头和明显令牌形状。
+// 普通说明文字（哪怕提到「密码」但不带值或凭据）保持放行。
+func nodesContainsCredential(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	if nodesPrivateKeyRe.MatchString(t) || nodesBearerRe.MatchString(t) || nodesTokenShapeRe.MatchString(t) ||
+		nodesSensitiveParamRe.MatchString(t) || nodesCredAssignRe.MatchString(t) {
+		return true
+	}
+	for _, m := range nodesURLUserInfoRe.FindAllStringSubmatch(t, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		info := strings.ToLower(m[1])
+		if strings.Contains(info, ":") || strings.Contains(info, "%3a") {
+			return true
+		}
+		for _, key := range []string{"password", "passwd", "token", "secret", "apikey", "api_key", "credential", "passphrase"} {
+			if strings.Contains(info, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nodesEffectiveHostDesc 返回连接说明的规范值；留空时使用默认示例说明。
+func nodesEffectiveHostDesc(raw string) string {
+	desc := strings.TrimSpace(raw)
+	if desc == "" {
+		return "SSH 直连 · 本地示例节点"
+	}
+	return desc
+}
+
+// nodesHostNameProblem 是新增、编辑和加载前共用的节点名称校验；返回空串表示
+// 通过。名称上限为 74 个字符，拼接「 · zsh」后不超过终端标签上限 80。
+func nodesHostNameProblem(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "请输入节点名称"
+	}
+	if len([]rune(name)) > nodesHostNameMax {
+		return fmt.Sprintf("节点名称不能超过 %d 个字符", nodesHostNameMax)
+	}
+	if nodesContainsCredential(name) {
+		return "节点名称不能包含密码、令牌、私钥或带凭据的链接"
+	}
+	return ""
+}
+
+// nodesHostDescProblem 是连接说明的新增、编辑和加载前校验。
+func nodesHostDescProblem(raw string) string {
+	desc := nodesEffectiveHostDesc(raw)
+	if len([]rune(desc)) > nodesHostDescMax {
+		return fmt.Sprintf("连接说明不能超过 %d 个字符", nodesHostDescMax)
+	}
+	if nodesContainsCredential(desc) {
+		return "连接说明不能包含密码、令牌、私钥或带凭据的链接"
+	}
+	return ""
+}
+
+// nodesCloudAddrProblem 是云端示例地址的新增、编辑和加载前校验。
+func nodesCloudAddrProblem(raw string) string {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return "请输入示例节点地址"
+	}
+	if len([]rune(addr)) > nodesCloudAddrMax {
+		return fmt.Sprintf("示例节点地址不能超过 %d 个字符", nodesCloudAddrMax)
+	}
+	if nodesContainsCredential(addr) {
+		return "示例节点地址不能包含密码、令牌、私钥或带凭据的链接"
+	}
+	return ""
+}
 
 // p16Host 是一条本地模拟的独立终端主机（PTY）。字段只保存合成配置与模拟
 // 状态，没有任何密码、私钥或真实地址字段。
@@ -261,7 +361,8 @@ func (st *p16State) snapshot() nodesSnapshot {
 	return out
 }
 
-// validateNodesHost 规范化并校验一条模拟主机配置。
+// validateNodesHost 规范化并校验一条模拟主机配置；与新增、编辑弹层使用同一
+// 组长度与凭据规则，避免保存出加载时被拒绝的记录。
 func validateNodesHost(h *p16Host, index int, seen map[string]bool) error {
 	if h == nil {
 		return fmt.Errorf("nodes: host %d invalid", index)
@@ -270,8 +371,17 @@ func validateNodesHost(h *p16Host, index int, seen map[string]bool) error {
 	h.Name = strings.TrimSpace(h.Name)
 	h.Desc = strings.TrimSpace(h.Desc)
 	h.TestResult = strings.TrimSpace(h.TestResult)
-	if h.ID == "" || h.Name == "" || len([]rune(h.ID)) > 80 || len([]rune(h.Name)) > 80 || len([]rune(h.Desc)) > 200 || len([]rune(h.TestResult)) > 160 {
+	if h.ID == "" || len([]rune(h.ID)) > 80 || len([]rune(h.TestResult)) > 160 {
 		return fmt.Errorf("nodes: host %d invalid", index)
+	}
+	if nodesHostNameProblem(h.Name) != "" {
+		return fmt.Errorf("nodes: host %d name invalid", index)
+	}
+	if nodesHostDescProblem(h.Desc) != "" {
+		return fmt.Errorf("nodes: host %d description invalid", index)
+	}
+	if h.Terminal && len([]rune(nodesTerminalLabel(*h))) > nodesTerminalLabelMax {
+		return fmt.Errorf("nodes: host %d terminal label too long", index)
 	}
 	if seen[h.ID] {
 		return fmt.Errorf("nodes: duplicate host %q", h.ID)
@@ -361,8 +471,8 @@ func (st *p16State) restore(raw json.RawMessage) error {
 	if cloudAddr == "" {
 		cloudAddr = "cloud-node.demo.invalid"
 	}
-	if len([]rune(cloudAddr)) > 120 {
-		return errors.New("nodes: cloud address too long")
+	if nodesCloudAddrProblem(cloudAddr) != "" {
+		return errors.New("nodes: cloud address invalid")
 	}
 	if len([]rune(doc.Diag)) > 200 {
 		return errors.New("nodes: diagnose text too long")
@@ -533,16 +643,17 @@ func (st *p16State) openEdit(i int) {
 	st.edOpen.Set(true)
 }
 
-// submitHost 校验并保存终端主机，随后同步各项目的模拟终端列表。
+// submitHost 校验并保存终端主机，随后同步各项目的模拟终端列表；校验失败时
+// 保留弹层且不改动已有记录。
 func (st *p16State) submitHost() {
 	st.edTried.Set(true)
 	name := strings.TrimSpace(st.edName.Peek())
-	if name == "" {
+	if nodesHostNameProblem(name) != "" {
 		return
 	}
-	desc := strings.TrimSpace(st.edDesc.Peek())
-	if desc == "" {
-		desc = "SSH 直连 · 本地示例节点"
+	desc := nodesEffectiveHostDesc(st.edDesc.Peek())
+	if nodesHostDescProblem(desc) != "" {
+		return
 	}
 	if st.edIndex >= 0 && st.edIndex < len(st.hosts) {
 		h := &st.hosts[st.edIndex]
@@ -573,11 +684,12 @@ func (st *p16State) openCloud() {
 	st.cloudOpen.Set(true)
 }
 
-// submitCloud 保存云端节点的示例地址；只改本地状态，不连接云端。
+// submitCloud 保存云端节点的示例地址；校验失败时保留弹层且不改地址，只改
+// 本地状态，不连接云端。
 func (st *p16State) submitCloud() {
 	st.cloudTried.Set(true)
 	addr := strings.TrimSpace(st.cloudDraft.Peek())
-	if addr == "" {
+	if nodesCloudAddrProblem(addr) != "" {
 		return
 	}
 	st.cloudAddr = addr
@@ -981,7 +1093,11 @@ func nodesTerminalLabel(host p16Host) string {
 	if name == "" {
 		name = host.ID
 	}
-	return name + " · zsh"
+	label := name + nodesTerminalSuffix
+	if len([]rune(label)) > nodesTerminalLabelMax {
+		label = string([]rune(label)[:nodesTerminalLabelMax])
+	}
+	return label
 }
 
 func nodesSyncTerminalState(ns *p16State, st *p09State, bump bool) bool {

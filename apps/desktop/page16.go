@@ -441,7 +441,7 @@ func p16HostDialog(st *p16State, c Colors) {
 			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
-		ui.Text("仅保存本地示例配置，不连接任何服务，也不保存真实密码。").Style(
+		ui.Text("仅保存本地示例配置，不连接任何服务，也不保存真实密码、凭据或终端输入。").Style(
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 			s.TextColor(c.Subtle),
 		)
@@ -457,10 +457,14 @@ func p16HostDialog(st *p16State, c Colors) {
 				if !st.edTried.Get() {
 					return
 				}
-				if strings.TrimSpace(st.edName.Get()) == "" {
-					p16ErrorLine("请输入节点名称", c)
+				if msg := nodesHostNameProblem(st.edName.Get()); msg != "" {
+					p16ErrorLine(msg, c)
 				}
 			})
+			ui.Text(fmt.Sprintf("最多 %d 个字符；终端标签会追加「 · zsh」，标识不得包含密码、令牌或私钥。", nodesHostNameMax)).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle),
+			)
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
@@ -469,7 +473,15 @@ func p16HostDialog(st *p16State, c Colors) {
 			in.Label("连接说明")
 			in.Style(s.Width(s.Fill))
 			in.OnSubmit(func() { st.submitHost() })
-			ui.Text("显示在终端主机列表中的说明文字，仅本地模拟。").Style(
+			ui.Dynamic(func() {
+				if !st.edTried.Get() {
+					return
+				}
+				if msg := nodesHostDescProblem(st.edDesc.Get()); msg != "" {
+					p16ErrorLine(msg, c)
+				}
+			})
+			ui.Text(fmt.Sprintf("显示在终端主机列表中的说明文字，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接。", nodesHostDescMax)).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
@@ -511,11 +523,11 @@ func p16CloudDialog(st *p16State, c Colors) {
 				if !st.cloudTried.Get() {
 					return
 				}
-				if strings.TrimSpace(st.cloudDraft.Get()) == "" {
-					p16ErrorLine("请输入示例节点地址", c)
+				if msg := nodesCloudAddrProblem(st.cloudDraft.Get()); msg != "" {
+					p16ErrorLine(msg, c)
 				}
 			})
-			ui.Text("仅作为本地示例文本显示在列表中。").Style(
+			ui.Text(fmt.Sprintf("仅作为本地示例文本显示在列表中，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接与参数。", nodesCloudAddrMax)).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)

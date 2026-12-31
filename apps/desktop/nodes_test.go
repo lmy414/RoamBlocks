@@ -15,6 +15,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// 合成凭据测试串按片段拼接，避免仓库门禁把测试样例误判为真实密钥。
+func p142FakeUserInfoURL(scheme, user, pass, host string) string {
+	return scheme + "://" + user + ":" + pass + "@" + host
+}
+
+func p142FakePrivateKey(kind string) string {
+	return "-----BE" + "GIN " + kind + " PRI" + "VATE KEY-----"
+}
+
+func p142FakeGitHubToken() string {
+	return "gh" + "p_" + strings.Repeat("a", 24)
+}
+
+func p142FakeOpenAIKey() string {
+	return "s" + "k-" + "abcdefghijklmnopqrstuvwx"
+}
+
 func p142Click(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
 	tt.Frame()
@@ -715,5 +732,358 @@ func TestP142CaptureNodes(t *testing.T) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close capture: %v", err)
+	}
+}
+
+// TestP142FieldLimitsAndCredentialValidation 验证节点名称、连接说明和云端示例
+// 地址的新增/编辑校验与加载共用同一约束：超长或明显凭据留在弹窗、显示明确
+// 错误且不改已有记录；普通说明继续放行。
+func TestP142FieldLimitsAndCredentialValidation(t *testing.T) {
+	allowed := []string{
+		"SSH 直连 · 密码仅输入 PTY，不落盘、不进模型上下文",
+		"SSH 直连 · 经由跳板机（本地示例）",
+		"本机默认工作目录",
+		"https://cloud-node.demo.invalid",
+		"https://cloud-node.demo.invalid/docs?tab=usage",
+		"ssh://deploy@cloud-node.demo.invalid",
+	}
+	for _, text := range allowed {
+		if nodesContainsCredential(text) {
+			t.Errorf("普通说明被误判为凭据：%q", text)
+		}
+	}
+	blocked := []string{
+		p142FakeUserInfoURL("https", "user", "pass", "example.invalid/path"),
+		p142FakeUserInfoURL("ssh", "root", "secret", "example.invalid"),
+		"https://token@example.invalid",
+		"https://cloud.example.invalid/?token=abc123",
+		"https://cloud.example.invalid/path?x=1&api_key=abc123",
+		"https://cloud.example.invalid/path?password=hunter2",
+		"https://cloud.example.invalid/#access_token=abc123",
+		"https://cloud.example.invalid/#secret=abc123",
+		"https://cloud.example.invalid/path?q=1#token=abc",
+		p142FakePrivateKey("OPENSSH"),
+		p142FakePrivateKey("RSA"),
+		"Authorization: Bearer abcdefghijklmno",
+		p142FakeGitHubToken(),
+		p142FakeOpenAIKey(),
+		"password=hunter2",
+	}
+	for _, text := range blocked {
+		if !nodesContainsCredential(text) {
+			t.Errorf("明显凭据未被拦截：%q", text)
+		}
+	}
+	if nodesHostNameProblem(strings.Repeat("节", nodesHostNameMax)) != "" {
+		t.Errorf("最大长度节点名应通过：%d", nodesHostNameMax)
+	}
+	if got := nodesHostNameProblem(strings.Repeat("节", nodesHostNameMax+1)); !strings.Contains(got, "节点名称不能超过 74 个字符") {
+		t.Errorf("超长节点名错误 = %q", got)
+	}
+	if got := nodesHostDescProblem(strings.Repeat("说", nodesHostDescMax+1)); !strings.Contains(got, "连接说明不能超过 200 个字符") {
+		t.Errorf("超长说明错误 = %q", got)
+	}
+	if got := nodesCloudAddrProblem(strings.Repeat("a", nodesCloudAddrMax+1)); !strings.Contains(got, "示例节点地址不能超过 120 个字符") {
+		t.Errorf("超长地址错误 = %q", got)
+	}
+
+	a := p16NewApp()
+	tt := ui.NewTester(p16TestView(a), 1140, 832)
+	defer tt.Close()
+	st := p16StateOf(a)
+	baseHosts := append([]p16Host(nil), st.hosts...)
+	baseCloud := st.cloudAddr
+
+	// 新增节点：75 个汉字的名称留在弹窗，有明确错误且不新增记录。
+	st.openAdd()
+	st.edName.Set(strings.Repeat("节", nodesHostNameMax+1))
+	st.edDesc.Set("SSH 直连 · 超长名称合成测试")
+	tt.Frame()
+	if err := tt.Click("添加"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "添加节点"); !ok {
+		t.Error("超长名称后添加弹层应保持打开")
+	}
+	if !tt.HasExactText("节点名称不能超过 74 个字符") {
+		t.Errorf("缺少超长名称错误：%q", tt.Texts())
+	}
+	if len(st.hosts) != len(baseHosts) {
+		t.Errorf("超长名称不应新增主机：%d", len(st.hosts))
+	}
+
+	// 新增节点：201 字说明留在弹窗。
+	st.edName.Set("ok-host")
+	st.edDesc.Set(strings.Repeat("说", nodesHostDescMax+1))
+	tt.Frame()
+	if err := tt.Click("添加"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "添加节点"); !ok {
+		t.Error("超长说明后添加弹层应保持打开")
+	}
+	if !tt.HasExactText("连接说明不能超过 200 个字符") {
+		t.Errorf("缺少超长说明错误：%q", tt.Texts())
+	}
+	if len(st.hosts) != len(baseHosts) {
+		t.Errorf("超长说明不应新增主机：%d", len(st.hosts))
+	}
+
+	// 新增节点：含凭据的说明与 URL 被拒绝并提示明确错误。
+	for _, bad := range []string{
+		p142FakeUserInfoURL("https", "user", "pass", "example.invalid/path"),
+		"https://cloud.example.invalid/?token=abc123",
+		"https://cloud.example.invalid/#access_token=abc123",
+		p142FakePrivateKey("OPENSSH"),
+	} {
+		st.edName.Set("cred-host")
+		st.edDesc.Set(bad)
+		tt.Frame()
+		if err := tt.Click("添加"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "添加节点"); !ok {
+			t.Errorf("凭据说明后弹层应保持打开：%q", bad)
+		}
+		if !tt.HasExactText("连接说明不能包含密码、令牌、私钥或带凭据的链接") {
+			t.Errorf("缺少凭据说明错误：%q", tt.Texts())
+		}
+		if len(st.hosts) != len(baseHosts) {
+			t.Errorf("凭据说明不应新增主机：%q", bad)
+		}
+	}
+	// 取消关闭弹层后编辑已有节点：超长名称不改已有名称、说明、连接与测试状态。
+	st.edOpen.Set(false)
+	st.testHost(0)
+	before := st.hosts[0]
+	termBefore := p09StateOf(a).terms[0].label
+	st.openEdit(0)
+	st.edName.Set(strings.Repeat("辑", nodesHostNameMax+1))
+	st.edDesc.Set("改坏的说明")
+	tt.Frame()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "编辑终端主机"); !ok {
+		t.Error("编辑超长名称后弹层应保持打开")
+	}
+	if !tt.HasExactText("节点名称不能超过 74 个字符") {
+		t.Errorf("编辑缺少超长名称错误：%q", tt.Texts())
+	}
+	if st.hosts[0] != before {
+		t.Errorf("编辑校验失败改动了已有记录：%+v -> %+v", before, st.hosts[0])
+	}
+	if p09StateOf(a).terms[0].label != termBefore {
+		t.Errorf("编辑校验失败改动了终端标签：%q", p09StateOf(a).terms[0].label)
+	}
+	st.edOpen.Set(false)
+
+	// 云端示例地址：超长、凭据、查询参数与片段都留在弹窗且不改已保存地址。
+	st.openCloud()
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{strings.Repeat("a", nodesCloudAddrMax+1), "示例节点地址不能超过 120 个字符"},
+		{p142FakeUserInfoURL("https", "user", "pass", "cloud.example.invalid"), "示例节点地址不能包含密码、令牌、私钥或带凭据的链接"},
+		{"https://cloud.example.invalid/?token=abc123", "示例节点地址不能包含密码、令牌、私钥或带凭据的链接"},
+		{"https://cloud.example.invalid/#access_token=abc123", "示例节点地址不能包含密码、令牌、私钥或带凭据的链接"},
+		{p142FakePrivateKey("RSA"), "示例节点地址不能包含密码、令牌、私钥或带凭据的链接"},
+	} {
+		st.cloudAddr = baseCloud
+		st.cloudSaved = false
+		st.cloudDraft.Set(tc.value)
+		tt.Frame()
+		if err := tt.Click("保存"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "配置云端常驻节点"); !ok {
+			t.Errorf("非法地址后弹层应保持打开：%q", tc.value)
+		}
+		if !tt.HasExactText(tc.want) {
+			t.Errorf("缺少地址错误 %q：%q", tc.want, tt.Texts())
+		}
+		if st.cloudAddr != baseCloud || st.cloudSaved {
+			t.Errorf("非法地址改动了已保存示例地址：%q saved=%v", st.cloudAddr, st.cloudSaved)
+		}
+	}
+	// 普通说明与不带凭据的地址放行。
+	st.cloudDraft.Set("https://cloud.example.invalid/docs?tab=usage")
+	tt.Frame()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	if st.cloudAddr != "https://cloud.example.invalid/docs?tab=usage" || !st.cloudSaved {
+		t.Errorf("普通示例地址未保存：%q saved=%v", st.cloudAddr, st.cloudSaved)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "配置云端常驻节点"); ok {
+		t.Error("合法地址保存后弹层应关闭")
+	}
+}
+
+// TestP142PersistenceLimitsTwoProjectsAndLoadRejects 验证最大长度主机名（带
+// 「 · zsh」后缀不超过 80）、p09MaxTerms 已满项目和两个已初始化终端的项目
+// 重启恢复可用；并验证加载前拒绝超长或含凭据的伪造存档。
+func TestP142PersistenceLimitsTwoProjectsAndLoadRejects(t *testing.T) {
+	// 加载前约束与保存前一致：超长、凭据和超长终端标签都拒绝且不覆盖内存状态。
+	probe := newP16State(nil)
+	good := probe.snapshot()
+	for name, mutate := range map[string]func(*nodesSnapshot){
+		"overlong-name": func(doc *nodesSnapshot) {
+			doc.Hosts[0].Name = strings.Repeat("节", nodesHostNameMax+1)
+		},
+		"overlong-desc": func(doc *nodesSnapshot) {
+			doc.Hosts[0].Desc = strings.Repeat("说", nodesHostDescMax+1)
+		},
+		"credential-desc": func(doc *nodesSnapshot) {
+			doc.Hosts[0].Desc = p142FakeUserInfoURL("https", "user", "pass", "example.invalid")
+		},
+		"credential-cloud": func(doc *nodesSnapshot) {
+			doc.CloudAddr = "https://cloud.example.invalid/?token=abc123"
+		},
+		"overlong-cloud": func(doc *nodesSnapshot) {
+			doc.CloudAddr = strings.Repeat("a", nodesCloudAddrMax+1)
+		},
+		"overlong-label": func(doc *nodesSnapshot) {
+			doc.Hosts[0].Name = strings.Repeat("名", nodesHostNameMax+1)
+		},
+	} {
+		bad := good
+		bad.Hosts = append([]p16Host(nil), good.Hosts...)
+		mutate(&bad)
+		raw, err := json.Marshal(bad)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", name, err)
+		}
+		if err := probe.restore(raw); err == nil {
+			t.Errorf("%s 应被加载前校验拒绝", name)
+		}
+		if probe.hosts[0].Name != "prod-srv" || probe.cloudAddr != "cloud-node.demo.invalid" {
+			t.Errorf("%s 拒绝后不应改动内存状态：%+v %q", name, probe.hosts[0], probe.cloudAddr)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "nodes-two-projects.json")
+	a, ws := wsTestAttach(t, path)
+	st := p16StateOf(a)
+	// 默认项目终端已初始化（1 个标签）。
+	defaultState := p09StateOf(a)
+	if len(defaultState.terms) != 1 {
+		t.Fatalf("默认项目初始终端 = %d", len(defaultState.terms))
+	}
+	// 第二个项目已初始化终端并达到 p09MaxTerms = 4。
+	project, err := a.Demo().CreateProject(DefaultProjectConfig("项目甲", "owner/Project-A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := a.Demo().PrimarySession(project.ID)
+	if main == nil || !a.OpenSession(main.ID) {
+		t.Fatal("打开项目甲主会话失败")
+	}
+	projState := p09StateOf(a)
+	for i := 0; i < 3; i++ {
+		p09NewTerminal(projState)
+	}
+	if len(projState.terms) != p09MaxTerms {
+		t.Fatalf("项目甲初始终端 = %d，期望 %d", len(projState.terms), p09MaxTerms)
+	}
+
+	// 添加最大合法长度节点（74 个汉字 -> 标签 80）和第二个节点；说明 200 字，
+	// 云端示例地址 120 字，均在边界内。
+	maxName := strings.Repeat("节", nodesHostNameMax)
+	st.openAdd()
+	st.edName.Set(maxName)
+	st.edDesc.Set(strings.Repeat("说", nodesHostDescMax))
+	st.submitHost()
+	if len(st.hosts) != 3 {
+		t.Fatalf("最大长度主机添加失败：%d", len(st.hosts))
+	}
+	if got := nodesTerminalLabel(st.hosts[2]); len([]rune(got)) != nodesTerminalLabelMax || got != maxName+nodesTerminalSuffix {
+		t.Fatalf("最大长度主机标签 = %q（%d 字符）", got, len([]rune(got)))
+	}
+	st.openAdd()
+	st.edName.Set("second-host")
+	st.edDesc.Set("SSH 直连 · 经由跳板机（本地示例）")
+	st.submitHost()
+	if len(st.hosts) != 4 {
+		t.Fatalf("第二个主机添加失败：%d", len(st.hosts))
+	}
+	maxCloud := strings.Repeat("a", nodesCloudAddrMax-8) + ".invalid"
+	if len([]rune(maxCloud)) != nodesCloudAddrMax {
+		t.Fatalf("云端地址边界构造 = %d", len([]rune(maxCloud)))
+	}
+	st.cloudDraft.Set(maxCloud)
+	st.submitCloud()
+	if st.cloudAddr != maxCloud || !st.cloudSaved {
+		t.Fatalf("边界云端地址未保存：%q", st.cloudAddr)
+	}
+
+	// 默认项目同步两个主机标签（1 -> 3）；达到上限的项目甲保持 4 个标签，
+	// 不写入第 5 个导致校验失败。
+	if len(defaultState.terms) != 3 {
+		t.Fatalf("默认项目终端 = %d，期望 3", len(defaultState.terms))
+	}
+	if got := defaultState.terms[1].label; got != maxName+nodesTerminalSuffix {
+		t.Errorf("默认项目最大长度标签 = %q", got)
+	}
+	if len(projState.terms) != p09MaxTerms {
+		t.Fatalf("达到上限的项目终端被改动：%d", len(projState.terms))
+	}
+	if err := ws.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	// 重启恢复：两个已初始化终端的项目都可用，记录有效且不进入只读。
+	a2, ws2 := wsTestAttach(t, path)
+	if status := ws2.Status(); status.LastError != "" || status.ReadOnly {
+		t.Fatalf("重启状态异常：%+v", status)
+	}
+	st2 := p16StateOf(a2)
+	if len(st2.hosts) != 4 || st2.hosts[2].Name != maxName || st2.hosts[3].Name != "second-host" || st2.cloudAddr != maxCloud {
+		t.Fatalf("重启后主机/地址 = %+v %q", st2.hosts, st2.cloudAddr)
+	}
+	if !a2.OpenProjectMain(ContactBotID) {
+		t.Fatal("重启后打开默认项目失败")
+	}
+	def2 := p09StateOf(a2)
+	if len(def2.terms) != 3 || def2.terms[1].label != maxName+nodesTerminalSuffix {
+		t.Fatalf("重启后默认项目终端 = %+v", def2.terms)
+	}
+	main2 := a2.Demo().PrimarySession(project.ID)
+	if main2 == nil || !a2.OpenSession(main2.ID) {
+		t.Fatal("重启后打开项目甲失败")
+	}
+	proj2 := p09StateOf(a2)
+	if len(proj2.terms) != p09MaxTerms {
+		t.Fatalf("重启后项目甲终端 = %d，期望 %d", len(proj2.terms), p09MaxTerms)
+	}
+	// 重启后编辑最大长度主机为短名：两项目同步不超限且再次保存恢复干净。
+	st2.openEdit(2)
+	st2.edName.Set("短名")
+	st2.submitHost()
+	if st2.hosts[2].Name != "短名" {
+		t.Fatalf("重启后编辑主机失败：%+v", st2.hosts[2])
+	}
+	if !a2.OpenProjectMain(ContactBotID) {
+		t.Fatal("重新打开默认项目失败")
+	}
+	if got := p09StateOf(a2).terms[1].label; got != "短名"+nodesTerminalSuffix {
+		t.Errorf("编辑后默认项目标签 = %q", got)
+	}
+	if err := ws2.Flush(); err != nil {
+		t.Fatalf("flush after edit: %v", err)
+	}
+	a3, ws3 := wsTestAttach(t, path)
+	if status := ws3.Status(); status.LastError != "" || status.ReadOnly {
+		t.Fatalf("再次重启状态异常：%+v", status)
+	}
+	if !a3.OpenProjectMain(ContactBotID) {
+		t.Fatal("再次重启打开默认项目失败")
+	}
+	if got := p09StateOf(a3).terms[1].label; got != "短名"+nodesTerminalSuffix {
+		t.Errorf("再次重启默认项目标签 = %q", got)
+	}
+	if len(p09StateOf(a3).terms) != 3 {
+		t.Errorf("再次重启默认项目终端 = %d", len(p09StateOf(a3).terms))
 	}
 }
