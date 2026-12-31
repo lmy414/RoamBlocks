@@ -1534,6 +1534,10 @@ func (d *Demo) SimulateTaskExecution(taskID string) bool {
 	if rec.SubmittedAt != "" {
 		return true
 	}
+	// #143：执行前经过用量账本的模型与预算准入，被暂停时真正阻止本次执行。
+	if _, decision := d.RecordTaskExecutionUsage(t.ID); !decision.Allowed {
+		return false
+	}
 	num := taskNumber(t.ID)
 	commitSeq := 1
 	commitID := ""
@@ -1725,6 +1729,10 @@ func (d *Demo) ReviewTask(taskID string, round int, passed bool, note string) bo
 		return false
 	}
 	authorID, author, reviewerID, reviewer := d.reviewIdentity(t)
+	// #143：审查同样计入任务预算与逐轮用量，准入被拒时不改变任务状态。
+	if _, decision := d.RecordTaskReviewUsage(t.ID, round, passed, reviewerID); !decision.Allowed {
+		return false
+	}
 	rec.Review = &TaskReview{
 		Round:      round,
 		ReviewerID: reviewerID,

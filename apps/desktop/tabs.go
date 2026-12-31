@@ -394,6 +394,9 @@ func tabsTopKey(a *App, page int, st *tabsState) string {
 			}
 			fmt.Fprintf(&b, "%s:%s:%s:", s.ID, s.Kind, title)
 		}
+		if rem := d.UsageReminder(); rem.Text != "" {
+			fmt.Fprintf(&b, "usage:%s:%s|", rem.Level, rem.Text)
+		}
 	}
 	return b.String()
 }
@@ -479,6 +482,11 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 				}
 				tabsPlusButton(a, p)
 			})
+		})
+
+		// #143 80% / 超限用量提醒：达到阈值时在顶栏轻提示，不中断当前任务。
+		ui.Show(func() bool { return !narrow() }, func() {
+			usageTopReminder(a, p)
 		})
 
 		// Right-panel toggle: the shell hides the panel on narrow windows,

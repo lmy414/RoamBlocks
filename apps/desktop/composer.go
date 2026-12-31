@@ -611,6 +611,8 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if msg == nil {
 		return true
 	}
+	// #143：消息只使用合成用量，手动对话计入共享用量账本，超限时仍可继续。
+	d.SimulateChatUsage(conv.session, "chat:"+msg.ID)
 	if len(citations) > 0 {
 		msg.Citations = append([]MemoryCitation(nil), citations...)
 		d.Touch()
