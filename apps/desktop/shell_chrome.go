@@ -62,14 +62,14 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 			back.Children(func() {
 				icon("arrow-left", 15, p.Muted)
 				ui.Text("返回工作台").Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.NoWrap(true),
 				)
 			})
 			ui.Text("/").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.TextColor(p.Strong), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Strong), s.NoWrap(true),
 			)
 			ui.Text(title).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Semibold), s.TextColor(p.Ink), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Semibold), s.TextColor(p.Ink), s.NoWrap(true),
 			)
 		})
 	})
@@ -95,7 +95,7 @@ func drawTopFallback(a *App, th shellColors, size ui.Reader[ui.Size]) {
 		)).Children(func() {
 			avatar(true, 16)
 			ui.Text("Mio").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(p.Ink), s.NoWrap(true),
 			)
 		})
@@ -135,7 +135,7 @@ func drawPaneToolsFallback(a *App, th shellColors) {
 		s.Padding(8, 10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 	)).Children(func() {
 		ui.Text("右侧面板").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.TextColor(p.Subtle), s.NoWrap(true),
 		)
 		closeBtn := ui.Row().Style(s.Of(

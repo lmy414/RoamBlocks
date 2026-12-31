@@ -274,14 +274,14 @@ func p11MissingPage(a *App, c Colors) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line), s.NoShrink(true),
 	).Children(func() {
 		p11BackButton(a, c)
-		ui.Text("/").Style(s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(c.Strong))
+		ui.Text("/").Style(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(c.Strong))
 		ui.Text("任务不存在").Style(
-			s.FontSize(17), s.FontWeight(s.Semibold), s.LetterSpacing(-0.34), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(17)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.34), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 	})
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(20, 28, 24)).Children(func() {
 		ui.Text("未找到任务记录，请返回看板重新选择。").Style(
-			s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 	})
 }
@@ -301,7 +301,7 @@ func p11BackButton(a *App, c Colors) ui.Element {
 func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 	compact := p11Compact()
 	titleStyle := []s.Attr{
-		s.FontSize(17), s.FontWeight(s.Semibold), s.LetterSpacing(-0.34), s.LineHeight(1.5),
+		s.FontSize(kitFont(17)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.34), s.LineHeight(1.5),
 		s.TextColor(c.Ink), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0),
 	}
 	actions := func() {
@@ -322,7 +322,7 @@ func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Width(s.Fill), s.MinWidth(0),
 			).Children(func() {
 				p11BackButton(a, c)
-				ui.Text("/").Style(s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(c.Strong), s.NoShrink(true))
+				ui.Text("/").Style(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(c.Strong), s.NoShrink(true))
 				ui.Text(t.ID + " " + t.Title).Style(titleStyle...)
 			})
 			ui.Row().Style(
@@ -346,7 +346,7 @@ func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 			s.Grow(1), s.MinWidth(0),
 		).Children(func() {
 			p11BackButton(a, c)
-			ui.Text("/").Style(s.FontSize(kitSizeBody), s.LineHeight(1.5), s.TextColor(c.Strong), s.NoShrink(true))
+			ui.Text("/").Style(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(c.Strong), s.NoShrink(true))
 			ui.Text(t.ID + " " + t.Title).Style(titleStyle...)
 			p11Status(t, c)
 		})
@@ -368,7 +368,7 @@ func p11Status(t *Task, c Colors) ui.Element {
 				kitSpinRing()
 				shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
 				ui.Text(text).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(func() s.Color {
 						k := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(shimmer.Get())))
 						return c.Muted.Mix(c.Ink, k)
@@ -378,24 +378,24 @@ func p11Status(t *Task, c Colors) ui.Element {
 				return
 			}
 			kitDot(false, kitToneLive)
-			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
+			ui.Text(text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		case kitToneWarn:
 			if t.Status == TaskReviewing {
 				kitBeacon(false, kitToneWarn)
 			} else {
 				kitDot(false, kitToneWarn)
 			}
-			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
+			ui.Text(text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		case kitToneOK:
 			kitDot(false, kitToneOK)
-			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
+			ui.Text(text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		default:
 			if t.Status == TaskQueued {
 				taskQueuedMark(c)
 			} else if t.Status == TaskCancelled {
 				kitDot(false, kitToneNeutral)
 			}
-			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
+			ui.Text(text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		}
 	})
 }
@@ -443,14 +443,14 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	ui.Popover(btn, st.returnOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("退回修改？").Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		hint := "状态将回到进行中，轮次 +1。"
 		if flow {
 			hint = "状态将回到进行中，轮次 +1，沿用原执行会话；本轮验收标准需重新勾选。"
 		}
 		ui.Text(hint).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		p11PopInput(st, "退回原因（可选）", "退回原因", c).OnSubmit(confirm)
 		ui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
@@ -519,14 +519,14 @@ func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	ui.Popover(btn, st.acceptOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("验收结案？").Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		text := "全部验收标准标记为完成，状态改为已完成。"
 		if flow {
 			text = "全部验收条件已满足，状态改为已完成。"
 		}
 		ui.Text(text).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		p11PopInput(st, "验收意见（可选）", "验收意见", c).OnSubmit(confirm)
 		ui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
@@ -555,7 +555,7 @@ func p11PopInput(st *p11State, placeholder, label string, c Colors) *ui.TextInpu
 	in.Label(label).Style(
 		s.Width(s.Fill), s.Height(kitInputHeight), s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(c.Ink), s.PlaceholderColor(c.Subtle),
 		s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
 		s.Hover(s.BorderColor(c.Ink.Alpha(0.28))),
@@ -571,7 +571,7 @@ func p11PopCancel(label string, open *ui.Signal[bool]) {
 	btn.Style(
 		s.Height(28), s.Padding(0, 10), s.Radius(kitRadiusSmall),
 		s.Background(c.Veil(0.06)), s.Cursor(s.CursorPointer),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Muted),
 		s.Hover(s.Background(c.Veil(0.10)), s.TextColor(c.Ink)),
 		s.Pressed(s.Scale(0.96)),
@@ -587,7 +587,7 @@ func p11PopConfirm(label string, onClick func()) {
 	btn.Style(
 		s.Height(28), s.Padding(0, 10), s.Radius(kitRadiusSmall),
 		s.Background(c.Ink), s.Cursor(s.CursorPointer),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Ground),
 		s.Hover(s.Opacity(0.9)),
 		s.Pressed(s.Scale(0.96)),
@@ -649,13 +649,13 @@ func p11Facts(a *App, d *Demo, t *Task, c Colors) {
 				owner = "—"
 			}
 			ui.Text(owner).Style(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 				s.TextColor(c.Ink), s.SingleLine(true),
 			)
 		})
 		p11KVRow("关联会话", c, func() {
 			if t.RelatedLabel == "" || t.SessionID == "" {
-				ui.Text("—").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
+				ui.Text("—").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted))
 				return
 			}
 			link := ui.ButtonBase().Label("打开关联会话 " + t.RelatedLabel).OnClick(func() {
@@ -672,7 +672,7 @@ func p11Facts(a *App, d *Demo, t *Task, c Colors) {
 				}
 				icon(ic, 13, c.Muted)
 				ui.Text(t.RelatedLabel).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Ink), s.SingleLine(true),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Ink), s.SingleLine(true),
 				)
 				icon("arrow-up-right", 12, c.Muted)
 			})
@@ -680,14 +680,14 @@ func p11Facts(a *App, d *Demo, t *Task, c Colors) {
 		if taskIsFlow(t) {
 			p11KVRow("执行进度", c, func() {
 				ui.Text(taskProgressSummary(d, t)).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted),
 					s.FontFeatures("tnum"), s.SingleLine(true),
 				)
 			})
 		}
 		p11KVRow("工作树", c, func() {
 			if t.Worktree == "" {
-				ui.Text("—").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
+				ui.Text("—").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted))
 				return
 			}
 			ui.Text(t.Worktree).Style(
@@ -705,7 +705,7 @@ func p11Facts(a *App, d *Demo, t *Task, c Colors) {
 				tone = kitToneWarn
 			}
 			kitDot(false, tone)
-			ui.Text(line).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
+			ui.Text(line).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Muted))
 		})
 	})
 }
@@ -717,7 +717,7 @@ func p11KVRow(label string, c Colors, children func()) {
 	).Children(func() {
 		ui.Box().Style(s.Width(82), s.NoShrink(true)).Children(func() {
 			ui.Text(label).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
 			)
 		})
 		ui.Row().Style(
@@ -733,12 +733,12 @@ func p11Criteria(d *Demo, t *Task, st *p11State, c Colors) {
 		kitSectionTitle(false, title).Style(s.LineHeight(1.5))
 		if taskIsFlow(t) {
 			ui.Text("每轮需重新勾选全部验收标准，修改标准文字会清除该项勾选。").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			)
 		}
 		if len(t.Criteria) == 0 {
 			ui.Text("暂无验收标准。").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.Padding(10, 0),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.Padding(10, 0),
 			)
 		} else {
 			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
@@ -784,7 +784,7 @@ func p11CriterionRow(d *Demo, t *Task, index int, c Colors) {
 			color = c.Muted
 		}
 		ui.Text(cr.Text).Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Regular), s.LineHeight(1.5),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Regular), s.LineHeight(1.5),
 			s.TextColor(color), s.Grow(1), s.MinWidth(0),
 		)
 	})
@@ -798,7 +798,7 @@ func p11BackgroundBlock(t *Task, st *p11State, c Colors) {
 		s.Width(s.Fill), s.Direction(s.Vertical), s.MarginTop(12),
 	).Children(func() {
 		textStyle := []s.Attr{
-			s.FontSize(kitSizeCaption), s.LineHeight(1.65), s.TextColor(c.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.65), s.TextColor(c.Subtle),
 		}
 		if open {
 			ui.Box().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
@@ -823,7 +823,7 @@ func p11BackgroundBlock(t *Task, st *p11State, c Colors) {
 		).Children(func() {
 			icon(chevron, 12, c.Muted)
 			ui.Text(label).Style(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 				s.TextColor(c.Muted), s.SingleLine(true),
 			)
 		})
@@ -838,7 +838,7 @@ func p11Timeline(d *Demo, t *Task, st *p11State, c Colors) {
 		events := d.TaskEvents(t.ID, EventViewRound)
 		if len(events) == 0 {
 			ui.Text("还没有执行记录。").Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.Padding(4, 0),
+				s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.Padding(4, 0),
 			)
 			return
 		}
@@ -861,7 +861,7 @@ func p11Timeline(d *Demo, t *Task, st *p11State, c Colors) {
 			).Children(func() {
 				icon("chevron-down", 12, c.Muted)
 				ui.Text(label).Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 					s.TextColor(c.Muted), s.SingleLine(true),
 				)
 			})
@@ -881,16 +881,16 @@ func p11EventRow(ev TaskEvent, c Colors) {
 				s.Justify(s.SpaceBetween), s.Gap(8),
 			).Children(func() {
 				ui.Text(ev.Author).Style(
-					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5),
+					s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 					s.TextColor(c.Ink), s.SingleLine(true), s.MinWidth(0),
 				)
 				ui.Text(ev.Time).Style(
-					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+					s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 					s.FontFeatures("tnum"), s.NoShrink(true),
 				)
 			})
 			ui.Text(ev.Text).Style(
-				s.FontSize(kitSizeCaption), s.TextColor(c.Muted), s.LineHeight(1.55), s.MarginTop(2),
+				s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.LineHeight(1.55), s.MarginTop(2),
 			)
 		})
 	})
@@ -911,7 +911,7 @@ func p11AuthorAvatar(authorID string, size float32, c Colors) {
 			s.Background(c.Ink),
 		).Children(func() {
 			ui.Text("M").Style(
-				s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold), s.TextColor(c.Ground), s.SingleLine(true),
+				s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ground), s.SingleLine(true),
 			)
 		})
 	}
@@ -947,16 +947,16 @@ func p11PanelHead(t *Task, c Colors) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line), s.NoShrink(true),
 	).Children(func() {
 		ui.Text("交付与检查").Style(
-			s.FontSize(kitSizeBody), s.FontWeight(s.Semibold), s.LineHeight(1.5),
+			s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Semibold), s.LineHeight(1.5),
 			s.TextColor(c.Ink), s.SingleLine(true),
 		)
 		if t == nil {
-			ui.Text("—").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle))
+			ui.Text("—").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle))
 			return
 		}
 		label, tone := p11ChecksSummary(t)
 		ui.Text(label).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.FontFeatures("tnum"),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.FontFeatures("tnum"),
 			s.TextColor(p11ToneText(tone, c)), s.NoShrink(true), s.SingleLine(true),
 		)
 	})
@@ -969,7 +969,7 @@ func p11PanelBody(t *Task, c Colors) {
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(14)).Children(func() {
 			if t == nil {
-				ui.Text("未找到任务记录。").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle))
+				ui.Text("未找到任务记录。").Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle))
 				return
 			}
 			p11ChecksSection(t, c)
@@ -994,7 +994,7 @@ func p11ChecksSection(t *Task, c Colors) {
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 				).Children(func() {
 					ui.Text(chk.Name).Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Ink),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Ink),
 						s.SingleLine(true), s.MinWidth(0),
 					)
 					col := c.Muted
@@ -1002,7 +1002,7 @@ func p11ChecksSection(t *Task, c Colors) {
 						col = kitToneText(false, kitToneOK)
 					}
 					ui.Text(chk.Result).Style(
-						s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.FontFeatures("tnum"),
+						s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.FontFeatures("tnum"),
 						s.TextColor(col), s.NoShrink(true), s.SingleLine(true),
 					)
 				})
@@ -1027,18 +1027,18 @@ func p11FilesSection(t *Task, c Colors) {
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 				).Children(func() {
 					ui.Text(f.Path).Style(
-						s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(c.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 					)
 					ui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
 					).Children(func() {
 						ui.Text("+"+strconv.Itoa(f.Add)).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.FontFeatures("tnum"), s.TextColor(kitToneColor(false, kitToneOK)),
 						)
 						ui.Text("-"+strconv.Itoa(f.Del)).Style(
-							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.FontFeatures("tnum"), s.TextColor(kitToneColor(false, kitToneErr)),
 						)
 					})
@@ -1053,7 +1053,7 @@ func p11PanelEmpty(text string, c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Padding(10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
-		ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle))
+		ui.Text(text).Style(s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle))
 	})
 }
 
@@ -1082,7 +1082,7 @@ func p11NoteInput(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 		input.Label("添加验收意见或退回原因").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0),
 			s.Background(s.Transparent), s.BorderWidth(0), s.Radius(0),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.TextColor(c.Ink), s.PlaceholderColor(c.Subtle),
 			s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
 		)

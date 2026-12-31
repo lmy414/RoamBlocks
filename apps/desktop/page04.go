@@ -180,7 +180,7 @@ func p04Board(a *App, c Colors, listW, window ui.Reader[ui.Size]) {
 func p04Empty(c Colors) {
 	ui.Text("没有符合筛选条件的任务。").Style(
 		s.Width(s.Fill), s.Padding(32, 8), s.TextAlign(s.Center),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(c.Subtle),
 	)
 }
@@ -196,14 +196,14 @@ func p04Head(a *App, st *p04State, c Colors) {
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Baseline), s.Gap(10), s.MinWidth(0)).Children(func() {
 			ui.Text("看板").Style(
-				s.Font(kitFontSans), s.FontSize(18), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(18)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.36), s.TextColor(c.Ink), s.SingleLine(true),
 			)
 			ui.Text(func() string {
 				a.DemoVersion().Get()
 				return strconv.Itoa(len(a.Demo().Tasks)) + " 项"
 			}).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"), s.SingleLine(true),
 			)
 		})
@@ -232,7 +232,7 @@ func p04Seg(a *App, c Colors) {
 				s.Height(24), s.Padding(0, 10), s.Radius(5), s.NoShrink(true),
 				s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Background(s.Transparent), s.TextColor(c.Subtle),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5),
 				s.Cursor(s.CursorPointer), p04Wash,
 				s.Hover(s.Background(s.Transparent), s.TextColor(c.Muted)),
@@ -313,7 +313,7 @@ func p04Group(a *App, d *Demo, g TaskGroup, c Colors, compact func() bool) {
 				}
 			})
 			ui.Text(strconv.Itoa(len(g.Tasks))).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(c.Subtle), s.FontFeatures("tnum"),
 			)
 		})
@@ -326,7 +326,7 @@ func p04Group(a *App, d *Demo, g TaskGroup, c Colors, compact func() bool) {
 // p04GroupLabel 是分组标题：12px medium，三级文字色（.kb-head）。
 func p04GroupLabel(label string, c Colors) {
 	ui.Text(label).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
 	)
 }
@@ -336,7 +336,7 @@ func p04GroupLabel(label string, c Colors) {
 func p04Shimmer(label string, c Colors) {
 	wave := ui.Loop(2400*time.Millisecond, ui.Linear)
 	ui.Text(label).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.SingleLine(true),
 		s.TextColor(func() s.Color {
 			k := math.Abs(2*float64(wave.Get()) - 1) // 1 → 0 → 1
@@ -374,7 +374,7 @@ func p04RowStyle(c Colors, compact func() bool) s.Attr {
 		s.Align(s.Center), s.AlignContent(s.Center),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 		s.Background(s.Transparent), s.TextColor(c.Ink),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 		s.Cursor(s.CursorPointer), p04Wash,
 		s.Hover(s.Background(c.Hover())),
 		s.Pressed(s.Background(c.Active())),
@@ -392,24 +392,24 @@ func p04Row(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 	})
 	row.Children(func() {
 		ui.Text(t.ID).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.SingleLine(true),
 		)
 		if taskIsFlow(t) {
 			ui.Column().Style(s.Direction(s.Vertical), s.MinWidth(0), s.Gap(0)).Children(func() {
 				ui.Text(t.Title).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 					s.TextColor(c.Ink), s.SingleLine(true),
 				)
 				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
 					ui.Text(taskProgressSummary(d, t)).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 						s.FontFeatures("tnum"), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					)
 					edit := ui.ButtonBase().Label("编辑任务 "+t.ID).Style(
 						s.Height(20), s.Padding(0, 6), s.Radius(kitRadiusSmall), s.NoShrink(true),
 						s.Background(s.Transparent), s.Cursor(s.CursorPointer),
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 						s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 						s.Pressed(s.Background(c.Active())),
 					).OnClick(func() { taskEditOpen(a, d, t.ID) })
@@ -419,7 +419,7 @@ func p04Row(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 			})
 		} else {
 			ui.Text(t.Title).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.SingleLine(true),
 			)
 		}
@@ -433,13 +433,13 @@ func p04Row(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 		owner.Children(func() {
 			avatar(t.OwnerID == ContactMioID, 18)
 			ui.Text(t.Owner).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 				s.SingleLine(true),
 			).Hidden(func() bool { return compact() })
 		})
 		p04SessionChip(a, d, t, c, compact)
 		ui.Text(t.Time).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.TextAlign(s.End), s.Width(s.Fill), s.SingleLine(true),
 		)
 	})
@@ -458,7 +458,7 @@ func p04SessionChip(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 		s.Height(26), s.Padding(0, 8), s.Radius(kitRadiusSmall), s.MinWidth(0),
 		s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Background(s.Transparent), s.TextColor(c.Subtle),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 		s.Cursor(s.CursorPointer), p04Wash,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
@@ -471,7 +471,7 @@ func p04SessionChip(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 	chip.Children(func() {
 		icon(t.SessionIcon, 12, c.Subtle)
 		ui.Text(t.SessionLabel).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.SingleLine(true),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.SingleLine(true),
 		).Hidden(func() bool { return compact() })
 	})
 }
@@ -509,7 +509,7 @@ func p04Pager(a *App, c Colors) {
 			s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line),
 		).Role(ui.RoleNavigation).Label("看板分页").Children(func() {
 			ui.Text(p04RangeText(v)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"), s.SingleLine(true),
 			)
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
@@ -520,7 +520,7 @@ func p04Pager(a *App, c Colors) {
 					if slot == 0 {
 						ui.Text("…").Style(
 							s.Width(12), s.NoShrink(true), s.TextAlign(s.Center),
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 						)
 						continue
 					}
@@ -575,7 +575,7 @@ func p04PageButton(page int, current bool, c Colors, onClick func()) {
 		s.Align(s.Center), s.Justify(s.Center),
 		s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Background(s.Transparent), s.TextColor(c.Muted),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontFeatures("tnum"),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontFeatures("tnum"),
 		s.Cursor(s.CursorPointer), p04Wash,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),

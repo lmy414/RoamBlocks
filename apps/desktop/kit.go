@@ -73,11 +73,21 @@ var (
 // palette returns the Mio colors for the appearance: light is page 01,
 // dark is pages 02–18. The returned Colors is the kit's own value, so
 // Colors' methods (Hover, Active, Veil, OnAccent) know the appearance.
-func palette(light bool) Colors {
+// paletteBase returns the raw Mio colors of one appearance, without the
+// global appearance override. Tests and style caches use it directly.
+func paletteBase(light bool) Colors {
 	if light {
 		return lightColors
 	}
 	return darkColors
+}
+
+// palette returns the Mio colors for the appearance requested by the design
+// (light is page 01, dark is pages 02–18). When the app has an active
+// appearance preference (#145), light/dark/system overrides the per-page
+// design hint so every page tool and dialog follows the same theme.
+func palette(light bool) Colors {
+	return paletteBase(effectiveLight(light))
 }
 
 // IsLight reports whether c is the light palette returned by palette(true).
@@ -168,6 +178,12 @@ func kitEaseInset() ui.Easing { return ui.CubicBezier(0.32, 0.72, 0, 1) }
 // while a view is made, or ui.Themed(kitTheme(light)).
 func kitTheme(light bool) *ui.Theme {
 	p := palette(light)
+	return kitThemeFor(p, appearanceFontScale())
+}
+
+// kitThemeFor builds the MyGo theme for one palette and font scale.
+func kitThemeFor(p Colors, fontScale float32) *ui.Theme {
+	light := p.IsLight()
 	var base *ui.Theme
 	if light {
 		base = ui.LightTheme()
@@ -199,7 +215,7 @@ func kitTheme(light bool) *ui.Theme {
 	t.Scrollbar = p.Muted.Alpha(0.35)
 	t.Radius = 8
 	t.Font = kitFontSans
-	t.FontSize = kitSizeBody
+	t.FontSize = kitSizeBody * fontScale
 	t.Spacing = 4
 	return &t
 }
@@ -215,7 +231,7 @@ func kitDivider(light bool) ui.Element {
 // it with s.Grow(1), s.MinWidth(0) or a fixed width as the shell lays out.
 func kitCardStyle(light bool) s.Attr {
 	p := palette(light)
-	if light {
+	if p.IsLight() {
 		return s.Of(
 			s.Direction(s.Vertical), s.Background(p.Card), s.Radius(kitRadiusCard), s.Overflow(s.Clip),
 			s.Shadow(s.BoxShadow{Spread: 1, Color: p.Line}),
@@ -229,4 +245,13 @@ func kitCardStyle(light bool) s.Attr {
 func kitWellStyle(light bool) s.Attr {
 	p := palette(light)
 	return s.Of(s.Background(p.Well), s.Radius(10), s.BorderWidth(1), s.BorderColor(p.Strong))
+}
+
+// proseInkFor returns the running-text color: the palette ink on light and
+// the design's softer #E4E4E7 on dark.
+func proseInkFor(p Colors) s.Color {
+	if p.IsLight() {
+		return p.Ink
+	}
+	return s.Hex("#E4E4E7")
 }

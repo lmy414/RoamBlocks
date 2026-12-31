@@ -153,11 +153,11 @@ func dynamicSessionContext(a *App, sess *Session, c Colors) {
 			iconName := dynamicRoleIcon(role)
 			icon(iconName, 13, c.Muted)
 			ui.Text(SessionRoleDisplay(role)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.NoWrap(true),
 			)
 			ui.Text("·").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.NoWrap(true),
 			)
 			ui.Dynamic(func() {
 				_ = a.DemoVersion().Get()
@@ -174,18 +174,18 @@ func dynamicSessionContext(a *App, sess *Session, c Colors) {
 				}
 				p12Avatar(avatarID, 16)
 				ui.Text(name).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 					s.NoWrap(true), s.MaxLines(1),
 				)
 				if d.ProjectListenerPaused(sess.ContactID) && role == RoleListener {
 					ui.Text("· 监听已暂停").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle), s.NoWrap(true),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.NoWrap(true),
 					)
 				}
 			})
 		})
 		ui.Text("仅本地模拟").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle), s.NoWrap(true),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.NoWrap(true),
 		)
 	})
 }
@@ -220,11 +220,11 @@ func dynamicSessionChat(a *App, sess *Session, c Colors) {
 						s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
 					).Children(func() {
 						ui.Text(fmt.Sprintf("已进入 %s · %s（本地模拟）", name, role)).Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 							s.TextColor(c.Ink),
 						)
 						ui.Text("在下方输入消息即可查看本地模拟回复；草稿与消息按会话独立保存，不会连接真实模型、终端、文件或后端。").Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.6), s.TextColor(c.Muted),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.6), s.TextColor(c.Muted),
 						)
 					})
 				})
@@ -240,14 +240,14 @@ func dynamicSessionChat(a *App, sess *Session, c Colors) {
 						ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End)).Children(func() {
 							ui.Text(text).Selectable().Style(
 								s.MaxWidth(composerBubbleMax), s.Background(c.Elevated), s.Padding(10, 14),
-								s.Radius(12), s.Font(kitFontSans), s.FontSize(kitSizeBody),
+								s.Radius(12), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 								s.LineHeight(1.55), s.TextColor(c.Ink),
 							)
 						})
 						continue
 					}
 					ui.Text(text).Selectable().Style(
-						s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
+						s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 						s.LineHeight(1.65), s.TextColor(c.Ink),
 					)
 				}

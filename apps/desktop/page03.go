@@ -270,7 +270,7 @@ func p03ToolRow(c Colors, b Block) {
 		}
 		icon(iconName, 14, c.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(p03LineHeight),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(p03LineHeight),
 			s.TextColor(c.Muted), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"),
 		)
 		ui.Row().Style(
@@ -307,7 +307,7 @@ func p03ToolBlock(c Colors, b Block) {
 			}
 			icon(iconName, 14, c.Muted)
 			ui.Text(b.Text).Style(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(p03LineHeight),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(p03LineHeight),
 				s.TextColor(c.Ink), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"),
 			)
 			ui.Row().Style(
@@ -334,7 +334,7 @@ func p03ToolBlock(c Colors, b Block) {
 				s.PaddingTop(10), s.PaddingLeft(12), s.PaddingRight(12), s.PaddingBottom(10),
 			).Children(func() {
 				ui.Text(strings.Join(b.Output, "\n")).Selectable().Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.65),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.65),
 					s.TextColor(c.Muted),
 				)
 			})
@@ -364,7 +364,7 @@ func p03Prose(c Colors, text string) {
 		return
 	}
 	codeStyle := s.Of(
-		s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 		s.Background(c.Veil(0.06)), s.Padding(1, 5), s.Radius(4),
 	)
 	inline := []string{"1440×900", "390×844"}
@@ -383,8 +383,8 @@ func p03Prose(c Colors, text string) {
 			rest = rest[idx+len(token):]
 		}
 	}).Style(
-		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
-		s.LineHeight(1.65), s.TextColor(p03ProseColor),
+		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+		s.LineHeight(1.65), s.TextColor(proseInkFor(c)),
 	)
 }
 
@@ -460,7 +460,7 @@ func p03ApprovalCard(a *App, c Colors, ap *Approval) {
 					kitDot(false, tone)
 				}
 				ui.Text(status).Role(ui.RoleStatus).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(p03LineHeight), s.TextColor(kitToneText(false, tone)), s.NoWrap(true),
 				)
 			})
@@ -539,7 +539,7 @@ func p03ExecutionStatus(c Colors, text string, tone kitTone, running bool) {
 			kitDot(false, tone)
 		}
 		ui.Text(text).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(p03LineHeight), s.TextColor(kitToneText(false, tone)),
 			s.Grow(1), s.MinWidth(0),
 		)
@@ -564,7 +564,7 @@ func p03ApprovalLine(c Colors, label, value string, mono, tnum bool) {
 		switch {
 		case mono:
 			valStyle = s.Of(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(p03LineHeight),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(p03LineHeight),
 				s.TextColor(c.Ink),
 			)
 		case tnum:
@@ -627,7 +627,7 @@ func p03MessageText(m *Message) string {
 // p03Type 是本页的常规文字样式：套件字体、字号、字重、颜色与定稿 1.5 行高。
 func p03Type(size float32, weight s.Weight, col s.Color) s.Attr {
 	return s.Of(
-		s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight),
+		s.Font(kitFontSans), s.FontSize(kitFont(size)), s.FontWeight(weight),
 		s.TextColor(col), s.LineHeight(p03LineHeight),
 	)
 }

@@ -279,12 +279,12 @@ func p01RunningPanel(a *App, open *ui.Signal[bool], p Colors, panel ui.Element) 
 		d := a.Demo()
 		tasks := d.BackgroundRunningTasks()
 		ui.Text("运行中的任务").Style(
-			s.Padding(4, 6), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Padding(4, 6), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		if len(tasks) == 0 {
 			ui.Text("当前没有进行中的任务。").Style(
-				s.Padding(6, 8), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Padding(6, 8), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.LineHeight(1.5), s.TextColor(p.Muted),
 			)
 			return
@@ -308,11 +308,11 @@ func p01RunningPanel(a *App, open *ui.Signal[bool], p Colors, panel ui.Element) 
 				kitSpinRing()
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
 					ui.Text(t.ID+" "+t.Title).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 						s.LineHeight(1.5), s.TextColor(p.Ink), s.SingleLine(true),
 					)
 					ui.Text(t.SessionLabel).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.LineHeight(1.5), s.TextColor(p.Subtle), s.SingleLine(true),
 					)
 				})
@@ -327,7 +327,7 @@ func p01RunningPanel(a *App, open *ui.Signal[bool], p Colors, panel ui.Element) 
 func p01Shimmer(text string, p Colors, tnum bool) ui.Element {
 	wave := ui.Loop(2400*time.Millisecond, ui.Linear)
 	attrs := []s.Attr{
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(func() s.Color {
 			k := 1 - math.Abs(2*float64(wave.Get())-1)
 			return p.Muted.Mix(p.Ink, float32(k))
@@ -353,7 +353,7 @@ func p01SeedMessage(a *App, m *Message, light bool, p Colors, st *p01State) {
 			ui.Text(text).Selectable().Style(
 				s.MaxWidth(p01UserBubbleMax), s.Background(p.Elevated), s.TextColor(p.Ink),
 				s.Padding(10, 14), s.Radius(12), s.Font(kitFontSans),
-				s.FontSize(kitSizeBody), s.LineHeight(1.55),
+				s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.55),
 			)
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 				if focused {
@@ -373,11 +373,11 @@ func p01SeedMessage(a *App, m *Message, light bool, p Colors, st *p01State) {
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(p.Ink),
 			)
 			ui.Text(m.Time).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			)
 			if focused {
@@ -425,12 +425,12 @@ func p01StepLink(a *App, m *Message, b Block, key string, light bool, p Colors, 
 	btn.Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.AlignSelf(s.Start),
 		s.Padding(0), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		s.Cursor(s.CursorPointer), p01Wash,
 		s.Hover(s.TextColor(p.Muted)),
 	).Children(func() {
 		ui.Text(b.Text).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Subtle), s.NoWrap(true),
 		)
 		icon("chevron-right", 13, p.Subtle)
@@ -443,7 +443,7 @@ func p01StepLink(a *App, m *Message, b Block, key string, light bool, p Colors, 
 		)
 		panel.Role(ui.RoleDialog).Label("工作步骤")
 		ui.Text("工作步骤").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		rows := 0
@@ -456,7 +456,7 @@ func p01StepLink(a *App, m *Message, b Block, key string, light bool, p Colors, 
 		}
 		if rows == 0 {
 			ui.Text("这条回复没有记录工具步骤。").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),
 			)
 		}
 	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 6})
@@ -471,12 +471,12 @@ func p01StepRow(b Block, p Colors) {
 		}
 		icon(ic, 14, p.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 			s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 		)
 		if b.Meta != "" {
 			ui.Text(b.Meta).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoShrink(true),
 			)
 		}
@@ -492,7 +492,7 @@ func p01ToolRow(a *App, b Block, key string, light bool, p Colors, st *p01State)
 		s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 8), s.Radius(6),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(8),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 		s.Cursor(s.CursorPointer), p01Wash,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
@@ -503,7 +503,7 @@ func p01ToolRow(a *App, b Block, key string, light bool, p Colors, st *p01State)
 		}
 		icon(ic, 14, p.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 			s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 		)
 		ui.Row().Style(
@@ -511,7 +511,7 @@ func p01ToolRow(a *App, b Block, key string, light bool, p Colors, st *p01State)
 		).Children(func() {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 				)
 			}
@@ -526,21 +526,21 @@ func p01ToolRow(a *App, b Block, key string, light bool, p Colors, st *p01State)
 		)
 		panel.Role(ui.RoleDialog).Label("工具调用")
 		ui.Text("工具调用").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 			s.TextColor(p.Ink), s.Width(s.Fill),
 		)
 		if b.Meta != "" {
 			ui.Text(b.Meta).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		}
 		ui.Text("本地演示数据，不访问真实文件系统。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 6})
 }
@@ -565,7 +565,7 @@ func p01ToolBlock(a *App, b Block, key string, light bool, p Colors, st *p01Stat
 			}
 			icon(ic, 14, p.Muted)
 			ui.Text(b.Text).Style(
-				s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 				s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 			)
 			ui.Row().Style(
@@ -573,7 +573,7 @@ func p01ToolBlock(a *App, b Block, key string, light bool, p Colors, st *p01Stat
 			).Children(func() {
 				if b.Meta != "" {
 					ui.Text(b.Meta).Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 						s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 					)
 				}
@@ -607,7 +607,7 @@ func p01ToolBlock(a *App, b Block, key string, light bool, p Colors, st *p01Stat
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
 				s.Background(s.Transparent), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
 				s.Radius(0), s.Padding(0),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(p.Muted), s.Cursor(s.CursorPointer), p01Wash,
 				s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 				s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
@@ -618,7 +618,7 @@ func p01ToolBlock(a *App, b Block, key string, light bool, p Colors, st *p01Stat
 					icon("chevron-down", 13, p.Muted)
 				}
 				ui.Text(label).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
 			})
@@ -645,7 +645,7 @@ func p01ToolOutput(b Block, p Colors) ui.Element {
 // p01ToolOutStyle 是工具输出的文本样式。
 func p01ToolOutStyle(p Colors) s.Attr {
 	return s.Of(
-		s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.65),
+		s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.65),
 		s.TextColor(p.Muted), s.Padding(10, 12, 4), s.Width(s.MaxContent), s.NoWrap(true),
 	)
 }
@@ -658,7 +658,7 @@ func p01CompactRule(b Block, p Colors) {
 	).Children(func() {
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Line))
 		ui.Text(b.Text).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
 		)
 		ui.Box().Style(s.Grow(1), s.Height(1), s.Background(p.Line))
@@ -676,7 +676,7 @@ func p01CoordLine(a *App, b Block, light bool, p Colors) {
 	btn.Style(
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start),
 		s.Gap(7), s.Padding(2, 0), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 		s.Cursor(s.CursorPointer), p01Wash,
 		s.Hover(s.TextColor(p.Ink)),
 	).Children(func() {
@@ -686,7 +686,7 @@ func p01CoordLine(a *App, b Block, light bool, p Colors) {
 		}
 		icon(ic, 13, p.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Muted), s.SingleLine(true),
 		)
 		icon("chevron-right", 13, p.Muted)
@@ -696,15 +696,13 @@ func p01CoordLine(a *App, b Block, light bool, p Colors) {
 // p01Prose 是正文段落：13px、1.65 行高；反引号包住的片段用等宽小底块呈现
 // （定稿 .prose code）。浅色正文用 ink，暗色背景用定稿的 #E4E4E7。
 func p01Prose(text string, light bool, p Colors) {
-	col := p.Ink
-	if !light {
-		col = s.Hex("#E4E4E7")
-	}
+	col := proseInkFor(p)
+	_ = light
 	ui.RichText(func() {
 		for _, span := range p01ProseSpans(text) {
 			if span.code {
 				ui.Text(span.text).Style(
-					s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 					s.Background(p.Veil(0.06)), s.Padding(1, 5), s.Radius(4),
 				)
 				continue
@@ -714,7 +712,7 @@ func p01Prose(text string, light bool, p Colors) {
 			}
 		}
 	}).Selectable().Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(col),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65), s.TextColor(col),
 	)
 }
 
@@ -797,7 +795,7 @@ func p01ActionButton(light bool, label, iconName string, onClick func()) ui.Elem
 		s.Width(26), s.Height(26), s.Radius(8), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+		s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		s.Cursor(s.CursorPointer), p01Wash,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink), s.Scale(0.96)),
@@ -879,7 +877,7 @@ func p01DrawPanel(a *App) {
 				).Label("任务看板").Children(func() {
 					if t == nil {
 						ui.Text("未找到任务记录。").Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 						)
 						return
 					}
@@ -904,13 +902,13 @@ func p01PanelBody(a *App, d *Demo, t *Task, descOpen, eventsAll bool, light bool
 		back.Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.AlignSelf(s.Start),
 			s.Padding(0), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			s.Cursor(s.CursorPointer), p01Wash,
 			s.Hover(s.TextColor(p.Ink)),
 		).Children(func() {
 			icon("arrow-left", 13, p.Subtle)
 			ui.Text("看板").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Subtle),
 			)
 		})
 
@@ -925,11 +923,11 @@ func p01PanelBody(a *App, d *Demo, t *Task, descOpen, eventsAll bool, light bool
 				s.Cursor(s.CursorPointer), s.Radius(0),
 			).Children(func() {
 				ui.Text(t.ID).Style(
-					s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Medium),
 					s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.LineHeight(1.4),
 				)
 				ui.Text(t.Title).Style(
-					s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+					s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 					s.LetterSpacing(-0.15), s.TextColor(p.Ink), s.LineHeight(1.4),
 					s.SingleLine(true),
 				)
@@ -965,41 +963,41 @@ func p01TaskStatusRow(t *Task, light bool, p Colors) {
 		case t.Status == TaskReviewing:
 			kitBeacon(light, kitToneWarn)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		case t.Status == TaskQueued:
 			taskQueuedMark(p)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		case tone == kitToneOK:
 			kitDot(light, kitToneOK)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		case tone == kitToneLive:
 			kitDot(light, kitToneLive)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		case tone == kitToneWarn:
 			kitDot(light, kitToneWarn)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		default:
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.FontFeatures("tnum"),
 			)
 		}
 		ui.Text(t.Time).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 		)
 	})
@@ -1021,14 +1019,14 @@ func p01SessionLink(a *App, t *Task, light bool, p Colors) {
 		s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(7),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(8),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 		s.Cursor(s.CursorPointer), p01Wash,
 		s.Hover(s.Background(p.Hover())),
 		s.Pressed(s.Background(p.Active())),
 	).Children(func() {
 		icon(ic, 14, p.Muted)
 		ui.Text(label).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 		)
 		icon("arrow-up-right", 14, p.Subtle)
@@ -1042,7 +1040,7 @@ func p01KVRow(label string, p Colors, value func()) {
 	).Children(func() {
 		ui.Box().Style(s.Width(72), s.NoShrink(true), s.PaddingTop(1)).Children(func() {
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Subtle),
 			)
 		})
@@ -1062,7 +1060,7 @@ func p01KVTable(t *Task, descOpen bool, st *p01State, light bool, p Colors) {
 			).Children(func() {
 				avatar(t.OwnerID == ContactMioID, 18)
 				ui.Text(p01Or(t.Owner, "—")).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(p.Ink), s.SingleLine(true),
 				)
 			})
@@ -1073,7 +1071,7 @@ func p01KVTable(t *Task, descOpen bool, st *p01State, light bool, p Colors) {
 			).Children(func() {
 				avatar(t.RequesterID == ContactMioID, 16)
 				ui.Text(p01Or(t.Requester, "—")).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(p.Ink), s.SingleLine(true),
 				)
 			})
@@ -1089,7 +1087,7 @@ func p01KVTable(t *Task, descOpen bool, st *p01State, light bool, p Colors) {
 func p01StandardFold(t *Task, descOpen bool, st *p01State, p Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 		textStyle := []s.Attr{
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 			s.TextColor(p.Muted), s.Width(s.Fill),
 		}
 		if t.Standard != "" {
@@ -1114,13 +1112,13 @@ func p01StandardFold(t *Task, descOpen bool, st *p01State, p Colors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.Padding(4, 0),
 			s.AlignSelf(s.Start), s.Background(s.Transparent),
 			s.BorderWidth(0), s.BorderColor(s.Transparent), s.Radius(0),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.TextColor(p.Muted), s.Cursor(s.CursorPointer), p01Wash,
 			s.Hover(s.TextColor(p.Ink)),
 		).Children(func() {
 			icon(chev, 12, p.Muted)
 			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(p.Muted),
 			)
 		})
@@ -1140,7 +1138,7 @@ func p01PanelTimeline(d *Demo, t *Task, eventsAll bool, st *p01State, light bool
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
 	).Children(func() {
 		ui.Text("活动").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(p.Subtle),
 		)
 		for _, ev := range events[:shown] {
@@ -1153,13 +1151,13 @@ func p01PanelTimeline(d *Demo, t *Task, eventsAll bool, st *p01State, light bool
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.Padding(4, 0),
 				s.AlignSelf(s.Start), s.MarginTop(2), s.Background(s.Transparent),
 				s.BorderWidth(0), s.BorderColor(s.Transparent), s.Radius(0),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(p.Muted), s.Cursor(s.CursorPointer), p01Wash,
 				s.Hover(s.TextColor(p.Ink)),
 			).Children(func() {
 				icon("chevron-down", 12, p.Muted)
 				ui.Text(label).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(p.Muted),
 				)
 			})
@@ -1179,16 +1177,16 @@ func p01TimelineItem(ev TaskEvent, light bool, p Colors) {
 				s.Justify(s.SpaceBetween), s.Gap(8),
 			).Children(func() {
 				ui.Text(ev.Author).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 					s.LineHeight(1.5), s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0),
 				)
 				ui.Text(ev.Time).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoShrink(true),
 				)
 			})
 			ui.Text(ev.Text).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(p.Muted), s.MarginTop(2),
 			)
 		})
@@ -1210,7 +1208,7 @@ func p01TimelineAvatar(ev TaskEvent, p Colors) {
 			s.Background(p.Ink),
 		).Children(func() {
 			ui.Text("M").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold),
 				s.TextColor(p.OnAccent()), s.SingleLine(true),
 			)
 		})
@@ -1249,7 +1247,7 @@ func p01PanelFoot(a *App, t *Task, light bool, p Colors, st *p01State) {
 			input.Label("添加备注").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Radius(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.Radius(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				s.TextColor(p.Ink), s.PlaceholderColor(p.Subtle),
 				s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 			)

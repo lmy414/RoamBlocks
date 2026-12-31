@@ -220,14 +220,14 @@ func p10ContextStripLeft(c Colors, worktree string, count int) {
 	).Children(func() {
 		icon("git-branch", 13, c.Muted)
 		ui.Text(worktree).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.TextColor(c.Ink), s.NoWrap(true), s.MaxLines(1),
 		)
 		ui.Text("·").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle), s.NoWrap(true),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.NoWrap(true),
 		)
 		ui.Text(fmt.Sprintf("%d 个文件已修改", count)).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 			s.FontFeatures("tnum"), s.NoWrap(true),
 		)
 		kitSpinRing().Style(s.MarginLeft(4))
@@ -240,7 +240,7 @@ func p10ContextStripLeft(c Colors, worktree string, count int) {
 func p10Shimmer(text string, c Colors) ui.Element {
 	wave := ui.Loop(2400*time.Millisecond, ui.Linear)
 	return ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(func() s.Color {
 			k := 1 - math.Abs(2*float64(wave.Get())-1)
 			return c.Muted.Mix(c.Ink, float32(k))
@@ -259,7 +259,7 @@ func p10TaskLinkButton(a *App, c Colors, link string) {
 		s.BorderWidth(0), s.BorderColor(s.Transparent), s.Cursor(s.CursorPointer), p10Wash,
 	).Children(func() {
 		ui.Text(link).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 			s.FontFeatures("tnum"), s.NoWrap(true), s.MaxLines(1),
 		)
 		icon("arrow-up-right", 13, c.Muted)
@@ -334,7 +334,7 @@ func p10SeedMessage(a *App, c Colors, sess *Session, m *Message) {
 		).Children(func() {
 			ui.Text(text).Selectable().Style(
 				s.MaxWidth(p10UserBubbleMax), s.Background(c.Elevated), s.Padding(10, 14), s.Radius(12),
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(p10TextLineH), s.TextColor(c.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(p10TextLineH), s.TextColor(c.Ink),
 			)
 		})
 		return
@@ -345,11 +345,11 @@ func p10SeedMessage(a *App, c Colors, sess *Session, m *Message) {
 		).Children(func() {
 			p10Avatar(a, sess, p10AvatarSize)
 			ui.Text(m.Author).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.TextColor(c.Ink), s.NoWrap(true),
 			)
 			ui.Text(m.Time).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 				s.FontFeatures("tnum"), s.NoWrap(true),
 			)
 		})
@@ -404,7 +404,7 @@ func p10Block(a *App, c Colors, b Block) {
 	default:
 		if b.Text != "" {
 			ui.Text(b.Text).Selectable().Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(p10ProseLineH), s.TextColor(p10ProseInk),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(p10ProseLineH), s.TextColor(proseInkFor(c)),
 			)
 		}
 	}
@@ -424,7 +424,7 @@ func p10ToolRow(c Colors, b Block) {
 		}
 		icon(iconName, 14, c.Muted)
 		ui.Text(b.Text).Style(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Muted), s.Grow(1), s.Shrink(1), s.MinWidth(0),
 			s.SingleLine(true), s.Ellipsis("…"),
 		)
@@ -433,7 +433,7 @@ func p10ToolRow(c Colors, b Block) {
 		).Children(func() {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 					s.FontFeatures("tnum"), s.NoWrap(true),
 				)
 			}
@@ -458,7 +458,7 @@ func p10Prose(c Colors, text string) {
 		return
 	}
 	codeStyle := s.Of(
-		s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
 		s.Background(c.Veil(0.06)), s.Padding(1, 5), s.Radius(4),
 	)
 	ui.RichText(func() {
@@ -474,8 +474,8 @@ func p10Prose(c Colors, text string) {
 			ui.Text(text[offset:])
 		}
 	}).Selectable().Style(
-		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
-		s.LineHeight(p10ProseLineH), s.TextColor(p10ProseInk),
+		s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+		s.LineHeight(p10ProseLineH), s.TextColor(proseInkFor(c)),
 	)
 }
 
@@ -508,7 +508,7 @@ func p10ActionButton(c Colors, label, iconName string, onClick func()) ui.Elemen
 		s.Width(26), s.Height(26), s.Radius(8), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+		s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
 		s.Cursor(s.CursorPointer), p10Wash,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink), s.Scale(0.96)),

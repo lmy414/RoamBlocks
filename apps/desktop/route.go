@@ -149,20 +149,44 @@ func newApp(routes routeTable) *App {
 // current page, the page itself (or its placeholder), and the built-in page
 // picker while it is open. Pass it to ui.View.
 func (a *App) View() {
+	st := appearanceFor(a)
+	appearanceSetActive(st)
 	ui.Shortcut(ui.Cmd, ui.KeyK, a.openPalette)
-	ui.Current().SetTheme(desktopTheme())
+	c := ui.Current()
+	// Keep the window itself following the system appearance so the system
+	// mode can read its dark flag; the app theme is applied by the Themed
+	// wrapper below and the shell per page.
+	applySystemThemes(c, st)
 
-	drawCurrent := func() {
-		ui.Dynamic(func() {
-			a.drawPageContent(a.page.Get())
+	ui.DynamicOnFunc(func() appearanceKey {
+		var rev uint64
+		if st != nil && st.rev != nil {
+			rev = st.rev.Get()
+		}
+		dark := false
+		if st != nil && st.Theme() == appearanceThemeSystem {
+			dark = c.Theme().Dark
+		}
+		return appearanceKey{rev: rev, systemDark: dark}
+	}, func(key appearanceKey) {
+		appearanceSetActive(st)
+		applyAppearanceWindow(a, st, key)
+		drawCurrent := func() {
+			ui.Dynamic(func() {
+				a.drawPageContent(a.page.Get())
+			})
+		}
+		ui.Themed(appearanceRootTheme(st)).Style(s.Of(
+			s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
+		)).Children(func() {
+			if a.routes.shell != nil {
+				a.routes.shell(a, drawCurrent)
+			} else {
+				drawCurrent()
+			}
+			a.drawPalette()
 		})
-	}
-	if a.routes.shell != nil {
-		a.routes.shell(a, drawCurrent)
-	} else {
-		drawCurrent()
-	}
-	a.drawPalette()
+	}, func(x, y appearanceKey) bool { return x == y })
 }
 
 // Page returns the page the app shows. In a binding, such as a shell's
@@ -272,6 +296,11 @@ func (a *App) DrawPage(page int) {
 // drawPageContent draws the registered page or the placeholder. It does not
 // touch the current page, the history or the shell.
 func (a *App) drawPageContent(page int) {
+	if a != nil {
+		if st := appearanceFor(a); st != nil {
+			appearanceSetActive(st)
+		}
+	}
 	if p, ok := a.routes.pages[page]; ok {
 		p.draw(a)
 		return
@@ -425,29 +454,29 @@ func (a *App) drawPlaceholder(page int) {
 				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text("Mio").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-					ui.Text("原生桌面端 · 基础骨架").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Text("Mio").Style(s.FontSize(kitFont(16)), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+					ui.Text("原生桌面端 · 基础骨架").Style(s.FontSize(kitFont(12)), s.TextColor(s.Palette.TextMuted))
 					ui.Spacer()
-					ui.Textf("%02d / %d", page, PageCount).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Textf("%02d / %d", page, PageCount).Style(s.FontSize(kitFont(12)), s.TextColor(s.Palette.TextMuted))
 				})
 
 				ui.Textf("%02d · %s", page, title).Style(
-					s.FontSize(28), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
+					s.FontSize(kitFont(28)), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
 				)
-				ui.Text("本页尚未接入。").Style(s.FontSize(14), s.TextColor(s.Palette.Text))
+				ui.Text("本页尚未接入。").Style(s.FontSize(kitFont(14)), s.TextColor(s.Palette.Text))
 				ui.Text("这里提供可用的通用入口：返回上一页、打开页面选择，或直接进入 18 页中的任意一页。页面实现接入后由对应页面替换本占位。").Style(
-					s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.MaxWidth(720),
+					s.FontSize(kitFont(13)), s.TextColor(s.Palette.TextMuted), s.MaxWidth(720),
 				)
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 					ui.PrimaryButton("打开页面选择  Ctrl+K").OnClick(a.openPalette)
 					ui.Button("返回上一页").Disabled(func() bool { return !a.canBack.Get() }).OnClick(a.Back)
-					ui.Textf("已注册 %d / %d", registered, PageCount).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Textf("已注册 %d / %d", registered, PageCount).Style(s.FontSize(kitFont(12)), s.TextColor(s.Palette.TextMuted))
 				})
 
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
 
-				ui.Text("全部页面").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text("全部页面").Style(s.FontSize(kitFont(12)), s.TextColor(s.Palette.TextMuted))
 				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Row().Style(s.Wrap(true), s.Gap(8), s.Align(s.Start)).Children(func() {
 						for id := 1; id <= PageCount; id++ {
@@ -475,10 +504,10 @@ func (a *App) drawPalette() {
 		panel.Label("页面选择").Style(s.Padding(20), s.Gap(12), s.Radius(16)).
 			OnShortcut(ui.Cmd, ui.KeyK, func() { a.palette.Set(false) })
 
-		ui.Text("前往页面").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		ui.Text("前往页面").Style(s.FontSize(kitFont(18)), s.FontWeight(s.Bold))
 		current := a.page.Peek()
 		ui.Textf("共 %d 页，当前页 %02d · %s。按 Esc、Ctrl+K 或点击空白处关闭。", PageCount, current, a.pageTitle(current)).Style(
-			s.FontSize(12), s.TextColor(s.Palette.TextMuted),
+			s.FontSize(kitFont(12)), s.TextColor(s.Palette.TextMuted),
 		)
 		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {
 			ui.Row().Style(s.Wrap(true), s.Gap(6), s.Align(s.Start)).Children(func() {

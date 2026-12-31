@@ -175,7 +175,7 @@ func p17OfflineBanner(a *App, p Colors) {
 		)).Children(func() {
 			kitBeacon(false, kitToneWarn)
 			ui.Text(p17OfflineBannerText).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 				s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 			))
 		})
@@ -192,7 +192,7 @@ func p17OfflineBanner(a *App, p Colors) {
 		reconnect.Children(func() {
 			icon("rotate-ccw", 12, p.Muted)
 			ui.Text(p17ReconnectLabel).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted), s.NoWrap(true),
 			))
 		})
 	})
@@ -244,11 +244,11 @@ func p17SeedMessage(a *App, p Colors, st *p17State, m *Message) {
 		)).Children(func() {
 			avatar(false, p17AvatarSize)
 			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.TextColor(p.Ink), s.NoWrap(true),
 			))
 			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"), s.NoWrap(true),
 			))
 		})
@@ -295,7 +295,7 @@ func p17UserBubble(p Colors, text string) {
 	)).Children(func() {
 		ui.Text(text).Selectable().Style(s.Of(
 			s.MaxWidth(p17UserBubbleMax), s.Background(p.Elevated), s.Padding(10, 14),
-			s.Radius(12), s.Font(kitFontSans), s.FontSize(kitSizeBody),
+			s.Radius(12), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 			s.LineHeight(1.55), s.TextColor(p.Ink),
 		))
 	})
@@ -312,13 +312,13 @@ func p17Block(a *App, p Colors, st *p17State, msgID string, index int, b Block) 
 			return
 		}
 		ui.Text(b.Text).Selectable().Style(s.Of(
-			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitSizeBody),
-			s.LineHeight(1.65), s.TextColor(p17ProseInk),
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+			s.LineHeight(1.65), s.TextColor(proseInkFor(p)),
 		))
 	default:
 		if b.Text != "" {
 			ui.Text(b.Text).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.LineHeight(1.65),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.65),
 				s.TextColor(p17Ink(p)),
 			))
 		}
@@ -347,7 +347,7 @@ func p17ToolRow(p Colors, b Block) {
 		}
 		icon(iconName, 14, p.Muted)
 		ui.Text(b.Text).Style(s.Of(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 		))
 		ui.Row().Style(s.Of(
@@ -355,7 +355,7 @@ func p17ToolRow(p Colors, b Block) {
 		)).Children(func() {
 			if b.Meta != "" {
 				ui.Text(b.Meta).Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 				))
 			}
@@ -393,7 +393,7 @@ func p17ToolBlock(a *App, p Colors, st *p17State, msgID string, index int, b Blo
 			}
 			if len(lines) > 0 {
 				ui.Text(strings.Join(lines, "\n")).Selectable().Style(s.Of(
-					s.Width(s.Fill), s.Font(kitFontMono), s.FontSize(kitSizeCaption),
+					s.Width(s.Fill), s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)),
 					s.LineHeight(1.65), s.Padding(10, 12), s.TextColor(p.Muted),
 				))
 			}
@@ -424,12 +424,12 @@ func p17ToolBlockHead(p Colors, b Block, done bool) {
 		}
 		icon(iconName, 14, p.Muted)
 		ui.Text(b.Text).Style(s.Of(
-			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+			s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 		))
 		if meta != "" {
 			ui.Text(meta).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(metaColor),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(metaColor),
 				s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 			))
 		}
@@ -442,9 +442,15 @@ func p17ToolBlockFoot(a *App, p Colors, st *p17State, key string, b Block, done 
 	if done {
 		bg = p17OKFootBg
 		ink = p17OKFootInk
+		if p.IsLight() {
+			ink = kitToneText(true, kitToneOK)
+		}
 	} else if b.State == "error" {
 		bg = p17ErrFootBg
 		ink = p17ErrFootInk
+		if p.IsLight() {
+			ink = kitToneText(true, kitToneErr)
+		}
 	}
 	hint := b.Hint
 	if done {
@@ -456,7 +462,7 @@ func p17ToolBlockFoot(a *App, p Colors, st *p17State, key string, b Block, done 
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line), s.Background(bg),
 	)).Children(func() {
 		ui.Text(hint).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(ink), s.Grow(1), s.MinWidth(0),
 		))
 		if done {
@@ -465,7 +471,7 @@ func p17ToolBlockFoot(a *App, p Colors, st *p17State, key string, b Block, done 
 			)).Children(func() {
 				icon("check", 12, ink)
 				ui.Text("本步骤已重试").Style(s.Of(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(ink), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(ink), s.NoWrap(true),
 				))
 			})
 			return
@@ -487,7 +493,7 @@ func p17ToolBlockFoot(a *App, p Colors, st *p17State, key string, b Block, done 
 		retry.Children(func() {
 			icon("rotate-ccw", 12, p.Ink)
 			ui.Text(label).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink), s.NoWrap(true),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink), s.NoWrap(true),
 			))
 		})
 	})
@@ -564,7 +570,7 @@ func p17HistoryTools(a *App, p Colors, st *p17State) {
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Hover(s.BorderColor(s.Transparent)),
 				s.Focused(s.BorderColor(s.Transparent)),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 				s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 			))
 			in.OnChange(func() {
@@ -605,7 +611,7 @@ func p17HistoryEmpty(a *App, p Colors, localQuery, demoQuery string) {
 	)).Role(ui.RoleStatus).Children(func() {
 		icon("search", 24, p.Subtle)
 		ui.Text(p17EmptyTitle).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 			s.TextColor(p.Ink), s.TextAlign(s.Center),
 		))
 		desc := "暂无历史会话记录。"
@@ -613,7 +619,7 @@ func p17HistoryEmpty(a *App, p Colors, localQuery, demoQuery string) {
 			desc = fmt.Sprintf(p17EmptyDescFormat, q)
 		}
 		ui.Text(desc).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.55),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55),
 			s.MaxWidth(240), s.TextAlign(s.Center), s.TextColor(p.Subtle),
 		))
 		btn := kitButton(false, kitBtnSecondary, "清空筛选", func() { p17ClearHistory(a, p17StateOf(a)) })
@@ -647,17 +653,17 @@ func p17HistoryRow(p Colors, e HistoryEntry) {
 			s.Justify(s.SpaceBetween), s.Gap(10),
 		)).Children(func() {
 			ui.Text(e.Title).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 				s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 				s.Ellipsis("…"),
 			))
 			ui.Text(e.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 				s.FontFeatures("tnum"), s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
 			))
 		})
 		ui.Text(e.Desc).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Subtle),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 			s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 		))
 	})
@@ -673,7 +679,7 @@ func p17OnboardStrip(a *App, p Colors, st *p17State) {
 		s.Background(p17OnboardBg),
 	)).Children(func() {
 		ui.Text(p17OnboardText).Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
 		))
 		btn := ui.Box().Style(s.Of(
@@ -689,7 +695,7 @@ func p17OnboardStrip(a *App, p Colors, st *p17State) {
 		btn.Children(func() {
 			icon("plus", 12, p.OnAccent())
 			ui.Text(p17NewBotLabel).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.TextColor(p.OnAccent()), s.NoWrap(true),
 			))
 		})
@@ -706,10 +712,10 @@ func p17NewBotDialog(a *App, p Colors, st *p17State) {
 			s.Font(kitFontSans),
 		))
 		ui.Text("新建项目 Bot").Style(s.Of(
-			s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
+			s.FontSize(kitFont(15)), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink),
 		))
 		ui.Text("本期只演示原生界面：不会创建真实项目 Bot、目录或权限，也不连接本机桥接。").Style(s.Of(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.55), s.TextColor(p.Subtle),
+			s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.55), s.TextColor(p.Subtle),
 		))
 		ui.Row().Style(s.Of(
 			s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.MarginTop(4),

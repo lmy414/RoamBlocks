@@ -33,7 +33,7 @@ func kitInput(light bool, value *ui.Signal[string], placeholder string) *ui.Text
 	in.Style(
 		s.Height(kitInputHeight), s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 		s.Hover(s.BorderColor(p.Ink.Alpha(0.28))),
 		s.Focused(s.BorderColor(p.Ink.Alpha(0.55))),
@@ -50,7 +50,7 @@ func kitSearchInput(light bool, value *ui.Signal[string], placeholder string) *u
 	in.Style(
 		s.Height(kitInputHeight), s.Padding(0, 10), s.Radius(kitRadiusField),
 		s.Background(p.Veil(0.04)), s.BorderWidth(1), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 		s.Hover(s.Background(p.Veil(0.06)), s.BorderColor(s.Transparent)),
 		s.Focused(s.Background(p.Veil(0.06)), s.BorderColor(p.Ink.Alpha(0.35))),
@@ -71,7 +71,7 @@ func kitTextArea(light bool, value *ui.Signal[string], placeholder string, minHe
 	ta.Style(
 		s.MinHeight(minHeight), s.Padding(8, 10), s.Radius(8),
 		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 		s.Hover(s.BorderColor(p.Ink.Alpha(0.28))),
 		s.Focused(s.BorderColor(p.Ink.Alpha(0.55))),
@@ -86,7 +86,7 @@ func kitTextArea(light bool, value *ui.Signal[string], placeholder string, minHe
 func kitSwitch(light bool, on *ui.Signal[bool]) ui.Element {
 	p := palette(light)
 	knob := p.Ground
-	if light {
+	if p.IsLight() {
 		knob = p.Card
 	}
 	return ui.SwitchBase(on).Style(
@@ -126,7 +126,7 @@ func kitSegmented(light bool, options []string, selected *ui.Signal[int]) ui.Ele
 				s.Height(24), s.Padding(0, 10), s.Radius(5), s.NoShrink(true),
 				s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Background(s.Transparent), s.TextColor(p.Subtle),
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(s.Transparent), s.TextColor(p.Muted)),
 				s.Pressed(s.Background(p.Veil(0.06))),
