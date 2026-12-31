@@ -49,31 +49,13 @@ const (
 	p13ToastHeight   = 36  // .undo-toast height
 	p13NarrowMax     = 768 // 与 #61 外壳一致的窄窗上限：外壳隐藏右栏时主区保留详情
 
-	// 候选状态。
-	p13CandPending   = 0
-	p13CandIgnored   = 1
-	p13CandConfirmed = 2
-
 	// 撤销提示条对应的操作。
 	p13ToastIgnore  = "ignore"
 	p13ToastConfirm = "confirm"
 	p13ToastForget  = "forget"
 	p13ToastMerge   = "merge"
+	p13ToastAdd     = "add"
 )
-
-// p13Candidate 是一条待确认的候选记忆。确认后写入共享 MemoryStore 并保留
-// MemoryID，忽略或确认都可用提示条里的「撤回」恢复。
-type p13Candidate struct {
-	ID       string
-	Title    string
-	Summary  string
-	Detail   string
-	Category string // MemoryCategory* 之一
-	Source   string
-	Time     string
-	Status   int
-	MemoryID string
-}
 
 // p13Toast 是底部撤销提示条的状态，同时保存撤回所需的最小快照。
 type p13Toast struct {
@@ -102,89 +84,71 @@ var p13MergePairs = []p13MergePair{
 	{KeepID: "mem-05", DropID: "mem-15"},
 }
 
-// p13State 是本页的本地状态，保存在 App.Local("page13") 里。
+// p13State 是本页的本地视图状态，保存在 App.Local("page13") 里。记忆、候选与
+// 展示顺序统一放在共享 MemoryStore 并由工作台存储恢复，本页只保留筛选、搜索、
+// 页码、选中项、编辑草稿、弹层和撤销提示条。
 type p13State struct {
+	app        *App
 	store      *MemoryStore
-	order      []string // 已生效记忆在 13 页的展示顺序
-	candidates []*p13Candidate
 	filter     *ui.Signal[int]
+	query      *ui.Signal[string]
 	page       *ui.Signal[int]
 	selected   *ui.Signal[string]
 	draft      *ui.Signal[string]
 	toast      *ui.Signal[p13Toast]
 	mergeOpen  *ui.Signal[bool]
 	forgetOpen *ui.Signal[bool]
+	addOpen    *ui.Signal[bool]
+	addTitle   *ui.Signal[string]
+	addDetail  *ui.Signal[string]
+	addScope   *ui.Signal[int]
+	addProject *ui.Signal[string]
 }
 
-func newP13State(store *MemoryStore) *p13State {
-	order := []string{}
-	// 13 页定稿的首屏把「高代价批量重置用 Pop Confirm」放在第一位选中，
-	// 第二条是「默认深色无框极简风格」；其余记忆按共享模型的固定顺序接在后面。
-	priority := []string{"mem-04", "mem-01"}
-	seen := map[string]bool{}
-	for _, id := range priority {
-		if store.Get(id) != nil && !seen[id] {
-			order = append(order, id)
-			seen[id] = true
-		}
-	}
-	for _, m := range store.All() {
-		if !seen[m.ID] {
-			order = append(order, m.ID)
-			seen[m.ID] = true
-		}
-	}
-	candidates := []*p13Candidate{
-		{
-			ID: "cand-01", Title: "独立 PTY 密码严禁写入上下文",
-			Summary:  "服务器 sudo 与 ssh 登录仅走直连终端，日志与会话摘要均不记录按键。",
-			Detail:   "服务器 sudo 与 ssh 登录仅走直连终端，日志与会话摘要均不记录按键。",
-			Category: MemoryCategoryFact, Source: "RoamBlocks 工程 Bot", Time: "今天 19:26",
-			Status: p13CandPending,
-		},
-		{
-			ID: "cand-02", Title: "长列表按读者意图分流延续方式",
-			Summary:  "查行用分页，长文用 72px 渐隐展开，纯浏览才用滚动加载。",
-			Detail:   "查行用分页，长文用 72px 渐隐展开，纯浏览才用滚动加载。",
-			Category: MemoryCategoryPreference, Source: "Mio", Time: "今天 18:12",
-			Status: p13CandPending,
-		},
-		{
-			ID: "cand-03", Title: "交付前先在隔离环境完成自测",
-			Summary:  "不安装或热切正式环境，先核对测试、构建与页面错误。",
-			Detail:   "不安装或热切正式环境，先核对测试、构建与页面错误，再报告结果。",
-			Category: MemoryCategoryFact, Source: "RoamBlocks 工程 Bot", Time: "今天 17:48",
-			Status: p13CandIgnored, // 定稿首屏已忽略一条，提示条可撤回
-		},
-	}
+func newP13State(a *App, store *MemoryStore) *p13State {
 	sel := ""
 	draft := ""
 	if m := store.Get("mem-04"); m != nil {
 		sel, draft = m.ID, m.Detail
-	} else if all := store.All(); len(all) > 0 {
+	} else if all := store.Active(); len(all) > 0 {
 		sel, draft = all[0].ID, all[0].Detail
 	}
+	toast := p13Toast{}
+	if !store.restored {
+		if c := store.Candidate("cand-03"); c != nil && c.Status == p13CandIgnored {
+			toast = p13Toast{
+				Text:        "已忽略 1 条候选记忆",
+				Kind:        p13ToastIgnore,
+				CandidateID: "cand-03",
+			}
+		}
+	}
+	project := ""
+	if a != nil {
+		project = MemoryDefaultProjectID(a.Demo())
+	}
 	return &p13State{
+		app:        a,
 		store:      store,
-		order:      order,
-		candidates: candidates,
 		filter:     ui.NewSignal(0),
+		query:      ui.NewSignal(""),
 		page:       ui.NewSignal(1),
 		selected:   ui.NewSignal(sel),
 		draft:      ui.NewSignal(draft),
 		mergeOpen:  ui.NewSignal(false),
 		forgetOpen: ui.NewSignal(false),
-		toast: ui.NewSignal(p13Toast{
-			Text:        "已忽略 1 条候选记忆",
-			Kind:        p13ToastIgnore,
-			CandidateID: "cand-03",
-		}),
+		addOpen:    ui.NewSignal(false),
+		addTitle:   ui.NewSignal(""),
+		addDetail:  ui.NewSignal(""),
+		addScope:   ui.NewSignal(2),
+		addProject: ui.NewSignal(project),
+		toast:      ui.NewSignal(toast),
 	}
 }
 
 func p13StateFor(a *App) *p13State {
 	return a.Local("page13", func() any {
-		return newP13State(memoryStoreFor(a))
+		return newP13State(a, memoryStoreFor(a))
 	}).(*p13State)
 }
 
@@ -201,12 +165,10 @@ func p13CopyMemory(m *Memory) *Memory {
 }
 
 func p13CandidateByID(st *p13State, id string) *p13Candidate {
-	for _, c := range st.candidates {
-		if c.ID == id {
-			return c
-		}
+	if st == nil || st.store == nil {
+		return nil
 	}
-	return nil
+	return st.store.Candidate(id)
 }
 
 func p13StoreIndexOf(store *MemoryStore, id string) int {
@@ -243,67 +205,76 @@ func p13InsertStoreAt(store *MemoryStore, idx int, m *Memory) {
 	store.items[idx] = m
 }
 
-func p13OrderIndexOf(st *p13State, id string) int {
-	for i, v := range st.order {
-		if v == id {
-			return i
-		}
+func p13OrderIndexOf(st *p13State, id string) int { return st.store.orderIndexOf(id) }
+
+func p13RemoveFromOrder(st *p13State, id string) int { return st.store.removeOrder(id) }
+
+func p13InsertOrderAt(st *p13State, idx int, id string) { st.store.insertOrder(idx, id) }
+
+func p13NextMemoryID(store *MemoryStore) string { return store.NextMemoryID() }
+
+// p13Active 返回当前全部已确认记忆，按共享存储保存的 13 页展示顺序排列。
+func p13Active(st *p13State) []*Memory { return st.store.Active() }
+
+func p13ScopeFilterValue(filter int) string {
+	switch filter {
+	case 1:
+		return MemoryScopePersonal
+	case 2:
+		return MemoryScopeProject
+	case 3:
+		return MemoryScopeMatter
 	}
-	return -1
+	return ""
 }
 
-func p13RemoveFromOrder(st *p13State, id string) int {
-	idx := p13OrderIndexOf(st, id)
-	if idx < 0 {
-		return -1
-	}
-	st.order = append(st.order[:idx], st.order[idx+1:]...)
-	return idx
-}
-
-func p13InsertOrderAt(st *p13State, idx int, id string) {
-	if id == "" || p13OrderIndexOf(st, id) >= 0 {
-		return
-	}
-	if idx < 0 {
-		idx = 0
-	}
-	if idx > len(st.order) {
-		idx = len(st.order)
-	}
-	st.order = append(st.order, "")
-	copy(st.order[idx+1:], st.order[idx:])
-	st.order[idx] = id
-}
-
-func p13NextMemoryID(store *MemoryStore) string {
-	for n := 1; n < 1000; n++ {
-		id := fmt.Sprintf("mem-%02d", n)
-		if store.Get(id) == nil {
-			return id
+// p13VisibleActive 按当前范围和搜索词筛选已生效记忆。
+func p13VisibleActive(st *p13State) []*Memory {
+	q := strings.ToLower(strings.TrimSpace(st.query.Peek()))
+	scope := p13ScopeFilterValue(st.filter.Peek())
+	out := []*Memory{}
+	for _, m := range st.store.Active() {
+		if scope != "" && m.Scope != scope {
+			continue
 		}
-	}
-	return "mem-extra"
-}
-
-// p13Active 返回当前已生效记忆：按本页顺序排列，其余 store 中的记忆补在后面。
-func p13Active(st *p13State) []*Memory {
-	store := st.store
-	var out []*Memory
-	seen := map[string]bool{}
-	for _, id := range st.order {
-		if m := store.Get(id); m != nil && !seen[id] {
-			out = append(out, m)
-			seen[id] = true
+		if q != "" && !memoryMatches(m, q) {
+			continue
 		}
-	}
-	for _, m := range store.All() {
-		if !seen[m.ID] {
-			out = append(out, m)
-			seen[m.ID] = true
-		}
+		out = append(out, m)
 	}
 	return out
+}
+
+// p13FocusMemoryByID 供引用跳转与测试定位一条已确认记忆：清除筛选和搜索，
+// 选中该记忆并翻到它所在的分页。
+func p13FocusMemoryByID(a *App, id string) bool {
+	if a == nil {
+		return false
+	}
+	store := memoryStoreFor(a)
+	m := store.Get(id)
+	if m == nil {
+		return false
+	}
+	st := p13StateFor(a)
+	st.filter.Set(0)
+	st.query.Set("")
+	st.mergeOpen.Set(false)
+	st.forgetOpen.Set(false)
+	st.addOpen.Set(false)
+	idx := -1
+	for i, item := range store.Active() {
+		if item.ID == id {
+			idx = i
+			break
+		}
+	}
+	st.selected.Set(id)
+	st.draft.Set(m.Detail)
+	if idx >= 0 {
+		st.page.Set(idx/p13PageSize + 1)
+	}
+	return true
 }
 
 func p13Pages(total int) int {
@@ -339,7 +310,10 @@ func p13PageView(st *p13State, total int) (page, pages, from, to int) {
 
 // p13ClampPage 在增删记忆后把保存的页码收进有效范围。
 func p13ClampPage(st *p13State) {
-	total := len(p13Active(st))
+	total := len(p13VisibleActive(st))
+	if total == 0 {
+		total = len(p13Active(st))
+	}
 	pages := p13Pages(total)
 	p := st.page.Peek()
 	if p < 1 {
@@ -350,24 +324,56 @@ func p13ClampPage(st *p13State) {
 }
 
 func p13VisibleCandidates(st *p13State, filter int) []*p13Candidate {
+	q := strings.ToLower(strings.TrimSpace(st.query.Peek()))
+	scope := p13ScopeFilterValue(filter)
 	var out []*p13Candidate
-	for _, c := range st.candidates {
+	for _, c := range st.store.Candidates() {
 		if c.Status != p13CandPending {
 			continue
 		}
-		switch filter {
-		case 1:
-			if c.Category != MemoryCategoryPreference {
-				continue
-			}
-		case 2:
-			if c.Category != MemoryCategoryFact {
-				continue
-			}
+		if scope != "" && c.Scope != scope {
+			continue
+		}
+		if q != "" && !memoryCandidateMatches(c, q) {
+			continue
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+func memoryCandidateMatches(c *MemoryCandidate, lowerQuery string) bool {
+	if c == nil {
+		return false
+	}
+	m := &Memory{Category: c.Category}
+	fields := []string{
+		c.ID, c.Title, c.Summary, c.Detail, c.Category, c.Source, c.Time, c.MemoryID,
+		c.ProjectID, MemoryScopeLabel(c.Scope), m.ShortCategory(), m.LongCategory(),
+	}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), lowerQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+// p13ScopeText 是范围和项目标签：个人直接显示「个人」，项目或事项带项目名。
+func p13ScopeText(st *p13State, scope, projectID string) string {
+	label := MemoryScopeLabel(scope)
+	if scope == MemoryScopePersonal || strings.TrimSpace(projectID) == "" {
+		return label
+	}
+	name := projectID
+	if st != nil && st.app != nil {
+		name = MemoryProjectName(st.app.Demo(), projectID)
+	}
+	return label + " · " + name
+}
+
+func p13ScopeTag(st *p13State, scope, projectID string) ui.Element {
+	return kitTag(false, p13ScopeText(st, scope, projectID))
 }
 
 // p13LongCategory 是 13 页使用的长分类标签：交互约定在本页按个人偏好展示
@@ -404,13 +410,23 @@ func p13ConfirmCandidate(st *p13State, candID string) {
 		return
 	}
 	id := p13NextMemoryID(st.store)
+	scope := cand.Scope
+	if !validMemoryScope(scope) {
+		scope = MemoryScopeMatter
+	}
+	projectID := cand.ProjectID
+	if scope == MemoryScopePersonal {
+		projectID = ""
+	}
 	m := &Memory{
 		ID: id, Title: cand.Title, Summary: cand.Summary, Detail: cand.Detail,
-		Category: cand.Category, Source: cand.Source, Recency: "今天",
+		Category: cand.Category, Scope: scope, ProjectID: projectID,
+		Source: cand.Source, SourceSessionID: cand.SourceSessionID, SourceMessageID: cand.SourceMessageID,
+		Recency:  "今天",
 		Versions: []MemoryVersion{{Number: 1, Title: "初始记录", Time: cand.Time, Detail: cand.Detail}},
 	}
 	st.store.items = append(st.store.items, m)
-	st.order = append([]string{id}, st.order...)
+	st.store.prependOrder(id)
 	cand.Status = p13CandConfirmed
 	cand.MemoryID = id
 
@@ -526,7 +542,10 @@ func p13ForgetMemory(st *p13State, memID string) {
 	orderIdx := p13RemoveFromOrder(st, memID)
 	p13RemoveFromStore(st.store, memID)
 
-	active := p13Active(st)
+	active := p13VisibleActive(st)
+	if len(active) == 0 {
+		active = p13Active(st)
+	}
 	nextID := ""
 	if len(active) > 0 {
 		idx := orderIdx
@@ -653,6 +672,26 @@ func p13UndoToast(st *p13State) {
 		}
 		st.forgetOpen.Set(false)
 		st.toast.Set(p13Toast{})
+	case p13ToastAdd:
+		if t.MemoryID != "" {
+			p13RemoveFromStore(st.store, t.MemoryID)
+			p13RemoveFromOrder(st, t.MemoryID)
+		}
+		if m := st.store.Get(t.PrevSelected); m != nil {
+			st.selected.Set(m.ID)
+			st.draft.Set(m.Detail)
+		} else if active := p13VisibleActive(st); len(active) > 0 {
+			st.selected.Set(active[0].ID)
+			st.draft.Set(active[0].Detail)
+		} else {
+			st.selected.Set("")
+			st.draft.Set("")
+		}
+		if t.PrevPage > 0 {
+			st.page.Set(t.PrevPage)
+		}
+		st.forgetOpen.Set(false)
+		st.toast.Set(p13Toast{})
 	case p13ToastForget:
 		if t.KeepSnap != nil {
 			p13InsertStoreAt(st.store, t.StoreIndex, p13CopyMemory(t.KeepSnap))
@@ -693,6 +732,142 @@ func p13UndoToast(st *p13State) {
 // ---------------------------------------------------------------------------
 // 绘制
 
+func p13Demo(st *p13State) *Demo {
+	if st == nil || st.app == nil {
+		return nil
+	}
+	return st.app.Demo()
+}
+
+func p13OpenAdd(st *p13State) {
+	st.addTitle.Set("")
+	st.addDetail.Set("")
+	st.addScope.Set(2)
+	project := ""
+	if st.app != nil {
+		project = MemoryDefaultProjectID(st.app.Demo())
+	}
+	st.addProject.Set(project)
+	st.addOpen.Set(true)
+}
+
+func p13SaveAdd(st *p13State) {
+	title := strings.TrimSpace(st.addTitle.Peek())
+	detail := strings.TrimSpace(st.addDetail.Peek())
+	if title == "" || detail == "" {
+		return
+	}
+	scope := MemoryScopeByIndex(st.addScope.Peek())
+	projectID := ""
+	if scope != MemoryScopePersonal {
+		projectID = strings.TrimSpace(st.addProject.Peek())
+		if projectID == "" {
+			return
+		}
+	}
+	prevSel := st.selected.Peek()
+	prevPage := st.page.Peek()
+	id := st.store.NextMemoryID()
+	m := &Memory{
+		ID: id, Title: title, Summary: memorySummaryFromDetail(detail), Detail: detail,
+		Category: MemoryCategoryForScope(scope), Scope: scope, ProjectID: projectID,
+		Source: "站长手动新增", Recency: "今天",
+		Versions: []MemoryVersion{{Number: 1, Title: "初始记录", Time: "刚刚", Detail: detail}},
+	}
+	st.store.items = append(st.store.items, m)
+	st.store.prependOrder(id)
+	st.filter.Set(0)
+	st.query.Set("")
+	st.page.Set(1)
+	st.selected.Set(id)
+	st.draft.Set(detail)
+	st.forgetOpen.Set(false)
+	st.addOpen.Set(false)
+	st.toast.Set(p13Toast{
+		Text:         "已新增 1 条记忆",
+		Kind:         p13ToastAdd,
+		MemoryID:     id,
+		PrevSelected: prevSel,
+		PrevPage:     prevPage,
+	})
+	st.store.Touch()
+}
+
+func p13AddDialog(st *p13State, c Colors) {
+	if !st.addOpen.Get() {
+		return
+	}
+	w, h := memoryDialogSize(420, 560)
+	formMax := memoryDialogFormHeight(h)
+	ui.Dialog(st.addOpen, func(panel ui.Element) {
+		panel.Label("新增记忆").Style(
+			s.Width(w), s.MaxHeight(h), s.Direction(s.Vertical), s.Padding(18), s.Gap(12), s.Radius(16),
+			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
+		)
+		ui.Text("新增记忆").Style(
+			s.FontSize(15), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(c.Ink),
+		)
+		ui.Text("仅保存本地模拟记忆。个人记忆全局使用，项目和事项记忆只在所属项目内参与引用。").Style(
+			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+		)
+		ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(formMax),
+		).Label("新增记忆表单").Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
+				ui.Text("记忆标题（必填）").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+				)
+				title := kitInput(false, st.addTitle, "例如：周报先列阻塞项")
+				title.Style(s.Width(s.Fill))
+				title.Label("记忆标题")
+				ui.Text("记忆内容（必填）").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+				)
+				detail := kitTextArea(false, st.addDetail, "写下需要长期记住的内容", 72)
+				detail.Style(s.Width(s.Fill))
+				detail.Label("记忆内容")
+				ui.Text("记忆范围").Style(
+					s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+				)
+				kitSegmented(false, MemoryScopeOptions, st.addScope)
+				ui.Dynamic(func() {
+					if st.addScope.Get() == 0 {
+						return
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6)).Children(func() {
+						ui.Text("所属项目（必填）").Style(
+							s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Muted),
+						)
+						projects := MemoryProjectOptions(p13Demo(st))
+						if len(projects) == 0 {
+							ui.Text("暂无可选项目 Bot，请先创建项目。").Style(
+								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+							)
+							return
+						}
+						memoryProjectPicker(false, st.addProject, projects)
+					})
+				})
+			})
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Justify(s.End), s.Align(s.Center), s.Gap(8),
+		).Children(func() {
+			kitButton(false, kitBtnSecondary, "取消", func() { st.addOpen.Set(false) })
+			save := kitButton(false, kitBtnPrimary, "保存记忆", func() { p13SaveAdd(st) })
+			save.Disabled(func() bool {
+				if strings.TrimSpace(st.addTitle.Get()) == "" || strings.TrimSpace(st.addDetail.Get()) == "" {
+					return true
+				}
+				if st.addScope.Get() != 0 && strings.TrimSpace(st.addProject.Get()) == "" {
+					return true
+				}
+				return false
+			})
+		})
+	})
+}
+
 func p13Type(size float32, weight s.Weight, color s.Color) s.Attr {
 	return s.Of(
 		s.Font(kitFontSans), s.FontSize(size), s.FontWeight(weight),
@@ -703,6 +878,7 @@ func p13Type(size float32, weight s.Weight, color s.Color) s.Attr {
 func p13DrawPage(a *App) {
 	st := p13StateFor(a)
 	ui.Dynamic(func() { p13Main(st) })
+	ui.Dynamic(func() { p13AddDialog(st, palette(false)) })
 }
 
 func p13DrawPanel(a *App) {
@@ -725,6 +901,7 @@ func p13Main(st *p13State) {
 			ui.Dynamic(func() {
 				_ = st.store.Version().Get()
 				_ = st.filter.Get()
+				_ = st.query.Get()
 				_ = st.page.Get()
 				_ = st.selected.Get()
 				_ = st.mergeOpen.Get()
@@ -741,6 +918,8 @@ func p13Main(st *p13State) {
 		})
 		ui.Dynamic(func() {
 			_ = st.store.Version().Get()
+			_ = st.filter.Get()
+			_ = st.query.Get()
 			_ = st.page.Get()
 			p13Pager(st, c)
 		})
@@ -754,14 +933,15 @@ func p13PageHead(st *p13State, c Colors, narrow bool) {
 				s.Font(kitFontSans), s.FontSize(17), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.34), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text(fmt.Sprintf("%d 条 · 确认前不参与自动召回", len(st.candidates))).Style(
+			ui.Text(fmt.Sprintf("%d 条 · 确认前不参与自动召回", len(st.store.Candidates()))).Style(
 				p13Type(kitSizeCaption, s.Regular, c.Subtle),
 			)
 		})
 	}
 	filterBlock := func() {
-		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			kitSegmented(false, []string{"全部", "个人", "事项"}, st.filter)
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			kitSegmented(false, []string{"全部", "个人", "项目", "事项"}, st.filter)
+			kitButton(false, kitBtnPrimary, "新增记忆", func() { p13OpenAdd(st) })
 		})
 	}
 	if narrow {
@@ -809,14 +989,18 @@ func p13Content(st *p13State, c Colors, narrow bool) {
 		})
 
 		// 已生效记忆
-		active := p13Active(st)
+		active := p13VisibleActive(st)
 		ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
-			p13ActiveHeader(st, len(active), c)
+			p13ActiveHeader(st, len(active), c, narrow)
 			if st.mergeOpen.Get() {
 				p13MergePanel(st, c)
 			}
 			if len(active) == 0 {
-				ui.Text("还没有已生效的记忆，先确认一条候选。").Style(
+				empty := "还没有已生效的记忆，先确认一条候选。"
+				if st.store.Count() > 0 {
+					empty = "没有匹配的记忆"
+				}
+				ui.Text(empty).Style(
 					s.Padding(14, 0), p13Type(kitSizeCaption, s.Regular, c.Subtle),
 				)
 				return
@@ -840,15 +1024,31 @@ func p13Content(st *p13State, c Colors, narrow bool) {
 func p13CandidateRow(st *p13State, cand *p13Candidate, c Colors, narrow bool) {
 	body := func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 				ui.Text(cand.Title).Style(p13Type(kitSizeBody, s.Medium, c.Ink))
 				kitTag(false, p13LongCategory(cand.Category))
+				p13ScopeTag(st, cand.Scope, cand.ProjectID)
 			})
 			ui.Text(cand.Summary).Style(p13Type(kitSizeCaption, s.Regular, c.Muted))
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(2)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(2), s.Wrap(true)).Children(func() {
 				ui.Text("来源：" + cand.Source).Style(p13Type(kitSizeCaption, s.Regular, c.Subtle))
+				if cand.Scope != MemoryScopePersonal && strings.TrimSpace(cand.ProjectID) != "" {
+					ui.Text("·").Style(p13Type(kitSizeCaption, s.Regular, c.Subtle))
+					ui.Text(MemoryProjectName(p13Demo(st), cand.ProjectID)).Style(p13Type(kitSizeCaption, s.Regular, c.Subtle))
+				}
 				ui.Text("·").Style(p13Type(kitSizeCaption, s.Regular, c.Subtle))
 				ui.Text(cand.Time).Style(p13Type(kitSizeCaption, s.Regular, c.Subtle), s.FontFeatures("tnum"))
+				if cand.SourceSessionID != "" && st.app != nil {
+					ref := MemoryCandidateCitation(cand)
+					src := kitButtonWith(false, kitBtnGhost, "查看来源", func() {
+						OpenMemoryCitationSource(st.app, ref)
+					}, func() {
+						icon("arrow-up-right", 12, c.Subtle)
+						ui.Text("查看来源")
+					})
+					src.Style(s.Height(22), s.Padding(0, 6), s.Gap(4))
+					src.Label("查看候选来源：" + cand.Title)
+				}
 			})
 		})
 	}
@@ -879,22 +1079,63 @@ func p13CandidateRow(st *p13State, cand *p13Candidate, c Colors, narrow bool) {
 	})
 }
 
-func p13ActiveHeader(st *p13State, total int, c Colors) {
-	ui.Row().Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-	).Children(func() {
+func p13ActiveHeader(st *p13State, total int, c Colors, narrow bool) {
+	count := func() {
 		ui.Text(fmt.Sprintf("已生效记忆（%d）", total)).Style(
 			p13Type(kitSizeCaption, s.Medium, c.Subtle),
 		)
-		merge := kitButtonWith(false, kitBtnGhost, "归并相似项", func() {
+	}
+	merge := func() {
+		btn := kitButtonWith(false, kitBtnGhost, "归并相似项", func() {
 			st.mergeOpen.Set(!st.mergeOpen.Peek())
 		}, func() {
 			icon("git-branch", 12, c.Muted)
 			ui.Text("归并相似项")
 		})
-		merge.Style(s.Height(24), s.Gap(5))
+		btn.Style(s.Height(24), s.Gap(5))
+	}
+	if narrow {
+		ui.Column().Style(
+			s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8),
+			s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				count()
+				merge()
+			})
+			p13SearchField(st, c, true)
+		})
+		return
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		count()
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			p13SearchField(st, c, false)
+			merge()
+		})
 	})
+}
+
+// p13SearchField 是记忆中心的检索框，只过滤本地已确认记忆和待确认候选。
+func p13SearchField(st *p13State, c Colors, fill bool) {
+	in := ui.TextInput(st.query).Placeholder("搜索记忆…")
+	in.Label("搜索记忆")
+	style := s.Of(
+		s.Height(24), s.Padding(0, 8), s.Radius(6),
+		s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Ink),
+		s.PlaceholderColor(c.Subtle), s.CaretColor(c.Ink), s.SelectionColor(c.Ink.Alpha(0.2)),
+		s.Focused(s.BorderColor(c.Strong)),
+	)
+	if fill {
+		style = s.Of(style, s.Width(s.Fill))
+	} else {
+		style = s.Of(style, s.Width(168))
+	}
+	in.Style(style)
 }
 
 func p13MergePanel(st *p13State, c Colors) {
@@ -954,12 +1195,13 @@ func p13MemoryRow(st *p13State, m *Memory, selected bool, c Colors) {
 		p13SelectMemory(st, m.ID)
 	})
 	row.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.Text(m.Title).Style(p13Type(kitSizeBody, s.Medium, c.Ink))
 			kitTag(false, p13LongCategory(m.Category))
+			p13ScopeTag(st, m.Scope, m.ProjectID)
 		})
 		ui.Text(m.Summary).Style(p13Type(kitSizeCaption, s.Regular, c.Muted))
-		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(2)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(2), s.Wrap(true)).Children(func() {
 			ui.Text(fmt.Sprintf("v%d", m.CurrentVersion())).Style(
 				p13Type(kitSizeCaption, s.Regular, c.Subtle), s.FontFeatures("tnum"),
 			)
@@ -967,6 +1209,12 @@ func p13MemoryRow(st *p13State, m *Memory, selected bool, c Colors) {
 			ui.Text(p13UpdatedLabel(m)).Style(
 				p13Type(kitSizeCaption, s.Regular, c.Subtle), s.FontFeatures("tnum"),
 			)
+			if m.Scope != MemoryScopePersonal && strings.TrimSpace(m.ProjectID) != "" {
+				ui.Text("·").Style(p13Type(kitSizeCaption, s.Regular, c.Subtle))
+				ui.Text(MemoryProjectName(p13Demo(st), m.ProjectID)).Style(
+					p13Type(kitSizeCaption, s.Regular, c.Subtle),
+				)
+			}
 		})
 	})
 }
@@ -1002,7 +1250,7 @@ func p13ToastDock(st *p13State, t p13Toast, c Colors) {
 }
 
 func p13Pager(st *p13State, c Colors) {
-	total := len(p13Active(st))
+	total := len(p13VisibleActive(st))
 	page, pages, from, to := p13PageView(st, total)
 	info := "0 / 0"
 	if total > 0 {
@@ -1153,21 +1401,116 @@ func p13DetailContent(st *p13State, m *Memory, c Colors) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(p13PaneGap),
 	).Children(func() {
-		p13DetailInfo(m, c)
+		p13DetailInfo(st, m, c)
 		p13DetailEditor(st, c)
 		p13DetailHistory(st, m, c)
+		p13DetailCitations(st, m, c)
 	})
 }
 
-func p13DetailInfo(m *Memory, c Colors) {
+func p13DetailInfo(st *p13State, m *Memory, c Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6)).Children(func() {
 		ui.Text(m.Title).Style(p13Type(kitSizeHeading, s.Semibold, c.Ink))
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			kitTag(false, p13LongCategory(m.Category))
+			p13ScopeTag(st, m.Scope, m.ProjectID)
 			ui.Text(fmt.Sprintf("版本 v%d", m.CurrentVersion())).Style(
 				p13Type(kitSizeCaption, s.Regular, c.Subtle), s.FontFeatures("tnum"),
 			)
 		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+			ui.Text("来源：" + m.Source).Style(
+				p13Type(kitSizeCaption, s.Regular, c.Subtle),
+			)
+			if m.SourceSessionID != "" && st.app != nil {
+				ref, ok := MemoryCitationFromMemory(m)
+				if ok {
+					src := kitButtonWith(false, kitBtnGhost, "查看来源", func() {
+						OpenMemoryCitationSource(st.app, ref)
+					}, func() {
+						icon("arrow-up-right", 12, c.Muted)
+						ui.Text("查看来源")
+					})
+					src.Style(s.Height(22), s.Padding(0, 4), s.Gap(4))
+					src.Label("查看记忆来源：" + m.Title)
+				}
+			}
+		})
+	})
+}
+
+type p13MessageCitation struct {
+	SessionID string
+	MessageID string
+	Preview   string
+	Citation  MemoryCitation
+}
+
+func p13MessageCitations(a *App, memoryID string) []p13MessageCitation {
+	if a == nil || memoryID == "" {
+		return nil
+	}
+	d := a.Demo()
+	if d == nil {
+		return nil
+	}
+	var out []p13MessageCitation
+	for _, sess := range d.Sessions {
+		if sess == nil {
+			continue
+		}
+		for _, m := range sess.Messages {
+			if m == nil {
+				continue
+			}
+			for _, c := range m.Citations {
+				if c.MemoryID != memoryID {
+					continue
+				}
+				preview := strings.TrimSpace(composerMessageText(m))
+				if runes := []rune(preview); len(runes) > 36 {
+					preview = string(runes[:36]) + "…"
+				}
+				if preview == "" {
+					preview = m.ID
+				}
+				ref := c
+				ref.SourceSessionID = sess.ID
+				ref.SourceMessageID = m.ID
+				out = append(out, p13MessageCitation{
+					SessionID: sess.ID, MessageID: m.ID, Preview: preview, Citation: ref,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// p13DetailCitations 展示哪些模拟回复引用过当前记忆，并可跳回引用消息。
+func p13DetailCitations(st *p13State, m *Memory, c Colors) {
+	refs := p13MessageCitations(st.app, m.ID)
+	if len(refs) == 0 {
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
+		ui.Text(fmt.Sprintf("引用记录（%d）", len(refs))).Style(
+			kitStyleOf(&kitSectionTitleStyles, false), s.MarginBottom(8),
+		)
+		for _, ref := range refs {
+			ref := ref
+			ui.Row().Style(
+				s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+				s.Padding(8, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+			).Children(func() {
+				ui.Text("v"+strconv.Itoa(ref.Citation.Version)+" · "+ref.Preview).Style(
+					p13Type(kitSizeCaption, s.Regular, c.Muted), s.Grow(1), s.MinWidth(0),
+				)
+				btn := kitButton(false, kitBtnGhost, "打开引用消息", func() {
+					OpenMemoryCitationSource(st.app, ref.Citation)
+				})
+				btn.Label("打开引用消息：" + ref.MessageID)
+			})
+		}
 	})
 }
 

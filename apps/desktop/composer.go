@@ -592,6 +592,7 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	if text == "" || conv.sending.Peek() {
 		return false
 	}
+	query := text
 	if attached := conv.attach.Peek(); len(attached) > 0 {
 		names := make([]string, len(attached))
 		for i, at := range attached {
@@ -605,11 +606,35 @@ func composerSubmit(a *App, conv *composerConv, text string) bool {
 	}
 	conv.draft.Set("")
 	conv.attach.Set(nil)
-	if d.StartMockReply(conv.session) == nil {
+	citations := RecallMemories(memoryStoreFor(a), d, conv.session, query, 2)
+	msg := d.StartMockReply(conv.session)
+	if msg == nil {
 		return true
 	}
-	conv.startReply(a)
+	if len(citations) > 0 {
+		msg.Citations = append([]MemoryCitation(nil), citations...)
+		d.Touch()
+	}
+	if reply := composerCitationReply(citations); reply != "" {
+		conv.startReplyText(a, reply)
+	} else {
+		conv.startReply(a)
+	}
 	return true
+}
+
+// composerCitationReply 返回带引用记忆的模拟回复正文；没有引用时返回空串，
+// 沿用原来的通用模拟回复。
+func composerCitationReply(citations []MemoryCitation) string {
+	if len(citations) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(citations))
+	for _, c := range citations {
+		parts = append(parts, fmt.Sprintf("《%s》v%d", c.Title, c.Version))
+	}
+	return "本地模拟回复：按已确认记忆参考了 " + strings.Join(parts, "、") +
+		"。未确认的候选记忆不参与引用，也不会连接真实模型或真实会话。"
 }
 
 // composerOfflineFor returns the offline flag of the page's composer:
@@ -660,7 +685,17 @@ func composerRetry(a *App, conv *composerConv) {
 // startReply schedules the chunks of the next canned reply.
 func (conv *composerConv) startReply(a *App) {
 	conv.replies++
-	st := &composerStream{full: []rune(composerReply(conv.replies))}
+	conv.startStream(a, composerReply(conv.replies))
+}
+
+// startReplyText schedules a reply with a specific local text (for citations).
+func (conv *composerConv) startReplyText(a *App, text string) {
+	conv.replies++
+	conv.startStream(a, text)
+}
+
+func (conv *composerConv) startStream(a *App, text string) {
+	st := &composerStream{full: []rune(text)}
 	conv.stream = st
 	conv.schedule(a, st)
 }
@@ -746,16 +781,23 @@ func chatTurns(a *App) {
 	// draft does: typing bumps Demo's version on every keystroke.
 	snapshot := func() string {
 		a.DemoVersion().Get()
+		focus := memoryFocusSignal(a).Get()
+		st := chatMemoryStateFor(a)
+		seq := uint64(0)
+		if st.revealSeq != nil {
+			seq = st.revealSeq.Get()
+		}
 		sess := a.Demo().Session(conv.session)
 		if sess == nil {
 			return ""
 		}
 		var b strings.Builder
+		b.WriteString(fmt.Sprintf("focus=%s|seq=%d\n", focus, seq))
 		for _, m := range sess.Messages {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%s|%s\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Author, m.Time)
+			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%s|%s|%d\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Author, m.Time, len(m.Citations))
 			b.WriteString(composerMessageText(m))
 			b.WriteByte('\n')
 		}
@@ -766,11 +808,12 @@ func chatTurns(a *App) {
 		if sess == nil {
 			return
 		}
+		focus := memoryFocusSignal(a).Peek()
 		for _, m := range sess.Messages {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			composerTurn(a, conv, light, m)
+			composerTurn(a, conv, light, m, focus == m.ID)
 		}
 	})
 }
@@ -815,23 +858,39 @@ func composerAuthorAvatar(a *App, sessionID string, m *Message, size float32) {
 // composerTurn draws one locally sent turn: the user's message in the
 // right-aligned elevated bubble, a mock reply as its author's message
 // with the avatar, the streaming text and the copy and retry actions.
-func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
+func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bool) {
 	p := palette(light)
 	text := composerMessageText(m)
 	if m.FromUser || m.Origin == OriginUser {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
+		reveal := memoryRevealPending(a, m.ID)
+		row := ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End))).Children(func() {
 			ui.Text(text).Selectable().Style(s.Of(
 				s.MaxWidth(composerBubbleMax), s.Background(p.Elevated), s.Padding(10, 14), s.Radius(12),
 				s.FontSize(kitSizeBody), s.LineHeight(1.55), s.TextColor(p.Ink),
 			))
+			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
+				if focused {
+					memorySourceBadge(light)
+				}
+				if conv.session == SessionMioMain {
+					chatMemoryActionButton(a, light, m, conv.session)
+				}
+			})
 		})
+		if reveal {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+		}
 		return
 	}
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
+	reveal := memoryRevealPending(a, m.ID)
+	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 			composerAuthorAvatar(a, conv.session, m, 24)
 			ui.Text(m.Author).Style(s.Of(s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.TextColor(p.Ink)))
 			ui.Text(m.Time).Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+			if focused {
+				memorySourceBadge(light)
+			}
 		})
 		ui.Column().Style(s.Of(s.PaddingLeft(32), s.Gap(10))).Children(func() {
 			switch {
@@ -849,6 +908,9 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
 					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
 				}
 			}
+			if len(m.Citations) > 0 {
+				renderMemoryCitations(a, light, m.Citations)
+			}
 			if !m.Streaming {
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
 					composerActionButton(light, "复制", "copy", func() {
@@ -861,10 +923,16 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message) {
 						composerRetry(a, conv)
 						conv.focusDraft()
 					})
+					if conv.session == SessionMioMain {
+						chatMemoryActionButton(a, light, m, conv.session)
+					}
 				})
 			}
 		})
 	})
+	if reveal {
+		col.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+	}
 }
 
 // composerActionButton is a 26px quiet action under a local reply.
