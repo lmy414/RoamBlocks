@@ -101,7 +101,8 @@ var tabsSessionTargets = map[string]tabsTarget{
 }
 
 // tabsToolSpec is one right-card tool tab: its demo pane, label, Kubai Line
-// icon, the page it opens and the session that page shows.
+// icon, the sample page whose panel it reuses and that sample's session. The
+// live tool switch no longer routes to page or session (#127).
 type tabsToolSpec struct {
 	pane    string
 	label   string
@@ -138,21 +139,12 @@ func tabsActiveSession(page int) string {
 	return ""
 }
 
-// tabsActiveTool returns the right-card tool tab selected on page, or "".
+// tabsActiveTool returns the design page's sample tool tab, or "".
+// The live selected tab follows the current session's remembered tool in
+// workspaceActiveToolNow (#127); this helper keeps the single-page default
+// mapping used by regressions and fallbacks.
 func tabsActiveTool(page int) string {
-	switch page {
-	case 1, 8:
-		return PaneBoard
-	case 2, 17:
-		return PaneHistory
-	case 5:
-		return PaneBrowser
-	case 9:
-		return PaneTerminal
-	case 10:
-		return PaneFiles
-	}
-	return ""
+	return workspaceSampleTool(page)
 }
 
 func tabsClosable(kind string) bool {
@@ -237,52 +229,22 @@ func tabsTitleNow(a *App, sessionID, fallback string) string {
 	return fallback
 }
 
-// tabsActivate opens a session tab: it selects the session and its demo
-// panel, then routes to the session's design page. Kept separate from the
-// route so sidebar and menu entries stay in step with the demo state.
+// tabsActivate opens a session tab: it selects the session and routes to the
+// session's design page without resetting its remembered right-pane tool or
+// draft (#127). Switching back to a session therefore restores its tool.
 func tabsActivate(a *App, sessionID string) {
-	target, ok := tabsSessionTargets[sessionID]
-	if !ok {
+	if _, ok := tabsSessionTargets[sessionID]; !ok {
 		return
 	}
-	d := a.Demo()
-	if d != nil && d.Session(sessionID) != nil {
-		if d.SessionID != sessionID || d.Nav != NavChat || d.TaskID != "" {
-			d.OpenSession(sessionID)
-		}
-		if target.pane != "" {
-			if sess := d.Session(sessionID); sess != nil && sess.PaneTab != target.pane {
-				d.SelectPane(target.pane)
-			}
-		}
-	}
-	a.GoTo(target.page)
+	workspaceOpenSession(a, sessionID)
 }
 
-// tabsOpenTool opens a right-card tool tab: it selects the tool's session
-// and pane on the demo, then routes to the tool's page (1/2/5/9/10).
+// tabsOpenTool selects a right-card tool for the current session (#127). It
+// changes only the right pane: the main page, session, messages, scroll and
+// draft stay as they are. The selection is remembered per session in
+// Demo.Session.PaneTab via workspaceSelectTool.
 func tabsOpenTool(a *App, pane string) {
-	var spec tabsToolSpec
-	found := false
-	for _, t := range tabsToolSpecs {
-		if t.pane == pane {
-			spec, found = t, true
-			break
-		}
-	}
-	if !found {
-		return
-	}
-	d := a.Demo()
-	if d != nil && d.Session(spec.session) != nil {
-		if d.SessionID != spec.session || d.Nav != NavChat || d.TaskID != "" {
-			d.OpenSession(spec.session)
-		}
-		if sess := d.Session(spec.session); sess != nil && sess.PaneTab != pane {
-			d.SelectPane(pane)
-		}
-	}
-	a.GoTo(spec.page)
+	workspaceSelectTool(a, pane)
 }
 
 // tabsNeighbor picks the visible tab to move to when the active session tab
@@ -722,7 +684,7 @@ func tabsPaneToggle(a *App, p Colors) {
 func tabsDrawTools(a *App, page int) {
 	light := page == 1
 	p := palette(light)
-	active := tabsActiveTool(page)
+	active := workspaceActiveToolNow(a, page)
 
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),

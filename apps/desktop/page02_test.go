@@ -269,7 +269,7 @@ func TestP02HistorySelectionRoutingAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Page() != 2 || d.SessionID != SessionMioMain {
+	if a.Page() != 2 || d.SessionID != SessionCoord {
 		t.Errorf("selecting h-004 changed route or session: page=%d session=%q", a.Page(), d.SessionID)
 	}
 	if !tt.Checked(label4) {

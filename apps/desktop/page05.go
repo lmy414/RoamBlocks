@@ -12,7 +12,7 @@ package main
 //
 // 右栏全部是本地模拟：地址栏、前进后退、刷新、桌面/手机视口、截屏回传、全宽
 // 预览和切到安全终端都在内存里完成，不加载网页、不发请求、不打开终端、不读写
-// 磁盘。切到安全终端只调用 a.GoTo(9)。
+// 磁盘。切到安全终端只切换当前会话的右栏工具（#127）。
 
 import (
 	"fmt"
@@ -465,8 +465,8 @@ func p05Prose(c Colors, text string) {
 }
 
 // p05Actions 画消息底部的内联动作按钮行（定稿 .floating-pill 覆写圆角 7、高 30、
-// 左右内边距 11）：第一个「切到安全终端」文字用一级文字色，点击 GoTo(9)；第二个
-// 「全宽打开浏览器」打开本地全宽预览浮层。
+// 左右内边距 11）：第一个「切到安全终端」文字用一级文字色，点击只切换当前会话
+// 的右栏工具；第二个「全宽打开浏览器」打开本地全宽预览浮层。
 func p05Actions(a *App, c Colors, actions []BlockAction) {
 	if len(actions) == 0 {
 		return
@@ -523,20 +523,21 @@ func p05ActionClick(a *App, act BlockAction) {
 	}
 }
 
-// p05OpenTerminal 离开预览并切到第 9 页安全终端：只做本地页面路由，不打开
-// 真实终端或 PTY。
+// p05OpenTerminal 把当前会话的右栏切到安全终端工具（#127）：不切换主页面、
+// 会话、消息或草稿，也不打开真实终端或 PTY。
 func p05OpenTerminal(a *App, st *p05State) {
 	if st != nil {
 		st.setFull(false)
 	}
-	a.GoTo(9)
+	workspaceSelectTool(a, PaneTerminal)
 }
 
 // ---------------------------------------------------------------------------
 // 右栏：本地模拟预览（#62 已画右栏 52px 工具页签）
 
 // p05DrawPanel 是 registerPanel(5, …) 注册的右栏内容，画在 #62 的 52px 工具页签
-// 之下：地址工具栏、模拟预览页和底部状态栏。
+// 之下：地址工具栏、模拟预览页和底部状态栏。独立右栏按工具复用本面板，不要求
+// 当前页为 05（#127）。
 func p05DrawPanel(a *App) {
 	st := p05StateFor(a)
 	c := palette(false)
@@ -795,8 +796,9 @@ func p05StatusBar(a *App, st *p05State, c Colors) {
 	})
 }
 
-// p05Screenshot 把一次本地模拟截屏回传到 bot-main 会话：追加一条站长消息和一条
-// 本地模拟回复，明确标注「本地模拟截屏」，不渲染真实画面、不联网、不上传。
+// p05Screenshot 把一次本地模拟截屏回传到当前活动会话（#127）：追加一条站长
+// 消息和一条本地模拟回复，明确标注「本地模拟截屏」，不渲染真实画面、不联网、
+// 不上传，也不改动草稿。
 func p05Screenshot(a *App, st *p05State) {
 	if st == nil {
 		return
@@ -806,20 +808,24 @@ func p05Screenshot(a *App, st *p05State) {
 	if d == nil {
 		return
 	}
+	sessionID := workspaceCurrentSessionID(a)
+	if sessionID == "" || d.Session(sessionID) == nil {
+		return
+	}
 	route := st.routeAt()
 	device := "桌面 1440×900"
 	if st.mobile {
 		device = "手机 390×844"
 	}
 	note := fmt.Sprintf("[本地模拟截屏] %s · %s", route.Path, device)
-	d.AppendMessage(p05SessionID, &Message{
+	d.AppendMessage(sessionID, &Message{
 		Origin:   OriginUser,
 		FromUser: true,
 		Author:   "站长",
 		Time:     "刚刚",
 		Blocks:   []Block{{Kind: BlockProse, Text: note}},
 	})
-	d.AppendMockReply(p05SessionID, fmt.Sprintf(
+	d.AppendMockReply(sessionID, fmt.Sprintf(
 		"收到本地模拟截屏（%s · %s），已在本地核对边距和折叠点，没有联网或上传。", route.Path, device))
 }
 

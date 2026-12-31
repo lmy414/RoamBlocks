@@ -246,12 +246,7 @@ func p12MenuAction(a *App, st *p12State, idx int) {
 			a.GoTo(12)
 		}
 	case p12MenuCoord:
-		if d := a.Demo(); d != nil {
-			if d.Session(SessionCoord) != nil {
-				d.OpenSession(SessionCoord)
-			}
-		}
-		a.GoTo(2)
+		workspaceOpenSession(a, SessionCoord)
 	case p12MenuOpenDir:
 		// 展示合成的示例目录内容（不读真实文件系统），并可跳到示例文件页。
 		path := st.saved.dir
@@ -263,15 +258,8 @@ func p12MenuAction(a *App, st *p12State, idx int) {
 		st.err.Set("")
 		st.notice.Set("")
 	case p12MenuTerm:
-		if d := a.Demo(); d != nil {
-			if sess := d.Session(SessionBotMain); sess != nil {
-				d.OpenSession(SessionBotMain)
-				if sess.PaneTab != PaneTerminal {
-					d.SelectPane(PaneTerminal)
-				}
-			}
-		}
-		a.GoTo(9)
+		workspaceSelectTool(a, PaneTerminal)
+		a.OpenSessionAt(SessionBotMain, 9)
 	case p12MenuPause:
 		st.err.Set("")
 		now := !st.paused.Peek()

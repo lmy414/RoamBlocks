@@ -504,7 +504,7 @@ func p18BotMessage(a *App, c Colors) {
 				s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.BorderColor(p.Strong)),
-			).Label("独立审查 #14 · 通过").OnClick(func() { a.GoTo(3) })
+			).Label("独立审查 #14 · 通过").OnClick(func() { workspaceOpenSession(a, SessionReview) })
 			row.Children(func() {
 				icon("shield", 14, p.Muted)
 				ui.Text("独立审查 #14 · 通过").Style(
@@ -721,12 +721,16 @@ func p18NavBar(a *App, c Colors) {
 			if active {
 				col = p.Ink
 			}
+			onClick := func() { a.GoTo(t.page) }
+			if t.page == 1 {
+				onClick = func() { workspaceOpenSession(a, SessionMioMain) }
+			}
 			el := ui.Button("").Style(
 				s.Grow(1), s.Height(55), s.MinHeight(44), s.NoShrink(true),
 				s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(2),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.TextColor(col), s.Cursor(s.CursorPointer),
-			).Label(t.label).OnClick(func() { a.GoTo(t.page) })
+			).Label(t.label).OnClick(onClick)
 			el.Children(func() {
 				icon(t.icon, 18, col)
 				ui.Text(t.label).Style(
@@ -877,7 +881,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 				s.Background(p.Active()), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.Background(p.Active())),
-			).Label(mioName).OnClick(func() { a.GoTo(1) })
+			).Label(mioName).OnClick(func() { workspaceOpenSession(a, SessionMioMain) })
 			row.Children(func() {
 				avatar(true, 28)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
@@ -936,7 +940,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 						s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 						s.Cursor(s.CursorPointer), kitButtonMotion,
 						s.Hover(s.Background(p.Hover())),
-					).Label(botName).OnClick(func() { a.GoTo(5) })
+					).Label(botName).OnClick(func() { workspaceOpenSession(a, SessionBotMain) })
 					botRow.Children(func() {
 						avatar(false, 28)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
@@ -974,7 +978,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 						).Children(func() {
 							if coordShown {
 								p18SubRow(coordTitle, func() { icon("git-branch", 13, p.Muted) },
-									func() { a.GoTo(2) })
+									func() { workspaceOpenSession(a, SessionCoord) })
 							}
 							if devShown || reviewShown {
 								ui.Column().Style(
@@ -983,10 +987,10 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 									s.Direction(s.Vertical), s.Gap(1),
 								).Children(func() {
 									if devShown {
-										p18SubRow(devTitle, func() { kitSpinRing() }, func() { a.GoTo(10) })
+										p18SubRow(devTitle, func() { kitSpinRing() }, func() { workspaceOpenSession(a, SessionDev) })
 									}
 									if reviewShown {
-										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { a.GoTo(3) })
+										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { workspaceOpenSession(a, SessionReview) })
 									}
 								})
 							}
