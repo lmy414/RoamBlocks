@@ -319,7 +319,7 @@ func TestNotificationSnoozeRestoreAndLocateSources(t *testing.T) {
 func TestNotificationPersistenceResetAndNoSecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "notifications.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	st1.debounce = time.Hour
 	c1 := notificationCenterFor(a1)
 	if c1.LoadErr() != nil {
@@ -362,7 +362,7 @@ func TestNotificationPersistenceResetAndNoSecrets(t *testing.T) {
 	}
 
 	a2 := NewApp()
-	st2 := attachWorkspaceStore(a2, path)
+	st2 := wsTestAttachOn(t, a2, path)
 	c2 := notificationCenterFor(a2)
 	if c2.LoadErr() != nil {
 		t.Fatalf("重启加载通知失败：%v", c2.LoadErr())
@@ -898,7 +898,7 @@ func TestNotificationWiredUsageBudgetAndRelease(t *testing.T) {
 func TestNotificationCrossRestartDedupesWiredSources(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wired-notifications.json")
 	a1 := NewApp()
-	st1 := attachWorkspaceStore(a1, path)
+	st1 := wsTestAttachOn(t, a1, path)
 	st1.debounce = time.Hour
 	d1 := a1.Demo()
 	w1 := sessionWorkspaceFor(a1)
@@ -956,7 +956,7 @@ func TestNotificationCrossRestartDedupesWiredSources(t *testing.T) {
 	}
 
 	a2 := NewApp()
-	if st2 := attachWorkspaceStore(a2, path); st2.Status().LastError != "" {
+	if st2 := wsTestAttachOn(t, a2, path); st2.Status().LastError != "" {
 		t.Fatalf("重启加载错误：%s", st2.Status().LastError)
 	}
 	w2 := sessionWorkspaceFor(a2)

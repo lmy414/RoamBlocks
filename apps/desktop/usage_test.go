@@ -636,7 +636,7 @@ func TestUsageModelNotSilentlyChanged(t *testing.T) {
 func TestUsagePersistenceRestartAndReset(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "desktop-demo.json")
 	a := NewApp()
-	st := attachWorkspaceStore(a, path)
+	st := wsTestAttachOn(t, a, path)
 	if st.Status().Path != path {
 		t.Fatalf("存储路径 = %q，期望 %q", st.Status().Path, path)
 	}
@@ -670,7 +670,7 @@ func TestUsagePersistenceRestartAndReset(t *testing.T) {
 
 	// 重启：重新挂载同一路径，预算、用量和轮次恢复且不重复计费。
 	b := NewApp()
-	stB := attachWorkspaceStore(b, path)
+	stB := wsTestAttachOn(t, b, path)
 	if !stB.Status().Loaded {
 		t.Fatalf("重启未恢复工作台：%+v", stB.Status())
 	}
@@ -946,7 +946,7 @@ func usageRightPanelClick(t *testing.T, tt *ui.Tester, label string, width, heig
 func TestUsageDelegateProgressBudgetReasonAndRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegate-usage.json")
 	a := NewApp()
-	st := attachWorkspaceStore(a, path)
+	st := wsTestAttachOn(t, a, path)
 	d := a.Demo()
 	scene := delegateSceneFor(a)
 	res, err := scene.DelegateChat(DelegateChatRequest{
@@ -1011,7 +1011,7 @@ func TestUsageDelegateProgressBudgetReasonAndRestart(t *testing.T) {
 	}
 
 	b := NewApp()
-	stB := attachWorkspaceStore(b, path)
+	stB := wsTestAttachOn(t, b, path)
 	if !stB.Status().Loaded {
 		t.Fatalf("重启未恢复：%+v", stB.Status())
 	}
@@ -1080,7 +1080,7 @@ func TestUsageDelegateProgressBudgetReasonAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := NewApp()
-	stC := attachWorkspaceStore(c, path)
+	stC := wsTestAttachOn(t, c, path)
 	if !stC.Status().Loaded {
 		t.Fatalf("再次重启未恢复：%+v", stC.Status())
 	}
@@ -1511,7 +1511,7 @@ func usageInterruptedMessage(d *Demo, sessionID string) *Message {
 func TestUsageDisconnectRetryRestartNoDoubleBilling(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "retry-usage.json")
 	a := NewApp()
-	st := attachWorkspaceStore(a, path)
+	st := wsTestAttachOn(t, a, path)
 	a.GoTo(1)
 	d := a.Demo()
 	base := d.UsageMonthlySummary()
@@ -1555,7 +1555,7 @@ func TestUsageDisconnectRetryRestartNoDoubleBilling(t *testing.T) {
 	tt.Close()
 
 	b := NewApp()
-	stB := attachWorkspaceStore(b, path)
+	stB := wsTestAttachOn(t, b, path)
 	if !stB.Status().Loaded {
 		t.Fatalf("重启未恢复：%+v", stB.Status())
 	}
@@ -1595,7 +1595,7 @@ func TestUsageDisconnectRetryRestartNoDoubleBilling(t *testing.T) {
 	}
 	// 再次重启仍保持一次计费。
 	c := NewApp()
-	stC := attachWorkspaceStore(c, path)
+	stC := wsTestAttachOn(t, c, path)
 	if !stC.Status().Loaded {
 		t.Fatalf("再次重启未恢复：%+v", stC.Status())
 	}
