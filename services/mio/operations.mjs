@@ -1,5 +1,6 @@
 import { clean } from "../../coordinator/ledger.ts";
 import { append } from "./chat.mjs";
+import { traceSource } from "./delivery.mjs";
 import { fields } from "./projects.mjs";
 import {
 	arr,
@@ -125,7 +126,7 @@ const nodeSettings = {
 	action: enumeration("collect", "review", "dispatch"),
 	criteria: str(2000),
 };
-const node = obj({ ...fields, ...nodeSettings, lastAt: nullable(int()), count: int() });
+const node = obj({ ...fields, ...nodeSettings, reply: bool, lastAt: nullable(int()), count: int() });
 const signal = obj({
 	...fields,
 	nodeId: id,
@@ -172,25 +173,40 @@ register(
 register(
 	"node.create",
 	"设置监听渠道和缺陷派发规则",
-	obj(nodeSettings),
+	obj({ ...nodeSettings, reply: bool }, Object.keys(nodeSettings)),
 	node,
 	(ctx) => {
 		checkNode(ctx, ctx.params);
 		ctx.afterCommit(() => ctx.service.watchers.refresh());
-		return ctx.store.add("node", ctx.projectId, { ...ctx.params, lastAt: null, count: 0 });
+		return ctx.store.add("node", ctx.projectId, { reply: false, ...ctx.params, lastAt: null, count: 0 });
 	},
 	projectChange,
 );
 register(
 	"node.update",
 	"编辑或暂停指定监听节点",
-	obj({ ...revision, ...nodeSettings }),
+	obj({ ...revision, ...nodeSettings, reply: bool }, [
+		...Object.keys(revision),
+		...Object.keys(nodeSettings),
+	]),
 	node,
 	(ctx) => {
 		const n = ctx.store.get("node", ctx.params.id, ctx.projectId);
 		checkNode(ctx, ctx.params);
 		ctx.afterCommit(() => ctx.service.watchers.refresh());
-		return ctx.store.update("node", n, ctx.params, ctx.params.revision);
+		const next = ctx.store.update("node", n, ctx.params, ctx.params.revision);
+		if (n.reply !== next.reply || n.channel !== next.channel || n.enabled !== next.enabled) {
+			for (const source of ctx.store.all(
+				"source",
+				ctx.projectId,
+				(r) => r.nodeId === n.id && r.followup === "pending",
+			)) {
+				const delivery = ctx.store.get("delivery", source.deliveryId, ctx.projectId);
+				ctx.store.update("delivery", delivery, { state: "revoked" });
+				ctx.store.update("source", source, { followup: "unauthorized", deliveryId: null });
+			}
+		}
+		return next;
 	},
 	projectChange,
 );
@@ -242,7 +258,9 @@ register(
 		const previous = store.db.prepare("SELECT hash,signal FROM intake WHERE id=?").get(key);
 		if (previous) {
 			check(previous.hash === fingerprint(p), "来源编号已被其他事件使用", "CONFLICT");
-			return store.get("signal", previous.signal, projectId);
+			const prior = store.get("signal", previous.signal, projectId);
+			if (!store.has("source", key)) traceSource(store, ctx.project, n, p, prior, key);
+			return prior;
 		}
 		const listener = store.all("session", projectId, (s) => s.role === "listener")[0];
 		append(store, listener, "system", `${p.title}\n${p.text}`);
@@ -278,6 +296,7 @@ register(
 				result = store.update("signal", result, { state: "pending", approvalId: a.id });
 			} else notify(store, projectId, "watch", result.id, p.title);
 		}
+		traceSource(store, ctx.project, n, p, result, key);
 		store.db.prepare("INSERT INTO intake VALUES(?,?,?)").run(key, fingerprint(p), result.id);
 		return result;
 	},
