@@ -1361,6 +1361,140 @@ func TestUsageUICapture143(t *testing.T) {
 	}
 }
 
+func TestUsageOfflinePendingAttachmentSessionIdentityAndDedupe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "issue143-offline-usage.json")
+	a, st := sessionWorkspaceAttach(t, path)
+	w := sessionWorkspaceFor(a)
+	sess, err := w.NewSession(ContactBotID, RoleExecutor, "离线计费会话")
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if !a.OpenSession(sess.ID) {
+		t.Fatal("open new session failed")
+	}
+	tt := session139Tester(t, a, 1440, 900)
+	session139AttachInput(t, tt, "guard.log")
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("离线待重试计费正文")
+	tt.Frame()
+	baseMio := a.Demo().UsageSummaryForSession(SessionMioMain)
+	baseRecords := len(a.Demo().UsageRecords())
+	baseMonth := a.Demo().UsageMonthlySummary()
+	composerSetOffline(a, true)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := len(a.Demo().Session(sess.ID).Messages); got != 0 {
+		t.Fatalf("离线发送追加了消息：%d", got)
+	}
+	if got := len(a.Demo().UsageRecords()); got != baseRecords {
+		t.Fatalf("离线发送不应计费：%d -> %d", baseRecords, got)
+	}
+	conn := connectionStoreFor(a)
+	req := conn.RequestByID("req-1")
+	if req == nil || req.SessionID != sess.ID || req.Status != connectionReqPending {
+		t.Fatalf("离线待重试请求 = %+v", req)
+	}
+	if len(w.Attachments(sess.ID)) != 1 || a.Demo().Draft(sess.ID) != "离线待重试计费正文" {
+		t.Fatalf("离线发送未保留草稿或附件：atts=%+v draft=%q", w.Attachments(sess.ID), a.Demo().Draft(sess.ID))
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	tt.Close()
+
+	// 重启直接恢复该会话与离线待重试请求（含附件），不会把计费记到别的会话。
+	b, stB := sessionWorkspaceAttach(t, path)
+	if stB.Status().ReadOnly || !stB.Status().Loaded {
+		t.Fatalf("restart status = %+v", stB.Status())
+	}
+	openRestoredWorkspacePage(b)
+	tt2 := session139Tester(t, b, 1440, 900)
+	d2 := b.Demo()
+	w2 := sessionWorkspaceFor(b)
+	conn2 := connectionStoreFor(b)
+	if d2.SessionID != sess.ID {
+		t.Fatalf("重启后当前会话 = %q，期望 %q", d2.SessionID, sess.ID)
+	}
+	if !conn2.Offline() {
+		t.Fatal("重启丢失离线状态")
+	}
+	if got := conn2.RequestByID("req-1"); got == nil || got.SessionID != sess.ID {
+		t.Fatalf("重启丢失待重试请求或会话身份：%+v", got)
+	}
+	if len(w2.Attachments(sess.ID)) != 1 || d2.Draft(sess.ID) != "离线待重试计费正文" {
+		t.Fatalf("重启丢失附件或草稿：atts=%+v draft=%q", w2.Attachments(sess.ID), d2.Draft(sess.ID))
+	}
+	tt2.Frame()
+	connectionSetFailNext(b, true)
+	if connectionReconnect(b) {
+		t.Fatal("模拟重连失败没有失败")
+	}
+	if d2.SessionID != sess.ID || len(w2.Attachments(sess.ID)) != 1 {
+		t.Fatal("重连失败改动了会话身份、草稿或附件")
+	}
+	if !connectionReconnect(b) {
+		t.Fatal("重试重连未恢复")
+	}
+	tt2.Frame()
+	if err := tt2.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Frame()
+	got := d2.Session(sess.ID)
+	if got == nil || len(got.Messages) != 2 {
+		t.Fatalf("重连后发送消息数 = %d，期望 2", len(got.Messages))
+	}
+	if len(w2.Attachments(sess.ID)) != 0 || d2.Draft(sess.ID) != "" {
+		t.Fatal("发送成功后未清空该会话的草稿与附件")
+	}
+	recs := d2.UsageRecordsForSession(sess.ID)
+	if len(recs) != 1 {
+		t.Fatalf("离线重连后该会话用量记录 = %d，期望 1", len(recs))
+	}
+	rec := recs[0]
+	if rec.RequestID != "chat:req-1" || !rec.Manual || rec.Background || rec.Phase != UsagePhaseManual ||
+		rec.Role != RoleExecutor || rec.ProjectID != ContactBotID || rec.Model == "" ||
+		rec.Effort == "" || rec.TotalTokens <= 0 || rec.CostMicros <= 0 || !rec.Estimated {
+		t.Fatalf("离线重连会话用量记录 = %+v", rec)
+	}
+	if gotMio := d2.UsageSummaryForSession(SessionMioMain); gotMio.Calls != baseMio.Calls ||
+		gotMio.TotalTokens != baseMio.TotalTokens || gotMio.CostMicros != baseMio.CostMicros {
+		t.Fatalf("离线重连会话计费误记到 Mio：%+v -> %+v", baseMio, gotMio)
+	}
+	if got := len(d2.UsageRecords()); got != baseRecords+1 {
+		t.Fatalf("重连发送新增记录 = %d，期望 %d", got, baseRecords+1)
+	}
+	if got := d2.UsageMonthlySummary(); got.Calls != baseMonth.Calls+1 ||
+		got.TotalTokens != baseMonth.TotalTokens+rec.TotalTokens ||
+		got.CostMicros != baseMonth.CostMicros+rec.CostMicros {
+		t.Fatalf("重连发送月度汇总 = %+v，期望只多本次记录", got)
+	}
+	// 再点发送（生成中/重复请求）以及重启都不重复计费。
+	conv := composerConvFor(b, b.Page())
+	if composerSubmit(b, conv, "离线待重试计费正文") {
+		t.Fatal("生成中重复发送应被拒绝")
+	}
+	if err := stB.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	c, stC := sessionWorkspaceAttach(t, path)
+	if stC.Status().ReadOnly || !stC.Status().Loaded {
+		t.Fatalf("second restart status = %+v", stC.Status())
+	}
+	openRestoredWorkspacePage(c)
+	d3 := c.Demo()
+	if got := len(d3.UsageRecordsForSession(sess.ID)); got != 1 {
+		t.Fatalf("再次重启后该会话记录 = %d，期望 1", got)
+	}
+	if got := len(d3.UsageRecords()); got != baseRecords+1 {
+		t.Fatalf("再次重启后总记录 = %d，期望 %d", got, baseRecords+1)
+	}
+}
+
 func usageInterruptedMessage(d *Demo, sessionID string) *Message {
 	s := d.Session(sessionID)
 	if s == nil {
