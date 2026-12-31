@@ -162,6 +162,9 @@ type Message struct {
 	Blocks    []Block
 	Streaming bool // 模拟回复仍在生成
 	Stopped   bool // 模拟回复被停止
+	// Citations 是这条模拟回复引用的已确认记忆快照（#136）。只保存本地模拟值，
+	// 随 Demo 导出字段自动持久化，供追溯引用与来源跳转复用。
+	Citations []MemoryCitation `json:"citations,omitempty"`
 }
 
 // Block 是消息内的一个结构化块。

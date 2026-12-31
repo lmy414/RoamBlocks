@@ -183,11 +183,15 @@ func p01Draw(a *App) {
 			p01Dock(a, sess, light, p, st)
 		})
 	})
+	ui.Dynamic(func() {
+		chatMemoryDialog(a, a.Page() == 1)
+	})
 }
 
 // p01Chat 是可滚动对话区：680 宽的居中列内先画定稿消息，再调用 #63 的
 // chatTurns 画本地新发送的站长消息与模拟回复。
 func p01Chat(a *App, light bool, p Colors, st *p01State) {
+	memoryRevealWatch(a)
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Padding(20, 28, 12),
@@ -222,6 +226,7 @@ func p01Dock(a *App, sess *Session, light bool, p Colors, st *p01State) {
 		s.PaddingTop(8), s.Gap(8),
 	).Children(func() {
 		p01RunningPill(a, light, p, st)
+		chatMemoryDock(a, light)
 		composer(a, placeholder)
 	})
 }
@@ -342,16 +347,29 @@ func p01SeedMessage(a *App, m *Message, light bool, p Colors, st *p01State) {
 		if text == "" {
 			return
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+		focused := memoryFocusSignal(a).Get() == m.ID
+		reveal := memoryRevealPending(a, m.ID)
+		col := ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6), s.Align(s.End)).Children(func() {
 			ui.Text(text).Selectable().Style(
 				s.MaxWidth(p01UserBubbleMax), s.Background(p.Elevated), s.TextColor(p.Ink),
 				s.Padding(10, 14), s.Radius(12), s.Font(kitFontSans),
 				s.FontSize(kitSizeBody), s.LineHeight(1.55),
 			)
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
+				if focused {
+					memorySourceBadge(light)
+				}
+				chatMemoryActionButton(a, light, m, SessionMioMain)
+			})
 		})
+		if reveal {
+			col.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+		}
 		return
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
+	reveal := memoryRevealPending(a, m.ID)
+	col := ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
+		focused := memoryFocusSignal(a).Get() == m.ID
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 			avatar(m.Author == "Mio", 24)
 			ui.Text(m.Author).Style(
@@ -362,6 +380,9 @@ func p01SeedMessage(a *App, m *Message, light bool, p Colors, st *p01State) {
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			)
+			if focused {
+				memorySourceBadge(light)
+			}
 		})
 		ui.Column().Style(
 			s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10), s.PaddingLeft(32),
@@ -385,9 +406,15 @@ func p01SeedMessage(a *App, m *Message, light bool, p Colors, st *p01State) {
 					}
 				}
 			}
+			if len(m.Citations) > 0 {
+				renderMemoryCitations(a, light, m.Citations)
+			}
 			p01MsgActions(a, m, light, p)
 		})
 	})
+	if reveal {
+		col.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start})
+	}
 }
 
 // p01StepLink 是「工作了 1 分 42 秒 ›」步骤入口：点击展开这条回复包含的工具
@@ -759,6 +786,7 @@ func p01MsgActions(a *App, m *Message, light bool, p Colors) {
 			}
 			d.AppendMockReply(SessionMioMain, p01RetryReply)
 		})
+		chatMemoryActionButton(a, light, m, SessionMioMain)
 	})
 }
 

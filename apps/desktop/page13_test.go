@@ -267,14 +267,14 @@ func TestP13FiltersAndCandidateActions(t *testing.T) {
 
 	// 忽略第一条并撤回。
 	p13Click(t, tt, "忽略：独立 PTY 密码严禁写入上下文")
-	if st.candidates[0].Status != p13CandIgnored {
+	if store.Candidate("cand-01").Status != p13CandIgnored {
 		t.Fatal("忽略后候选状态应为已忽略")
 	}
 	if !tt.HasExactText("已忽略 1 条候选记忆") {
 		t.Error("忽略后应显示撤销提示条")
 	}
 	p13Click(t, tt, "撤回")
-	if st.candidates[0].Status != p13CandPending {
+	if store.Candidate("cand-01").Status != p13CandPending {
 		t.Error("撤回后候选应回到待确认")
 	}
 	if !tt.HasExactText("独立 PTY 密码严禁写入上下文") {
@@ -284,7 +284,7 @@ func TestP13FiltersAndCandidateActions(t *testing.T) {
 	// 确认第二条：写入共享存储，06 页可见，可撤回。
 	beforeRev := store.Version().Peek()
 	p13Click(t, tt, "纳入记忆：长列表按读者意图分流延续方式")
-	if st.candidates[1].Status != p13CandConfirmed {
+	if store.Candidate("cand-02").Status != p13CandConfirmed {
 		t.Fatal("确认后候选状态应为已确认")
 	}
 	if store.Count() != 19 {
@@ -293,7 +293,7 @@ func TestP13FiltersAndCandidateActions(t *testing.T) {
 	if store.Version().Peek() <= beforeRev {
 		t.Error("确认后应 Touch 共享存储通知 06 页")
 	}
-	newID := st.candidates[1].MemoryID
+	newID := store.Candidate("cand-02").MemoryID
 	m := store.Get(newID)
 	if m == nil {
 		t.Fatal("确认后共享存储里找不到新记忆")
@@ -330,7 +330,7 @@ func TestP13FiltersAndCandidateActions(t *testing.T) {
 	if store.Count() != 18 || store.Get(newID) != nil {
 		t.Errorf("撤回确认后共享记忆应回到 18 条，实际 %d", store.Count())
 	}
-	if st.candidates[1].Status != p13CandPending || st.candidates[1].MemoryID != "" {
+	if store.Candidate("cand-02").Status != p13CandPending || store.Candidate("cand-02").MemoryID != "" {
 		t.Error("撤回确认后候选应回到待确认")
 	}
 	if st.selected.Peek() != "mem-04" {
@@ -769,7 +769,7 @@ func TestP13NarrowLayoutReachable(t *testing.T) {
 		})
 	}, 390, 844)
 	defer tt.Close()
-	st := p13StateFor(a)
+	store := memoryStoreFor(a)
 
 	for _, want := range []string{
 		"候选待确认", "3 条 · 确认前不参与自动召回", "全部", "个人", "事项",
@@ -812,7 +812,7 @@ func TestP13NarrowLayoutReachable(t *testing.T) {
 
 	// 顶部候选可点。
 	p13Click(t, tt, "忽略：独立 PTY 密码严禁写入上下文")
-	if st.candidates[0].Status != p13CandIgnored {
+	if store.Candidate("cand-01").Status != p13CandIgnored {
 		t.Error("窄窗点击忽略失败")
 	}
 	// 滚到底可达内联详情的版本恢复与保存按钮。
@@ -844,7 +844,7 @@ func TestP13NarrowAppReachable(t *testing.T) {
 	}
 	tt.Scroll(ui.Point{X: 195, Y: 400}, 0, -4000)
 	p13Click(t, tt, "忽略：独立 PTY 密码严禁写入上下文")
-	if p13StateFor(a).candidates[0].Status != p13CandIgnored {
+	if memoryStoreFor(a).Candidate("cand-01").Status != p13CandIgnored {
 		t.Error("窄窗应用点击忽略失败")
 	}
 }
