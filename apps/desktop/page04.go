@@ -1,0 +1,518 @@
+package main
+
+// 第 4 页「全局看板」：跨 Bot 任务与进度（#66）。
+//
+// 定稿：design/mio-ui v12 的 04-Bunny-Main-Dark.html（看板主体，<title> 为
+// 「全局看板 · 跨 Bot 任务与进度」）与本机参考实图 4.webp（1440×900，深色）。
+// #61 提供外壳、52px 工作台栏与可折叠侧栏，#62 提供主区顶栏（高 52）；本页只画
+// 顶栏以下的看板：页头（标题、项数、状态筛选、新建任务）、按状态分组的任务列表
+// 与固定底部 42px 分页条。任务、筛选、页码与新建都读写 #60 的本地演示状态，
+// 不读写任何真实任务、会话或服务。
+//
+// 宽度：列表内容最大 980 居中（.kb-wrap）。任务行的五列按定稿
+// 44px / minmax(0,1fr) / 172px / 152px / 54px 排布：行内左右各 8px 内边距、
+// 四个 12px 列距后可用 818px，定稿标题列得 494px。标题、负责人和会话三列写成
+// 等值比例 Fr(494) / Fr(172) / Fr(152)：内容区满 980 时三列正好是 494 / 172 /
+// 152，与定稿一致；窗口变窄时同比例收窄并由 SingleLine 截断省略，固定列不会把
+// 行撑出横向溢出。
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func init() {
+	registerPage(4, "全局看板", p04Draw)
+}
+
+const (
+	// p04WrapWidth 是任务列表的最大内容宽（.kb-wrap max-width:980px），居中。
+	p04WrapWidth = 980
+	// p04PagerHeight 是固定底部分页条的高度（.pager height:42px）。
+	p04PagerHeight = 42
+	// p04DisabledOpacity 是禁用分页按钮的不透明度（.pg-btn:disabled opacity:.3）。
+	p04DisabledOpacity = 0.3
+)
+
+// p04Filters 是状态筛选的四个选项，顺序同定稿 04：全部、进行中、待审查、已完成。
+var p04Filters = [4]string{FilterAll, FilterDoing, FilterReviewing, FilterDone}
+
+// p04Wash 是行与按钮 140ms 的底色和文字色过渡（定稿 transition 140ms ease）。
+var p04Wash = ui.Animate(&ui.Transition{
+	Colors:    true,
+	Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+})
+
+// p04State 是本页的本地状态，保存在 App.Local 里，切页后保留。
+type p04State struct {
+	createOpen *ui.Signal[bool]   // 「新建任务」浮层是否打开
+	title      *ui.Signal[string] // 新建任务的标题输入
+}
+
+func newP04State() *p04State {
+	return &p04State{createOpen: ui.NewSignal(false), title: ui.NewSignal("")}
+}
+
+// p04StateOf 取本页状态，第一次调用时由 App.Local 建好。
+func p04StateOf(a *App) *p04State {
+	if st, ok := a.Local("page04", func() any { return newP04State() }).(*p04State); ok && st != nil {
+		return st
+	}
+	return newP04State()
+}
+
+// p04Draw 画整页：页头、可滚动的分组列表和固定底部分页条。页面固定为深色主题
+// （01 浅色，其余深色）。
+func p04Draw(a *App) {
+	st := p04StateOf(a)
+	c := palette(false)
+
+	ui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(c.Card),
+	).Children(func() {
+		p04Head(a, st, c)
+		ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+			s.Padding(0, 28, 20),
+		).Label("任务列表").Children(func() {
+			ui.Dynamic(func() { p04Board(a, c) })
+		})
+		p04Pager(a, c)
+	})
+}
+
+// p04Board 画当前筛选和页码下的分组列表。它只在 ui.Dynamic 里读取
+// DemoVersion：任务、筛选或页码变化时只重画这一块，页头、新建浮层里的输入框和
+// 分页条都不在它的重建范围里。
+func p04Board(a *App, c Colors) {
+	a.DemoVersion().Get()
+	d := a.Demo()
+	v := d.BoardView()
+	ui.Column().Style(
+		s.Width(s.Fill), s.MaxWidth(p04WrapWidth), s.AlignSelf(s.Center),
+	).Children(func() {
+		if len(v.Groups) == 0 {
+			p04Empty(c)
+			return
+		}
+		for _, g := range v.Groups {
+			p04Group(a, d, g, c)
+		}
+	})
+}
+
+// p04Empty 是筛选后没有任务时的空态。
+func p04Empty(c Colors) {
+	ui.Text("没有符合筛选条件的任务。").Style(
+		s.Width(s.Fill), s.Padding(32, 8), s.TextAlign(s.Center),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.TextColor(c.Subtle),
+	)
+}
+
+// p04Head 是页头（.page-head）：左侧「看板」与项数，右侧状态筛选与「新建任务」。
+// 窗口过窄时右侧动作换行，不把页头撑出横向溢出。
+func p04Head(a *App, st *p04State, c Colors) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Wrap(true),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16),
+		s.Padding(22, 28, 16),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		ui.Row().Style(s.Align(s.Baseline), s.Gap(10), s.MinWidth(0)).Children(func() {
+			ui.Text("看板").Style(
+				s.Font(kitFontSans), s.FontSize(18), s.FontWeight(s.Semibold),
+				s.LetterSpacing(-0.36), s.TextColor(c.Ink), s.SingleLine(true),
+			)
+			ui.Text(func() string {
+				a.DemoVersion().Get()
+				return strconv.Itoa(len(a.Demo().Tasks)) + " 项"
+			}).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.FontFeatures("tnum"), s.SingleLine(true),
+			)
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+			p04Seg(a, c)
+			p04NewTask(a, st, c)
+		})
+	})
+}
+
+// p04Seg 是状态筛选（.seg / .seg-btn）：四个 24px 高的分段按钮，选中项为
+// elevated 底与一级文字色。选中态直接读演示状态，点击写回演示状态，所以从其他
+// 页面改了筛选再回到看板时仍保持一致。
+func p04Seg(a *App, c Colors) {
+	ui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(2), s.Radius(kitRadiusField),
+		s.Background(c.Veil(0.04)), s.NoShrink(true),
+	).Role(ui.RoleTabList).Label("状态筛选").Children(func() {
+		for _, filter := range p04Filters {
+			filter := filter
+			ui.ButtonBase().Label(filter).Style(
+				s.Height(24), s.Padding(0, 10), s.Radius(5), s.NoShrink(true),
+				s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Background(s.Transparent), s.TextColor(c.Subtle),
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.LineHeight(1.5),
+				s.Cursor(s.CursorPointer), p04Wash,
+				s.Hover(s.Background(s.Transparent), s.TextColor(c.Muted)),
+				s.Pressed(s.Background(c.Veil(0.06))),
+				s.Checked(s.Background(c.Elevated), s.TextColor(c.Ink)),
+			).Role(ui.RoleTab).Checked(func() bool {
+				a.DemoVersion().Get()
+				return a.Demo().BoardView().Filter == filter
+			}).OnClick(func() {
+				a.Demo().SetBoardFilter(filter)
+			}).Children(func() {
+				ui.Text(filter).Style(s.SingleLine(true))
+			})
+		}
+	})
+}
+
+// p04NewTask 是页头的「新建任务」主按钮（.btn-pri，30px 高）和它的就地浮层。
+func p04NewTask(a *App, st *p04State, c Colors) {
+	btn := kitButtonWith(false, kitBtnPrimary, "新建任务", func() {
+		st.createOpen.Set(true)
+	}, func() {
+		icon("plus", 13, c.OnAccent())
+		ui.Text("新建任务")
+	}).Style(s.Height(30), s.Padding(0, 12))
+	p04CreatePopover(a, st, btn, c)
+}
+
+// p04CreatePopover 是新建任务的就地浮层：一个标题输入框、取消和新建。浮层挂在
+// 按钮下方靠右，Esc、点外面和「取消」都只关闭浮层；输入框在本页的静态分支里，
+// 不在看板列表的 Dynamic 内，输入时不会被重建或失焦。
+func p04CreatePopover(a *App, st *p04State, anchor ui.Element, c Colors) {
+	ui.Popover(anchor, st.createOpen, func(panel ui.Element) {
+		panel.Role(ui.RoleDialog).Label("新建任务")
+		panel.Style(
+			s.Width(300), s.Padding(14), s.Radius(10),
+			s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Strong),
+			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}),
+			s.Gap(10),
+		)
+		ui.Text("新建任务").Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.LineHeight(1.5), s.TextColor(c.Ink),
+		)
+		in := kitInput(false, st.title, "任务标题")
+		in.Label("任务标题")
+		in.AutoFocus()
+		in.OnSubmit(func() { p04Create(a, st) })
+		ui.Text("新任务进入「进行中」，负责人 Mio。").Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+		)
+		ui.Row().Style(s.Justify(s.End), s.Gap(6), s.MarginTop(2)).Children(func() {
+			kitButton(false, kitBtnSecondary, "取消", func() {
+				st.title.Set("")
+				st.createOpen.Set(false)
+			})
+			kitButton(false, kitBtnPrimary, "新建", func() { p04Create(a, st) }).
+				Style(s.Disabled(s.Opacity(0.45))).
+				Disabled(func() bool { return strings.TrimSpace(st.title.Get()) == "" })
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6})
+}
+
+// p04Create 新建一条本地演示任务：先校验标题非空，再交给 Demo.CreateTask。
+// 新任务排在「进行中」末尾，因此建好后切到「全部」并跳到它所在的页，保证新建后
+// 立刻看得到；随后清空输入并关闭浮层。
+func p04Create(a *App, st *p04State) {
+	title := strings.TrimSpace(st.title.Peek())
+	if title == "" {
+		return
+	}
+	d := a.Demo()
+	t := d.CreateTask(title)
+	if t == nil {
+		return
+	}
+	st.title.Set("")
+	st.createOpen.Set(false)
+	d.SetBoardFilter(FilterAll)
+	if page := p04TaskPage(d, t.ID); page > 1 {
+		d.SetBoardPage(page)
+	}
+}
+
+// p04TaskPage 返回任务在「全部」筛选下所在的页码：先按 进行中 → 待审查 → 已完成
+// 分组，再按任务的先后顺序，每页 BoardPageSize（10）项，与 Demo.BoardView 一致。
+func p04TaskPage(d *Demo, taskID string) int {
+	idx := 0
+	for _, status := range [3]string{TaskDoing, TaskReviewing, TaskDone} {
+		for _, t := range d.Tasks {
+			if t.Status != status {
+				continue
+			}
+			if t.ID == taskID {
+				return idx/BoardPageSize + 1
+			}
+			idx++
+		}
+	}
+	return 1
+}
+
+// p04Group 是一个状态分组：分组头（圆环或圆点、组名、本页条数）和本页的任务行。
+func p04Group(a *App, d *Demo, g TaskGroup, c Colors) {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+			s.Padding(18, 8, 8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+				switch g.Status {
+				case TaskDoing:
+					kitSpinRing()
+					p04Shimmer(g.Label, c)
+				case TaskReviewing:
+					kitBeacon(false, kitToneWarn)
+					p04GroupLabel(g.Label, c)
+				default:
+					kitDot(false, kitToneOK)
+					p04GroupLabel(g.Label, c)
+				}
+			})
+			ui.Text(strconv.Itoa(len(g.Tasks))).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+				s.TextColor(c.Subtle), s.FontFeatures("tnum"),
+			)
+		})
+		for _, t := range g.Tasks {
+			p04Row(a, d, t, c)
+		}
+	})
+}
+
+// p04GroupLabel 是分组标题：12px medium，三级文字色（.kb-head）。
+func p04GroupLabel(label string, c Colors) {
+	ui.Text(label).Style(
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.LineHeight(1.5), s.TextColor(c.Subtle), s.SingleLine(true),
+	)
+}
+
+// p04Shimmer 是「进行中」的 live-shimmer：在二级与一级文字色之间往复 2.4 秒；
+// 减少动态时 ui.Loop 停在初始值，颜色保持不变。
+func p04Shimmer(label string, c Colors) {
+	wave := ui.Loop(2400*time.Millisecond, ui.Linear)
+	ui.Text(label).Style(
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.LineHeight(1.5), s.SingleLine(true),
+		s.TextColor(func() s.Color {
+			k := 1 - math.Abs(2*float64(wave.Get())-1) // 0 → 1 → 0
+			return c.Muted.Mix(c.Ink, float32(k))
+		}),
+	)
+}
+
+// p04RowStyle 是任务行（.kb-row）的样式：五列网格、12px 列距、至少 46px 高、
+// 底部分隔线，以及悬停和按下的浅色底。列宽见文件头。
+func p04RowStyle(c Colors) s.Attr {
+	return s.Of(
+		s.Width(s.Fill), s.MinHeight(46), s.Padding(8, 8),
+		s.Columns(s.Tracks(s.Fixed(44), s.Fr(494), s.Fr(172), s.Fr(152), s.Fixed(54))),
+		s.Gap(12), s.Align(s.Center), s.AlignContent(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		s.Background(s.Transparent), s.TextColor(c.Ink),
+		s.Font(kitFontSans), s.FontSize(kitSizeBody),
+		s.Cursor(s.CursorPointer), p04Wash,
+		s.Hover(s.Background(c.Hover())),
+		s.Pressed(s.Background(c.Active())),
+	)
+}
+
+// p04Row 是一条任务行：序号、标题、负责人（头像与名称）、关联会话和时间。
+// 整行可点，打开任务详情（#11）；行内的会话按钮单独可点，打开对应会话页。
+func p04Row(a *App, d *Demo, t *Task, c Colors) {
+	row := ui.ButtonBase().Label("打开任务 " + t.ID).Style(p04RowStyle(c)).OnClick(func() {
+		d.OpenTask(t.ID)
+		a.GoTo(11)
+	})
+	row.Children(func() {
+		ui.Text(t.ID).Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+			s.FontFeatures("tnum"), s.SingleLine(true),
+		)
+		ui.Text(t.Title).Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.TextColor(c.Ink), s.SingleLine(true),
+		)
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+			avatar(t.OwnerID == ContactMioID, 18)
+			ui.Text(t.Owner).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
+				s.SingleLine(true),
+			)
+		})
+		p04SessionChip(a, d, t, c)
+		ui.Text(t.Time).Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+			s.FontFeatures("tnum"), s.TextAlign(s.End), s.Width(s.Fill), s.SingleLine(true),
+		)
+	})
+}
+
+// p04SessionChip 是任务行里的关联会话按钮（.kb-sess）：图标加会话名，26px 高、
+// 6px 圆角，点击打开该会话并切到对应页面。
+func p04SessionChip(a *App, d *Demo, t *Task, c Colors) {
+	if t.SessionLabel == "" {
+		ui.Box()
+		return
+	}
+	ui.ButtonBase().Label("打开会话 "+t.SessionLabel).Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(5),
+		s.Height(26), s.Padding(0, 8), s.Radius(kitRadiusSmall), s.MinWidth(0),
+		s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Background(s.Transparent), s.TextColor(c.Subtle),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+		s.Cursor(s.CursorPointer), p04Wash,
+		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
+		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
+	).OnClick(func() {
+		if page, ok := p04SessionPage(t.SessionID); ok && d.OpenSession(t.SessionID) {
+			a.GoTo(page)
+		}
+	}).Children(func() {
+		icon(t.SessionIcon, 12, c.Subtle)
+		ui.Text(t.SessionLabel).Style(s.FontSize(kitSizeCaption), s.SingleLine(true))
+	})
+}
+
+// p04SessionPage 返回会话对应的页面：Mio 主对话 1、统筹 2、独立审查 3、
+// 开发 10、工程 Bot 主会话 5（内置浏览器与终端入口）。
+func p04SessionPage(sessionID string) (int, bool) {
+	switch sessionID {
+	case SessionMioMain:
+		return 1, true
+	case SessionCoord:
+		return 2, true
+	case SessionReview:
+		return 3, true
+	case SessionDev:
+		return 10, true
+	case SessionBotMain:
+		return 5, true
+	}
+	return 0, false
+}
+
+// p04Pager 是固定在底部的 42px 分页条（.pager）：左侧「1–10 / 21」范围，
+// 右侧上一页、页码和下一页。它在自己的 Dynamic 里读取 DemoVersion，页码或筛选
+// 变化时重建页码槽位。
+func p04Pager(a *App, c Colors) {
+	ui.Dynamic(func() {
+		a.DemoVersion().Get()
+		d := a.Demo()
+		v := d.BoardView()
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(p04PagerHeight), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+			s.Padding(0, 28), s.Background(c.Card),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line),
+		).Role(ui.RoleNavigation).Label("看板分页").Children(func() {
+			ui.Text(p04RangeText(v)).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+				s.FontFeatures("tnum"), s.SingleLine(true),
+			)
+			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+				p04PagerStep("上一页", "chevron-left", v.Page > 1, c, func() {
+					d.SetBoardPage(v.Page - 1)
+				})
+				for _, slot := range p04PageSlots(v.Page, v.Pages) {
+					if slot == 0 {
+						ui.Text("…").Style(
+							s.Width(12), s.NoShrink(true), s.TextAlign(s.Center),
+							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
+						)
+						continue
+					}
+					page := slot
+					p04PageButton(page, page == v.Page, c, func() { d.SetBoardPage(page) })
+				}
+				p04PagerStep("下一页", "chevron-right", v.Page < v.Pages, c, func() {
+					d.SetBoardPage(v.Page + 1)
+				})
+			})
+		})
+	})
+}
+
+// p04RangeText 是分页信息：当前页的范围与筛选后的总数，如「1–10 / 21」。
+func p04RangeText(v BoardView) string {
+	if v.Total == 0 || v.From == 0 {
+		return "0 / 0"
+	}
+	return strconv.Itoa(v.From) + "\u2013" + strconv.Itoa(v.To) + " / " + strconv.Itoa(v.Total)
+}
+
+// p04PageSlots 返回分页条要显示的页码，0 代表省略号。五页以内全部列出（定稿 04
+// 的三个页码），更多时保留首尾和当前页两侧，避免页码挤满分页条。
+func p04PageSlots(page, pages int) []int {
+	if pages <= 5 {
+		slots := make([]int, 0, pages)
+		for p := 1; p <= pages; p++ {
+			slots = append(slots, p)
+		}
+		return slots
+	}
+	slots := []int{1}
+	if page > 3 {
+		slots = append(slots, 0)
+	}
+	from, to := max(2, page-1), min(pages-1, page+1)
+	for p := from; p <= to; p++ {
+		slots = append(slots, p)
+	}
+	if page < pages-2 {
+		slots = append(slots, 0)
+	}
+	return append(slots, pages)
+}
+
+// p04PageButton 是 26×26 的页码按钮（.pg-btn）：当前页为前景色底、底面颜色
+// 文字和 semibold，其余为二级文字色，悬停有浅色底。
+func p04PageButton(page int, current bool, c Colors, onClick func()) {
+	ui.ButtonBase().Label(strconv.Itoa(page)).Style(
+		s.Width(26), s.Height(26), s.Radius(kitRadiusSmall), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Background(s.Transparent), s.TextColor(c.Muted),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontFeatures("tnum"),
+		s.Cursor(s.CursorPointer), p04Wash,
+		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
+		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
+		s.Checked(s.Background(c.Ink), s.TextColor(c.Ground), s.FontWeight(s.Semibold)),
+	).Checked(current).OnClick(onClick).Children(func() {
+		ui.Text(strconv.Itoa(page))
+	})
+}
+
+// p04PagerStep 是分页条的上一页和下一页箭头按钮；到头时禁用并淡到 30%。
+func p04PagerStep(label, iconName string, enabled bool, c Colors, onClick func()) {
+	ui.ButtonBase().Label(label).Style(
+		s.Width(26), s.Height(26), s.Radius(kitRadiusSmall), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Background(s.Transparent),
+		s.Cursor(s.CursorPointer), p04Wash,
+		s.Hover(s.Background(c.Hover())),
+		s.Pressed(s.Background(c.Active())),
+		s.Disabled(s.Opacity(p04DisabledOpacity), s.Cursor(s.CursorDefault), s.Background(s.Transparent)),
+	).Disabled(!enabled).OnClick(func() {
+		if enabled {
+			onClick()
+		}
+	}).Children(func() {
+		icon(iconName, 13, c.Muted)
+	})
+}
