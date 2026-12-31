@@ -1,0 +1,49 @@
+// #173 跨模块契约。原生身份由适配器核验，Mio 只传已授权的委托。
+export type Model = { provider: string; model: string; thinking?: string };
+export type Offer = { provider: string; model: string; thinking: string[]; estimateMicros?: number };
+export type Job = {
+	id: string;
+	kind: "chat" | "execute" | "review" | "watch" | "dispatch" | "plan";
+	projectId: string | null;
+	botId: string | null;
+	sessionId: string;
+	role: "private" | "main" | "listener" | "planner" | "reviewer" | "executor";
+	nativeSessionId: string | null;
+	taskId: string | null;
+	round: number;
+	requestId: string;
+	text: string;
+	attachments: { id: string; name: string; mime: string; data: string }[];
+	model: Model | null;
+	grant: { roots: string[]; permissions: string[]; write: boolean };
+	evidence?: string;
+	previous?: string;
+	history: { role: string; text: string }[];
+	memories: { id: string; text: string }[];
+};
+export type RuntimeEvent =
+	| { type: "bound"; nativeSessionId: string; branch?: string; tree?: string }
+	| { type: "delta" | "progress"; text: string }
+	| {
+			type: "usage";
+			id: string;
+			provider: string;
+			model: string;
+			thinking?: string;
+			input: number;
+			output: number;
+			durationMs: number;
+			costMicros?: number;
+			basis: "provider" | "catalog" | "unknown";
+	  };
+export type Context = { signal: AbortSignal; emit: (event: RuntimeEvent) => void };
+export type Reply = { text: string; evidence?: string; verdict?: "pass" | "revise" | "hold" };
+export interface Runtime {
+	status(): { available: boolean; reason?: string };
+	models(): Offer[];
+	run(job: Job, context: Context): Promise<Reply>;
+	// 仅查原请求。交付未知时返回 null，禁止再次提交。
+	recover(job: Job, context: Context): Promise<Reply | null>;
+	stop(job: Job, context: Context): Promise<void>;
+	close(): Promise<void>;
+}

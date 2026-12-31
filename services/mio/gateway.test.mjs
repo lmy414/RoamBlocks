@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fixture } from "./fixture.mjs";
+import { obj, str } from "./schema.mjs";
+
+test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) => {
+	const { address, headers, call, read } = await fixture(t);
+	const url = `http://${address()}/v1/contract`;
+	assert.equal((await fetch(url)).status, 401);
+	assert.equal((await fetch(url, { headers: { ...headers, origin: "http://example.invalid" } })).status, 403);
+	const { result } = await (await fetch(url, { headers })).json();
+	assert.deepEqual(result, JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url))));
+	await call("session.topic", { title: "主题", actorId: "agent" }, undefined, "new", "INVALID_ARGUMENT");
+	await read("session.topic", { title: "主题" }, undefined, "INVALID_ARGUMENT");
+	await read("session.get", { sessionId: "main" }, "other", "NOT_FOUND");
+	await read("project.get", {}, undefined, "INVALID_ARGUMENT");
+});
+test("项目模板、目录授权、身份与暂停归档隔离", async (t) => {
+	const { call, read, root, restart } = await fixture(t);
+	const p = await call("project.create", {
+		name: "项目一",
+		botName: "工程一",
+		roots: [root],
+		permissions: ["execute"],
+	});
+	const b = await call("project.create", { name: "项目二", botName: "工程二" });
+	assert.deepEqual(b.permissions, []);
+	await call("project.update", { revision: 1, changes: { roots: [root] } }, b.id, "overlap", "CONFLICT");
+	mkdirSync(join(root, "child"));
+	await call(
+		"project.update",
+		{ revision: 1, changes: { roots: [join(root, "child")] } },
+		b.id,
+		"child",
+		"FORBIDDEN",
+	);
+	const { items } = await read("session.list", {}, p.id);
+	assert.deepEqual(
+		items.map((s) => s.role),
+		["main", "listener", "planner", "reviewer"],
+	);
+	await read("session.get", { sessionId: items[0].id }, b.id, "NOT_FOUND");
+	await call("message.send", { sessionId: items[1].id, text: "不能直接唤醒" }, p.id, "watch", "FORBIDDEN");
+	await call("project.state", { revision: 1, state: "paused" }, p.id);
+	await restart();
+	await call("message.send", { sessionId: items[0].id, text: "暂停" }, p.id, "paused", "FORBIDDEN");
+	await call("project.state", { revision: 2, state: "archived" }, p.id);
+	await call("project.state", { revision: 3, state: "active" }, p.id);
+	assert.equal((await read("session.list", {}, p.id)).items[0].id, items[0].id);
+	assert.equal((await read("project.get", {}, b.id)).revision, 1);
+});
+test("断线重发只留一条消息，恢复草稿、附件和事件游标", async (t) => {
+	const { call, read, restart, subscribe } = await fixture(t);
+	const topic = await call("session.topic", { title: "出行" });
+	const main = { sessionId: "main" };
+	const draft = { ...main, revision: 0, text: "计划", attachments: [] };
+	await call("draft.save", draft);
+	const file = await call("attachment.put", { ...main, name: "note.txt", mime: "text/plain", data: "YQ==" });
+	await read("attachment.get", { sessionId: topic.id, id: file.id }, undefined, "FORBIDDEN");
+	const params = { ...main, text: "你好", attachments: [file.id] };
+	const before = await read("service.status");
+	const live = await subscribe({ after: before.cursor });
+	assert.equal((await live.next()).ready, true);
+	const messages = await Promise.all([
+		call("message.send", params, undefined, "retry"),
+		call("message.send", params, undefined, "retry"),
+	]);
+	assert.deepEqual(messages[0], messages[1]);
+	assert.equal(messages[0].state, "queued");
+	const e = (await live.next()).event;
+	assert.equal(e.data.id, messages[0].id);
+	live.ws.terminate();
+	await call("draft.save", { ...draft, sessionId: topic.id, text: "别的主题" });
+	await restart();
+	assert.deepEqual(await call("message.send", params, undefined, "retry"), messages[0]);
+	await call("message.send", { ...params, text: "不同" }, undefined, "retry", "CONFLICT");
+	assert.equal((await read("message.list", main)).items.length, 1);
+	assert.equal((await read("draft.get", main)).text, "计划");
+	assert.equal((await read("attachment.get", { ...main, id: file.id })).data, "YQ==");
+	const resume = await subscribe({ after: e.seq });
+	await resume.next();
+	assert.equal((await resume.next()).event.seq, e.seq + 1);
+	assert.equal((await read("events.read", { after: e.seq, limit: 1 })).cursor, e.seq + 1);
+});
+test("现场只传授权，数据不落重放表，撤权后停止订阅", async (t) => {
+	let revoked = false,
+		closed = false;
+	const spec = { params: obj({ input: str() }), capability: "workspace.terminal" };
+	const workspace = {
+		contract: {
+			methods: { "workspace.input": { ...spec, write: true, result: str() } },
+			streams: { "workspace.output": { ...spec, event: str() } },
+		},
+		createWorkspace: ({ roots, emit }) => ({
+			call(_method, _params, ctx) {
+				assert.equal(ctx.actorId, "owner");
+				assert.deepEqual(ctx.roots, roots(ctx.projectId));
+				emit(ctx.projectId, "workspace.changed", { id: "tty", kind: "terminal", action: "input" });
+				return "terminal-output";
+			},
+			async subscribe(_method, _params, ctx, send) {
+				await send("terminal-output");
+				return () => {
+					closed = ctx.signal.aborted;
+				};
+			},
+			revoke() {
+				revoked = true;
+			},
+			close() {},
+		}),
+	};
+	const { call, root, subscribe, close, dir } = await fixture(t, { workspace });
+	const p = await call("project.create", {
+		name: "一",
+		botName: "工程",
+		roots: [root],
+		permissions: ["workspace.terminal"],
+	});
+	const params = { input: "terminal-input" };
+	await call("workspace.input", params, p.id, "first");
+	await call("workspace.input", params, p.id, "first", "CONFLICT");
+	const stream = await subscribe({ method: "workspace.output", params, projectId: p.id }, "/v1/stream");
+	assert.equal((await stream.next()).event, "terminal-output");
+	const done = once(stream.ws, "close");
+	await call("project.update", { revision: 1, changes: { permissions: [] } }, p.id);
+	await done;
+	await call("workspace.input", params, p.id, "first", "FORBIDDEN");
+	await close();
+	assert.ok(revoked && closed);
+	assert.doesNotMatch(readFileSync(join(dir, "db")).toString(), /terminal-input|terminal-output/);
+});

@@ -87,6 +87,31 @@ jobs:
         if: needs.guard.outputs.docs-only != 'true'
         run: npx pi-roam plugin check .
 
+  mio-service:
+    needs: guard
+    if: ${{ !cancelled() }}
+    name: Mio 独立服务
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/mio
+    steps:
+      - if: needs.guard.outputs.docs-only == 'true'
+        working-directory: .
+        run: echo "纯文档改动，免构建和测试"
+      - uses: actions/checkout@v4
+        if: needs.guard.outputs.docs-only != 'true'
+      - uses: actions/setup-node@v4
+        if: needs.guard.outputs.docs-only != 'true'
+        with:
+          node-version: 26.15.1
+      - if: needs.guard.outputs.docs-only != 'true'
+        run: |
+          npm ci --ignore-scripts
+          node contract.mjs --check
+          npm test
+
   mygo:
     needs: guard
     if: ${{ !cancelled() }}
