@@ -367,8 +367,48 @@ export function completedNative(output) {
 	return String(output).trimEnd().split(/\r?\n/).at(-1) === "native checks completed";
 }
 
+// #176 · RoamBlocks b8fed24: scripts/release.mjs groups and the native/update
+// fixtures consume RUNBOOK and plugin files. apps/desktop/art.go embeds assets,
+// not its docs. Limit the exemption to prose and documentation illustrations.
+function documentPath(path) {
+	if (/^(?:AGENTS|CONTRIBUTING|README|SECURITY|TASKS)\.md$/.test(path) || path === "apps/desktop/README.md")
+		return true;
+	if (!/^(?:docs|postmortem|apps\/desktop\/docs)\//.test(path)) return false;
+	for (const part of path.split("/")) {
+		if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*$/u.test(part) || /[. ]$/.test(part)) return false;
+		if (/^(?:fixtures?|testdata|__tests__|node_modules|runbook|prompts?|skills?)(?:[._-]|$)/i.test(part)) return false;
+	}
+	return path.endsWith(".md") || /^docs\/images\/.+\.(?:png|jpe?g|gif|webp)$/.test(path);
+}
+
+// Git diff --raw -z gives both modes for every change. Disable rename detection
+// so moving a program into docs still exposes the program's deletion.
+export async function docsOnly(git, base, head) {
+	const commit = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+	if (typeof base !== "string" || typeof head !== "string" || !commit.test(base) || !commit.test(head) ||
+		base.length !== head.length || base === head || /^0+$/.test(base) || /^0+$/.test(head)) return false;
+	try {
+		if ((await git("merge-base", "--all", base, head)).trim() !== base) return false;
+		const raw = await git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative",
+			"--ignore-submodules=none", "--no-ext-diff", "--no-textconv", base, head, "--");
+		const rows = raw.split("\0");
+		if (rows.pop() !== "" || !rows.length || rows.length % 2) return false;
+		for (let i = 0; i < rows.length; i += 2) {
+			const match = /^:(\d{6}) (\d{6}) ([a-f0-9]+) ([a-f0-9]+) ([AMD])$/.exec(rows[i]);
+			if (!match || !documentPath(rows[i + 1])) return false;
+			const [, before, after, oldId, newId, status] = match;
+			if (oldId.length !== base.length || newId.length !== base.length || oldId === newId) return false;
+			if (before !== (status === "A" ? "000000" : "100644") || /^0+$/.test(oldId) !== (status === "A")) return false;
+			if (after !== (status === "D" ? "000000" : "100644") || /^0+$/.test(newId) !== (status === "D")) return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 // The caller owns the single synthetic PNG on success. No other output leaves the lab.
-export async function checkCandidate({ repo, folder, head, ui = false }) {
+export async function checkCandidate({ repo, folder, base: taskBase, head, ui = false }) {
 	let step = "核对提交与工作树";
 	const checks = [];
 	let lab, original, image;
@@ -449,6 +489,19 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 			assert(!/(?:\t|\/)(?:\.local|node_modules)(?:\/|$)/i.test(row));
 		}
 		await run(git, ["checkout-index", "--all"], root, objects);
+		const node = async (name, args, cwd = root, timeout) => {
+			step = name;
+			await run(process.execPath, args, cwd, env, timeout);
+			checks.push(name);
+		};
+		if (!ui && await docsOnly(source, taskBase, head)) {
+			checks.push("纯文档改动，免构建和测试");
+			await node("node scripts/guard.mjs all", ["scripts/guard.mjs", "all"]);
+			step = "复核提交与工作树";
+			await verify();
+			checks.push(step);
+			return { head, checks, docsOnly: true };
+		}
 		step = "核对候选版本";
 		const release = await candidateRelease(root);
 		let nativePlugins = null;
@@ -462,11 +515,6 @@ export async function checkCandidate({ repo, folder, head, ui = false }) {
 		}
 		step = "本机测试依赖";
 		await dependencies(repo, root, nativePlugins);
-		const node = async (name, args, cwd = root, timeout) => {
-			step = name;
-			await run(process.execPath, args, cwd, env, timeout);
-			checks.push(name);
-		};
 		await node("node scripts/guard.mjs all", ["scripts/guard.mjs", "all"]);
 		for (const pkg of packages) {
 			await node(`${pkg} TypeScript`, [join(root, starter, "typescript/bin/tsc"), "-p", pkg]);

@@ -154,6 +154,9 @@ func newApp(routes routeTable) *App {
 func (a *App) View() {
 	st := appearanceFor(a)
 	appearanceSetActive(st)
+	// #140: 先恢复交办场景扩展再绘制任何页面，重启后不打开交办弹层也能在
+	// 聊天右栏与任务操作里读取绑定并同步进度。恢复只读存档，不重放事件。
+	_ = delegateSceneFor(a)
 	ui.Shortcut(ui.Cmd, ui.KeyK, a.openPalette)
 	c := ui.Current()
 	// Keep the window itself following the system appearance so the system

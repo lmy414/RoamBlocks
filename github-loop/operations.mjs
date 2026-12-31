@@ -238,6 +238,7 @@ export function operations(paths, ledger, wake, ports = {}) {
 			session: d.room?.session ?? null,
 			reviewed: job.review.head,
 			tested: job.tests.head,
+			docsOnly: job.tests.docsOnly === true,
 			title: "交付 #" + job.issue + " 的修复和验证",
 		};
 	}
@@ -612,6 +613,7 @@ export function operations(paths, ledger, wake, ports = {}) {
 			const tested = await checkCandidate({
 				repo: project,
 				folder,
+				base: job.base,
 				head: job.head,
 				ui: capture,
 			});

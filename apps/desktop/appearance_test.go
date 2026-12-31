@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,6 +275,27 @@ func TestAppearanceNarrowComposerAndDisplayPrefs(t *testing.T) {
 	if send.W < 20 || send.H < 20 {
 		t.Errorf("send button too small at max prefs: %+v", send)
 	}
+	// #140 交办入口与发送按钮在 390×480、特大字与 125% 缩放下都留在客户区且互不重叠。
+	delegate := delegateUIButtonBounds(t, tt, "交办任务")
+	delegateUIInside(t, "交办任务按钮", delegate, 390, 480)
+	if delegateUIOverlap(delegate, send) {
+		t.Errorf("交办按钮与发送按钮重叠：交办 %+v 发送 %+v", delegate, send)
+	}
+	if err := tt.Click("交办任务"); err != nil {
+		t.Fatalf("点击交办任务: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("请明确选择目标项目，不会自动选首个项目。") {
+		t.Errorf("max prefs narrow did not open delegate dialog: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("请明确选择目标项目，不会自动选首个项目。") {
+		if err := tt.Click("交办任务"); err != nil {
+			t.Fatalf("close delegate dialog: %v", err)
+		}
+		tt.Frame()
+	}
 	if err := tt.Focus("消息"); err != nil {
 		t.Fatalf("focus composer at max prefs: %v", err)
 	}
@@ -320,4 +342,158 @@ func TestAppearanceNarrowComposerAndDisplayPrefs(t *testing.T) {
 		t.Errorf("motion after click = %q, want reduce", st.Motion())
 	}
 	checkViewClean(t, tt)
+}
+
+func appearanceOverlap(a, b ui.Rect) bool {
+	return a.X < b.X+b.W-0.5 && b.X < a.X+a.W-0.5 && a.Y < b.Y+b.H-0.5 && b.Y < a.Y+a.H-0.5
+}
+
+// TestAppearanceBoundaryWidthsAndDisabledModelComposer 覆盖 560/561/601 与
+// 390 宽度下输入器控件的客户区边界，并核对停用模型提示在宽窄窗和放大后
+// 都可见且发送被拒绝、草稿保留。
+func TestAppearanceBoundaryWidthsAndDisabledModelComposer(t *testing.T) {
+	widths := []struct {
+		name string
+		w, h float32
+		font int
+		zoom int
+	}{
+		{"561-标准", 561, 700, 100, 100},
+		{"561-特大放大", 561, 700, 125, 125},
+		{"560-特大放大", 560, 700, 125, 125},
+		{"601-标准", 601, 700, 100, 100},
+		{"390-标准", 390, 480, 100, 100},
+	}
+	for _, tc := range widths {
+		t.Run(tc.name, func(t *testing.T) {
+			a := appearanceTestApp(t)
+			st := appearanceFor(a)
+			st.SetFontPercent(tc.font)
+			st.SetZoomPercent(tc.zoom)
+			a.startAt(1)
+			tt := testerFor(t, a, tc.w, tc.h)
+			tt.Frame()
+			send := delegateUIButtonBounds(t, tt, "发送")
+			delegate := delegateUIButtonBounds(t, tt, "交办任务")
+			attach := delegateUIButtonBounds(t, tt, "添加附件")
+			delegateUIInside(t, "发送按钮", send, tc.w, tc.h)
+			delegateUIInside(t, "交办任务按钮", delegate, tc.w, tc.h)
+			delegateUIInside(t, "添加附件按钮", attach, tc.w, tc.h)
+			if appearanceOverlap(delegate, send) || appearanceOverlap(attach, send) || appearanceOverlap(attach, delegate) {
+				t.Fatalf("输入器按钮重叠：附件 %+v 交办 %+v 发送 %+v", attach, delegate, send)
+			}
+			if info, ok := tt.AccessNamed("模型：Claude Sonnet 4"); ok {
+				delegateUIInside(t, "模型按钮", info.Bounds, tc.w, tc.h)
+				if appearanceOverlap(info.Bounds, delegate) || appearanceOverlap(info.Bounds, send) {
+					t.Errorf("模型按钮与交办或发送重叠：模型 %+v 交办 %+v 发送 %+v", info.Bounds, delegate, send)
+				}
+			} else {
+				t.Errorf("模型按钮缺失；文字 %q", tt.Texts())
+			}
+		})
+	}
+
+	disabledCases := []struct {
+		name string
+		w, h float32
+		font int
+		zoom int
+	}{
+		{"1440-标准", 1440, 900, 100, 100},
+		{"561-标准", 561, 700, 100, 100},
+		{"561-特大放大", 561, 700, 125, 125},
+		{"390-标准", 390, 480, 100, 100},
+		{"390-特大放大", 390, 480, 125, 125},
+	}
+	for _, tc := range disabledCases {
+		t.Run("停用模型-"+tc.name, func(t *testing.T) {
+			a := appearanceTestApp(t)
+			st := appearanceFor(a)
+			st.SetFontPercent(tc.font)
+			st.SetZoomPercent(tc.zoom)
+			d := a.Demo()
+			if err := d.SaveModelProvider(ModelProvider{
+				Name: "本地测试", URL: "http://127.0.0.1:9000/v1", Models: "Demo Model A / Demo Model B",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetGlobalRole(RoleMain, "Demo Model A", "high"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetModelDisabled("Demo Model A", true); err != nil {
+				t.Fatal(err)
+			}
+			a.startAt(1)
+			tt := testerFor(t, a, tc.w, tc.h)
+			tt.Frame()
+			warn, ok := tt.Find("模型已停用")
+			if !ok {
+				t.Fatalf("停用模型提示缺失；文字 %q", tt.Texts())
+			}
+			delegateUIInside(t, "停用模型提示", warn, tc.w, tc.h)
+			send := delegateUIButtonBounds(t, tt, "发送")
+			delegate := delegateUIButtonBounds(t, tt, "交办任务")
+			delegateUIInside(t, "发送按钮", send, tc.w, tc.h)
+			delegateUIInside(t, "交办任务按钮", delegate, tc.w, tc.h)
+			if appearanceOverlap(warn, send) || appearanceOverlap(warn, delegate) {
+				t.Errorf("停用提示与按钮重叠：提示 %+v 交办 %+v 发送 %+v", warn, delegate, send)
+			}
+			if err := tt.Focus("消息"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("停用模型不发")
+			before := len(a.Demo().Session(SessionMioMain).Messages)
+			if err := tt.Click("发送"); err != nil {
+				t.Fatalf("点击发送：%v", err)
+			}
+			tt.Frame()
+			if got := a.Demo().Draft(SessionMioMain); got != "停用模型不发" {
+				t.Errorf("停用模型发送后草稿 = %q，期望保留", got)
+			}
+			if len(a.Demo().Session(SessionMioMain).Messages) != before {
+				t.Errorf("停用模型仍发送了消息")
+			}
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+			if got := a.Demo().Draft(SessionMioMain); got != "停用模型不发" {
+				t.Errorf("停用模型回车后草稿 = %q，期望保留", got)
+			}
+			if len(a.Demo().Session(SessionMioMain).Messages) != before {
+				t.Errorf("停用模型回车仍发送了消息")
+			}
+		})
+	}
+}
+
+// TestAppearanceCapture145 在设置 MIO_CAPTURE_145 时写出 PR 使用的原生脱敏
+// 截图 docs/images/desktop/issue-145.png：1440×900，全局浅色下的第 20 页
+// 工作台偏好，展示外观控件与 v12 定稿对照入口，全部为本地模拟数据。
+func TestAppearanceCapture145(t *testing.T) {
+	out := os.Getenv("MIO_CAPTURE_145")
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_145=<path.png> to write the issue #145 screenshot")
+	}
+	a := appearanceTestApp(t)
+	st := appearanceFor(a)
+	st.SetTheme(appearanceThemeLight)
+	a.startAt(prefsPage)
+	img := renderApp(a, 1440, 900)
+	if img.Bounds().Dx() != 1440 || img.Bounds().Dy() != 900 {
+		t.Fatalf("image size = %v", img.Bounds())
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote %s (%dx%d)", out, img.Bounds().Dx(), img.Bounds().Dy())
 }

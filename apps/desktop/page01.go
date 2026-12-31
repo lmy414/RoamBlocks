@@ -964,6 +964,7 @@ func p01PanelBody(a *App, d *Demo, t *Task, descOpen, eventsAll bool, light bool
 		}
 		p01KVTable(t, descOpen, st, light, p)
 		p01PanelTimeline(d, t, eventsAll, st, light, p)
+		p01DelegateSection(a, d, light, p)
 	})
 }
 

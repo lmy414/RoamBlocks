@@ -230,7 +230,7 @@ func composer(a *App, placeholder string) {
 				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
 			)).Children(func() {
 				composerField(a, conv, light, ph)
-				composerBar(a, conv, light, model, effort, modelDisabled, usage)
+				composerBar(a, conv, page, light, model, effort, modelDisabled, usage)
 			})
 		})
 	})
@@ -306,17 +306,19 @@ func (conv *composerConv) focusDraft() {
 
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
-func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
+func composerBar(a *App, conv *composerConv, page int, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
 	size := ui.Current().Size()
 	mode := func() int {
 		w := size.Get().Width
 		switch {
-		case w <= 360:
-			return 2
-		case w <= 560:
-			return 1
-		default:
+		case w > 600:
 			return 0
+		case w > 430:
+			return 1
+		case w > 360:
+			return 2
+		default:
+			return 3
 		}
 	}
 	ui.DynamicOn(mode, func(m int) {
@@ -326,34 +328,57 @@ func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[
 		)).Children(func() {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true))).Children(func() {
 				composerAttachButton(light, conv)
+				delegateComposerButton(a, conv, page, light)
 			})
 			ui.Row().Style(s.Of(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 				s.Grow(1), s.MinWidth(0), s.Justify(s.End),
 			)).Children(func() {
-				if m < 2 {
-					if m == 0 {
-						ui.Show(func() bool { return modelDisabled.Get() }, func() {
-							ui.Text("模型已停用").Style(s.Of(
-								s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(light, kitToneWarn)),
-							))
-						})
-					}
+				ui.Show(func() bool { return modelDisabled.Get() }, func() {
+					ui.Text("模型已停用").Style(s.Of(
+						s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(light, kitToneWarn)),
+						s.NoShrink(true), s.NoWrap(true), s.MaxLines(1),
+					))
+				})
+				if m == 0 {
 					composerSelectPill(light, a, conv, "模型", model, true, func() []string {
 						return a.Demo().ModelCatalog()
 					}, func(name string) {
 						composerSetField(a, conv, true, name)
 						conv.focusDraft()
-					}, m > 0)
-				}
-				if m == 0 {
+					}, false, 150)
 					composerSelectPill(light, a, conv, "推理档位", effort, false, func() []string {
 						return composerEfforts
 					}, func(name string) {
 						composerSetField(a, conv, false, name)
 						conv.focusDraft()
-					}, false)
+					}, false, 150)
 					composerContextRing(light, usage)
+				} else if m == 1 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 108)
+					}, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 72)
+					})
+				} else if m == 2 {
+					ui.Show(func() bool { return !modelDisabled.Get() }, func() {
+						composerSelectPill(light, a, conv, "模型", model, true, func() []string {
+							return a.Demo().ModelCatalog()
+						}, func(name string) {
+							composerSetField(a, conv, true, name)
+							conv.focusDraft()
+						}, true, 100)
+					}, func() {})
 				}
 				composerSendButton(a, conv, light)
 			})
@@ -390,9 +415,8 @@ func composerAttachButton(light bool, conv *composerConv) {
 // and a chevron, opening a menu of options with the current one checked.
 // A disabled model keeps its name and shows an explicit note; every menu
 // offers "恢复继承" to clear only this session's override.
-func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string), compact bool) {
+func composerSelectPill(light bool, a *App, conv *composerConv, label string, value *ui.Memo[string], isModel bool, options func() []string, choose func(string), compact bool, maxText float32) {
 	p := palette(light)
-	maxText := float32(150)
 	style := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Height(28), s.NoShrink(true),
 		s.PaddingLeft(8), s.PaddingRight(8), s.Radius(kitRadiusSmall),
@@ -402,7 +426,6 @@ func composerSelectPill(light bool, a *App, conv *composerConv, label string, va
 		s.Focused(s.Background(p.Active()), s.TextColor(p.Ink)),
 	)
 	if compact {
-		maxText = 108
 		style = s.Of(style, s.MinWidth(0), s.Shrink(1))
 	}
 	ui.Box().Style(style).Role(ui.RoleButton).Focusable().

@@ -17,15 +17,26 @@ jobs:
     name: 门禁：密钥与禁入路径
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.scope.outputs.docs-only }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26.15.1
       - run: node scripts/guard.mjs all
-      - run: node --test scripts/guard.test.mjs
+      - name: 核对完整提交差异
+        id: scope
+        continue-on-error: true
+        run: node scripts/ci-docs.mjs
+      - if: steps.scope.outputs.docs-only != 'true'
+        run: node --test scripts/guard.test.mjs
 
   plugin:
+    needs: guard
+    if: ${{ !cancelled() }}
     name: 插件：类型、格式、测试
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -33,24 +44,35 @@ jobs:
       run:
         working-directory: plugins/roamblocks-starter
     steps:
+      - if: needs.guard.outputs.docs-only == 'true'
+        working-directory: .
+        run: echo "纯文档改动，免构建和测试"
       - uses: actions/checkout@v4
+        if: needs.guard.outputs.docs-only != 'true'
       - uses: actions/setup-node@v4
+        if: needs.guard.outputs.docs-only != 'true'
         with:
           node-version: 26.15.1
           cache: npm
           cache-dependency-path: plugins/roamblocks-starter/package-lock.json
       - name: 安装依赖
+        if: needs.guard.outputs.docs-only != 'true'
         # 跳过 install 脚本：Pi Roam 的 postinstall 不需要在 CI 里跑。
         run: npm ci --ignore-scripts
       - name: 类型检查
+        if: needs.guard.outputs.docs-only != 'true'
         run: npx tsc -p .
       - name: 格式与静态检查
+        if: needs.guard.outputs.docs-only != 'true'
         run: npx biome check --error-on-warnings .
       - name: 服务端测试
+        if: needs.guard.outputs.docs-only != 'true'
         run: npm test
       - name: 页面测试
+        if: needs.guard.outputs.docs-only != 'true'
         run: npm run test:page
       - name: 项目 Bot、执行会话与工作树
+        if: needs.guard.outputs.docs-only != 'true'
         working-directory: .
         run: |
           modules="$PWD/plugins/roamblocks-starter/node_modules"
@@ -62,11 +84,15 @@ jobs:
           node --test coordinator/*.test.ts plugins/roamblocks-bunny/worktree.test.mjs plugins/roamblocks-home/*.test.ts scripts/test-home-contacts.mjs scripts/test-quiet.test.mjs scripts/native.test.mjs scripts/isolated-runs.test.mjs scripts/isolated-retire.test.mjs scripts/worktree-retirement.test.mjs github-loop/*.test.mjs
           (cd plugins/roamblocks-home && node --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit channel-page.test.tsx navigation-page.test.tsx)
       - name: 插件构建检查
+        if: needs.guard.outputs.docs-only != 'true'
         run: npx pi-roam plugin check .
 
   mygo:
+    needs: guard
+    if: ${{ !cancelled() }}
     name: Windows 桌面端 · MyGo 原生组件与示例构建
-    runs-on: windows-latest
+    # 纯文档只在 Ubuntu 写回执，保留自动交付要求的 SUCCESS 结论。
+    runs-on: ${{ needs.guard.outputs.docs-only == 'true' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -78,14 +104,21 @@ jobs:
       CGO_ENABLED: '0'
       GOFLAGS: -mod=readonly
     steps:
+      - if: needs.guard.outputs.docs-only == 'true'
+        working-directory: .
+        run: echo "纯文档改动，免构建和测试"
       - uses: actions/checkout@v4
+        if: needs.guard.outputs.docs-only != 'true'
       - uses: actions/setup-go@v6
+        if: needs.guard.outputs.docs-only != 'true'
         with:
           go-version-file: vendor/mygo/go.mod
           cache-dependency-path: vendor/mygo/go.sum
       - name: 从同仓源码构建 Windows 原生聊天示例
+        if: needs.guard.outputs.docs-only != 'true'
         run: go build -o "$RUNNER_TEMP/chat.exe" ./examples/markdown-chat
       - name: 验证桌面输入、列表、渲染和本地修改
+        if: needs.guard.outputs.docs-only != 'true'
         run: |
           go test -short ./examples/markdown-chat ./i18n ./netproxy ./native ./ui/markdown ./ui/editor
           go test -short -run 'TestRoute|TestBreakAllMinContent|TestList|TestTextInputComposition|TestTextAreaIME' ./ui
@@ -97,8 +130,10 @@ jobs:
           git diff --exit-code -- go.mod go.sum
 
   desktop:
+    needs: guard
+    if: ${{ !cancelled() }}
     name: Windows 桌面端 · 独立客户端构建与测试
-    runs-on: windows-latest
+    runs-on: ${{ needs.guard.outputs.docs-only == 'true' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -110,12 +145,18 @@ jobs:
       CGO_ENABLED: '0'
       GOFLAGS: -mod=readonly
     steps:
+      - if: needs.guard.outputs.docs-only == 'true'
+        working-directory: .
+        run: echo "纯文档改动，免构建和测试"
       - uses: actions/checkout@v4
+        if: needs.guard.outputs.docs-only != 'true'
       - uses: actions/setup-go@v6
+        if: needs.guard.outputs.docs-only != 'true'
         with:
           go-version-file: apps/desktop/go.mod
           cache-dependency-path: apps/desktop/go.sum
       - name: 核对同仓 MyGo 来源
+        if: needs.guard.outputs.docs-only != 'true'
         shell: pwsh
         env:
           GOPROXY: 'off'
@@ -132,11 +173,14 @@ jobs:
             throw "github.com/egoist/mygo 的 Replace.Dir 指向 $actual，应指向本仓库的 $expected"
           }
       - name: 测试独立客户端
+        if: needs.guard.outputs.docs-only != 'true'
         run: go test ./...
       - name: 构建 Windows 桌面程序
+        if: needs.guard.outputs.docs-only != 'true'
         # 产物只输出到临时区，不启动窗口或服务。
         run: go build -ldflags=-H=windowsgui -o "$RUNNER_TEMP/mio-desktop.exe" .
       - name: 校验模块文件
+        if: needs.guard.outputs.docs-only != 'true'
         run: |
           go mod verify
           git diff --exit-code -- go.mod go.sum
