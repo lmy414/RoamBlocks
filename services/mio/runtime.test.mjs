@@ -83,6 +83,7 @@ test("从主聊交办到返工复审，原执行会话、分支和目录稳定",
 	assert.equal(calls.length, 4);
 	assert.equal(calls[2].nativeSessionId, calls[0].nativeSessionId);
 	assert.equal(calls[2].sessionId, calls[0].sessionId);
+	assert.equal(calls[2].head, calls[1].head);
 	assert.notEqual(calls[1].sessionId, calls[0].sessionId);
 	assert.equal(calls[1].grant.write, false);
 	assert.equal(calls[3].evidence, "检查 2");

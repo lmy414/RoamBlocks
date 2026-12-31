@@ -24,6 +24,18 @@ export type Job = {
 	head?: string;
 	previous?: string;
 	history: { role: string; text: string }[];
+	// 只读进度仅随普通聊天提供，禁止据此改变任务状态。
+	progress?: {
+		taskId: string;
+		projectId: string;
+		round: number;
+		state: string;
+		paused: boolean;
+		reason: string | null;
+		verdict: string | null;
+		stepId: string;
+		updatedAt: number;
+	}[];
 	memories: { id: string; text: string }[];
 };
 export type RuntimeEvent =

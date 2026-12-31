@@ -34,18 +34,37 @@ const attachments = arr(id, 8);
 const draft = obj({ ...fields, text: str(16000, 0), attachments });
 const file = obj({ ...fields, sessionId: id, name: str(255), mime: str(120), size: int(), sha256: str(64) });
 const data = str(5592408);
-const message = obj({
-	...fields,
-	sessionId: id,
-	role: enumeration("owner", "assistant", "system"),
-	text: str(64000, 0),
-	attachments,
-	jobId: nullable(id),
-	taskId: nullable(id),
-	state: enumeration("queued", "running", "completed", "failed", "stopped", "uncertain"),
-	reason: nullable(str(512)),
-	hidden: bool,
-});
+const message = obj(
+	{
+		...fields,
+		sessionId: id,
+		role: enumeration("owner", "assistant", "system"),
+		text: str(64000, 0),
+		attachments,
+		jobId: nullable(id),
+		taskId: nullable(id),
+		stepId: nullable(id),
+		state: enumeration("queued", "running", "completed", "failed", "stopped", "uncertain"),
+		reason: nullable(str(512)),
+		hidden: bool,
+	},
+	[
+		"id",
+		"projectId",
+		"revision",
+		"createdAt",
+		"updatedAt",
+		"sessionId",
+		"role",
+		"text",
+		"attachments",
+		"jobId",
+		"taskId",
+		"state",
+		"reason",
+		"hidden",
+	],
+);
 export const sessionRef = { sessionId: id };
 export function getSession(ctx, id = ctx.params.sessionId) {
 	return ctx.store.get("session", id, ctx.projectId);
