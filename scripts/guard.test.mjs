@@ -30,7 +30,9 @@ test('large files pass both guards but content and path rules still apply', (t) 
 	check('all', 0);
 	writeFileSync(file, large + 'ghp_' + 'a'.repeat(36) + '\n' + '<'.repeat(7) + ' HEAD\n');
 	check('staged', 0);
-	assert.match(check('all', 1), /GitHub 令牌/);
+	const working = check('all', 1);
+	assert.match(working, /GitHub 令牌/);
+	assert.match(working, /合并冲突标记/);
 	git('add', 'sample.txt');
 	writeFileSync(file, large);
 	const staged = check('staged', 1);

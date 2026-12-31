@@ -63,3 +63,34 @@ jobs:
           (cd plugins/roamblocks-home && node --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit channel-page.test.tsx navigation-page.test.tsx)
       - name: 插件构建检查
         run: npx pi-roam plugin check .
+
+  mygo:
+    name: MyGo 原生组件与示例构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: vendor/mygo
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: vendor/mygo/go.mod
+          cache-dependency-path: vendor/mygo/go.sum
+      - name: 从同仓源码构建桌面与浏览器示例
+        run: |
+          go build -o "$RUNNER_TEMP/chat" ./examples/markdown-chat
+          GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/chat.wasm" ./examples/markdown-chat
+      - name: 验证原生组件和本地修改
+        run: |
+          go test -short ./i18n ./netproxy ./native ./ui/markdown ./ui/editor
+          go test -short -run 'TestRoute|TestBreakAllMinContent|TestList' ./ui
+          go test -short -run 'TestS3Signature|TestParsePlayServiceAccount|TestWindowsManifest' ./cmd/mygo
+          go test -short -run 'TestPathAt|TestQuotePaths|TestTrashInfoPath|TestExtractArchiveLinkChain' ./plugins/terminal ./internal/linux ./internal/update
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
