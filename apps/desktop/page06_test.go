@@ -326,7 +326,7 @@ func TestP06PauseUndoNew(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "新建计划"); !ok {
 		t.Fatalf("新建计划弹层未打开，文字 %q", tt.Texts())
 	}
-	if !tt.HasExactText("仅保存本地示例状态，不启动定时器，也不会执行任务。") {
+	if !tt.HasExactText("仅保存本地模拟状态，不启动系统定时器；执行只写回本地演示会话。") {
 		t.Error("弹层缺少本地模拟说明")
 	}
 	create := p06Access(t, tt, ui.RoleButton, "创建计划")
