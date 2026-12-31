@@ -481,6 +481,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 			})
 		})
 
+		// Global simulated connection toggle (#138): visible on wide and narrow
+		// windows on every page with the top chrome.
+		connectionToggle(a, light)
+
 		// Right-panel toggle: the shell hides the panel on narrow windows,
 		// so the toggle shows only on the wide layout of pages with a panel.
 		ui.Show(func() bool { return !narrow() && a.HasPanel() }, func() {
