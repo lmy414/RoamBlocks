@@ -201,15 +201,8 @@ func p02SelectHistory(a *App, st *p02State, e HistoryEntry) {
 }
 
 func p02RouteSession(a *App, sessionID string) {
-	switch sessionID {
-	case SessionCoord:
-		a.GoTo(2)
-	case SessionReview:
-		a.GoTo(3)
-	case SessionDev:
-		a.GoTo(10)
-	case SessionBotMain:
-		a.GoTo(5)
+	if !workspaceOpenSession(a, sessionID) {
+		return
 	}
 }
 

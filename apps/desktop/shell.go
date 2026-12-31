@@ -630,12 +630,23 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 			}, func() {
 				drawDesktopShell(a, st, page, next, th, size)
 			})
-			if overlay := shellOverlayFor(page); overlay != nil {
-				ui.Box().Style(s.Of(
-					s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-					s.ZIndex(shellOverlayZ),
-				)).Children(func() { overlay(a) })
-			}
+			// Page overlays (08 palette, 12 Bot menu) plus the overlays of the
+			// active right-pane tool (browser full preview 05, terminal full
+			// screen 09) so tools work on any page, not only their sample page
+			// (#127). Each overlay registration is drawn once.
+			ui.Dynamic(func() {
+				workspaceWatch(a)
+				for _, id := range workspaceOverlayPagesNow(a, page) {
+					overlay := shellOverlayFor(id)
+					if overlay == nil {
+						continue
+					}
+					ui.Box().Style(s.Of(
+						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+						s.ZIndex(shellOverlayZ),
+					)).Children(func() { overlay(a) })
+				}
+			})
 		})
 	})
 }
@@ -717,7 +728,16 @@ func drawPaneOverlayDismiss(a *App, th shellColors, page int, size ui.Reader[ui.
 	// the uncovered main card close the card. Inert and hidden from the
 	// pointer and assistive technology whenever the floating card is not up.
 	scrim := ui.Box().Style(s.Of(
-		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+		s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0),
+		// Stop at the floating card's left edge: the pane card stays above
+		// the dismiss scrim for pointer input too, so its tools, tabs and
+		// body remain clickable on a mid-width floating layout (#127).
+		s.Right(func() float32 {
+			if !overlayOpen() {
+				return 0
+			}
+			return geom().paneWidth
+		}),
 		s.ZIndex(shellPaneOverlayZ-1), s.Background(s.Transparent),
 	))
 	scrim.IgnoreInput(func() bool { return !overlayOpen() })
@@ -837,22 +857,30 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 			shellPaneFadeMotion,
 		))
 		inner.Children(func() {
-			if shellPageHasTools(page) {
-				if tools := shellToolsFn(); tools != nil {
-					// #62 draws the whole 52px tools row (tabs + close). The
-					// Dynamic tracks what the callback reads in its body (for
-					// example App.Page) without adding layout of its own.
-					ui.Dynamic(func() { tools(a) })
-				} else {
-					drawPaneToolsFallback(a, th)
-				}
+			body := func() {
+				ui.Column().Style(s.Of(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+					s.Direction(s.Vertical), s.Overflow(s.Clip),
+				)).Children(a.DrawPanel)
 			}
-			// Pages 06, 11, 13 and 14 let the panel draw its own title row;
-			// the others draw only the body under the tools row.
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-				s.Direction(s.Vertical), s.Overflow(s.Clip),
-			)).Children(a.DrawPanel)
+			if shellPageHasTools(page) {
+				// #62 draws the 52px tools row; the body and selected tab
+				// follow the current session's tool and rerender only when
+				// that tool changes (#127).
+				ui.Dynamic(func() {
+					workspaceWatch(a)
+					if tools := shellToolsFn(); tools != nil {
+						tools(a)
+					} else {
+						drawPaneToolsFallback(a, th)
+					}
+					body()
+				})
+			} else {
+				// Pages 06, 11, 13 and 14 let the panel draw its own title
+				// row and keep their fixed page panel.
+				body()
+			}
 		})
 	})
 }

@@ -475,26 +475,35 @@ func TestP09FullWindowExpandAndBrowser(t *testing.T) {
 		t.Error("Esc did not close the expanded terminal")
 	}
 
-	// #62's 浏览器 tool tab switches to page 05; Back returns to 09.
+	// #62's 浏览器 tool tab switches only the right pane on the same page and
+	// session (#127); the page 09 conversation stays visible.
 	if err := tt.Click("浏览器"); err != nil {
 		t.Fatalf("click 浏览器 tool tab: %v", err)
 	}
-	if got := a.Page(); got != 5 {
-		t.Errorf("page after 浏览器 tool tab = %d, want 5", got)
-	}
-	a.Back()
-	tt.Frame()
 	if got := a.Page(); got != 9 {
-		t.Fatalf("page after Back = %d, want 9", got)
+		t.Errorf("page after 浏览器 tool tab = %d, want 9", got)
+	}
+	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
+		t.Errorf("bot-main pane after browser tab = %+v, want browser", sess)
+	}
+	if !tt.HasText("Mio Preview") || !tt.HasText("帮我重启一下服务，应该要输 sudo 密码。") {
+		t.Errorf("browser tool switch changed the page 09 conversation: %q", tt.Texts())
 	}
 
-	// The page's own browser chip switches to page 05 and keeps Demo's
-	// session/pane selection in step with #62.
+	// Switching back to 终端 keeps the same page/session and restores the
+	// terminal chat integration: the browser chip in the terminal status bar
+	// now switches the right pane instead of navigating to page 05.
+	if err := tt.Click("终端"); err != nil {
+		t.Fatalf("click 终端 tool tab: %v", err)
+	}
+	if got := a.Page(); got != 9 {
+		t.Errorf("page after 终端 tool tab = %d, want 9", got)
+	}
 	if err := tt.Click("切至内置浏览器 ⌘B"); err != nil {
 		t.Fatalf("click browser chip: %v", err)
 	}
-	if got := a.Page(); got != 5 {
-		t.Errorf("page after browser chip = %d, want 5", got)
+	if got := a.Page(); got != 9 {
+		t.Errorf("page after browser chip = %d, want 9", got)
 	}
 	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
 		t.Errorf("bot-main pane after browser switch = %+v", sess)
@@ -507,8 +516,14 @@ func TestP09FullWindowExpandAndBrowser(t *testing.T) {
 func TestP09CtrlBSwitchesToBrowser(t *testing.T) {
 	a, tt := p09FullApp(t, 1440, 900)
 	tt.Key(ui.Cmd, ui.KeyB)
-	if got := a.Page(); got != 5 {
-		t.Errorf("page after Ctrl+B = %d, want 5", got)
+	if got := a.Page(); got != 9 {
+		t.Errorf("page after Ctrl+B = %d, want 9", got)
+	}
+	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
+		t.Errorf("bot-main pane after Ctrl+B = %+v, want browser", sess)
+	}
+	if !tt.HasText("Mio Preview") || !tt.HasText("帮我重启一下服务，应该要输 sudo 密码。") {
+		t.Errorf("Ctrl+B changed the page 09 conversation: %q", tt.Texts())
 	}
 }
 
@@ -568,24 +583,28 @@ func TestP09Narrow390Flow(t *testing.T) {
 		t.Error("narrow terminal echoed password input")
 	}
 
-	// Back to the built-in browser preview (#05).
+	// Switch to the built-in browser tool inside the overlay (#127): the
+	// page, session and page 09 chat stay unchanged and the overlay closes.
 	if err := tt.Click("切至内置浏览器 ⌘B"); err != nil {
 		t.Fatalf("click browser chip in 390 overlay: %v", err)
 	}
-	if got := a.Page(); got != 5 {
-		t.Errorf("page after narrow browser switch = %d, want 5", got)
+	if got := a.Page(); got != 9 {
+		t.Errorf("page after narrow browser switch = %d, want 9", got)
+	}
+	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
+		t.Errorf("bot-main pane after narrow browser switch = %+v, want browser", sess)
 	}
 	if st.expanded.Peek() || tt.HasText("独立安全终端 · 本地演示") {
-		t.Errorf("overlay stayed open after switching to 05 (expanded %v)", st.expanded.Peek())
+		t.Errorf("overlay stayed open after switching to browser (expanded %v)", st.expanded.Peek())
 	}
-	// Back returns to page 09's chat with its narrow entry, overlay closed.
-	a.Back()
+	if !tt.HasText("打开安全终端") || !tt.HasText("帮我重启一下服务，应该要输 sudo 密码。") {
+		t.Errorf("page 09 chat missing after narrow browser switch: %q", tt.Texts())
+	}
+	// The drawer entry names the current session's active tool.
+	a.ToggleDrawer()
 	tt.Frame()
-	if got := a.Page(); got != 9 {
-		t.Fatalf("page after Back = %d, want 9", got)
-	}
-	if !tt.HasText("打开安全终端") || tt.HasText("独立安全终端 · 本地演示") {
-		t.Errorf("after Back page 09 state wrong: expanded %v", st.expanded.Peek())
+	if !tt.HasText("本页工具 · 浏览器") {
+		t.Errorf("drawer entry did not follow the active browser tool: %q", tt.Texts())
 	}
 }
 
@@ -760,22 +779,21 @@ func TestP09FullOverlayKeyboardNavigation(t *testing.T) {
 		t.Errorf("wide Esc from a tool button: expanded=%v trigger=%v", st.expanded.Peek(), tt.Focused("全宽打开"))
 	}
 
-	// Ctrl+B from the full-width overlay closes it and switches to 05,
-	// keeping the shared Demo pane in step with the tool tabs.
+	// Ctrl+B from the full-width overlay closes it and switches the current
+	// session's right-pane tool to browser without leaving page 09 (#127).
 	if err := tt.Click("全宽打开"); err != nil {
 		t.Fatalf("reopen wide terminal overlay: %v", err)
 	}
 	tt.Key(ui.Cmd, ui.KeyB)
-	if a.Page() != 5 || st.expanded.Peek() {
+	if a.Page() != 9 || st.expanded.Peek() {
 		t.Errorf("Ctrl+B from overlay: page=%d expanded=%v", a.Page(), st.expanded.Peek())
 	}
 	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
 		t.Errorf("bot-main pane after overlay Ctrl+B = %+v", sess)
 	}
-	a.Back()
 	tt.Frame()
-	if a.Page() != 9 || st.expanded.Peek() || tt.HasText("独立安全终端 · 本地演示") {
-		t.Errorf("Back after overlay Ctrl+B: page=%d expanded=%v", a.Page(), st.expanded.Peek())
+	if st.expanded.Peek() || tt.HasText("独立安全终端 · 本地演示") || !tt.HasText("Mio Preview") {
+		t.Errorf("after overlay Ctrl+B: expanded=%v texts=%q", st.expanded.Peek(), tt.Texts())
 	}
 
 	// Ctrl+K: close the terminal overlay, open page 08's command palette;

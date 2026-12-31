@@ -811,14 +811,16 @@ func p01SessionPage(d *Demo, sessionID string) (int, bool) {
 }
 
 // p01OpenSession 打开会话并切到它的页面；会话或页面不存在时不做任何事。
+// 复用通用会话入口，不重置该会话记住的右栏工具与草稿（#127）。
 func p01OpenSession(a *App, sessionID string) bool {
 	d := a.Demo()
-	page, ok := p01SessionPage(d, sessionID)
-	if !ok || !d.OpenSession(sessionID) {
+	if d == nil {
 		return false
 	}
-	a.GoTo(page)
-	return true
+	if _, ok := p01SessionPage(d, sessionID); !ok {
+		return false
+	}
+	return a.OpenSession(sessionID)
 }
 
 // p01DrawPanel 画第 1 页右栏：任务 #12 的看板摘要。工具标签行（看板/历史/

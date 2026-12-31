@@ -571,16 +571,30 @@ func TestMobileToolRealPages(t *testing.T) {
 		if !tt.HasText("保留查询") {
 			t.Errorf("width %.0f: panel search draft lost across reopen; texts %q", width, tt.Texts())
 		}
-		// A #62 tool tab switches page and restores the original narrow layout.
+		// A #62 tool tab switches the current session's right-pane tool
+		// inside the open sheet (#127): page, session and draft stay, the
+		// sheet stays open and its dialog title follows the new tool.
 		if err := tt.Click("文件"); err != nil {
 			t.Fatalf("width %.0f: click tool tab 文件: %v", width, err)
 		}
 		tt.Frame()
-		if a.Page() != 10 {
-			t.Errorf("width %.0f: page after tool tab = %d, want 10", width, a.Page())
+		if a.Page() != 17 {
+			t.Errorf("width %.0f: page after tool tab = %d, want 17", width, a.Page())
 		}
-		if shellStateFor(a).toolViewOpen.Peek() || a.DrawerOpen() {
-			t.Errorf("width %.0f: tool tab switch should close the sheet and drawer", width)
+		if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneFiles {
+			t.Errorf("width %.0f: bot-main pane after 文件 tab = %+v, want files", width, sess)
+		}
+		if a.DrawerOpen() {
+			t.Errorf("width %.0f: drawer should stay closed during in-sheet tool switch", width)
+		}
+		if !shellStateFor(a).toolViewOpen.Peek() {
+			t.Errorf("width %.0f: tool switch should keep the tools sheet open", width)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "本页工具 · 文件"); !ok {
+			t.Errorf("width %.0f: sheet dialog title did not follow 文件: %q", width, tt.Texts())
+		}
+		if !tt.HasText("ui/tone/sidebar.css") {
+			t.Errorf("width %.0f: file panel did not replace the history panel: %q", width, tt.Texts())
 		}
 		tt.Close()
 	}

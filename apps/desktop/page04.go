@@ -463,8 +463,8 @@ func p04SessionChip(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
 		s.When(func() bool { return compact() }, s.Padding(0), s.Justify(s.Center)),
 	).OnClick(func() {
-		if page, ok := p04SessionPage(t.SessionID); ok && d.OpenSession(t.SessionID) {
-			a.GoTo(page)
+		if _, ok := p04SessionPage(t.SessionID); ok {
+			workspaceOpenSession(a, t.SessionID)
 		}
 	})
 	chip.Children(func() {

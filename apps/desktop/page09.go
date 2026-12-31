@@ -572,23 +572,14 @@ func p09NarrowEntry(st *p09State, p Colors) {
 	btn.Style(s.Of(s.AlignSelf(s.Start), s.Height(32), s.Padding(0, 12), s.Gap(6)))
 }
 
-// p09OpenBrowser switches to the built-in browser preview (page 05) and
-// keeps the shared demo session/pane in step with #62's tool tabs.
+// p09OpenBrowser switches the current session's right-pane tool to the
+// built-in browser preview (#127) without changing the main page, session,
+// messages, scroll or draft.
 func p09OpenBrowser(a *App, st *p09State) {
 	if st != nil {
 		st.setExpanded(false)
 	}
-	if d := a.Demo(); d != nil {
-		if sess := d.Session(SessionBotMain); sess != nil {
-			if d.SessionID != SessionBotMain {
-				d.OpenSession(SessionBotMain)
-			}
-			if sess.PaneTab != PaneBrowser {
-				d.SelectPane(PaneBrowser)
-			}
-		}
-	}
-	a.GoTo(5)
+	workspaceSelectTool(a, PaneBrowser)
 }
 
 // ---------------------------------------------------------------------------

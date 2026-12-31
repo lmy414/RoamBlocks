@@ -176,6 +176,14 @@ func (a *App) Page() int { return a.page.Get() }
 // Changing page pushes the old page on the back history. Unknown targets are
 // ignored.
 func (a *App) GoTo(page int) {
+	a.goToPage(page, true)
+}
+
+// goToPage is the shared page navigation. sample applies the page's design
+// sample session/pane/nav (for -page, Ctrl+K page numbers and direct GoTo);
+// session activation passes false to keep the target session's remembered
+// right-pane tool (#127).
+func (a *App) goToPage(page int, sample bool) {
 	if !a.validTarget(page) {
 		return
 	}
@@ -183,6 +191,9 @@ func (a *App) GoTo(page int) {
 	cur := a.page.Peek()
 	if page == cur {
 		return
+	}
+	if sample {
+		workspaceSyncSample(a, page)
 	}
 	a.history = append(a.history, cur)
 	a.canBack.Set(true)
@@ -200,6 +211,10 @@ func (a *App) Back() {
 	prev := a.history[last]
 	a.history = a.history[:last]
 	a.canBack.Set(len(a.history) > 0)
+	// Back restores the previous page's conversation without reapplying
+	// single-page sample defaults (#127), so returning from the palette or
+	// another page keeps that session's remembered tool and draft.
+	workspaceSyncSessionForPage(a, prev)
 	a.page.Set(prev)
 }
 
@@ -229,10 +244,20 @@ func (a *App) HasPanel() bool {
 	return ok
 }
 
-// DrawPanel draws the panel registered for the current page into the current
-// parent. It does nothing when the current page has no panel.
+// DrawPanel draws the right-pane body for the current page into the current
+// parent. Tool pages (#127) reuse the panel of the active tool 01/02/05/09/10
+// instead of the fixed page panel, so switching tools works on any tool page;
+// self-titled pages keep their own panel. It does nothing when the current
+// page has no right pane.
 func (a *App) DrawPanel() {
-	if draw, ok := a.routes.panels[a.page.Peek()]; ok {
+	page := a.page.Peek()
+	if panelPage := workspacePanelPageNow(a, page); panelPage != 0 {
+		if draw, ok := a.routes.panels[panelPage]; ok {
+			draw(a)
+			return
+		}
+	}
+	if draw, ok := a.routes.panels[page]; ok {
 		draw(a)
 	}
 }
@@ -295,8 +320,13 @@ func (a *App) validTarget(page int) bool {
 }
 
 // startAt sets the first page without adding history, for the -page flag.
+// Every -page sample, including -page 1, restores its design session/pane/nav
+// so single-page captures and native regressions keep their default tool
+// (#127). Ordinary window startup restores a persisted workspace by setting
+// the page directly (#130) and does not go through startAt.
 func (a *App) startAt(page int) {
 	if a.validTarget(page) {
+		workspaceSyncSample(a, page)
 		a.page.Set(page)
 	}
 }

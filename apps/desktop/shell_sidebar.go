@@ -240,7 +240,7 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		ui.Column().Style(s.Of(
 			s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4),
 		)).Children(func() {
-			shellRailButton(th, section == "chat", "对话", "message-square", func() { a.GoTo(1) })
+			shellRailButton(th, section == "chat", "对话", "message-square", func() { workspaceOpenSession(a, SessionMioMain) })
 			shellRailButton(th, section == "board", "看板", "kanban", func() { a.GoTo(4) })
 			shellRailButton(th, section == "schedule", "定时", "clock", func() { a.GoTo(6) })
 			shellRailButton(th, section == "memory", "记忆", "brain", func() { a.GoTo(13) })
@@ -369,7 +369,7 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 	))
 	scroll.Children(func() {
 		// Mio: the站长's long-term assistant conversation.
-		shellRow(th, 36, page == 1 || page == 8, "Mio", func() { a.GoTo(1) }, func() {
+		shellRow(th, 36, page == 1 || page == 8, "Mio", func() { workspaceOpenSession(a, SessionMioMain) }, func() {
 			shellIconSlot(18, func() { avatar(true, 18) })
 			shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 		})
@@ -379,7 +379,7 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 		// the page 12 Bot menu overlay in the design's position, and a local
 		// demo removal (#81) hides the row and tree until restored.
 		ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
-			botRow := shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { a.GoTo(5) }, func() {
+			botRow := shellRow(th, 36, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { workspaceOpenSession(a, SessionBotMain) }, func() {
 				shellIconSlot(18, func() {
 					ui.Dynamic(func() {
 						_ = a.DemoVersion().Get()
@@ -405,7 +405,7 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 				s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
 			))
 			tree.Children(func() {
-				drawSessionSubs(a, th, page, 36, a.GoTo)
+				drawSessionSubs(a, th, page, 36, func(id string) { workspaceOpenSession(a, id) })
 			})
 		})
 		ui.Show(func() bool { return p12BotRemoved(a) }, func() {
@@ -423,10 +423,11 @@ func drawSessionsSidebar(a *App, th shellColors, page int) {
 
 // drawSessionSubs draws the indented Bot session rows shared by the sidebar
 // and the drawer: 统筹 with a branch icon, then the workers column with the
-// spinning ring for 开发 and the warn beacon for 独立审查.
-func drawSessionSubs(a *App, th shellColors, page int, rowH float32, nav func(int)) {
+// spinning ring for 开发 and the warn beacon for 独立审查. open switches to
+// the existing session without resetting its remembered right-pane tool (#127).
+func drawSessionSubs(a *App, th shellColors, page int, rowH float32, open func(string)) {
 	p := th.p
-	coord := shellSubRow(th, rowH, page == 2, "统筹", func() { nav(2) }, func() {
+	coord := shellSubRow(th, rowH, page == 2, "统筹", func() { open(SessionCoord) }, func() {
 		icon("git-branch", 14, p.Muted)
 		ui.Text(demoSessionTitle(a, SessionCoord, "统筹")).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
 	})
@@ -437,11 +438,11 @@ func drawSessionSubs(a *App, th shellColors, page int, rowH float32, nav func(in
 		s.Direction(s.Vertical), s.Gap(2), s.NoShrink(true),
 	))
 	workers.Children(func() {
-		shellSubRow(th, rowH, page == 10, "开发 · 侧栏重构", func() { nav(10) }, func() {
+		shellSubRow(th, rowH, page == 10, "开发 · 侧栏重构", func() { open(SessionDev) }, func() {
 			kitSpinRing()
 			ui.Text(demoSessionTitle(a, SessionDev, "开发 · 侧栏重构")).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
 		})
-		shellSubRow(th, rowH, page == 3, "独立审查 · #14", func() { nav(3) }, func() {
+		shellSubRow(th, rowH, page == 3, "独立审查 · #14", func() { open(SessionReview) }, func() {
 			kitBeacon(th.light, kitToneWarn)
 			ui.Text(demoSessionTitle(a, SessionReview, "独立审查 · #14")).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.NoWrap(true))
 		})
@@ -556,7 +557,8 @@ func drawUnavailableSettingsRow(th shellColors, rowH float32, item shellSettings
 }
 
 func drawBackToWorkspaceRow(a *App, th shellColors, rowH float32, nav func(int)) ui.Element {
-	return shellRow(th, rowH, false, "返回工作台", func() { nav(1) }, func() {
+	_ = nav
+	return shellRow(th, rowH, false, "返回工作台", func() { workspaceOpenSession(a, SessionMioMain) }, func() {
 		shellIconSlot(18, func() { icon("arrow-left", 18, th.p.Muted) })
 		shellRowText("返回工作台")
 	})
@@ -625,11 +627,15 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 				col = p.Ink
 				weight = s.Medium
 			}
+			onClick := func() { a.GoTo(t.page) }
+			if t.section == "chat" {
+				onClick = func() { workspaceOpenSession(a, SessionMioMain) }
+			}
 			btn := ui.Column().Style(s.Of(
 				s.Grow(1), s.MinHeight(kitTouchHeight),
 				s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center), s.Gap(2),
 				s.TextColor(col), s.Cursor(s.CursorPointer),
-			)).Label(t.label).Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(t.page) })
+			)).Label(t.label).Role(ui.RoleButton).Focusable().OnClick(onClick)
 			btn.Children(func() {
 				icon(t.icon, 18, col)
 				ui.Text(t.label).Style(
@@ -650,6 +656,10 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 	nav := func(target int) {
 		st.drawerOpen.Set(false)
 		a.GoTo(target)
+	}
+	openSession := func(sessionID string) {
+		st.drawerOpen.Set(false)
+		workspaceOpenSession(a, sessionID)
 	}
 	ui.DialogBase(st.drawerOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Of(
@@ -699,9 +709,12 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				closeBtn.Children(func() { icon("x", 18, p.Muted) })
 			})
 
-			if spec, ok := shellNarrowToolEntry(a, page); ok {
-				drawMobileDrawerToolEntry(a, st, page, th, spec)
-			}
+			ui.Dynamic(func() {
+				workspaceWatch(a)
+				if spec, ok := shellNarrowToolEntry(a, page); ok {
+					drawMobileDrawerToolEntry(a, st, page, th, spec)
+				}
+			})
 
 			if isSettingsPage(page) {
 				drawBackToWorkspaceRow(a, th, kitTouchHeight, nav)
@@ -711,7 +724,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			}
 
 			shellGroupTitle(p, "会话")
-			shellRow(th, kitTouchHeight, page == 1 || page == 8, "Mio", func() { nav(1) }, func() {
+			shellRow(th, kitTouchHeight, page == 1 || page == 8, "Mio", func() { openSession(SessionMioMain) }, func() {
 				shellIconSlot(18, func() { avatar(true, 18) })
 				shellRowLabelDynamic(demoContactName(a, ContactMioID, "Mio"), nil)
 			})
@@ -721,7 +734,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			// restored. The design has no long-press gesture; only the secondary
 			// click (context menu) is wired here.
 			ui.Show(func() bool { return !p12BotRemoved(a) }, func() {
-				botRow := shellRow(th, kitTouchHeight, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { nav(5) }, func() {
+				botRow := shellRow(th, kitTouchHeight, page == 5 || page == 9 || page == 12 || page == 17, "RoamBlocks 工程 Bot", func() { openSession(SessionBotMain) }, func() {
 					shellIconSlot(18, func() {
 						ui.Dynamic(func() {
 							_ = a.DemoVersion().Get()
@@ -747,7 +760,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 					s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
 				))
 				tree.Children(func() {
-					drawSessionSubs(a, th, page, kitTouchHeight, nav)
+					drawSessionSubs(a, th, page, kitTouchHeight, openSession)
 				})
 			})
 			ui.Show(func() bool { return p12BotRemoved(a) }, func() {

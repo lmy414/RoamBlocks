@@ -497,30 +497,46 @@ func TestP05NarrowWindowOpensFullPreview(t *testing.T) {
 	}
 }
 
-// TestP05TerminalSwitchRoutesToPage09 检查消息动作与状态栏入口都只做本地
-// GoTo(9)；全宽浮层里切换时也会先收起浮层。
-func TestP05TerminalSwitchRoutesToPage09(t *testing.T) {
+// TestP05TerminalSwitchKeepsConversation 检查消息动作与状态栏入口都只切换当前
+// 会话的右栏工具（#127）：主页面、会话与聊天内容不变；全宽浮层里切换时也会
+// 先收起浮层。
+func TestP05TerminalSwitchKeepsConversation(t *testing.T) {
 	a := NewApp()
+	d := a.Demo()
 	tr := p05TestWindow(a, 1440, 900)
+	if !d.SetDraft(SessionBotMain, "浏览器草稿") {
+		t.Fatal("set draft failed")
+	}
 	if err := tr.Click("切到安全终端"); err != nil {
 		t.Fatalf("click chat terminal action: %v", err)
 	}
-	if got := a.Page(); got != 9 {
-		t.Errorf("page after chat terminal action = %d, want 9", got)
+	if got := a.Page(); got != 5 {
+		t.Errorf("page after chat terminal action = %d, want 5", got)
+	}
+	if got := d.Session(SessionBotMain).PaneTab; got != PaneTerminal {
+		t.Errorf("bot-main pane after chat terminal action = %q, want %q", got, PaneTerminal)
+	}
+	if got := d.Draft(SessionBotMain); got != "浏览器草稿" {
+		t.Errorf("draft after terminal switch = %q, want kept", got)
 	}
 	tr.Close()
 
 	a2 := NewApp()
+	d2 := a2.Demo()
 	tr2 := p05TestWindow(a2, 1440, 900)
 	defer tr2.Close()
 	if err := tr2.Click("切至安全终端"); err != nil {
 		t.Fatalf("click status bar terminal chip: %v", err)
 	}
-	if got := a2.Page(); got != 9 {
-		t.Errorf("page after status chip = %d, want 9", got)
+	if got := a2.Page(); got != 5 {
+		t.Errorf("page after status chip = %d, want 5", got)
+	}
+	if got := d2.Session(SessionBotMain).PaneTab; got != PaneTerminal {
+		t.Errorf("bot-main pane after status chip = %q, want %q", got, PaneTerminal)
 	}
 
 	a3 := NewApp()
+	d3 := a3.Demo()
 	tr3 := p05TestWindow(a3, 1440, 900)
 	defer tr3.Close()
 	if err := tr3.Click("全宽打开"); err != nil {
@@ -532,11 +548,14 @@ func TestP05TerminalSwitchRoutesToPage09(t *testing.T) {
 	if err := tr3.Click("切至安全终端"); err != nil {
 		t.Fatalf("click terminal chip inside full preview: %v", err)
 	}
-	if got := a3.Page(); got != 9 {
-		t.Errorf("page after overlay terminal chip = %d, want 9", got)
+	if got := a3.Page(); got != 5 {
+		t.Errorf("page after overlay terminal chip = %d, want 5", got)
+	}
+	if got := d3.Session(SessionBotMain).PaneTab; got != PaneTerminal {
+		t.Errorf("bot-main pane after overlay terminal chip = %q, want %q", got, PaneTerminal)
 	}
 	if p05StateFor(a3).full {
-		t.Errorf("full preview should close when switching to the terminal page")
+		t.Errorf("full preview should close when switching to the terminal tool")
 	}
 }
 
@@ -838,7 +857,10 @@ func TestP05FullOverlayCtrlKAndNavigation(t *testing.T) {
 	if err := tr.Click("切至安全终端"); err != nil {
 		t.Fatalf("click terminal chip inside full preview: %v", err)
 	}
-	if a.Page() != 9 || p05StateFor(a).full {
+	if a.Page() != 5 || p05StateFor(a).full {
 		t.Errorf("terminal switch from full preview: page=%d full=%v", a.Page(), p05StateFor(a).full)
+	}
+	if sess := a.Demo().Session(SessionBotMain); sess == nil || sess.PaneTab != PaneTerminal {
+		t.Errorf("bot-main pane after full-preview terminal switch = %+v, want terminal", sess)
 	}
 }

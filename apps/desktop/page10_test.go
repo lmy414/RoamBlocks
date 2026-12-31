@@ -548,31 +548,37 @@ func TestP10OpenLinkedTaskAndBrowser(t *testing.T) {
 			t.Errorf("TaskID=%q Nav=%q", d.TaskID, d.Nav)
 		}
 	})
-	t.Run("状态条切至内置浏览器 5", func(t *testing.T) {
+	t.Run("状态条切至内置浏览器只换当前会话右栏工具", func(t *testing.T) {
 		a, d, tt := p10NewPanelTester(t, 328, 832)
 		p10Click(t, tt, "切至内置浏览器 ⌘B")
-		if a.Page() != 5 {
-			t.Errorf("page = %d，期望 5", a.Page())
+		if a.Page() != 10 {
+			t.Errorf("page = %d，期望 10", a.Page())
 		}
-		if d.SessionID != SessionBotMain || d.Nav != NavChat || d.TaskID != "" {
+		if d.SessionID != SessionDev || d.Nav != NavChat || d.TaskID != "" {
 			t.Errorf("SessionID=%q Nav=%q TaskID=%q", d.SessionID, d.Nav, d.TaskID)
 		}
+		if sess := d.Session(SessionDev); sess == nil || sess.PaneTab != PaneBrowser {
+			t.Errorf("dev PaneTab = %+v，期望 %s", sess, PaneBrowser)
+		}
 		if sess := d.Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
-			t.Errorf("bot-main PaneTab = %+v，期望 %s", sess, PaneBrowser)
+			t.Errorf("bot-main PaneTab should stay %s: %+v", PaneBrowser, sess)
 		}
 	})
-	t.Run("Ctrl+B 快捷键", func(t *testing.T) {
+	t.Run("Ctrl+B 快捷键只换当前会话右栏工具", func(t *testing.T) {
 		a, d, tt := p10NewFullTester(t)
 		tt.Key(ui.Cmd, ui.KeyB)
 		tt.Frame()
-		if a.Page() != 5 {
-			t.Fatalf("page = %d，期望 5", a.Page())
+		if a.Page() != 10 {
+			t.Fatalf("page = %d，期望 10", a.Page())
 		}
-		if d.SessionID != SessionBotMain {
-			t.Errorf("SessionID = %q，期望 %s", d.SessionID, SessionBotMain)
+		if d.SessionID != SessionDev {
+			t.Errorf("SessionID = %q，期望 %s", d.SessionID, SessionDev)
 		}
-		if sess := d.Session(SessionBotMain); sess == nil || sess.PaneTab != PaneBrowser {
-			t.Errorf("bot-main PaneTab = %+v，期望 %s", sess, PaneBrowser)
+		if sess := d.Session(SessionDev); sess == nil || sess.PaneTab != PaneBrowser {
+			t.Errorf("dev PaneTab = %+v，期望 %s", sess, PaneBrowser)
+		}
+		if !tt.HasText("Mio Preview") || !tt.HasText("已在独立工作树 wt/sidebar-cleanup 完成清理") {
+			t.Errorf("Ctrl+B changed the page 10 conversation or panel: %q", tt.Texts())
 		}
 	})
 }
