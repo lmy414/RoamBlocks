@@ -45,14 +45,17 @@ func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"外观", "当前主题", "01 浅色，02 至 18 深色",
-		"主题模式", "浅色", "深色", "跟随系统", "v12 定稿对照",
+		"外观", "当前主题", "跟随系统（当前浅色）",
+		"主题模式", "浅色", "深色", "跟随系统",
 		"字号", "标准", "大", "特大", "界面缩放", "100%", "110%", "125%",
 		"减弱动效", "系统默认", "减弱动效", "完整动效",
 	} {
 		if !tt.HasExactText(want) {
 			t.Errorf("appearance section missing %q; texts %q", want, tt.Texts())
 		}
+	}
+	if tt.HasExactText("v12 定稿对照") {
+		t.Errorf("normal appearance UI should not expose v12 定稿对照 entry")
 	}
 	checkViewClean(t, tt)
 
@@ -107,12 +110,8 @@ func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 		t.Errorf("page switch changed ground in light mode: %02x%02x%02x vs %02x%02x%02x", r1, g1, b1, r2, g2, b2)
 	}
 
-	// v12 定稿对照入口恢复 01 浅色、其余深色。
-	a.GoTo(prefsPage)
-	tt.Frame()
-	if err := tt.Click("v12 定稿对照"); err != nil {
-		t.Fatalf("click v12 定稿对照: %v", err)
-	}
+	// 独立样例回归仍可通过内部 v12 映射验证（01 浅色、其余深色）。
+	st.ResetThemeV12()
 	tt.Frame()
 	if st.Theme() != appearanceThemeV12 {
 		t.Fatalf("theme = %q, want v12", st.Theme())
@@ -159,7 +158,7 @@ func TestAppearancePersistenceRestartAndReset(t *testing.T) {
 	a := appearanceTestApp(t)
 	ws := wsTestAttachOn(t, a, path)
 	st := appearanceFor(a)
-	if got := st.Settings(); got.Theme != appearanceThemeV12 || got.FontPercent != 100 || got.ZoomPercent != 100 || got.Motion != appearanceMotionSystem {
+	if got := st.Settings(); got.Version != appearanceSchema || got.Theme != appearanceThemeSystem || got.FontPercent != 100 || got.ZoomPercent != 100 || got.Motion != appearanceMotionSystem {
 		t.Fatalf("default settings = %+v", got)
 	}
 
@@ -227,12 +226,18 @@ func TestAppearancePersistenceRestartAndReset(t *testing.T) {
 		t.Errorf("appearance store object changed across reset")
 	}
 	after := st2.Settings()
-	if after.Theme != appearanceThemeV12 || after.FontPercent != 100 || after.ZoomPercent != 100 || after.Motion != appearanceMotionSystem {
+	if after.Theme != appearanceThemeSystem || after.FontPercent != 100 || after.ZoomPercent != 100 || after.Motion != appearanceMotionSystem {
 		t.Errorf("settings after reset = %+v", after)
 	}
+	tt.SetDark(true)
 	tt.Frame()
 	if palette(false).IsLight() {
-		t.Errorf("reset appearance did not return to v12 dark page default")
+		t.Errorf("reset appearance did not follow system dark default")
+	}
+	tt.SetDark(false)
+	tt.Frame()
+	if !palette(false).IsLight() {
+		t.Errorf("reset appearance did not follow system light default")
 	}
 	checkViewClean(t, tt)
 }
@@ -244,8 +249,11 @@ func TestAppearanceNormalizesInvalidValues(t *testing.T) {
 		t.Fatalf("restore invalid values: %v", err)
 	}
 	got := st.Settings()
-	if got.Theme != appearanceThemeV12 || got.FontPercent != 100 || got.ZoomPercent != 100 || got.Motion != appearanceMotionSystem {
+	if got.Version != appearanceSchema || got.Theme != appearanceThemeSystem || got.FontPercent != 100 || got.ZoomPercent != 100 || got.Motion != appearanceMotionSystem {
 		t.Errorf("normalized = %+v", got)
+	}
+	if err := st.Restore(json.RawMessage(`{"version":0,"theme":"light"}`)); err == nil {
+		t.Errorf("version 0 accepted")
 	}
 	if err := st.Restore(json.RawMessage(`{"version":9,"theme":"light"}`)); err == nil {
 		t.Errorf("unsupported version accepted")
@@ -703,4 +711,232 @@ func TestAppearanceNewModulesThemeResolution(t *testing.T) {
 			checkViewClean(t, tt)
 		})
 	}
+}
+
+// TestAppearanceLegacyMigrationV1ToV2 核对旧偏好迁移：
+// v1 默认的 "v12" 迁移为默认跟随系统（"system"），v1 中手动选过的
+// light / dark / system 保留，字号、缩放与动效同步保留；v2 保留所有合法值。
+func TestAppearanceLegacyMigrationV1ToV2(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want AppearancePrefs
+	}{
+		{
+			name: "v1-default-v12-migrates-to-system",
+			raw:  `{"version":1,"theme":"v12","fontPercent":112,"zoomPercent":110,"motion":"reduce"}`,
+			want: AppearancePrefs{Version: 2, Theme: appearanceThemeSystem, FontPercent: 112, ZoomPercent: 110, Motion: appearanceMotionReduced},
+		},
+		{
+			name: "v1-manual-light-preserved",
+			raw:  `{"version":1,"theme":"light","fontPercent":125,"zoomPercent":100,"motion":"full"}`,
+			want: AppearancePrefs{Version: 2, Theme: appearanceThemeLight, FontPercent: 125, ZoomPercent: 100, Motion: appearanceMotionFull},
+		},
+		{
+			name: "v1-manual-dark-preserved",
+			raw:  `{"version":1,"theme":"dark","fontPercent":100,"zoomPercent":125,"motion":"system"}`,
+			want: AppearancePrefs{Version: 2, Theme: appearanceThemeDark, FontPercent: 100, ZoomPercent: 125, Motion: appearanceMotionSystem},
+		},
+		{
+			name: "v2-v12-preserved",
+			raw:  `{"version":2,"theme":"v12","fontPercent":100,"zoomPercent":100,"motion":"system"}`,
+			want: AppearancePrefs{Version: 2, Theme: appearanceThemeV12, FontPercent: 100, ZoomPercent: 100, Motion: appearanceMotionSystem},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := appearanceTestApp(t)
+			st := appearanceFor(a)
+			if err := st.Restore(json.RawMessage(tc.raw)); err != nil {
+				t.Fatalf("restore %s: %v", tc.name, err)
+			}
+			if got := st.Settings(); got != tc.want {
+				t.Errorf("got = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAppearanceOrdinaryLaunchFollowsSystem 核对普通启动首次跟随系统：
+// 在 01、02、04、08、13、18、20 各页与会话切换时不随路由变色，系统明暗切换时
+// 全局同步更新。
+func TestAppearanceOrdinaryLaunchFollowsSystem(t *testing.T) {
+	a := appearanceTestApp(t)
+	a.startAt(defaultPage)
+	tt := testerFor(t, a, 1280, 800)
+
+	for _, dark := range []bool{true, false} {
+		tt.SetDark(dark)
+		tt.Frame()
+		wantPal := paletteBase(!dark)
+		for _, page := range []int{1, 2, 4, 13, 18, prefsPage} {
+			a.GoTo(page)
+			tt.Frame()
+			if r, g, b := appearanceFrameBG(t, tt); !appearanceSameGround(r, g, b, wantPal) {
+				t.Errorf("dark=%v page %d ground = %02x%02x%02x, want %02x%02x%02x",
+					dark, page, r, g, b, wantPal.Ground.R, wantPal.Ground.G, wantPal.Ground.B)
+			}
+		}
+	}
+}
+
+// TestAppearanceSampleDoesNotOverrideUserTheme 核对显式样例只在未恢复用户
+// 主题时使用 v12 分页映射，不会覆盖用户手动保存或设置的浅色/深色/系统主题。
+func TestAppearanceSampleDoesNotOverrideUserTheme(t *testing.T) {
+	// 无用户偏好时，显式样例启用 v12 分页映射。
+	a1 := appearanceTestApp(t)
+	applySampleAppearance(a1)
+	if got := appearanceFor(a1).Theme(); got != appearanceThemeV12 {
+		t.Fatalf("sample theme without user pref = %q, want v12", got)
+	}
+
+	// 已从存储恢复用户手动主题时，applySampleAppearance 不覆盖。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.json")
+	a2 := appearanceTestApp(t)
+	ws := wsTestAttachOn(t, a2, path)
+	appearanceFor(a2).SetTheme(appearanceThemeDark)
+	if err := ws.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	a3 := appearanceTestApp(t)
+	_ = wsTestAttachOn(t, a3, path)
+	applySampleAppearance(a3)
+	a3.startAt(1)
+	if got := appearanceFor(a3).Theme(); got != appearanceThemeDark {
+		t.Fatalf("sample overrode user dark theme: got %q", got)
+	}
+}
+
+// TestAppearanceRealModeClientDirPersistence 核对真实模式（MIO_CLIENT_DIR 非空）
+// 下不依赖 Demo 存储读取、迁移与持久化外观偏好，且 DrawAppearancePrefsPage
+// 无 Demo 业务依赖可直接绘制。
+func TestAppearanceRealModeClientDirPersistence(t *testing.T) {
+	clientDir := t.TempDir()
+	demoSentinel := filepath.Join(clientDir, WorkspaceFileName)
+
+	// 首次启动：无文件，默认跟随系统，不创建 Demo 文件。
+	a1 := appearanceTestApp(t)
+	if err := attachClientAppearance(a1, clientDir); err != nil {
+		t.Fatalf("attachClientAppearance initial: %v", err)
+	}
+	st1 := appearanceFor(a1)
+	if got := st1.Theme(); got != appearanceThemeSystem {
+		t.Fatalf("initial real-mode theme = %q, want system", got)
+	}
+	st1.SetTheme(appearanceThemeDark)
+	st1.SetFontPercent(112)
+	st1.SetZoomPercent(125)
+	st1.SetMotion(appearanceMotionReduced)
+
+	if _, err := os.Stat(demoSentinel); !os.IsNotExist(err) {
+		t.Fatalf("real mode unexpectedly touched demo workspace file %s", demoSentinel)
+	}
+	cfgPath := clientAppearancePath(clientDir)
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("real mode appearance file missing: %v", err)
+	}
+
+	// 重启新 App：从独立文件恢复，不需要 Demo 存储。
+	a2 := appearanceTestApp(t)
+	if err := attachClientAppearance(a2, clientDir); err != nil {
+		t.Fatalf("attachClientAppearance reload: %v", err)
+	}
+	got := appearanceFor(a2).Settings()
+	if got.Theme != appearanceThemeDark || got.FontPercent != 112 || got.ZoomPercent != 125 || got.Motion != appearanceMotionReduced {
+		t.Fatalf("reloaded real-mode settings = %+v", got)
+	}
+
+	// 复用的无 Demo 独立外观页可直接渲染与交互。
+	a3 := appearanceTestApp(t)
+	_, err := InitAppearance(a3, AppearanceOptions{
+		Initial: &AppearancePrefs{Version: 1, Theme: appearanceThemeV12, FontPercent: 100, ZoomPercent: 100, Motion: appearanceMotionSystem},
+	})
+	if err != nil {
+		t.Fatalf("InitAppearance v1 migration: %v", err)
+	}
+	if gotTheme := appearanceFor(a3).Theme(); gotTheme != appearanceThemeSystem {
+		t.Fatalf("InitAppearance v1 v12 theme = %q, want system", gotTheme)
+	}
+	tt := ui.NewTester(func() { DrawAppearancePrefsPage(a3) }, 960, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if !tt.HasExactText("工作台偏好") || !tt.HasExactText("浅色") || !tt.HasExactText("深色") || !tt.HasExactText("跟随系统") {
+		t.Errorf("DrawAppearancePrefsPage missing controls: %q", tt.Texts())
+	}
+	if tt.HasExactText("v12 定稿对照") || tt.HasExactText("管理本地演示存储") {
+		t.Errorf("DrawAppearancePrefsPage leaked v12 or demo controls: %q", tt.Texts())
+	}
+}
+
+// TestAppearanceTitlebarThemeSource 核对自绘标题栏主题查询接口在各种模式下
+// 返回与主窗口一致的 Mode、IsLight、IsDark 与 Colors。
+func TestAppearanceTitlebarThemeSource(t *testing.T) {
+	a := appearanceTestApp(t)
+	a.startAt(2)
+	tt := testerFor(t, a, 1000, 700)
+
+	tt.SetDark(true)
+	tt.Frame()
+	info := appearanceTitlebarTheme(a)
+	if info.Mode != appearanceThemeSystem || !info.IsDark || info.IsLight || info.Colors != paletteBase(false) {
+		t.Errorf("titlebar system dark = %+v", info)
+	}
+
+	tt.SetDark(false)
+	tt.Frame()
+	info = appearanceTitlebarTheme(a)
+	if info.Mode != appearanceThemeSystem || info.IsDark || !info.IsLight || info.Colors != paletteBase(true) {
+		t.Errorf("titlebar system light = %+v", info)
+	}
+
+	st := appearanceFor(a)
+	st.SetTheme(appearanceThemeDark)
+	tt.Frame()
+	info = appearanceTitlebarTheme(a)
+	if info.Mode != appearanceThemeDark || !info.IsDark || info.Colors != paletteBase(false) {
+		t.Errorf("titlebar dark = %+v", info)
+	}
+
+	st.SetTheme(appearanceThemeLight)
+	tt.Frame()
+	info = appearanceTitlebarTheme(a)
+	if info.Mode != appearanceThemeLight || !info.IsLight || info.Colors != paletteBase(true) {
+		t.Errorf("titlebar light = %+v", info)
+	}
+}
+
+// TestAppearanceCapture210 在设置 MIO_CAPTURE_210 时写出 #210 原生脱敏实图
+// docs/images/desktop/issue-210.png：1440×900，默认跟随系统（浅色）下的第 20 页
+// 工作台偏好，展示统一后的常规外观控件（无 v12 定稿对照入口）。
+func TestAppearanceCapture210(t *testing.T) {
+	out := os.Getenv("MIO_CAPTURE_210")
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_210=<path.png> to write the issue #210 screenshot")
+	}
+	a := appearanceTestApp(t)
+	a.startAt(prefsPage)
+	tt := testerFor(t, a, 1440, 900)
+	tt.SetDark(false)
+	tt.Frame()
+	img := tt.Image()
+	if img.Bounds().Dx() != 1440 || img.Bounds().Dy() != 900 {
+		t.Fatalf("image size = %v", img.Bounds())
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote %s (%dx%d)", out, img.Bounds().Dx(), img.Bounds().Dy())
 }
