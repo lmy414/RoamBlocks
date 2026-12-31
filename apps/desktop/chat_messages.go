@@ -3,8 +3,9 @@ package main
 // #144 · 共享消息内容渲染与消息操作界面。
 //
 // 本模块把聊天消息的内容渲染集中到一处：Markdown 正文、代码块与代码复制、
-// 表格、引用、本地合成附件、长输出折叠，以及用户消息的编辑重发和模拟回复的
-// 复制、重试、重新生成。内容全部来自本地演示数据（Demo 里的消息与合成附件），
+// 表格、引用、本地合成附件、长输出折叠，站长消息与模拟回复的复制，以及
+// 普通聊天问答的编辑重发、重试、重新生成。内容全部来自本地演示数据
+// （Demo 里的消息与合成附件），
 // 不读取真实文件、模型、会话或网络。
 //
 // 渲染基于 MyGo 原生 markdown 视图：正文、列表、引用、表格、行内代码与代码
@@ -639,8 +640,20 @@ func chatActionButton(light bool, label, iconName string, onClick func()) {
 	})
 }
 
+// chatMessageCopyAction 是站长消息与模拟回复共用的「复制」按钮。
+func chatMessageCopyAction(light bool, conv *composerConv, m *Message) {
+	chatActionButton(light, "复制", "copy", func() {
+		if conv.ctx != nil {
+			conv.ctx.WriteClipboard(chatMessageCopyText(m))
+		}
+		conv.focusDraft()
+	})
+}
+
 // chatMessageItem 绘制一条完整的共享消息：站长气泡或带作者头像的回复，
-// 以及内容、引用、状态、操作和行内编辑重发。
+// 以及内容、引用、状态、操作和行内编辑重发。站长消息与回复消息都保留
+// 「复制」。来源定位高亮与消息自身业务类型同为「记忆来源」时只画一枚同名
+// 徽标，避免同一行重复。
 func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused bool) {
 	if a == nil || conv == nil || m == nil {
 		return
@@ -668,9 +681,10 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 					chatMessageContent(a, conv, light, m)
 				})
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-					if focused {
+					if focused && kindLabel != "记忆来源" {
 						memorySourceBadge(light)
 					}
+					chatMessageCopyAction(light, conv, m)
 					if kind != "" {
 						kitTag(light, kindLabel)
 						return
@@ -700,7 +714,7 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(p.Subtle), s.FontFeatures("tnum"),
 			))
-			if focused {
+			if focused && kindLabel != "记忆来源" {
 				memorySourceBadge(light)
 			}
 			if kind != "" {
@@ -714,12 +728,7 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 			}
 			if !m.Streaming {
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
-					chatActionButton(light, "复制", "copy", func() {
-						if conv.ctx != nil {
-							conv.ctx.WriteClipboard(chatMessageCopyText(m))
-						}
-						conv.focusDraft()
-					})
+					chatMessageCopyAction(light, conv, m)
 					if kind != "" {
 						return
 					}

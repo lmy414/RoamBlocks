@@ -197,9 +197,7 @@ func TestComposerSendStreamStop(t *testing.T) {
 		t.Errorf("after stop the UI shows %q", tt.Texts())
 	}
 	// Copy takes the stopped reply's text.
-	if err := tt.Click("复制"); err != nil {
-		t.Fatal(err)
-	}
+	chatClickLastAction(t, tt, "复制")
 	if tt.Clipboard() != stopped {
 		t.Errorf("clipboard %q, want %q", tt.Clipboard(), stopped)
 	}

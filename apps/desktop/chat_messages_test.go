@@ -42,6 +42,52 @@ func openChatMessages(t *testing.T, a *App, page int, light bool, msgs []*Messag
 	return tt
 }
 
+func chatTestNarrowView(a *App, light bool, msgs []*Message, focusedID string) func() {
+	return func() {
+		p := palette(light)
+		ui.Current().SetTheme(kitTheme(light))
+		conv := composerConvFor(a, 1)
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Card), s.Padding(12), s.Gap(12),
+		)).Children(func() {
+			ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(12))).Children(func() {
+				for _, m := range msgs {
+					chatMessageItem(a, conv, light, m, m.ID == focusedID)
+				}
+			})
+			composer(a, "发消息，@ 或 /")
+		})
+	}
+}
+
+func chatCountExactText(tt *ui.Tester, want string) int {
+	n := 0
+	for _, text := range tt.Texts() {
+		if text == want {
+			n++
+		}
+	}
+	return n
+}
+
+// chatClickLastAction 点击指定名称的最后一个按钮，用于多条消息都有「复制」时
+// 定位到最新的回复操作，Tester 剪贴板为内存实现，不接触真实系统剪贴板。
+func chatClickLastAction(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	var last ui.AccessInfo
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == label {
+			last = info
+			found = true
+		}
+	}
+	if !found || last.Bounds.W <= 0 || last.Bounds.H <= 0 {
+		t.Fatalf("找不到可点击的 %q 按钮：%q", label, tt.Texts())
+	}
+	tt.ClickAt(last.Bounds.Center())
+}
+
 func chatAppendUser(d *Demo, sessionID, text string) *Message {
 	msg := &Message{Origin: OriginUser, FromUser: true, Author: "站长", Time: "刚刚", Blocks: []Block{prose(text)}}
 	d.AppendMessage(sessionID, msg)
@@ -588,5 +634,193 @@ func TestChatBackToLatestPerSession(t *testing.T) {
 	}
 	if !tt.HasText("回到最新") {
 		t.Errorf("滚动离开底部后按钮未出现：%q", tt.Texts())
+	}
+}
+
+// TestChatMemorySourceJumpSingleBadge 核对站长消息与回复消息两类来源定位在
+// 高亮时各行只有一枚同名「记忆来源」徽标。
+func TestChatMemorySourceJumpSingleBadge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pick   func(user, reply *Message) *Message
+		source string
+	}{
+		{"user", func(user, reply *Message) *Message { return user }, "站长 · Mio 主对话"},
+		{"reply", func(user, reply *Message) *Message { return reply }, "Mio 主对话"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewApp()
+			a.startAt(1)
+			tt := ui.NewTesterWith(a.View, 1440, 900, ui.TesterOptions{Now: chatIntegrationNow()})
+			defer tt.Close()
+			tt.Frame()
+			d := a.Demo()
+			user := chatAppendUser(d, SessionMioMain, "本地站长原句来源定位")
+			reply := d.AppendMockReply(SessionMioMain, "本地回复来源定位内容")
+			d.Touch()
+			tt.Frame()
+			source := tc.pick(user, reply)
+			store := memoryStoreFor(a)
+			cand := store.AddCandidate(MemoryCandidate{
+				Title: "来源定位", Detail: "来源定位", Scope: MemoryScopePersonal,
+				Source: tc.source, SourceSessionID: SessionMioMain, SourceMessageID: source.ID,
+			})
+			p13ConfirmCandidate(p13StateFor(a), cand.ID)
+			ref, ok := store.Cite(cand.MemoryID, 0)
+			if !ok {
+				t.Fatal("来源引用生成失败")
+			}
+			if !OpenMemoryCitationSource(a, ref) {
+				t.Fatal("来源跳转失败")
+			}
+			tt.Frame()
+			tt.Frame()
+			if got := memoryFocusSignal(a).Peek(); got != source.ID {
+				t.Fatalf("来源高亮 = %q，期望 %q", got, source.ID)
+			}
+			if got := chatCountExactText(tt, "记忆来源"); got != 1 {
+				t.Errorf("来源定位应只有 1 枚「记忆来源」徽标，实际 %d：%q", got, tt.Texts())
+			}
+		})
+	}
+}
+
+// TestChatSharedUserMessageCopyAndBusinessProtection 核对共享站长消息保留复制，
+// 普通站长消息的复制包含正文与合成附件，业务来源站长消息可复制但不可编辑。
+func TestChatSharedUserMessageCopyAndBusinessProtection(t *testing.T) {
+	a := NewApp()
+
+	ordinary := &Message{
+		ID: "u-copy-ordinary", Origin: OriginUser, FromUser: true, Author: "站长", Time: "刚刚",
+		Blocks:      []Block{prose("共享站长正文\n第二行")},
+		Attachments: []MessageAttachment{{Name: "guard.log", Meta: "18 KB"}},
+	}
+	t.Run("ordinary", func(t *testing.T) {
+		tt := openChatMessages(t, a, 1, true, []*Message{ordinary})
+		if !tt.HasText("编辑重发") {
+			t.Fatalf("普通站长消息应保留编辑重发：%q", tt.Texts())
+		}
+		if err := tt.Click("复制"); err != nil {
+			t.Fatalf("点击站长消息复制失败：%v", err)
+		}
+		want := "共享站长正文\n第二行\n附件：guard.log"
+		if got := tt.Clipboard(); got != want {
+			t.Errorf("普通站长消息复制 = %q，期望 %q", got, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		kind  string
+		text  string
+		label string
+	}{
+		{"delegate-source", MessageKindDelegateSource, "交办：核对本地复制内容", "交办来源"},
+		{"memory-source", MessageKindMemorySource, "记忆来源原句复制", "记忆来源"},
+		{"schedule-source", MessageKindScheduleResult, "计划来源复制", "计划结果"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := &Message{
+				ID: "u-copy-" + tc.name, Origin: OriginUser, FromUser: true, Author: "站长", Time: "刚刚",
+				Blocks: []Block{prose(tc.text)}, Kind: tc.kind,
+			}
+			tt := openChatMessages(t, a, 1, true, []*Message{msg})
+			if !tt.HasText("复制") || !tt.HasText(tc.label) {
+				t.Fatalf("业务来源站长消息缺少复制或来源标签：%q", tt.Texts())
+			}
+			if tt.HasText("编辑重发") || tt.HasText("重试") || tt.HasText("重新生成") {
+				t.Errorf("业务来源站长消息不应出现编辑重试重新生成：%q", tt.Texts())
+			}
+			if err := tt.Click("复制"); err != nil {
+				t.Fatalf("点击业务来源站长消息复制失败：%v", err)
+			}
+			if got := tt.Clipboard(); got != tc.text {
+				t.Errorf("业务来源站长消息复制 = %q，期望 %q", got, tc.text)
+			}
+			if msg.Kind != tc.kind || composerMessageText(msg) != tc.text {
+				t.Errorf("复制改动了业务来源消息：%+v", msg)
+			}
+			if composerEditAndResend(a, composerConvFor(a, 1), msg.ID, "不应改写") {
+				t.Error("业务来源站长消息仍应禁止编辑重发")
+			}
+			if composerRegenerateMessage(a, composerConvFor(a, 1), msg) {
+				t.Error("业务来源站长消息仍应禁止重新生成")
+			}
+		})
+	}
+}
+
+// TestChatSharedMessageNarrowBadgeAndCopy 在 390×796 窄窗下分别渲染两类来源
+// 消息：同名徽标仅一枚，复制按钮可见可点，业务来源站长消息不出现编辑。
+func TestChatSharedMessageNarrowBadgeAndCopy(t *testing.T) {
+	cases := []struct {
+		name    string
+		msg     *Message
+		focused bool
+		label   string
+		copy    string
+	}{
+		{
+			name: "user-source",
+			msg: &Message{
+				ID: "narrow-user", Origin: OriginUser, FromUser: true, Author: "站长", Time: "刚刚",
+				Blocks: []Block{prose("窄窗站长来源原句")}, Kind: MessageKindMemorySource,
+			},
+			focused: true, label: "记忆来源", copy: "窄窗站长来源原句",
+		},
+		{
+			name: "reply-source",
+			msg: &Message{
+				ID: "narrow-reply", Origin: OriginMock, Author: "Mio", Time: "刚刚",
+				Blocks: []Block{prose("窄窗回复来源内容")}, Kind: MessageKindMemorySource,
+			},
+			focused: true, label: "记忆来源", copy: "窄窗回复来源内容",
+		},
+		{
+			name: "delegate-user",
+			msg: &Message{
+				ID: "narrow-delegate", Origin: OriginUser, FromUser: true, Author: "站长", Time: "刚刚",
+				Blocks: []Block{prose("窄窗交办来源内容")}, Kind: MessageKindDelegateSource,
+			},
+			focused: false, label: "交办来源", copy: "窄窗交办来源内容",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewApp()
+			a.GoTo(1)
+			tt := ui.NewTesterWith(chatTestNarrowView(a, true, []*Message{tc.msg}, tc.msg.ID), 390, 796,
+				ui.TesterOptions{Now: chatIntegrationNow()})
+			defer tt.Close()
+			tt.Frame()
+			if got := chatCountExactText(tt, tc.label); got != 1 {
+				t.Errorf("窄窗 %s 徽标 %q 数量 = %d，期望 1：%q", tc.name, tc.label, got, tt.Texts())
+			}
+			if tc.focused && tc.label == "记忆来源" {
+				// 焦点高亮与业务标签同名时仍只算一枚。
+				if got := chatCountExactText(tt, "记忆来源"); got != 1 {
+					t.Errorf("窄窗焦点来源徽标 = %d，期望 1：%q", got, tt.Texts())
+				}
+			}
+			if tc.msg.FromUser && tc.msg.Kind != "" && tt.HasText("编辑重发") {
+				t.Errorf("窄窗业务来源站长消息不应显示编辑重发：%q", tt.Texts())
+			}
+			if tt.HasText("重试") || tt.HasText("重新生成") {
+				t.Errorf("窄窗业务来源消息不应显示重试或重新生成：%q", tt.Texts())
+			}
+			copyRect, ok := tt.Find("复制")
+			if !ok {
+				t.Fatalf("窄窗 %s 缺少复制按钮：%q", tc.name, tt.Texts())
+			}
+			if copyRect.X < 0 || copyRect.X+copyRect.W > 390.5 || copyRect.Y < 0 || copyRect.Y+copyRect.H > 796.5 || copyRect.W <= 0 || copyRect.H <= 0 {
+				t.Errorf("窄窗复制按钮超出可见区域：%+v", copyRect)
+			}
+			if err := tt.Click("复制"); err != nil {
+				t.Fatalf("窄窗 %s 点击复制失败：%v", tc.name, err)
+			}
+			if got := tt.Clipboard(); got != tc.copy {
+				t.Errorf("窄窗 %s 复制内容 = %q，期望 %q", tc.name, got, tc.copy)
+			}
+		})
 	}
 }
