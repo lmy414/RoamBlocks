@@ -308,8 +308,8 @@ func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 		ui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			p11ReturnButton(d, t, st, c)
-			p11AcceptButton(d, t, st, c)
+			p11ReturnButton(a, d, t, st, c)
+			p11AcceptButton(a, d, t, st, c)
 		})
 	}
 	if compact {
@@ -402,7 +402,7 @@ func p11Status(t *Task, c Colors) ui.Element {
 
 // p11ReturnButton 是「退回修改」次按钮，就地弹出确认弹层。新流程任务只在
 // 进行中、待审查或待验收时允许退回，其他状态禁用；退回沿用原执行会话。
-func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+func p11ReturnButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	flow := taskIsFlow(t)
 	allowed := true
 	if flow {
@@ -435,7 +435,9 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 		st.returnOpen.Set(false)
 		st.note.Set("")
 		if flow {
-			d.ReturnTaskRound(t.ID, t.Round, note)
+			if d.ReturnTaskRound(t.ID, t.Round, note) {
+				delegateSyncAfterTask(a, t.ID)
+			}
 		} else {
 			d.ReturnTask(t.ID, note)
 		}
@@ -464,7 +466,7 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 // p11AcceptButton 是「验收结案」主按钮，就地弹出确认弹层。新流程任务按
 // TaskAcceptance 条件校验：不满足时拒绝弹出误导确认并展示未满足条件；已完成
 // 或已取消时禁用。
-func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+func p11AcceptButton(a *App, d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	flow := taskIsFlow(t)
 	done := t.Status == TaskDone
 	cancelled := t.Status == TaskCancelled
@@ -511,7 +513,9 @@ func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 		st.acceptOpen.Set(false)
 		st.note.Set("")
 		if flow {
-			d.AcceptTaskRound(t.ID, t.Round, note)
+			if d.AcceptTaskRound(t.ID, t.Round, note) {
+				delegateSyncAfterTask(a, t.ID)
+			}
 		} else {
 			d.AcceptTask(t.ID, note)
 		}

@@ -105,6 +105,7 @@ func drawDynamicSession(a *App, sess *Session) {
 		s.Background(c.Card), s.Font(kitFontSans),
 	).Children(func() {
 		dynamicSessionContext(a, sess, c)
+		delegateExecSessionBar(a, sess, c)
 		dynamicSessionChat(a, sess, c)
 		placeholder := dynamicSessionPlaceholder(a, sess)
 		composer(a, placeholder)
