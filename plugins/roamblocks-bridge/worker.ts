@@ -39,7 +39,15 @@ export default defineFacet((host) => {
 				get: async ({ request }, ctx) => {
 					const h = await until(harness, Boolean, ctx);
 					if (!h || h.closing) throw forbidden("会话不可用");
+					await h.ready(ctx);
 					const main = await h.durable.root(ctx);
+					const agent = await main.agent(ctx);
+					if (
+						!["mio_read", "mio_list", "mio_replace"].every((name) =>
+							agent.tools.some((tool) => tool.name === name),
+						)
+					)
+						throw forbidden("Mio 限权工具未就绪");
 					const found = await main.commit((tx) => tx.submissionByRequest(main.id, request), ctx);
 					if (
 						!found ||

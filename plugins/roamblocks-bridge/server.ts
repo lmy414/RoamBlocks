@@ -78,6 +78,8 @@ async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents:
 			const def = (await models.definition!({ provider: group.provider, model: item.model }, ctx)) as {
 				baseUrl: string;
 				api: string;
+				provider: string;
+				thinkingLevelMap?: Record<string, unknown>;
 			};
 			const explicitlyAllowed = configured.some(
 				(allowed) =>
@@ -95,7 +97,12 @@ async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents:
 					provider: group.provider,
 					model: item.model,
 					api: def.api,
-					thinking: item.reasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"],
+					providerType: def.provider,
+					thinking: item.reasoning
+						? ["off", "minimal", "low", "medium", "high", "xhigh", "max"].filter(
+								(level) => level === "off" || def.thinkingLevelMap?.[level] !== null,
+							)
+						: ["off"],
 					baseUrl: def.baseUrl,
 				});
 			}
@@ -281,10 +288,16 @@ export default defineFacet((host) => {
 							active.delete(session);
 							return { changed: [...(running?.changed ?? [])] };
 						}
-						await verify(root, identity, op === "verify" && !running);
+						await verify(
+							root,
+							identity,
+							op === "verify" && !running && (args as { update?: boolean }).update === true,
+						);
 						if (op === "verify") return { ok: true };
 						if (op === "read") return (await root.get(Receipt, { session })).get({ request }, root);
 						if (op === "arm") {
+							const receipt = await (await root.get(Receipt, { session })).get({ request }, root);
+							requireValid(receipt === null);
 							requireValid(
 								!running &&
 									Array.isArray(args.paths) &&

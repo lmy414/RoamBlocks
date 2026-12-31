@@ -44,14 +44,25 @@ export function projectFile(
 	changed: Set<string>,
 ) {
 	const { op, path, before, after } = call;
+	if (
+		!paths.length ||
+		(op === "list" ? !paths.some((name) => name.startsWith(path ? path + "/" : "")) : !paths.includes(path))
+	)
+		throw Error("文件未授权");
 	const file = locate(root, path);
 	if (op === "list") {
 		const names = readdirSync(file, { withFileTypes: true });
 		if (names.length > 4096) throw Error("目录过大");
 		return names
-			.filter(
-				(entry) => valid(entry.name) && (entry.isDirectory() || (entry.isFile() && text.test(entry.name))),
-			)
+			.filter((entry) => {
+				const relative = path ? path + "/" + entry.name : entry.name;
+				return (
+					valid(entry.name) &&
+					(entry.isDirectory()
+						? paths.some((name) => name.startsWith(relative + "/"))
+						: entry.isFile() && text.test(entry.name) && paths.includes(relative))
+				);
+			})
 			.map((entry) => entry.name + (entry.isDirectory() ? "/" : ""))
 			.join("\n")
 			.slice(0, 16000);
