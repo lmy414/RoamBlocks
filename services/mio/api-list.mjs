@@ -35,7 +35,7 @@ export function apiList(api) {
 		"",
 		"[机器契约](api.v1.json)给出每个方法的入参、结果、响应包装与错误。[接线说明](README.md)包含启动配置、示例和重连流程。",
 		"",
-		"以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。Agent 调用使用受控运行时，版本交接使用独立临时目录。",
+		"以下状态按隔离测试记录。联测表示已从真实 HTTP 或 WebSocket 入口调用。[实测记录](api-evidence.json)按接口列出成功调用的测试名称。未测表示没有成功调用记录。逐方法测试使用受控运行时和独立临时目录。原生 Pi 另见[联测记录](acceptance/README.md)。",
 		"",
 		"## 入口",
 		"",
@@ -64,6 +64,12 @@ export function apiList(api) {
 		);
 	}
 	lines.push(
+		"",
+		"## 附件与投递状态",
+		"",
+		"先查 `service.status` 的 `attachments`。普通存储限制见 `storage`，原生提及限制见 `runtime`。没有相应声明时返回 `null`。单件上限取 `maxBytesPerItem` 和 `maxBytesTotal` 除以附件数后向下取整的较小值。",
+		"",
+		"发送前拒绝保留原草稿。已排队的消息若确认未提交，返回 `failed` 和 `failureCode`。投递结果未知时返回 `uncertain`，用 `message.recover` 查询原请求。",
 		"",
 		"## 业务事件",
 		"",

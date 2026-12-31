@@ -73,6 +73,7 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 			)
 		})
 		ui.Spacer()
+		notificationBellButton(a, th.light)
 		connectionToggle(a, th.light)
 	})
 }
@@ -102,6 +103,7 @@ func drawTopFallback(a *App, th shellColors, size ui.Reader[ui.Size]) {
 			)
 		})
 		ui.Spacer()
+		notificationBellButton(a, th.light)
 		connectionToggle(a, th.light)
 		ui.Show(func() bool { return a.HasPanel() }, func() {
 			shellPanelToggleButton(a, th)

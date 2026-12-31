@@ -2,6 +2,8 @@
 
 本机客户端通过 HTTP 读写业务数据，通过 WebSocket 接收变更。服务独立保存项目、会话、草稿、附件、任务、记忆和计划。运行时离线时，发送的消息保留在原会话中等待执行。站长可继续查看历史、管理项目或取消排队。
 
+[前端接线与八条流程](acceptance/README.md)给出调用顺序和隔离实测范围。[中文接口清单](API.md)按方法列出验证状态。
+
 ## 隔离启动
 
 使用 Node.js 26.15.1 和本包锁文件。开发环境可用已备好的 `ws` 依赖。干净检出先在本目录按锁文件准备依赖，再运行测试。
@@ -26,7 +28,7 @@ node cli.mjs "$data"
 
 ### 服务配置
 
-第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
+[独立启动入口](https://github.com/lmy414/RoamBlocks/blob/5e2a8d4/services/mio/cli.mjs#L9-L65) 的配置解析移入 `configured.mjs`。CLI 和托管入口共用 `startConfigured(dir, configFile)`。第二个参数可传服务端 JSON 配置文件路径。只加载本仓库固定模块。下列配置启用工作现场文件接口，`trustedRoots` 填站长指定的现有绝对路径。
 
 ```json
 {"port":0,"workspace":true,"trustedRoots":[]}
@@ -43,7 +45,17 @@ node cli.mjs "$data"
 
 客户端再按项目分别授予 `workspace.terminal` 或 `workspace.browser`。文件读写权限为 `workspace.files.read` 和 `workspace.files.write`。移除授权或暂停项目时，服务关闭相关订阅，释放工具进程。
 
-Pi 适配器由 #173 提供。接入后，配置文件的 `runtime` 对象传给固定入口 `runtime/index.mjs` 的 `createRuntime`。按适配器自己的锁文件准备依赖。连接暂时失败时，独立服务仍可启动，并重试初始化。查询 `service.status` 获取运行状态。恢复后自动处理合法的排队项，投递结果未知的请求需单独查证。
+Pi 适配器由 #173 提供。联测时，配置文件的 `runtime` 对象传给固定入口 `runtime/index.mjs` 的 `createRuntime`。按适配器自己的锁文件准备依赖。连接暂时失败时，独立服务仍可启动，并重试初始化。查询 `service.status` 获取运行状态。恢复后自动处理合法的排队项，投递结果未知的请求需单独查证。
+
+### 附件与投递状态
+
+`service.status` 返回 `attachments.storage` 和 `attachments.runtime`。存储层按会话保留普通附件，单件和同一草稿合计上限为 4 MiB，最多 20 件。运行时限制未声明时，`runtime` 为 `null`。客户端按当前适配器返回的能力提示用户。
+
+[原生附件校验](https://github.com/lmy414/RoamBlocks/blob/b10333f/services/mio/runtime/pi.mjs#L27-L65) 提供 `attachmentLimits` 和 `validateAttachments`。CLI 直接传递适配器的限制和验证函数，离线时也能预检。原生提及支持非空 UTF-8 文本、Markdown、CSV 和 JSON。每件最多 2,000 行，文件名最多 128 个字符。文件数为 `n` 时，单件字节上限为 `min(maxBytesPerItem, floor(maxBytesTotal / n))`。当前单件上限为 51,200 字节，总量上限为 204,800 字节。
+
+发送前校验失败时，HTTP 返回错误，草稿和附件保留。发送已排队后，若适配器确认提交前拒绝，消息变为 `failed`，客户端读取 `failureCode` 和 `reason`。服务仅在空草稿仍是本次发送产生的版本时恢复原内容。用户已修改或清空草稿时，可从原消息找回附件。调整后由用户重新发送。结果未知时保留 `uncertain`，只允许 `message.recover` 核对原请求。
+
+运行 `node --test cli.test.mjs` 核对共享工厂与授权边界。运行 `node --test preflight.test.mjs` 验证离线预检、草稿版本、模型不可用、拒绝和重启。主服务独立测试使用受控适配器，隔离 Pi 联测验证了 PDF 拒绝和文本投递。
 
 ## 接口入口
 
@@ -122,7 +134,36 @@ node receipt.mjs "$config" "$approvalId" success
 
 失败且原版本保留时使用 `failed`。客户端随后调用 `release.reconcile`，带原审批编号和最新记录修订号。没有回执时继续等待，禁止换编号重试。运行 `node --test release.test.mjs` 可在空目录验证交接、回执冲突和保留原版本。
 
+### 交付和回访
+
+[现有工程循环](https://github.com/lmy414/RoamBlocks/blob/bdd40f9/github-loop/flow.mjs#L882-L934) 将核验请求绑定到审查和交付证据。这里的 `delivery.mjs` 用任务、轮次、提交、证据摘要和项目授权版本定位同一次核验，按 `watch.sources` 保留各节点的来源。项目暂停或授权变化时旧请求不能继续使用。
+
+项目须开启三个循环并授予 `watch`、`review` 和 `deliver`。配置 `release: "manual"` 时，站长调用 `delivery.request`，传任务 `id`、`revision` 和 `mode: "deliver"`。选择 `publish` 需额外授权。配置 `reviewed` 时，审查通过后自动准备交付核验请求。两种模式都只准备请求。
+
+在服务端配置 `delivery: {"directory":"<可信目录>","projects":["<项目编号>"]}`。独立核验方读取 `delivery.list` 返回的请求，在配置目录写入 `<请求编号>.delivery.json`，不得由客户端提交回执正文。成功回执示例中的编号和摘要必须取自同一申请。
+
+```json
+{
+  "id":"<请求编号>","projectId":"<项目编号>","taskId":"<任务编号>",
+  "round":2,"proof":"<请求摘要>","mode":"deliver","outcome":"verified",
+  "verifiedBy":"listener","version":"<实际版本>","evidence":"核对原题",
+  "before":"修复前失败","after":"修复后通过","regression":"同一检查通过"
+}
+```
+
+调用 `delivery.verify`，传申请 `id` 和 `revision`。服务核对回执和当前授权。缺少回执时保留待核实，失败时通知统筹。站长核对结果后再调用 `task.accept`。关联反馈或启用交付的任务须先核实交付。
+
+每条来源独立回访。项目要有 `followup` 权限，原节点要启用 `reply`。验收后调用 `delivery.followup`，传来源记录 `id` 和 `revision`。回访回执的 `mode` 为 `followup`，`verifiedBy` 为 `planner`。失败只重试该来源，已验收任务不会重新执行。服务不发送外部消息。
+
+运行 `node --test delivery.test.mjs` 验证来源去重、授权、回执核验和失败重试。受控执行方在隔离目录写回执，未执行发布或对外回访。
+
 ### 任务和记忆
+
+从私人主聊或项目主聊调用 `task.progress`，传 `sessionId` 和 `taskId`。项目主聊另传顶层 `projectId`。响应的 `stepId` 指向 `task.steps` 的记录。站长能从任务详情读取执行和审查证据。
+
+每次进度变化，服务在同一事务中向交办会话和项目主聊写入阶段、轮次、阻塞原因和依据编号。两个入口相同时只回传一次。普通聊天可读取最近 20 项进度，专题只读取自己交办的任务。进度摘要不包含执行和审查正文。运行时恢复只查询原请求身份。
+
+[原账本回报](https://github.com/lmy414/RoamBlocks/blob/bdd40f9/services/mio/tasks.mjs#L443-L488) 在工作会话内保存审查依据。新增的 `reportProgress` 和 `progressFor` 沿用原步骤编号。运行 `node --test progress.test.mjs` 验证回传、去重、隔离和重启。
 
 项目默认手动审查。设置 `reviewMode: "automatic"` 并开启开发、复盘和审查权限后，执行回报自动进入独立审查。审查退回时按 `maxReworks` 限次返工，最多 3 次。超出后等待站长决定。暂停和预算仍在每轮执行前核验。
 
@@ -130,7 +171,7 @@ node receipt.mjs "$config" "$approvalId" success
 
 每轮独立审查都使用新会话，长期审查角色只保留回报。写任务的审查必须核对原工作树、分支和提交。站长从 `task.board` 查询全局进度，可按私人主聊、项目主聊或执行会话定位同一任务。任务仅在首次执行前可编辑，重开沿用原执行身份。
 
-运行 `node --test plans.test.mjs` 验证记忆授权、当次改期、周期恢复和执行回传。运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。受控运行时只提供原生接口回执，实际 Pi 联测另行安排。
+运行 `node --test plans.test.mjs` 验证记忆授权、当次改期、周期恢复和执行回传。运行 `node --test runtime.test.mjs` 核对独立审查、返工、暂停、重启查证、模型覆盖和预算。原生 Pi 联测方法和受控模型见[验收记录](acceptance/README.md)。
 
 运行 `node --test gateway.test.mjs` 验证项目权限、重发、重启、事件补读和工作现场撤权。工作现场还需运行 `node --test integration.test.mjs`。配置 `MIO_TERMINAL` 和 `MIO_BROWSER` 后，验证真实终端和浏览器流。缺少程序路径时跳过流测试。
 
@@ -143,10 +184,10 @@ node receipt.mjs "$config" "$approvalId" success
 | 场景 | 隔离结果 |
 | --- | --- |
 | 两个项目、不同授权、独立主聊与专题 | 真实 HTTP 读写，重启可恢复。断线重连可按同一游标接续。 |
-| 交办、原会话返工和复审 | 使用受控运行时验证，Pi 原生接线待 #173。 |
+| 交办、原会话返工和复审 | 独立客户端和 #173 隔离 Pi 联测通过，使用本机受控模型。 |
 | 多会话草稿、文件、终端和浏览器 | 独立数据库和临时目录，真实 ConPTY 和无头 Chromium。 |
 | 记忆、计划、预算、审批、重连 | 可控时钟、受控模型和本机文件回执，未连接实际供应商。 |
 
-#172 只覆盖本机后端。真实 Pi 调用、桌面和手机接线、跨设备连接另行验证。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布、交付复核和原渠道回访仍需另行接入。
+#187 在本机隔离环境联测原生 Pi、交付核验和回访回执。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布和原渠道实际发送另行接入。桌面和手机接线、跨设备连接、正式安装及站长验收仍待后续。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

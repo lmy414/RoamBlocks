@@ -24,6 +24,18 @@ export type Job = {
 	head?: string;
 	previous?: string;
 	history: { role: string; text: string }[];
+	// 只读进度仅随普通聊天提供，禁止据此改变任务状态。
+	progress?: {
+		taskId: string;
+		projectId: string;
+		round: number;
+		state: string;
+		paused: boolean;
+		reason: string | null;
+		verdict: string | null;
+		stepId: string;
+		updatedAt: number;
+	}[];
 	memories: { id: string; text: string }[];
 };
 export type RuntimeEvent =
@@ -44,6 +56,16 @@ export type RuntimeEvent =
 export type Context = { signal: AbortSignal; emit: (event: RuntimeEvent) => void };
 export type Reply = { head?: string; text: string; evidence?: string; verdict?: "pass" | "revise" | "hold" };
 export interface Runtime {
+	validateAttachments?(items: Job["attachments"]): void;
+	attachmentLimits?: {
+		mimeTypes: string[];
+		maxItems: number;
+		maxBytesPerItem: number;
+		maxBytesTotal: number;
+		maxLinesPerItem: number;
+		maxNameLength: number;
+	};
+	// 仅确认没有提交才抛出 beforeSubmit:true。恢复和提交后的错误须保留原请求。
 	status(): { available: boolean; reason?: string };
 	models(): Offer[];
 	// 每次提交、恢复均先校验原生绑定，发出 bound，再发送内容。写任务必须回传完整提交摘要。

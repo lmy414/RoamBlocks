@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { attachmentCapabilities, attachmentSchema } from "./attachments.mjs";
 import { expireApprovals, initOperations } from "./operations.mjs";
 import { rootsFor, trustedRoots } from "./projects.mjs";
 import { Runner } from "./runner.mjs";
@@ -45,6 +46,8 @@ const records = [
 	"planRun",
 	"approval",
 	"signal",
+	"source",
+	"delivery",
 	"node",
 ];
 const topics = records.flatMap((kind) => [`${kind}.created`, `${kind}.changed`]);
@@ -74,12 +77,22 @@ register(
 	"service.status",
 	"查询运行时和工作现场连接状态",
 	obj({}),
-	obj({ available: { type: "boolean" }, reason: str(512), workspace: { type: "boolean" }, cursor: int() }, [
-		"available",
-		"workspace",
-		"cursor",
-	]),
-	({ service, store }) => ({ ...service.status(), workspace: !!service.workspace, cursor: store.cursor() }),
+	obj(
+		{
+			available: { type: "boolean" },
+			reason: str(512),
+			workspace: { type: "boolean" },
+			cursor: int(),
+			attachments: attachmentSchema,
+		},
+		["available", "workspace", "cursor", "attachments"],
+	),
+	({ service, store }) => ({
+		...service.status(),
+		workspace: !!service.workspace,
+		cursor: store.cursor(),
+		attachments: attachmentCapabilities(service.runtime),
+	}),
 );
 export const workspaceEvent = obj({ id, kind: id, action: id });
 export const payloads = {
@@ -96,6 +109,7 @@ export class Gateway {
 		workspace,
 		runtime,
 		release,
+		receipts,
 		trustedRoots: roots = [],
 		browser,
 		terminal,
@@ -110,6 +124,7 @@ export class Gateway {
 		]);
 		this.store = new Store(file, clock);
 		this.runtime = runtime;
+		this.receipts = receipts;
 		this.connections = new Set();
 		this.listeners = new Set();
 		this.methods = { ...methods, "search.files": fileSearch };

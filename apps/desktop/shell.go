@@ -43,7 +43,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -598,22 +597,6 @@ func shellView(a *App, next func()) {
 	})
 }
 
-func shellFoldShortcut(a *App) {
-	// Ignore the fold chord while a text field has the focus (and so while an
-	// input method composes in it), as the design JS ignores editable targets.
-	if ui.Current().FocusTakesText() {
-		return
-	}
-	a.ToggleFold()
-}
-
-func shellFoldKeyLabel() string {
-	if runtime.GOOS == "darwin" {
-		return "⌘\\"
-	}
-	return "Ctrl+\\"
-}
-
 func drawShell(a *App, st *shellState, page int, next func()) {
 	c := ui.Current()
 	size := c.Size()
@@ -621,11 +604,8 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 	light := page == 1
 	th := newShellColors(light)
 
-	// Ctrl+\ (and Super+\ as the design's metaKey || ctrlKey) folds the
-	// sidebar; registered inside the page-scoped branch so it exists exactly
-	// while a shell page shows.
-	ui.Shortcut(ui.Ctrl, ui.KeyBackslash, func() { shellFoldShortcut(a) })
-	ui.Shortcut(ui.Super, ui.KeyBackslash, func() { shellFoldShortcut(a) })
+	// #147 统一快捷键：折叠侧栏只在外壳页面生效，文本输入与中文组词期间跳过。
+	shortcutBind(a, shortcutActionFoldSidebar, a.ToggleFold)
 
 	ui.Themed(kitTheme(light)).Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(th.p.Ground),
@@ -661,6 +641,8 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
+		// Notification panel (#148) sits above the shell on every page.
+		notificationDialog(a, light)
 	})
 }
 

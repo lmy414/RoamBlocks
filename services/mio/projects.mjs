@@ -31,6 +31,7 @@ const capabilities = [
 	"review",
 	"deliver",
 	"publish",
+	"followup",
 ];
 const loops = obj({ development: bool, collection: bool, improvement: bool });
 const policy = {
