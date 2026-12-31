@@ -19,11 +19,17 @@ test("真实目录和文件修改、差异、并发版本校验、非空目录�
 	const results = await Promise.allSettled([edit("新文"), edit("旧文")]);
 	assert.equal(results[0].status, "fulfilled");
 	assert.equal(results[1].reason.code, "CONFLICT");
-	await assert.rejects(call("files.remove", dir), { code: "CONFLICT" });
-	await call("files.rename", { ...target, to: "副本.md" });
-	assert.equal((await call("files.list", { rootId, path: "" })).length, 2);
-	await call("files.remove", dir);
-	await call("files.remove", { rootId, path: "副本.md" });
+	const current = results[0].value.version;
+	await assert.rejects(call("files.remove", {...target,expected:version}), { code: "CONFLICT" });
+	await assert.rejects(call("files.rename", {...target,expected:version,to:"副本.md"}), { code: "CONFLICT" });
+	assert.equal((await call("files.read",target)).text,"新文");
+	const [folder]=await call("files.list",{rootId,path:""});
+	await assert.rejects(call("files.remove", {...dir,expected:folder.version}), { code: "CONFLICT" });
+	await call("files.rename", { ...target, to: "副本.md", expected:current });
+	const entries=await call("files.list", { rootId, path: "" });
+	assert.equal(entries.length, 2);
+	await call("files.remove", {...dir,expected:entries.find(entry=>entry.name===dir.path).version});
+	await call("files.remove", { rootId, path: "副本.md", expected:current });
 	assert.equal(events.length, 6);
 	assert.ok(
 		events.every(

@@ -65,6 +65,15 @@ function encode(value) {
 	if (bytes.length > block) fail("LIMIT");
 	return bytes;
 }
+function directoryVersion(stat) {
+  return digest(JSON.stringify([identity(stat),String(stat.mtimeNs),String(stat.ctimeNs)]))
+}
+function checked(root,params) {
+  const item=locate(root,params.path)
+  const actual=item.stat.isDirectory()?directoryVersion(item.stat):read(root,params.path,maxFile).version
+  if (actual!==params.expected) fail("CONFLICT")
+  return item
+}
 function list(root, relative) {
 	const { path, stat } = locate(root, relative);
 	if (!stat.isDirectory()) fail("INVALID_ARGUMENT");
@@ -79,6 +88,7 @@ function list(root, relative) {
 				name,
 				kind: stat.isDirectory() ? "directory" : "file",
 				size: stat.isDirectory() ? 0 : Number(stat.size),
+        ...(stat.isDirectory()?{version:directoryVersion(stat)}:{}),
 			});
 		} catch (error) {
 			if (!["FORBIDDEN", "ENOENT"].includes(error.code)) throw error;
@@ -188,13 +198,13 @@ export function createFiles() {
 				mkdirSync(locate(root, path, true).path);
 				break;
 			case "remove": {
-				const item = locate(root, path);
+				const item = checked(root, params);
 				if (item.stat.isDirectory()) rmdirSync(item.path);
 				else unlinkSync(item.path);
 				break;
 			}
 			case "rename": {
-				const source = locate(root, path);
+				const source = checked(root, params);
 				const target = locate(root, params.to, true);
 				if (target.stat) fail("CONFLICT");
 				renameSync(source.path, target.path);
