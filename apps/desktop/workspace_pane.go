@@ -283,6 +283,12 @@ func (a *App) openSessionAt(sessionID string, page int) bool {
 			return false
 		}
 	}
+	if !isBuiltInSessionID(sessionID) {
+		if sess := d.Session(sessionID); sess != nil && !sess.Archived && !sessionProjectArchived(d, sess) {
+			_, _ = sessionWorkspaceFor(a).AdoptSession(sessionID)
+		}
+	}
+	workspaceNoteActiveSession(a, sessionID)
 	a.goToPage(page, false)
 	return true
 }
@@ -364,6 +370,7 @@ func workspaceSyncSessionForPage(a *App, page int) {
 	if d.SessionID != sessionID {
 		d.OpenSession(sessionID)
 	}
+	workspaceNoteActiveSession(a, sessionID)
 }
 
 // workspaceSyncSample restores the design page's sample session, pane and nav
@@ -381,16 +388,20 @@ func workspaceSyncSample(a *App, page int) {
 	switch page {
 	case 1:
 		workspaceSetSessionPane(d, SessionMioMain, PaneBoard)
+		workspaceNoteActiveSession(a, SessionMioMain)
 	case 2:
 		workspaceSetSessionPane(d, SessionCoord, PaneHistory)
+		workspaceNoteActiveSession(a, SessionCoord)
 	case 3:
 		workspaceSetSessionPane(d, SessionReview, "")
+		workspaceNoteActiveSession(a, SessionReview)
 	case 4:
 		if d.Nav != NavBoard || d.TaskID != "" {
 			d.BackToBoard()
 		}
 	case 5:
 		workspaceSetSessionPane(d, SessionBotMain, PaneBrowser)
+		workspaceNoteActiveSession(a, SessionBotMain)
 	case 6:
 		if d.Nav != NavSchedule {
 			d.SelectNav(NavSchedule)
@@ -401,8 +412,10 @@ func workspaceSyncSample(a *App, page int) {
 		}
 	case 9:
 		workspaceSetSessionPane(d, SessionBotMain, PaneTerminal)
+		workspaceNoteActiveSession(a, SessionBotMain)
 	case 10:
 		workspaceSetSessionPane(d, SessionDev, PaneFiles)
+		workspaceNoteActiveSession(a, SessionDev)
 	case 11:
 		if d.TaskID == "" {
 			d.OpenTask("#12")
@@ -417,5 +430,6 @@ func workspaceSyncSample(a *App, page int) {
 		}
 	case 17:
 		workspaceSetSessionPane(d, SessionBotMain, PaneHistory)
+		workspaceNoteActiveSession(a, SessionBotMain)
 	}
 }

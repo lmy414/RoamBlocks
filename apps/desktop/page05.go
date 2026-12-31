@@ -394,11 +394,15 @@ func p05Draw(a *App) {
 // p05Chat 画可滚动的会话区（.chat-scroll）：左右 28、上 20、下 12，内容列最大
 // 宽 680 居中，块间距 18。
 func p05Chat(a *App, c Colors, sess *Session) {
-	ui.ScrollView().Style(
+	sessionID := SessionBotMain
+	if sess != nil && sess.ID != "" {
+		sessionID = sess.ID
+	}
+	sessionChatScroll(a, sessionID, ui.ScrollView().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(p05ChatPadTop), s.PaddingLeft(p05ChatPadH),
 		s.PaddingRight(p05ChatPadH), s.PaddingBottom(p05ChatPadBot),
-	).Label("RoamBlocks 工程 Bot 会话").Children(func() {
+	).Label("RoamBlocks 工程 Bot 会话")).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.MaxWidth(p05ChatMaxWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(p05ChatGap),

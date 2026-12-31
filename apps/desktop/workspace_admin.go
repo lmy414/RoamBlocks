@@ -190,9 +190,9 @@ func adminClearCachesAfterReset(a *App) {
 		}
 	}
 
-	// 标签关闭记录：恢复全部会话标签。
+	// 会话标签与草稿附属状态由 #139 的 sessionWorkspace 扩展 Reset 恢复初始
+	// 标签；这里只通知仍挂载的顶栏重新读取重置后的标签状态。
 	if st, ok := a.locals["tabs.state"].(*tabsState); ok && st != nil {
-		st.closed = map[string]bool{}
 		st.bump()
 	}
 	// 右侧工具切换版本：让仍挂载的外壳重新读取重置后的工具。
@@ -212,14 +212,17 @@ func adminClearCachesAfterReset(a *App) {
 
 	ext := workspaceExtensionKeys(a.WorkspaceStore())
 	keep := map[string]bool{
-		"demo":               true,
-		"demo-version":       true,
-		"workspace.store":    true,
-		"shell.state":        true,
-		adminLocalKey:        true,
-		"workspace.pane":     true,
-		"tabs.state":         true,
-		"update-flow-runner": true,
+		"demo":            true,
+		"demo-version":    true,
+		"workspace.store": true,
+		// #139 的持久化扩展对象键以 .store 结尾，由扩展 Reset 复位后保留，
+		// 避免下一次绘制重复注册同一扩展键。
+		"session.workspace.store": true,
+		"shell.state":             true,
+		adminLocalKey:             true,
+		"workspace.pane":          true,
+		"tabs.state":              true,
+		"update-flow-runner":      true,
 	}
 	for key := range a.locals {
 		if keep[key] {

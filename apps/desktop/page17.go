@@ -165,11 +165,11 @@ func p17Draw(a *App) {
 // p17Chat 是可滚动会话区（.chat-scroll）：680 宽居中列，先画 17 页定稿消息，
 // 末尾调用 #63 的 chatTurns 画本地新发送的消息和模拟回复。
 func p17Chat(a *App, p Colors, st *p17State) {
-	ui.ScrollView().Style(s.Of(
+	sessionChatScroll(a, SessionBotMain, ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.PaddingTop(p17ChatPadTop), s.PaddingLeft(p17ChatPadH),
 		s.PaddingRight(p17ChatPadH), s.PaddingBottom(p17ChatPadBot),
-	)).Label("RoamBlocks 工程 Bot 会话").Children(func() {
+	))).Label("RoamBlocks 工程 Bot 会话").Children(func() {
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.MaxWidth(p17ChatMaxWidth), s.AlignSelf(s.Center),
 			s.Direction(s.Vertical), s.Gap(p17ChatGap),
