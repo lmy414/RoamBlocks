@@ -4,17 +4,11 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export async function loadPi(root) {
-	if (root) {
-		if (resolve(root) !== root || realpathSync.native(root) !== root) throw Error("Pi 路径无效");
-		const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-		if (pkg.name !== "@earendil-works/pi-roam" || pkg.version !== "1.11.0") throw Error("Pi 版本不符");
-	}
-	const load = (name) =>
-		import(
-			root
-				? pathToFileURL(join(root, "dist", name)).href
-				: "@earendil-works/pi-roam/v1" + (name === "src/api/v1/index.js" ? "" : "/" + name.split("/").at(-2))
-		);
+	if (!root || resolve(root) !== root || realpathSync.native(root) !== root)
+		throw Error("需要规范的 Pi 包根绝对路径");
+	const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	if (pkg.name !== "@earendil-works/pi-roam" || pkg.version !== "1.11.0") throw Error("Pi 版本不符");
+	const load = (name) => import(pathToFileURL(join(root, "dist", name)).href);
 	const [api, server, sessions, files] = await Promise.all([
 		load("src/api/v1/index.js"),
 		load("src/api/v1/server.js"),

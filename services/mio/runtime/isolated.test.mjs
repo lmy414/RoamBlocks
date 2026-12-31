@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 const piRoot = process.env.MIO_TEST_PI && realpathSync.native(process.env.MIO_TEST_PI);
 const root = resolve(import.meta.dirname, "../../..");
 async function setup(t) {
-	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "mio-runtime-")));
+	const base = realpathSync.native(mkdtempSync(join(homedir(), "mio-runtime-")));
 	const dataDir = join(base, "pi");
 	const dir = join(base, "runtime");
 	const folder = join(base, "project");
@@ -107,12 +107,15 @@ async function setup(t) {
 	);
 	const key = randomUUID() + randomUUID();
 	const prior = process.env.MIO_BRIDGE_KEY;
+	const models = process.env.MIO_NATIVE_MODELS;
+	delete process.env.MIO_NATIVE_MODELS;
 	process.env.MIO_BRIDGE_KEY = key;
 	let pi, live;
 	t.after(async () => {
 		await live?.close();
 		if (prior === undefined) delete process.env.MIO_BRIDGE_KEY;
 		else process.env.MIO_BRIDGE_KEY = prior;
+		if (models !== undefined) process.env.MIO_NATIVE_MODELS = models;
 		if (pi) await pi.close(api.api.BACKGROUND_CONTEXT);
 		server.closeAllConnections();
 		server.close();
@@ -192,6 +195,10 @@ test("实测 Pi 连接、私有会话、模型和原生回执", { skip: !piRoot,
 	const { options, calls, live, restart } = await setup(t);
 	assert.ok(live.status().available);
 	assert.equal(live.models()[0].model, "local");
+	assert.deepEqual(live.models()[0].thinking, ["off"]);
+	const denied = job({ model: { ...live.models()[0], thinking: "max" } });
+	await assert.rejects(live.run(denied, context(t, denied)), { code: "UNAVAILABLE", beforeSubmit: true });
+	assert.equal(calls.length, 0);
 	const task = job();
 	const events = [];
 	const reply = await live.run(task, context(t, task, events));

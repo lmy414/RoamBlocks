@@ -9,9 +9,11 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { launch } from "../../../plugins/roamblocks-bridge/launch.ts";
 import { createRuntime, validateAttachments, attachmentLimits } from "./index.mjs";
+import { loadPi } from "./pi.mjs";
 import { projectFile } from "../../../plugins/roamblocks-bridge/files.ts";
 
 test("未配置原生运行时仍可查询和关闭", async () => {
+	await assert.rejects(loadPi(), /Pi 包根/);
 	const runtime = await createRuntime();
 	assert.equal(runtime.status().available, false);
 	assert.deepEqual(runtime.models(), []);
@@ -98,15 +100,21 @@ test("托管进程只在显式配置下启动，关闭后释放监听", { timeou
 	});
 	const token = randomUUID() + randomUUID();
 	process.env.MIO_TOKEN = token;
-	const stop = launch();
+	let stop;
 	t.after(async () => {
-		await stop();
+		await stop?.();
 		for (const [key, value] of Object.entries(prior)) {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
 		}
 		rmSync(base, { recursive: true, force: true, maxRetries: 5 });
 	});
+	writeFileSync(config, JSON.stringify({ port: 0 }));
+	await assert.rejects(launch(), /固定端口/);
+	writeFileSync(config, JSON.stringify({ port, runtime: {}, unknown: true }));
+	await assert.rejects(launch(), /未就绪/);
+	writeFileSync(config, JSON.stringify({ port, runtime: {} }));
+	stop = await launch();
 	const get = () =>
 		fetch("http://127.0.0.1:" + port + "/v1/rpc", {
 			method: "POST",

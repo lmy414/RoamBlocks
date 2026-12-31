@@ -1,5 +1,5 @@
 import { fork, type ForkOptions, type SpawnOptions } from "node:child_process";
-import { realpathSync, lstatSync } from "node:fs";
+import { realpathSync, lstatSync, readFileSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 
 function trusted(path: string, directory = false) {
@@ -13,7 +13,7 @@ function trusted(path: string, directory = false) {
 	return path;
 }
 
-export function launch() {
+export async function launch() {
 	const plan = process.env.MIO_BRIDGE_START;
 	if (!plan) return async () => {};
 	const { entry, directory, config } = JSON.parse(plan);
@@ -31,6 +31,8 @@ export function launch() {
 			MIO_BRIDGE_KEY: process.env.MIO_BRIDGE_KEY,
 		},
 	};
+	const port = JSON.parse(readFileSync(trusted(config), "utf8")).port;
+	if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("需要固定端口");
 	const child = fork(trusted(entry), [trusted(directory, true), trusted(config)], options);
 	const done = new Promise<void>((resolve) => {
 		child.once("exit", () => resolve());
@@ -38,7 +40,7 @@ export function launch() {
 			if (!child.pid) resolve();
 		});
 	});
-	return async () => {
+	const stop = async () => {
 		const timer = setTimeout(() => child.kill(), 14000);
 		try {
 			if (child.connected) child.send("close", () => {});
@@ -47,4 +49,28 @@ export function launch() {
 			clearTimeout(timer);
 		}
 	};
+	const ready = await new Promise<boolean>((resolve) => {
+		const timer = setTimeout(() => resolve(false), 18000);
+		const finish = (ok: boolean) => {
+			clearTimeout(timer);
+			resolve(ok);
+		};
+		child.once("message", (value) =>
+			finish(
+				!!value &&
+					typeof value === "object" &&
+					"ready" in value &&
+					value.ready === true &&
+					"port" in value &&
+					value.port === port,
+			),
+		);
+		child.once("error", () => finish(false));
+		child.once("exit", () => finish(false));
+	});
+	if (!ready) {
+		await stop();
+		throw Error("Mio 托管服务未就绪");
+	}
+	return stop;
 }
