@@ -230,7 +230,7 @@ func composer(a *App, placeholder string) {
 				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
 			)).Children(func() {
 				composerField(a, conv, light, ph)
-				composerBar(a, conv, light, model, effort, modelDisabled, usage)
+				composerBar(a, conv, page, light, model, effort, modelDisabled, usage)
 			})
 		})
 	})
@@ -306,13 +306,14 @@ func (conv *composerConv) focusDraft() {
 
 // composerBar is the card's bottom row: the paperclip on the left, and
 // the model, effort, usage ring and send or stop button on the right.
-func composerBar(a *App, conv *composerConv, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
+func composerBar(a *App, conv *composerConv, page int, light bool, model, effort *ui.Memo[string], modelDisabled *ui.Memo[bool], usage int) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 	)).Children(func() {
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
 			composerAttachButton(light, conv)
+			delegateComposerButton(a, conv, page, light)
 		})
 		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4))).Children(func() {
 			ui.Show(func() bool { return modelDisabled.Get() }, func() {
