@@ -134,25 +134,29 @@ var p05Routes = []p05PreviewRoute{
 // p05State 是本页的本地演示状态，保存在 App.Local 里，每个 App 各自一份。
 // 它只被右栏预览、整窗全宽浮层和本页动作读取，不触碰真实浏览器或网络。
 type p05State struct {
-	rev     *ui.Signal[uint64]
-	route   int   // 当前合成地址在 p05Routes 的下标
-	hist    []int // 本地前进后退历史
-	pos     int   // 当前地址在 hist 的下标
-	mobile  bool  // 手机视口；默认桌面
-	full    bool  // 全宽预览浮层
-	reloads int   // 本地刷新次数（状态栏展示）
-	shots   int   // 本地截屏回传次数
+	rev      *ui.Signal[uint64]
+	fullOpen *ui.Signal[bool] // 全宽预览浮层的独立开关；不触发右栏重建
+	route    int              // 当前合成地址在 p05Routes 的下标
+	hist     []int            // 本地前进后退历史
+	pos      int              // 当前地址在 hist 的下标
+	mobile   bool             // 手机视口；默认桌面
+	full     bool             // 全宽预览浮层（与 fullOpen 同步，供测试/读取）
+	reloads  int              // 本地刷新次数（状态栏展示）
+	shots    int              // 本地截屏回传次数
 }
 
 func p05StateFor(a *App) *p05State {
 	st, ok := a.Local("p05.state", func() any {
-		return &p05State{rev: ui.NewSignal(uint64(0)), hist: []int{0}}
+		return &p05State{rev: ui.NewSignal(uint64(0)), fullOpen: ui.NewSignal(false), hist: []int{0}}
 	}).(*p05State)
 	if !ok || st == nil {
-		return &p05State{rev: ui.NewSignal(uint64(0)), hist: []int{0}}
+		return &p05State{rev: ui.NewSignal(uint64(0)), fullOpen: ui.NewSignal(false), hist: []int{0}}
 	}
 	if st.rev == nil {
 		st.rev = ui.NewSignal(uint64(0))
+	}
+	if st.fullOpen == nil {
+		st.fullOpen = ui.NewSignal(st.full)
 	}
 	if len(st.hist) == 0 {
 		st.hist = []int{0}
@@ -238,6 +242,11 @@ func (st *p05State) setFull(on bool) {
 		return
 	}
 	st.full = on
+	if st.fullOpen != nil {
+		// 独立开关让右栏工具栏按钮不被重建，退出全宽时焦点能还给原按钮。
+		st.fullOpen.Set(on)
+		return
+	}
 	st.bump()
 }
 
@@ -549,28 +558,36 @@ func p05PanelBody(a *App, st *p05State, c Colors) {
 
 // p05BrowserBar 画地址工具栏（.br-bar）：高 40、左右 10、底部细线、间距 4。
 // 前进/后退按本地历史启用；刷新只累加本地计数；桌面/手机切换视口；相机把
-// 本地模拟截屏回传到会话；全宽按钮打开整窗全宽预览。
+// 本地模拟截屏回传到会话；非全宽右栏的全宽按钮打开整窗全宽预览（全宽内只由
+// 顶栏「退出全宽」关闭）。
 func p05BrowserBar(a *App, st *p05State, c Colors, full bool) {
+	// 全宽浮层里的工具按钮不带悬停提示层：键盘焦点上的提示层会先吞掉 Esc，
+	// 让浮层不能一次关闭；名称仍由 Label 暴露给辅助技术。
+	tip := !full
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(p05BarHeight), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 		s.PaddingLeft(p05BarPadH), s.PaddingRight(p05BarPadH),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
-		p05ToolbarButton("后退", "arrow-left", 14, false, !st.canBack(), func() { st.back() })
-		p05ToolbarButton("前进", "arrow-right", 14, false, !st.canForward(), func() { st.forward() })
-		p05ToolbarButton("刷新", "rotate-ccw", 13, false, false, func() { st.refresh() })
+		p05ToolbarButton("后退", "arrow-left", 14, false, !st.canBack(), tip, func() { st.back() })
+		p05ToolbarButton("前进", "arrow-right", 14, false, !st.canForward(), tip, func() { st.forward() })
+		p05ToolbarButton("刷新", "rotate-ccw", 13, false, false, tip, func() { st.refresh() })
 		p05UrlPill(a, st, c)
-		p05ToolbarButton("桌面视口", "monitor", 14, !st.mobile, false, func() { st.setMobile(false) })
-		p05ToolbarButton("手机视口", "smartphone", 14, st.mobile, false, func() { st.setMobile(true) })
-		p05ToolbarButton("截屏发给对话", "camera", 14, false, false, func() { p05Screenshot(a, st) })
-		p05ToolbarButton("全宽打开", "expand", 14, false, false, func() { st.setFull(true) })
+		p05ToolbarButton("桌面视口", "monitor", 14, !st.mobile, false, tip, func() { st.setMobile(false) })
+		p05ToolbarButton("手机视口", "smartphone", 14, st.mobile, false, tip, func() { st.setMobile(true) })
+		p05ToolbarButton("截屏发给对话", "camera", 14, false, false, tip, func() { p05Screenshot(a, st) })
+		if !full {
+			// 非全宽右栏保留定稿的「全宽打开」；全宽浮层里只由顶栏
+			// 「退出全宽」关闭，不再放一个点了没反应的入口。
+			p05ToolbarButton("全宽打开", "expand", 14, false, false, tip, func() { st.setFull(true) })
+		}
 	})
 }
 
 // p05ToolbarButton 是 .br-bar 里的 26×26 图标按钮：无底色，悬停浅色叠加，激活
 // 或选中时用选中叠加与一级文字色，禁用时降低不透明度且不响应点击。
-func p05ToolbarButton(label, iconName string, iconSize float32, active, disabled bool, onClick func()) ui.Element {
+func p05ToolbarButton(label, iconName string, iconSize float32, active, disabled, tip bool, onClick func()) ui.Element {
 	c := palette(false)
 	fg := c.Muted
 	bg := s.Transparent
@@ -591,7 +608,10 @@ func p05ToolbarButton(label, iconName string, iconSize float32, active, disabled
 		attrs = append(attrs, s.Opacity(0.35), s.Cursor(s.CursorDefault))
 	}
 	el := ui.Box().Style(s.Of(attrs...)).Role(ui.RoleButton).Focusable().
-		Label(label).Tooltip(label).Checked(active).Disabled(disabled)
+		Label(label).Checked(active).Disabled(disabled)
+	if tip {
+		el = el.Tooltip(label)
+	}
 	if !disabled && onClick != nil {
 		el = el.OnClick(onClick)
 	}
@@ -807,23 +827,49 @@ func p05Screenshot(a *App, st *p05State) {
 // 整窗全宽预览（#61 registerOverlay）
 
 // p05DrawOverlay 是 registerOverlay(5, …) 注册的整窗浮层：只在本地全宽状态打开时
-// 出现，盖住外壳并复用同一套地址工具栏、预览区和状态栏；Esc 或关闭按钮退出。
+// 出现。它在独立的 Modal 层里盖住外壳并复用同一套地址工具栏、预览区和状态栏，
+// 下层聊天输入与按钮因此对键盘、指针和辅助技术都不可达；Esc、关闭按钮或
+// Ctrl+K 退出，焦点还给打开它的控件。
+//
+// 源码依据（MyGo 固定 e7379af5，vendor/mygo）：ui.Overlay 建填充层
+// （ui/overlay.go Overlay/pushLayer）、Element.Modal 与 OverlayShortcut
+// （ui/inputmore.go）负责焦点圈定/快捷键和还焦（ui/layer.go popLayer），
+// accessibility 只从 topModal 起读（ui/access.go accessTreeIn）。细节见 docs/05.md。
 func p05DrawOverlay(a *App) {
 	st := p05StateFor(a)
-	c := palette(false)
-	ui.Dynamic(func() {
-		_ = st.rev.Get()
-		if !st.full {
-			return
+	ui.Show(func() bool {
+		if st.fullOpen != nil {
+			return st.fullOpen.Get()
 		}
-		ui.Shortcut(0, ui.KeyEscape, func() { st.setFull(false) })
+		_ = st.rev.Get()
+		return st.full
+	}, func() {
+		ui.Overlay(func() {
+			p05OverlayModal(a, st)
+		})
+	})
+}
+
+func p05OverlayModal(a *App, st *p05State) {
+	c := palette(false)
+	root := ui.Box().Style(s.Of(
+		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+	)).Modal().Role(ui.RoleDialog).Label("Mio Preview · 全宽预览").
+		OverlayShortcut(0, ui.KeyEscape, func() { st.setFull(false) }).
+		OverlayShortcut(ui.Cmd, ui.KeyK, func() {
+			st.setFull(false)
+			a.openPalette()
+		})
+	root.Children(func() {
 		ui.Box().Style(s.Of(
-			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(95),
-		)).Children(func() {
-			ui.Box().Style(s.Of(
-				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-				s.Background(s.RGBA(0, 0, 0, 0.55)),
-			))
+			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+			s.Background(s.RGBA(0, 0, 0, 0.55)),
+		))
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
+			if !st.full {
+				return
+			}
 			ui.Column().Style(s.Of(
 				s.Position(s.Absolute),
 				s.Top(p05OverlayInset), s.Right(p05OverlayInset),
