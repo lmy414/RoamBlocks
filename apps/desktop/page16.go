@@ -65,7 +65,7 @@ func p16RowStyle(c Colors) s.Attr {
 // p16Title 是设置行的标题文字：13px medium ink（--st-row-title）。
 func p16Title(text string, c Colors) ui.Element {
 	return ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Ink),
 	)
 }
@@ -73,7 +73,7 @@ func p16Title(text string, c Colors) ui.Element {
 // p16DescStyle 是设置行说明文字的样式：12px subtle，行高 1.5。
 func p16DescStyle(c Colors) s.Attr {
 	return s.Of(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(c.Subtle), s.MarginTop(3),
 	)
 }
@@ -120,11 +120,11 @@ func p16Head(st *p16State, c Colors) {
 	).Children(func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
 			ui.Text("服务器、节点与渠道").Style(
-				s.Font(kitFontSans), s.FontSize(20), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(20)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.4), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
 			ui.Text("管理本机桥接、独立安全终端主机与事件监听渠道。").Style(
-				s.Font(kitFontSans), s.FontSize(13), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
@@ -155,7 +155,7 @@ func p16Nodes(st *p16State, c Colors) {
 				ui.Dynamic(func() {
 					if msg := st.diag.Get(); msg != "" {
 						ui.Text(msg).Style(
-							s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 							s.TextColor(kitToneText(false, kitToneOK)), s.MarginTop(3),
 						)
 					}
@@ -215,7 +215,7 @@ func p16HostRow(st *p16State, i int, c Colors) {
 			ui.Text(h.Desc).Style(p16DescStyle(c))
 			if h.TestResult != "" {
 				ui.Text(h.TestResult).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 					s.TextColor(kitToneText(false, kitToneOK)), s.MarginTop(3),
 				)
 			}
@@ -410,7 +410,7 @@ func p16Events(st *p16State, c Colors) {
 // p16FieldLabel 是弹层里的字段标签。
 func p16FieldLabel(text string, c Colors) {
 	ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.TextColor(c.Muted),
 	)
 }
@@ -418,7 +418,7 @@ func p16FieldLabel(text string, c Colors) {
 // p16ErrorLine 在字段下方显示校验错误。
 func p16ErrorLine(text string, c Colors) {
 	ui.Text(text).Style(
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 		s.TextColor(kitToneText(false, kitToneErr)),
 	)
 }
@@ -438,11 +438,12 @@ func p16HostDialog(st *p16State, c Colors) {
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
 		ui.Text(title).Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+			s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("仅保存本地示例配置，不连接任何服务，也不保存真实密码、凭据或终端输入。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+
 			s.TextColor(c.Subtle),
 		)
 
@@ -462,7 +463,7 @@ func p16HostDialog(st *p16State, c Colors) {
 				}
 			})
 			ui.Text(fmt.Sprintf("最多 %d 个字符；终端标签会追加「 · zsh」，标识不得包含密码、令牌或私钥。", nodesHostNameMax)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
 		})
@@ -482,7 +483,8 @@ func p16HostDialog(st *p16State, c Colors) {
 				}
 			})
 			ui.Text(fmt.Sprintf("显示在终端主机列表中的说明文字，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接。", nodesHostDescMax)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+
 				s.TextColor(c.Subtle),
 			)
 		})
@@ -504,11 +506,11 @@ func p16CloudDialog(st *p16State, c Colors) {
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
 		ui.Text("配置云端常驻节点").Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+			s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 			s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
 		ui.Text("云端常驻节点在第二期启用。这里只保存本地示例配置，不连接云端、不发起网络请求。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 			s.TextColor(c.Subtle),
 		)
 
@@ -528,7 +530,8 @@ func p16CloudDialog(st *p16State, c Colors) {
 				}
 			})
 			ui.Text(fmt.Sprintf("仅作为本地示例文本显示在列表中，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接与参数。", nodesCloudAddrMax)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+
 				s.TextColor(c.Subtle),
 			)
 		})

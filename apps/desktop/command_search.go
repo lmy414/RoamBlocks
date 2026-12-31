@@ -39,6 +39,7 @@ func p08WatchSources(a *App) {
 	_ = scheduleStoreFor(a).Version().Get()
 	_ = projectToolsStoreFor(a).version.Get()
 	_ = workspacePaneStateFor(a).rev.Get()
+	_ = shortcutStoreFor(a).Version().Get()
 }
 
 // p08WarmSources initializes the local stores before the palette binding first
@@ -50,6 +51,24 @@ func p08WarmSources(a *App) {
 	_ = memoryStoreFor(a)
 	_ = scheduleStoreFor(a)
 	_ = projectToolsStoreFor(a)
+	_ = shortcutStoreFor(a)
+}
+
+// shortcutCommandActions 映射命令面板常用命令与 #147 快捷键动作，面板后缀
+// 总是显示当前实际绑定，不再是定稿里的占位 ⌘ 标记。
+var shortcutCommandActions = map[string]string{
+	"cmd:new-bot":  shortcutActionNewBot,
+	"cmd:browser":  shortcutActionToggleBrowser,
+	"cmd:settings": shortcutActionOpenSettings,
+}
+
+// shortcutCommandMeta 返回命令行的当前绑定文本；无快捷键动作的命令返回
+// 非按键说明，避免显示未生效的按键。
+func shortcutCommandMeta(a *App, cmdID, fallback string) string {
+	if actionID, ok := shortcutCommandActions[cmdID]; ok {
+		return shortcutBindingDisplayNow(a, actionID)
+	}
+	return fallback
 }
 
 // p08Entries builds the searchable catalog: the nine design defaults first,
@@ -164,13 +183,13 @@ func p08DefaultEntries(a *App) []p08Entry {
 			icon:     "git-branch",
 			keywords: []string{"session:coord", "统筹", "侧栏重构", "coord", "会话"},
 		},
-		p08DefaultCommandEntry("cmd:new-bot", "常用操作", "新建项目 Bot", "⌘N", "plus",
+		p08DefaultCommandEntry(a, "cmd:new-bot", "常用操作", "新建项目 Bot", "页面", "plus",
 			[]string{"新建", "创建", "项目 bot", "bot", "new", "new-bot"}),
-		p08DefaultCommandEntry("cmd:terminal", "常用操作", "打开独立安全终端", "⌘\\", "terminal",
+		p08DefaultCommandEntry(a, "cmd:terminal", "常用操作", "打开独立安全终端", "页面", "terminal",
 			[]string{"安全终端", "终端", "pty", "terminal"}),
-		p08DefaultCommandEntry("cmd:browser", "常用操作", "打开内置浏览器", "⌘B", "globe",
+		p08DefaultCommandEntry(a, "cmd:browser", "常用操作", "打开内置浏览器", "页面", "globe",
 			[]string{"浏览器", "内置浏览器", "browser", "预览"}),
-		p08DefaultCommandEntry("cmd:settings", "常用操作", "进入设置", "⌘,", "settings",
+		p08DefaultCommandEntry(a, "cmd:settings", "常用操作", "进入设置", "页面", "settings",
 			[]string{"设置", "settings", "偏好", "模型"}),
 		p08DefaultTaskEntry(d, "#12", "kanban", "侧栏与看板去杂乱", TaskDoing,
 			[]string{"任务", "看板", "侧栏", "去杂乱", "#12", "12"}),
@@ -188,7 +207,8 @@ func p08ContactName(d *Demo, id, fallback string) string {
 	return fallback
 }
 
-func p08DefaultCommandEntry(id, group, label, meta, iconName string, keywords []string) p08Entry {
+func p08DefaultCommandEntry(a *App, id, group, label, meta, iconName string, keywords []string) p08Entry {
+	meta = shortcutCommandMeta(a, id, meta)
 	if cmd, ok := commandByID(id); ok {
 		if strings.TrimSpace(cmd.Label) != "" && label == "" {
 			label = cmd.Label

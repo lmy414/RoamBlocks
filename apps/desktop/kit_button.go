@@ -39,22 +39,12 @@ var kitButtonMotion = ui.Animate(&ui.Transition{
 	Animation: ui.Animation{Duration: kitDurFast, Ease: ui.EaseOut},
 })
 
-var kitButtonStyles [2][4]s.Attr
-
-func init() {
-	for i, light := range [2]bool{false, true} {
-		for kind := kitBtnPrimary; kind <= kitBtnDanger; kind++ {
-			kitButtonStyles[i][kind] = kitButtonStyleOf(light, kind)
-		}
-	}
-}
-
 func kitButtonStyleOf(light bool, kind kitButtonKind) s.Attr {
-	p := palette(light)
+	p := paletteBase(light)
 	base := []s.Attr{
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5), s.NoShrink(true),
 		s.BorderWidth(0), s.BorderColor(s.Transparent), s.Font(kitFontSans),
-		s.FontSize(kitSizeCaption), s.FontWeight(s.Medium), s.Cursor(s.CursorPointer),
+		s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.Cursor(s.CursorPointer),
 		kitButtonMotion, s.Disabled(s.Cursor(s.CursorDefault)),
 	}
 	switch kind {
@@ -68,7 +58,7 @@ func kitButtonStyleOf(light bool, kind kitButtonKind) s.Attr {
 	case kitBtnSecondary:
 		txt := p.Muted
 		if light {
-			txt = p.Ink // html.theme-light .btn-sec keeps ink text
+			txt = p.Ink
 		}
 		return s.Of(append(base,
 			s.Height(kitButtonHeight), s.Padding(0, 10), s.Radius(kitRadiusSmall),
@@ -83,7 +73,7 @@ func kitButtonStyleOf(light bool, kind kitButtonKind) s.Attr {
 			s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 			s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink), s.Scale(0.96)),
 		)...)
-	default: // kitBtnDanger: the design's .danger-ghost
+	default:
 		return s.Of(append(base,
 			s.Height(32), s.Padding(0, 10), s.Radius(kitRadiusField),
 			s.Background(s.Transparent), s.TextColor(p.Muted),
@@ -96,10 +86,8 @@ func kitButtonStyleOf(light bool, kind kitButtonKind) s.Attr {
 // kitButtonStyle returns the style of a kit button, for pages that build
 // their own element (a split button, a menu trigger) with the same look.
 func kitButtonStyle(light bool, kind kitButtonKind) s.Attr {
-	if light {
-		return kitButtonStyles[1][kind]
-	}
-	return kitButtonStyles[0][kind]
+	p := palette(light)
+	return kitButtonStyleOf(p.IsLight(), kind)
 }
 
 // kitButton is a kit button showing label and running onClick.
@@ -137,7 +125,7 @@ func kitTouchButton(light bool, kind kitButtonKind, label string, onClick func()
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
 		s.Grow(1), s.NoShrink(true), s.MinHeight(kitTouchHeight), s.Padding(0, 14), s.Radius(8),
 		s.BorderWidth(0), s.BorderColor(s.Transparent), s.Background(bg), s.TextColor(txt),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.Cursor(s.CursorPointer),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.Cursor(s.CursorPointer),
 		kitButtonMotion,
 		s.Hover(s.Background(hover)),
 		s.Pressed(s.Background(hover), s.Scale(0.97)),
@@ -190,7 +178,7 @@ func kitSelectButton[V ui.StringValue](light bool, value V, onClick func()) ui.E
 		s.Height(kitInputHeight), s.MinWidth(136), s.Padding(0, 10), s.NoShrink(true),
 		s.Radius(kitRadiusField), s.Background(palette(light).Elevated),
 		s.BorderWidth(1), s.BorderColor(palette(light).Strong),
-		s.TextColor(palette(light).Ink), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+		s.TextColor(palette(light).Ink), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.BorderColor(palette(light).Ink.Alpha(0.28))),
 		s.Pressed(s.Scale(0.99)),

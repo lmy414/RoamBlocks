@@ -13160,7 +13160,8 @@
                     "queued",
                     "completed",
                     "stopped",
-                    "uncertain"
+                    "uncertain",
+                    "failed"
                   ]
                 },
                 "result": {
@@ -13292,7 +13293,8 @@
                         "queued",
                         "completed",
                         "stopped",
-                        "uncertain"
+                        "uncertain",
+                        "failed"
                       ]
                     },
                     "result": {
@@ -15760,7 +15762,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               }
             },
             "required": [
@@ -15834,7 +15836,7 @@
                       "maxLength": 80,
                       "pattern": "^[a-zA-Z0-9_-]+$"
                     },
-                    "maxItems": 8
+                    "maxItems": 20
                   }
                 },
                 "required": [
@@ -15891,7 +15893,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           }
         },
         "required": [
@@ -15952,7 +15954,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           }
         },
         "required": [
@@ -16019,7 +16021,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               }
             },
             "required": [
@@ -16135,7 +16137,7 @@
                     "maxLength": 80,
                     "pattern": "^[a-zA-Z0-9_-]+$"
                   },
-                  "maxItems": 8
+                  "maxItems": 20
                 },
                 "jobId": {
                   "anyOf": [
@@ -16175,6 +16177,23 @@
                       "type": "null"
                     }
                   ]
+                },
+                "failureCode": {
+                  "enum": [
+                    "FORBIDDEN",
+                    "UNAVAILABLE",
+                    "INVALID_ARGUMENT",
+                    "LIMIT",
+                    "CONFLICT",
+                    "NOT_FOUND",
+                    "CANCELLED",
+                    "INTERNAL"
+                  ]
+                },
+                "draftRevision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
                 },
                 "state": {
                   "enum": [
@@ -16312,7 +16331,7 @@
                         "maxLength": 80,
                         "pattern": "^[a-zA-Z0-9_-]+$"
                       },
-                      "maxItems": 8
+                      "maxItems": 20
                     },
                     "jobId": {
                       "anyOf": [
@@ -16352,6 +16371,23 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "failureCode": {
+                      "enum": [
+                        "FORBIDDEN",
+                        "UNAVAILABLE",
+                        "INVALID_ARGUMENT",
+                        "LIMIT",
+                        "CONFLICT",
+                        "NOT_FOUND",
+                        "CANCELLED",
+                        "INTERNAL"
+                      ]
+                    },
+                    "draftRevision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
                     },
                     "state": {
                       "enum": [
@@ -16514,7 +16550,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           },
           "jobId": {
             "anyOf": [
@@ -16554,6 +16590,23 @@
                 "type": "null"
               }
             ]
+          },
+          "failureCode": {
+            "enum": [
+              "FORBIDDEN",
+              "UNAVAILABLE",
+              "INVALID_ARGUMENT",
+              "LIMIT",
+              "CONFLICT",
+              "NOT_FOUND",
+              "CANCELLED",
+              "INTERNAL"
+            ]
+          },
+          "draftRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "state": {
             "enum": [
@@ -16665,7 +16718,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               },
               "jobId": {
                 "anyOf": [
@@ -16705,6 +16758,23 @@
                     "type": "null"
                   }
                 ]
+              },
+              "failureCode": {
+                "enum": [
+                  "FORBIDDEN",
+                  "UNAVAILABLE",
+                  "INVALID_ARGUMENT",
+                  "LIMIT",
+                  "CONFLICT",
+                  "NOT_FOUND",
+                  "CANCELLED",
+                  "INTERNAL"
+                ]
+              },
+              "draftRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "state": {
                 "enum": [
@@ -16856,7 +16926,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           },
           "jobId": {
             "anyOf": [
@@ -16896,6 +16966,23 @@
                 "type": "null"
               }
             ]
+          },
+          "failureCode": {
+            "enum": [
+              "FORBIDDEN",
+              "UNAVAILABLE",
+              "INVALID_ARGUMENT",
+              "LIMIT",
+              "CONFLICT",
+              "NOT_FOUND",
+              "CANCELLED",
+              "INTERNAL"
+            ]
+          },
+          "draftRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "state": {
             "enum": [
@@ -17007,7 +17094,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               },
               "jobId": {
                 "anyOf": [
@@ -17047,6 +17134,23 @@
                     "type": "null"
                   }
                 ]
+              },
+              "failureCode": {
+                "enum": [
+                  "FORBIDDEN",
+                  "UNAVAILABLE",
+                  "INVALID_ARGUMENT",
+                  "LIMIT",
+                  "CONFLICT",
+                  "NOT_FOUND",
+                  "CANCELLED",
+                  "INTERNAL"
+                ]
+              },
+              "draftRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "state": {
                 "enum": [
@@ -17125,7 +17229,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           },
           "draftRevision": {
             "type": "integer",
@@ -17202,7 +17306,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           },
           "jobId": {
             "anyOf": [
@@ -17242,6 +17346,23 @@
                 "type": "null"
               }
             ]
+          },
+          "failureCode": {
+            "enum": [
+              "FORBIDDEN",
+              "UNAVAILABLE",
+              "INVALID_ARGUMENT",
+              "LIMIT",
+              "CONFLICT",
+              "NOT_FOUND",
+              "CANCELLED",
+              "INTERNAL"
+            ]
+          },
+          "draftRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "state": {
             "enum": [
@@ -17353,7 +17474,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               },
               "jobId": {
                 "anyOf": [
@@ -17393,6 +17514,23 @@
                     "type": "null"
                   }
                 ]
+              },
+              "failureCode": {
+                "enum": [
+                  "FORBIDDEN",
+                  "UNAVAILABLE",
+                  "INVALID_ARGUMENT",
+                  "LIMIT",
+                  "CONFLICT",
+                  "NOT_FOUND",
+                  "CANCELLED",
+                  "INTERNAL"
+                ]
+              },
+              "draftRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "state": {
                 "enum": [
@@ -17540,7 +17678,7 @@
               "maxLength": 80,
               "pattern": "^[a-zA-Z0-9_-]+$"
             },
-            "maxItems": 8
+            "maxItems": 20
           },
           "jobId": {
             "anyOf": [
@@ -17580,6 +17718,23 @@
                 "type": "null"
               }
             ]
+          },
+          "failureCode": {
+            "enum": [
+              "FORBIDDEN",
+              "UNAVAILABLE",
+              "INVALID_ARGUMENT",
+              "LIMIT",
+              "CONFLICT",
+              "NOT_FOUND",
+              "CANCELLED",
+              "INTERNAL"
+            ]
+          },
+          "draftRevision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "state": {
             "enum": [
@@ -17691,7 +17846,7 @@
                   "maxLength": 80,
                   "pattern": "^[a-zA-Z0-9_-]+$"
                 },
-                "maxItems": 8
+                "maxItems": 20
               },
               "jobId": {
                 "anyOf": [
@@ -17731,6 +17886,23 @@
                     "type": "null"
                   }
                 ]
+              },
+              "failureCode": {
+                "enum": [
+                  "FORBIDDEN",
+                  "UNAVAILABLE",
+                  "INVALID_ARGUMENT",
+                  "LIMIT",
+                  "CONFLICT",
+                  "NOT_FOUND",
+                  "CANCELLED",
+                  "INTERNAL"
+                ]
+              },
+              "draftRevision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "state": {
                 "enum": [
@@ -26459,12 +26631,104 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "attachments": {
+            "type": "object",
+            "properties": {
+              "storage": {
+                "type": "object",
+                "properties": {
+                  "maxFiles": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "maxFileBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "maxTotalBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "maxFiles",
+                  "maxFileBytes",
+                  "maxTotalBytes"
+                ],
+                "additionalProperties": false
+              },
+              "runtime": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "mimeTypes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "maxItems": 100
+                      },
+                      "maxItems": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxBytesPerItem": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxBytesTotal": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxLinesPerItem": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxNameLength": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "mimeTypes",
+                      "maxItems",
+                      "maxBytesPerItem",
+                      "maxBytesTotal",
+                      "maxLinesPerItem",
+                      "maxNameLength"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "storage",
+              "runtime"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
           "available",
           "workspace",
-          "cursor"
+          "cursor",
+          "attachments"
         ],
         "additionalProperties": false
       },
@@ -26489,12 +26753,104 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "attachments": {
+                "type": "object",
+                "properties": {
+                  "storage": {
+                    "type": "object",
+                    "properties": {
+                      "maxFiles": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxFileBytes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "maxTotalBytes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "maxFiles",
+                      "maxFileBytes",
+                      "maxTotalBytes"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "runtime": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "mimeTypes": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "maxItems": 100
+                          },
+                          "maxItems": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "maxBytesPerItem": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "maxBytesTotal": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "maxLinesPerItem": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "maxNameLength": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "mimeTypes",
+                          "maxItems",
+                          "maxBytesPerItem",
+                          "maxBytesTotal",
+                          "maxLinesPerItem",
+                          "maxNameLength"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "storage",
+                  "runtime"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
               "available",
               "workspace",
-              "cursor"
+              "cursor",
+              "attachments"
             ],
             "additionalProperties": false
           }

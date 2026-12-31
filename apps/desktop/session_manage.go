@@ -114,7 +114,7 @@ func sessionManageDialogs(a *App) {
 		p := palette(false)
 		panel.Style(s.Width(300), s.Gap(10), s.Direction(s.Vertical), s.Padding(16))
 		ui.Text("重命名会话").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
 			s.LineHeight(1.5), s.TextColor(p.Ink), s.NoShrink(true),
 		)
 		in := kitInput(false, st.renameText, "会话名称")

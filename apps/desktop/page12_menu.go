@@ -125,7 +125,12 @@ func p12DrawMenu(a *App, st *p12State) {
 			}),
 			s.Width(p12MenuWidth), s.Direction(s.Vertical), s.Gap(1),
 			s.Padding(5), s.Radius(10),
-			s.Background(p12MenuBackground),
+			s.Background(func() s.Color {
+				if c.IsLight() {
+					return c.Card
+				}
+				return p12MenuBackground
+			}()),
 			s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Shadow(s.BoxShadow{Y: 18, Blur: 44, Color: s.RGBA(0, 0, 0, 0.56)}),
 			s.Font(kitFontSans), s.Overflow(s.Clip),
@@ -185,14 +190,14 @@ func p12MenuItems(a *App, st *p12State, c Colors) {
 			}),
 			s.TextColor(func() s.Color {
 				if meta.danger {
-					return p12DangerColor
+					return kitToneText(c.IsLight(), kitToneErr)
 				}
 				if st.menuHi.Get() == idx {
 					return c.Ink
 				}
 				return c.Muted
 			}),
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.FontWeight(func() s.Weight {
 				if st.menuHi.Get() == idx {
 					return s.Medium
@@ -211,7 +216,7 @@ func p12MenuItems(a *App, st *p12State, c Colors) {
 			ui.Dynamic(func() {
 				col := c.Muted
 				if meta.danger {
-					col = p12DangerColor
+					col = kitToneText(c.IsLight(), kitToneErr)
 				} else if st.menuHi.Get() == idx {
 					col = c.Ink
 				}

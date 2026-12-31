@@ -196,7 +196,7 @@ func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, o
 						d := a.Demo()
 						if d != nil && d.ProjectListenerPaused(botID) {
 							ui.Text("已暂停").Style(
-								s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(th.p.Subtle), s.NoWrap(true),
+								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(th.p.Subtle), s.NoWrap(true),
 							)
 						}
 						if d != nil && d.RunningCount(botID) > 0 {
@@ -383,7 +383,7 @@ func shellGroupTitle(p Colors, title string) ui.Element {
 		s.Padding(0, 10),
 	)).Children(func() {
 		ui.Text(title).Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 			s.TextColor(p.Subtle), s.NoWrap(true),
 		)
 	})
@@ -411,7 +411,7 @@ func shellRow(th shellColors, height float32, active bool, label string, onClick
 		s.Direction(s.Horizontal), s.Align(s.Center),
 		s.Padding(0, 10), s.Radius(kitRadiusInner),
 		s.Background(bg), s.TextColor(txt),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.NoWrap(true), s.Overflow(s.Clip),
 		cursor, shellHoverMotion,
 	)
@@ -444,7 +444,7 @@ func shellSubRow(th shellColors, height float32, active bool, label string, onCl
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 		s.Padding(0, 10), s.Radius(kitRadiusInner),
 		s.Background(bg), s.TextColor(txt),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(weight), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(weight), s.LineHeight(1.5),
 		s.NoWrap(true), s.Overflow(s.Clip),
 		s.Cursor(s.CursorPointer), shellHoverMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
@@ -523,8 +523,12 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		}
 		return "收起侧栏"
 	}
+	foldKey := shortcutBindingOptionalFunc(a, shortcutActionFoldSidebar)
 	foldTip := func() string {
-		return foldLabel() + " (" + shellFoldKeyLabel() + ")"
+		if key := foldKey(); key != "" {
+			return foldLabel() + " (" + key + ")"
+		}
+		return foldLabel()
 	}
 	foldColor := p.Muted
 
@@ -615,7 +619,7 @@ func drawOwnerButton(a *App, th shellColors, page int) {
 			s.Background(p.Ink),
 		)).Children(func() {
 			ui.Text("M").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Semibold),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold),
 				s.TextColor(p.OnAccent()), s.NoWrap(true),
 			)
 		})
@@ -733,14 +737,21 @@ func drawSessionSubs(a *App, th shellColors, page int, rowH float32, open func(s
 // palette action (page 08 once registered, the built-in picker before).
 func drawSearchRow(a *App, th shellColors) {
 	p := th.p
+	searchKey := shortcutBindingOptionalFunc(a, shortcutActionOpenPalette)
+	searchTip := func() string {
+		if key := searchKey(); key != "" {
+			return "打开命令面板（" + key + "）"
+		}
+		return "打开命令面板"
+	}
 	search := ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(0, 10),
 		s.Background(p.Hover()), s.TextColor(p.Subtle),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), shellHoverMotion,
 		s.Hover(s.TextColor(p.Muted)),
-	)).Label("搜索").Role(ui.RoleButton).Focusable().OnClick(a.openPalette)
+	)).Label("搜索").Role(ui.RoleButton).Focusable().OnClick(a.openPalette).Tooltip(searchTip)
 	search.Children(func() {
 		shellIconSlot(18, func() { icon("search", 18, p.Subtle) })
 		ui.Row().Style(s.Of(
@@ -748,7 +759,8 @@ func drawSearchRow(a *App, th shellColors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
 			ui.Text("搜索").Style(s.NoWrap(true))
-			ui.Text("⌘K").Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
+			ui.Text(searchKey).Style(s.FontSize(kitFont(kitSizeCaption)), s.NoWrap(true))
+
 		})
 	})
 }
@@ -823,14 +835,14 @@ func drawUnavailableSettingsRow(th shellColors, rowH float32, item shellSettings
 		s.Direction(s.Horizontal), s.Align(s.Center),
 		s.Padding(0, 10), s.Radius(kitRadiusInner),
 		s.Background(s.Transparent), s.TextColor(p.Subtle), s.Opacity(0.55),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.NoWrap(true), s.Overflow(s.Clip),
 	)).Label(item.label)
 	return row.Children(func() {
 		shellIconSlot(18, func() { icon(item.icon, 18, p.Subtle) })
 		shellRowLabel(item.label, func() {
 			ui.Text("未开放").Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Regular),
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Regular),
 				s.TextColor(p.Subtle), s.NoWrap(true),
 			)
 		})
@@ -920,7 +932,7 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 			btn.Children(func() {
 				icon(t.icon, 18, col)
 				ui.Text(t.label).Style(
-					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(weight), s.NoWrap(true),
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(weight), s.NoWrap(true),
 				)
 			})
 		}
@@ -933,15 +945,22 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 // cancelled palette return the focus to this entry while the drawer stays open.
 func drawMobileDrawerSearchRow(a *App, th shellColors) {
 	p := th.p
+	searchKey := shortcutBindingOptionalFunc(a, shortcutActionOpenPalette)
+	searchTip := func() string {
+		if key := searchKey(); key != "" {
+			return "打开命令面板（" + key + "）"
+		}
+		return "打开命令面板"
+	}
 	search := ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(kitTouchHeight), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(0, 10),
 		s.Radius(kitRadiusInner),
 		s.Background(p.Hover()), s.TextColor(p.Subtle),
-		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), shellHoverMotion,
 		s.Hover(s.Background(p.Active()), s.TextColor(p.Ink)),
-	)).Label("搜索").Role(ui.RoleButton).Focusable()
+	)).Label("搜索").Role(ui.RoleButton).Focusable().Tooltip(searchTip)
 	search = search.OnClick(func() {
 		search.Focus()
 		a.openPalette()
@@ -953,7 +972,8 @@ func drawMobileDrawerSearchRow(a *App, th shellColors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
 			ui.Text("搜索").Style(s.NoWrap(true))
-			ui.Text("⌘K").Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
+			ui.Text(searchKey).Style(s.FontSize(kitFont(kitSizeCaption)), s.NoWrap(true))
+
 		})
 	})
 }
@@ -974,11 +994,14 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 		workspaceOpenSession(a, sessionID)
 	}
 	ui.DialogBase(st.drawerOpen, func(backdrop, panel ui.Element) {
+		// #147 抽屉是模态层，窗口根快捷入口会让位于它；在抽屉层内按当前绑定
+		// 原位打开或关闭命令面板，取消后焦点回到抽屉里的「搜索」入口。
+		shortcutBind(a, shortcutActionOpenPalette, a.openPalette)
 		backdrop.Style(s.Of(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(s.RGBA(0, 0, 0, 0.52)),
 			s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Stretch),
-		)).OverlayShortcut(ui.Cmd, ui.KeyK, a.openPalette)
+		))
 		panel.Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width * 0.84
@@ -1007,7 +1030,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				)).Children(func() {
 					avatar(true, 20)
 					ui.Text("Mio").Style(
-						s.Font(kitFontSans), s.FontSize(kitSizeHeading), s.FontWeight(s.Semibold),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold),
 						s.TextColor(p.Ink), s.NoWrap(true),
 					)
 				})
