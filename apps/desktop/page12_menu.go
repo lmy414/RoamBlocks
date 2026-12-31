@@ -253,8 +253,15 @@ func p12MenuAction(a *App, st *p12State, idx int) {
 		}
 		a.GoTo(2)
 	case p12MenuOpenDir:
+		// 展示合成的示例目录内容（不读真实文件系统），并可跳到示例文件页。
+		path := st.saved.dir
+		if path == "" {
+			path = p12DefaultDir
+		}
+		st.dirViewPath.Set(path)
+		st.dirViewOpen.Set(true)
 		st.err.Set("")
-		st.notice.Set("本地示例：未打开真实目录，不访问文件系统。")
+		st.notice.Set("")
 	case p12MenuTerm:
 		if d := a.Demo(); d != nil {
 			if sess := d.Session(SessionBotMain); sess != nil {
@@ -275,7 +282,11 @@ func p12MenuAction(a *App, st *p12State, idx int) {
 			st.notice.Set("已恢复监听（仅本地示例）。")
 		}
 	case p12MenuRemove:
+		// 可撤销的本地移除：只翻转本页 removed 标记，Demo 联系人和会话不动，
+		// 侧栏/标签暂时隐藏该 Bot，随时可从空态或侧栏恢复行还原。
+		st.removed.Set(true)
+		st.dirViewOpen.Set(false)
 		st.err.Set("")
-		st.notice.Set("本地示例：未移除 Bot，不改写真实配置。")
+		st.notice.Set("")
 	}
 }

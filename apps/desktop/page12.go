@@ -96,12 +96,17 @@ type p12State struct {
 
 	dirOpen *ui.Signal[bool]
 
-	// 右键菜单状态（page12_menu.go）。
+	// 右键菜单状态（page12_menu.go）与本地「移除 / 恢复」开关。
 	menuOpen *ui.Signal[bool]
 	menuX    *ui.Signal[float32]
 	menuY    *ui.Signal[float32]
 	menuHi   *ui.Signal[int]
 	paused   *ui.Signal[bool]
+	removed  *ui.Signal[bool]
+
+	// 「打开项目目录」的本地示例目录弹层（不读真实文件系统）。
+	dirViewOpen *ui.Signal[bool]
+	dirViewPath *ui.Signal[string]
 }
 
 func newP12State(a *App) *p12State {
@@ -128,23 +133,26 @@ func newP12State(a *App) *p12State {
 		effort:   p12DefaultEffort,
 	}
 	return &p12State{
-		avatar:   ui.NewSignal(avatarID),
-		name:     ui.NewSignal(name),
-		dir:      ui.NewSignal(saved.dir),
-		worktree: ui.NewSignal(saved.worktree),
-		perm:     ui.NewSignal(saved.perm),
-		review:   ui.NewSignal(saved.review),
-		model:    ui.NewSignal(saved.model),
-		effort:   ui.NewSignal(saved.effort),
-		saved:    saved,
-		notice:   ui.NewSignal(""),
-		err:      ui.NewSignal(""),
-		dirOpen:  ui.NewSignal(false),
-		menuOpen: ui.NewSignal(false),
-		menuX:    ui.NewSignal(float32(p12MenuLeft)),
-		menuY:    ui.NewSignal(float32(p12MenuTop)),
-		menuHi:   ui.NewSignal(0),
-		paused:   ui.NewSignal(false),
+		avatar:      ui.NewSignal(avatarID),
+		name:        ui.NewSignal(name),
+		dir:         ui.NewSignal(saved.dir),
+		worktree:    ui.NewSignal(saved.worktree),
+		perm:        ui.NewSignal(saved.perm),
+		review:      ui.NewSignal(saved.review),
+		model:       ui.NewSignal(saved.model),
+		effort:      ui.NewSignal(saved.effort),
+		saved:       saved,
+		notice:      ui.NewSignal(""),
+		err:         ui.NewSignal(""),
+		dirOpen:     ui.NewSignal(false),
+		menuOpen:    ui.NewSignal(false),
+		menuX:       ui.NewSignal(float32(p12MenuLeft)),
+		menuY:       ui.NewSignal(float32(p12MenuTop)),
+		menuHi:      ui.NewSignal(0),
+		paused:      ui.NewSignal(false),
+		removed:     ui.NewSignal(false),
+		dirViewOpen: ui.NewSignal(false),
+		dirViewPath: ui.NewSignal(p12DefaultDir),
 	}
 }
 
@@ -223,10 +231,41 @@ func p12Cancel(a *App, st *p12State) {
 	p12ResetDraft(a, st)
 }
 
+// p12BotRemoved 报告本地示例是否已「移除」项目 Bot。只能在读取信号的
+// 绑定里调用（侧栏 Show、标签 Dynamic 等）；事件处理用 p12BotRemovedNow。
+func p12BotRemoved(a *App) bool {
+	return p12StateOf(a).removed.Get()
+}
+
+// p12BotRemovedNow 是事件处理里读取移除状态的无订阅版本。
+func p12BotRemovedNow(a *App) bool {
+	return p12StateOf(a).removed.Peek()
+}
+
+// p12RestoreBot 撤销本地「移除此 Bot」：只清本页 removed 标记，不重建或
+// 修改 Demo 联系人/会话，默认模拟集始终留在 Demo 中。
+func p12RestoreBot(a *App) {
+	st := p12StateOf(a)
+	st.removed.Set(false)
+	st.err.Set("")
+	st.notice.Set("已恢复 RoamBlocks 工程 Bot（仅本地示例）。")
+}
+
 // p12Draw 画主卡片里第 12 页的主体（顶栏 52px 由外壳/顶栏绘制）。
 func p12Draw(a *App) {
 	st := p12StateOf(a)
 	c := palette(false)
+	ui.Show(func() bool { return !st.removed.Get() }, func() {
+		p12SettingsView(a, st, c)
+	})
+	ui.Show(func() bool { return st.removed.Get() }, func() {
+		p12RemovedView(a, st, c)
+	})
+	p12DirViewDialog(a, st, c)
+}
+
+// p12SettingsView 是 Bot 设置表单主体。
+func p12SettingsView(a *App, st *p12State, c Colors) {
 	ui.ScrollView().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Padding(32, 40, 48),
@@ -239,6 +278,111 @@ func p12Draw(a *App) {
 			p12Head(a, st, c)
 			p12Rows(st, c)
 			p12Foot(a, st, c)
+		})
+	})
+}
+
+// p12RemovedView 是本地模拟移除后的空态：说明未删真实数据，并提供恢复
+// 示例 Bot 的入口（侧栏同时显示恢复行，标签暂时隐藏 Bot 标签）。
+func p12RemovedView(a *App, st *p12State, c Colors) {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Card),
+		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
+		s.Padding(32), s.Gap(12), s.Font(kitFontSans),
+	).Children(func() {
+		ui.Box().Style(
+			s.Width(48), s.Height(48), s.Radius(kitRadiusPill), s.NoShrink(true),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(c.Elevated),
+		).Children(func() {
+			icon("x", 22, c.Subtle)
+		})
+		ui.Text("已移除 RoamBlocks 工程 Bot").Style(kitTitleStyle(false), s.LineHeight(1.5))
+		ui.Text("仅本地模拟移除，未删除真实 Bot、会话或配置。默认示例数据仍保留，可随时恢复。").Style(
+			kitSubStyle(false), s.MaxWidth(440), s.TextAlign(s.Center),
+		)
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MarginTop(4)).Children(func() {
+			kitButton(false, kitBtnPrimary, "恢复示例 Bot", func() { p12RestoreBot(a) })
+		})
+	})
+}
+
+// p12DirEntries 是「项目目录」示例弹层里展示的合成条目，不来自真实文件系统。
+var p12DirEntries = []struct {
+	Icon string
+	Name string
+	Meta string
+}{
+	{"folder", "apps/desktop/", "示例目录"},
+	{"folder", "docs/", "示例目录"},
+	{"folder", "scripts/", "示例目录"},
+	{"file-code", "AGENTS.md", "示例文件"},
+	{"file-code", "TASKS.md", "示例文件"},
+}
+
+// p12DirViewDialog 是菜单「打开项目目录」的本地示例目录弹层：展示当前配置
+// 目录与合成条目，并可直接定位到 10 页（工作区文件与 Diff，示例）；不调用
+// 文件系统、不打开系统文件管理器。
+func p12DirViewDialog(a *App, st *p12State, c Colors) {
+	ui.Dialog(st.dirViewOpen, func(panel ui.Element) {
+		panel.Label("示例项目目录").Style(
+			s.Width(440), s.Direction(s.Vertical), s.Padding(18), s.Gap(12),
+			s.Radius(16), s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
+			s.Font(kitFontSans),
+		)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+				icon("folder", 16, c.Ink)
+				ui.Text("项目目录（本地示例）").Style(
+					s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+					s.LineHeight(1.5), s.TextColor(c.Ink),
+				)
+			})
+			closeBtn := kitIconButton(false, false, "关闭目录弹层", func() { st.dirViewOpen.Set(false) }, func() {
+				icon("x", 16, c.Muted)
+			})
+			closeBtn.Style(s.Width(28), s.Height(28), s.Radius(kitRadiusSmall))
+		})
+		ui.Text(func() string { return "示例路径：" + st.dirViewPath.Get() }).Style(
+			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+		)
+		ui.Text("仅展示合成的示例目录内容，不读取真实文件系统，也不会打开系统文件管理器。").Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+		)
+		ui.Column().Style(
+			s.Width(s.Fill), s.Direction(s.Vertical), s.Padding(4), s.Gap(1),
+			s.Radius(10), s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Line),
+		).Children(func() {
+			for _, entry := range p12DirEntries {
+				e := entry
+				ui.Row().Style(
+					s.Width(s.Fill), s.Height(28), s.Direction(s.Horizontal), s.Align(s.Center),
+					s.Gap(8), s.Padding(0, 8), s.Radius(6),
+				).Children(func() {
+					icon(e.Icon, 14, c.Muted)
+					ui.Text(e.Name).Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.TextColor(c.Ink),
+					)
+					ui.Text(e.Meta).Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.TextColor(c.Subtle), s.NoWrap(true),
+					)
+				})
+			}
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.MarginTop(2),
+		).Children(func() {
+			files := kitButtonWith(false, kitBtnSecondary, "在文件页查看（示例）", func() {
+				st.dirViewOpen.Set(false)
+				a.GoTo(10)
+			}, func() {
+				icon("folder", 13, c.Muted)
+				ui.Text("在文件页查看（示例）")
+			})
+			_ = files
+			kitButton(false, kitBtnPrimary, "关闭", func() { st.dirViewOpen.Set(false) })
 		})
 	})
 }

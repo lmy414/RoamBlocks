@@ -360,6 +360,8 @@ func tabsTopChrome(a *App) {
 		page := a.Page()
 		st := tabsStateFor(a)
 		_ = st.rev.Get()
+		// Follow a local demo Bot removal/restore from page 12 (#81).
+		_ = p12BotRemoved(a)
 		tabsDrawTop(a, page, st)
 	})
 }
@@ -422,6 +424,10 @@ func tabsDrawTop(a *App, page int, st *tabsState) {
 						}
 						for _, sess := range sessions {
 							if sess == nil || sess.Kind == SessionKindMio {
+								continue
+							}
+							// A locally removed demo Bot (#81) hides its tab until restored.
+							if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
 								continue
 							}
 							if tabsClosable(sess.Kind) && st.closed[sess.ID] {
@@ -646,6 +652,9 @@ func tabsBuildPlusMenu(a *App, m *ui.Menu) {
 	var closed []*Session
 	for _, sess := range d.Tabs() {
 		if sess == nil {
+			continue
+		}
+		if sess.Kind == SessionKindBot && p12BotRemovedNow(a) {
 			continue
 		}
 		if tabsClosable(sess.Kind) && st.closed[sess.ID] && sess.ID != active {
