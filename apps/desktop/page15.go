@@ -11,6 +11,7 @@ package main
 // 内存模拟状态：不联网、不读写文件，也不保存或回显真实凭据。
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -82,6 +83,14 @@ type p15State struct {
 	remind80       *ui.Signal[bool]
 	pauseOverspend *ui.Signal[bool]
 
+	// 用量预算输入与保存反馈（#143），数值本身保存在共享用量账本。
+	budgetInput     *ui.Signal[string]
+	budgetMsg       *ui.Signal[string]
+	budgetErr       *ui.Signal[bool]
+	taskBudgetInput *ui.Signal[string]
+	taskBudgetMsg   *ui.Signal[string]
+	taskBudgetErr   *ui.Signal[bool]
+
 	edOpen   *ui.Signal[bool]
 	edMode   int
 	edID     string
@@ -95,23 +104,31 @@ type p15State struct {
 
 func newP15State(a *App) *p15State {
 	c := (*ModelConfig)(nil)
+	usage := defaultUsageLedger()
 	if a != nil {
 		c = a.Demo().ensureModelConfig()
+		usage = a.Demo().ensureUsage()
 	}
 	if c == nil {
 		c = newModelConfig()
 	}
 	return &p15State{
-		providers:      append([]ModelProvider(nil), c.Providers...),
-		version:        ui.NewSignal(0),
-		remind80:       ui.NewSignal(c.Remind80),
-		pauseOverspend: ui.NewSignal(c.PauseOverspend),
-		edOpen:         ui.NewSignal(false),
-		edName:         ui.NewSignal(""),
-		edURL:          ui.NewSignal(""),
-		edModels:       ui.NewSignal(""),
-		edKey:          ui.NewSignal(""),
-		edTried:        ui.NewSignal(false),
+		providers:       append([]ModelProvider(nil), c.Providers...),
+		version:         ui.NewSignal(0),
+		remind80:        ui.NewSignal(c.Remind80),
+		pauseOverspend:  ui.NewSignal(c.PauseOverspend),
+		budgetInput:     ui.NewSignal(strconv.FormatInt(usage.MonthlyBudgetTokens, 10)),
+		budgetMsg:       ui.NewSignal(""),
+		budgetErr:       ui.NewSignal(false),
+		taskBudgetInput: ui.NewSignal(strconv.FormatInt(usage.DefaultTaskBudgetTokens, 10)),
+		taskBudgetMsg:   ui.NewSignal(""),
+		taskBudgetErr:   ui.NewSignal(false),
+		edOpen:          ui.NewSignal(false),
+		edName:          ui.NewSignal(""),
+		edURL:           ui.NewSignal(""),
+		edModels:        ui.NewSignal(""),
+		edKey:           ui.NewSignal(""),
+		edTried:         ui.NewSignal(false),
 	}
 }
 
@@ -444,6 +461,7 @@ func p15Draw(a *App) {
 			p15Head(st, c)
 			p15Providers(st, c)
 			p15Budget(a, st, c)
+			p15UsageDetails(a, c)
 		})
 	})
 	p15EditorDialog(a, st, c)
@@ -517,11 +535,16 @@ func p15ProviderRow(st *p15State, p p15Provider, c Colors) {
 	})
 }
 
-// p15Budget 是「月度预算与熔断」分区：用量条与两个开关。
+// p15Budget 是「月度预算与熔断」分区：由共享用量账本计算的用量条、
+// 月度与任务预算设置、80% 提醒和超额暂停开关、暂停记录与解除入口。
 func p15Budget(a *App, st *p15State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "月度预算与熔断").Style(s.LineHeight(1.5))
-		p15Usage(c)
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			p15Usage(a, c)
+			p15UsageNotice(a, c)
+		})
 		p15ToggleRow("80% 用量提醒", "达到阈值时在顶栏轻提示，不中断当前任务", st.remind80, func(v bool) {
 			if a != nil {
 				cfg := a.Demo().ensureModelConfig()
@@ -540,11 +563,35 @@ func p15Budget(a *App, st *p15State, c Colors) {
 				}
 			}
 		}, c)
+		p15BudgetSettingRow(a, st, "月度预算", "超出上限后按下方开关暂停后台巡检；仍保留日常对话与手动触发",
+			st.budgetInput, "月度预算（Token）", "保存月度预算", st.budgetMsg, st.budgetErr,
+			func(a *App, limit int64) error { return a.Demo().SetMonthlyBudgetTokens(limit) },
+			"已保存月度预算：", c)
+		p15BudgetSettingRow(a, st, "任务默认预算", "单个任务覆盖执行、返工与审查；可按任务单独覆盖",
+			st.taskBudgetInput, "任务默认预算（Token）", "保存任务预算", st.taskBudgetMsg, st.taskBudgetErr,
+			func(a *App, limit int64) error { return a.Demo().SetDefaultTaskBudgetTokens(limit) },
+			"已保存任务预算：", c)
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			p15BudgetHolds(a, c)
+		})
 	})
 }
 
-// p15Usage 是本月已用额度的 42% 进度条和重置说明。
-func p15Usage(c Colors) {
+// p15Usage 是本月已用额度的计算进度条、分类构成和估算费用，数字全部来自
+// 共享用量账本与月度预算，不在页面里写死。
+func p15Usage(a *App, c Colors) {
+	d := a.Demo()
+	status := d.MonthlyBudgetStatus()
+	sum := d.UsageMonthlySummary()
+	fraction := float32(status.Percent) / 100
+	meterNow := status.Percent
+	if meterNow < 0 {
+		meterNow = 0
+	}
+	if meterNow > 100 {
+		meterNow = 100
+	}
 	ui.Column().Style(
 		s.Width(s.Fill), s.Padding(16, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
@@ -555,16 +602,326 @@ func p15Usage(c Colors) {
 				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text("42% · 12.6M / 30M tokens").Style(
+			ui.Text(fmt.Sprintf("%d%% · %s / %s tokens", status.Percent,
+				UsageFormatTokens(status.UsedTokens), UsageFormatTokens(status.LimitTokens))).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Muted), s.FontFeatures("tnum"),
 			)
 		})
-		meter := kitMeter(false, 0.42)
-		meter.Style(s.MarginTop(10)).Role(ui.RoleMeter).Label("本月已用额度").Range(0, 100, 42)
-		ui.Text("重置日期：下月 1 日 · 日常对话 4.1M · 统筹与审查 8.5M").Style(
+		meter := kitMeter(false, fraction)
+		meter.Style(s.MarginTop(10)).Role(ui.RoleMeter).Label("本月已用额度").Range(0, 100, meterNow)
+		ui.Text("重置日期：下月 1 日 · "+p15UsageBreakdown(d)+" · 估算费用 "+UsageFormatCost(sum.CostMicros)).Style(
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 			s.TextColor(c.Subtle), s.MarginTop(8), s.FontFeatures("tnum"),
+		)
+	})
+}
+
+// p15UsageBreakdown 汇总当前月份按日常对话、任务执行、统筹与审查分类的 Token。
+func p15UsageBreakdown(d *Demo) string {
+	chat, exec, review := d.UsageCategoryTotals()
+	parts := make([]string, 0, 3)
+	if chat > 0 {
+		parts = append(parts, "日常对话 "+UsageFormatTokens(chat))
+	}
+	if exec > 0 {
+		parts = append(parts, "任务执行 "+UsageFormatTokens(exec))
+	}
+	if review > 0 {
+		parts = append(parts, "统筹与审查 "+UsageFormatTokens(review))
+	}
+	if len(parts) == 0 {
+		return "暂无用量"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// p15UsageNotice 显示当前生效的 80% 提醒或超限提示；没有提醒时不占空间。
+func p15UsageNotice(a *App, c Colors) {
+	rem := a.Demo().UsageReminder()
+	if strings.TrimSpace(rem.Text) == "" {
+		return
+	}
+	tone := kitToneWarn
+	if rem.Level == UsageLevelError {
+		tone = kitToneErr
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+		s.Padding(10, 0), s.PaddingLeft(12), s.PaddingRight(12), s.Radius(kitRadiusSmall),
+		s.Background(c.Well),
+	).Children(func() {
+		kitDot(false, tone)
+		ui.Text(rem.Text).Style(
+			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+			s.LineHeight(1.5), s.TextColor(kitToneText(false, tone)), s.FontFeatures("tnum"),
+		)
+	})
+}
+
+// p15BudgetSettingRow 是一行预算设置：左侧标题说明与保存反馈，右侧输入与保存按钮。
+func p15BudgetSettingRow(a *App, st *p15State, title, desc string, input *ui.Signal[string],
+	fieldLabel, btnLabel string, msg *ui.Signal[string], msgErr *ui.Signal[bool],
+	save func(*App, int64) error, okPrefix string, c Colors) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+		s.Justify(s.SpaceBetween), s.Gap(16), s.Wrap(true),
+		s.Padding(12, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Text(title).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text(desc).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle), s.MarginTop(3),
+			)
+			ui.Dynamic(func() {
+				text := msg.Get()
+				if strings.TrimSpace(text) == "" {
+					return
+				}
+				col := kitToneText(false, kitToneOK)
+				if msgErr.Get() {
+					col = kitToneText(false, kitToneErr)
+				}
+				ui.Text(text).Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(col), s.FontFeatures("tnum"),
+				)
+			})
+		})
+		ui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+		).Children(func() {
+			in := kitInput(false, input, "30000000")
+			in.Label(fieldLabel)
+			in.Style(s.Width(126))
+			in.OnSubmit(func() { p15SaveBudget(a, input, msg, msgErr, save, okPrefix) })
+			kitButton(false, kitBtnSecondary, btnLabel, func() {
+				p15SaveBudget(a, input, msg, msgErr, save, okPrefix)
+			})
+		})
+	})
+	_ = st
+}
+
+// p15SaveBudget 校验并保存一行预算输入；失败保留原值并显示错误，不写账本。
+func p15SaveBudget(a *App, input *ui.Signal[string], msg *ui.Signal[string], msgErr *ui.Signal[bool],
+	save func(*App, int64) error, okPrefix string) {
+	if input == nil {
+		return
+	}
+	raw := strings.TrimSpace(input.Get())
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit <= 0 || limit > 1_000_000_000_000 {
+		if msgErr != nil {
+			msgErr.Set(true)
+		}
+		if msg != nil {
+			msg.Set("请输入大于 0 的整数 Token")
+		}
+		return
+	}
+	if a != nil && save != nil {
+		if err := save(a, limit); err != nil {
+			if msgErr != nil {
+				msgErr.Set(true)
+			}
+			if msg != nil {
+				msg.Set("预算未保存：" + err.Error())
+			}
+			return
+		}
+	}
+	input.Set(strconv.FormatInt(limit, 10))
+	if msgErr != nil {
+		msgErr.Set(false)
+	}
+	if msg != nil {
+		msg.Set(okPrefix + UsageFormatTokens(limit) + " tokens")
+	}
+}
+
+// p15BudgetHolds 列出当前仍生效的预算暂停，并提供人工解除后继续的入口。
+func p15BudgetHolds(a *App, c Colors) {
+	holds := a.Demo().ActiveBudgetHolds()
+	if len(holds) == 0 {
+		return
+	}
+	for _, hold := range holds {
+		if hold == nil {
+			continue
+		}
+		hold := hold
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+			s.Justify(s.SpaceBetween), s.Gap(16), s.Padding(10, 0),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8)).Children(func() {
+				kitDot(false, kitToneErr)
+				ui.Text(hold.Reason).Style(
+					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+					s.LineHeight(1.5), s.TextColor(kitToneText(false, kitToneErr)), s.FontFeatures("tnum"),
+				)
+			})
+			label := "解除暂停"
+			if hold.Scope == BudgetScopeMonth {
+				label = "解除月度暂停"
+			} else if hold.Scope == BudgetScopeTask {
+				label = "解除任务暂停 " + hold.Key
+			}
+			kitButton(false, kitBtnSecondary, label, func() {
+				a.Demo().ReleaseBudgetHold(hold.Scope, hold.Key)
+			})
+		})
+	}
+}
+
+// p15UsageDetails 汇总任务逐轮用量与会话/项目用量，全部读取共享用量账本。
+func p15UsageDetails(a *App, c Colors) {
+	ui.Dynamic(func() {
+		_ = a.DemoVersion().Get()
+		p15TaskUsageSection(a, c)
+		p15BucketUsageSection(a, c)
+	})
+}
+
+func p15TaskUsageSection(a *App, c Colors) {
+	d := a.Demo()
+	items := d.TaskUsageSummaries()
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		kitSectionTitle(false, "任务用量与轮次").Style(s.LineHeight(1.5))
+		if len(items) == 0 {
+			ui.Text("暂无任务用量记录。").Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle), s.Padding(12, 0),
+			)
+			return
+		}
+		for _, ts := range items {
+			ts := ts
+			ui.Column().Style(
+				s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(4),
+				s.Padding(12, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+			).Children(func() {
+				title := ts.TaskID
+				if strings.TrimSpace(ts.TaskTitle) != "" {
+					title += " " + ts.TaskTitle
+				}
+				meta := fmt.Sprintf("%s · 估算 %s · %d 次",
+					UsageFormatTokens(ts.Summary.TotalTokens), UsageFormatCost(ts.Summary.CostMicros), ts.Summary.Calls)
+				if ts.ReworkRounds > 0 {
+					meta += fmt.Sprintf(" · 返工 %d 轮", ts.ReworkRounds)
+				}
+				if ts.ReviewRounds > 0 {
+					meta += fmt.Sprintf(" · 审查 %d 次", ts.ReviewRounds)
+					if ts.ReviewReturned > 0 {
+						meta += fmt.Sprintf("（退回 %d）", ts.ReviewReturned)
+					}
+				}
+				ui.Row().Style(
+					s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(12),
+				).Children(func() {
+					ui.Text(title).Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+						s.LineHeight(1.5), s.TextColor(c.Ink),
+					)
+					ui.Text(meta).Style(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+						s.TextColor(c.Muted), s.FontFeatures("tnum"),
+					)
+				})
+				for _, rd := range ts.Rounds {
+					for _, rec := range rd.Records {
+						if rec == nil {
+							continue
+						}
+						line := p15UsageRecordLine(rd.Round, rec)
+						ui.Text(line).Style(
+							s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+							s.TextColor(c.Subtle), s.FontFeatures("tnum"),
+						)
+					}
+				}
+			})
+		}
+	})
+}
+
+func p15UsageRecordLine(round int, rec *UsageRecord) string {
+	phase := UsagePhaseLabel(rec.Phase)
+	if rec.Failed {
+		return fmt.Sprintf("第 %d 轮%s · %s · 失败请求（不计费）", roundAtLeastOne(round), phase, rec.Model)
+	}
+	effort := EffortLabel(rec.Effort)
+	if effort == "" {
+		effort = rec.Effort
+	}
+	line := fmt.Sprintf("第 %d 轮%s · %s · %s · %s · %s · 估算 %s",
+		roundAtLeastOne(round), phase, rec.Model, effort,
+		UsageFormatDuration(rec.DurationMs), UsageFormatTokens(rec.TotalTokens), UsageFormatCost(rec.CostMicros))
+	if rec.Phase == UsagePhaseReview {
+		switch rec.Verdict {
+		case "pass":
+			line += " · 通过"
+		case "return":
+			line += " · 退回"
+		}
+	}
+	return line
+}
+
+func p15BucketUsageSection(a *App, c Colors) {
+	d := a.Demo()
+	sessions := d.SessionUsageSummaries()
+	projects := d.ProjectUsageSummaries()
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		kitSectionTitle(false, "会话与项目用量").Style(s.LineHeight(1.5))
+		if len(sessions) == 0 && len(projects) == 0 {
+			ui.Text("暂无会话或项目用量记录。").Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle), s.Padding(12, 0),
+			)
+			return
+		}
+		for _, b := range sessions {
+			b := b
+			p15BucketUsageRow("会话", b, c)
+		}
+		for _, b := range projects {
+			b := b
+			p15BucketUsageRow("项目", b, c)
+		}
+	})
+}
+
+func p15BucketUsageRow(kind string, b UsageBucket, c Colors) {
+	sum := b.Summary
+	meta := fmt.Sprintf("%s · %s · 估算 %s · %d 次（手动 %d / 后台 %d）",
+		UsageFormatTokens(sum.TotalTokens), UsageFormatDuration(int(sum.DurationMs)),
+		UsageFormatCost(sum.CostMicros), sum.Calls, sum.ManualCalls, sum.BackgroundCalls)
+	ui.Column().Style(
+		s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(3),
+		s.Padding(10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(12),
+		).Children(func() {
+			ui.Text(kind+" · "+b.Label).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
+				s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text(meta).Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Muted), s.FontFeatures("tnum"),
+			)
+		})
+		ui.Text(UsageSummaryModelsText(sum)).Style(
+			s.Font(kitFontMono), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+			s.TextColor(c.Subtle),
 		)
 	})
 }

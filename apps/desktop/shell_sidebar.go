@@ -927,6 +927,37 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 	})
 }
 
+// drawMobileDrawerSearchRow is the narrow drawer's touch-height 搜索 entry.
+// It mirrors the desktop .search-row (search icon, label and ⌘K hint) and opens
+// the same in-place command palette. Focusing the row before opening makes a
+// cancelled palette return the focus to this entry while the drawer stays open.
+func drawMobileDrawerSearchRow(a *App, th shellColors) {
+	p := th.p
+	search := ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Height(kitTouchHeight), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(0, 10),
+		s.Radius(kitRadiusInner),
+		s.Background(p.Hover()), s.TextColor(p.Subtle),
+		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+		s.Cursor(s.CursorPointer), shellHoverMotion,
+		s.Hover(s.Background(p.Active()), s.TextColor(p.Ink)),
+	)).Label("搜索").Role(ui.RoleButton).Focusable()
+	search = search.OnClick(func() {
+		search.Focus()
+		a.openPalette()
+	})
+	search.Children(func() {
+		shellIconSlot(18, func() { icon("search", 18, p.Subtle) })
+		ui.Row().Style(s.Of(
+			s.MarginLeft(10), s.Grow(1), s.MinWidth(0),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		)).Children(func() {
+			ui.Text("搜索").Style(s.NoWrap(true))
+			ui.Text("⌘K").Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
+		})
+	})
+}
+
 // drawMobileDrawer is the narrow session drawer: a 84vw (at most 360px)
 // panel over a 52% scrim, opened by the header menu button. DialogBase keeps
 // the keyboard in the drawer, closes it on Escape or a press on the scrim,
@@ -947,7 +978,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(s.RGBA(0, 0, 0, 0.52)),
 			s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Stretch),
-		))
+		)).OverlayShortcut(ui.Cmd, ui.KeyK, a.openPalette)
 		panel.Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width * 0.84
@@ -989,6 +1020,8 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				)).Label("关闭菜单").Role(ui.RoleButton).Focusable().OnClick(closeDrawer)
 				closeBtn.Children(func() { icon("x", 18, p.Muted) })
 			})
+
+			drawMobileDrawerSearchRow(a, th)
 
 			ui.Dynamic(func() {
 				workspaceWatch(a)
