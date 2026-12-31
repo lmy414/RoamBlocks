@@ -559,7 +559,7 @@ func notificationBudgetItems(d *Demo) []Notification {
 			Kind:     NotificationKindBudget,
 			Severity: NotificationSeverityWarn,
 			Title:    fmt.Sprintf("本月用量已达 %d%%", monthly.Percent),
-			Body: fmt.Sprintf("已使用 %s / %s tokens，达到 80%% 提醒阈值，可在 15 页用量与预算调整。",
+			Body: fmt.Sprintf("已使用 %s / %s tokens，达到 80%% 提醒阈值，可在「设置 → 用量与预算」调整。",
 				UsageFormatTokens(monthly.UsedTokens), UsageFormatTokens(monthly.LimitTokens)),
 			Time: "最近",
 			Source: NotificationSource{
@@ -577,19 +577,19 @@ func notificationBudgetItems(d *Demo) []Notification {
 		switch {
 		case monthly.Held:
 			if monthly.State == BudgetStateExceeded {
-				body += "后台执行已暂停，可在 15 页用量与预算解除。"
+				body += "后台执行已暂停，可在「设置 → 用量与预算」解除。"
 			} else {
 				title = "月度预算暂停仍生效"
-				body = "月度预算已调整，但暂停记录仍生效，后台执行已暂停，可在 15 页用量与预算解除。"
+				body = "月度预算已调整，但暂停记录仍生效，后台执行已暂停，可在「设置 → 用量与预算」解除。"
 			}
 		case monthly.State == BudgetStateExceeded && monthly.Released:
 			title = "本月用量超出预算 · 已解除暂停"
 			severity = NotificationSeverityWarn
 			body += "站长已人工解除暂停，后台执行已恢复，用量仍超出模拟预算。"
 		case monthly.State == BudgetStateExceeded && !cfg.PauseOverspend:
-			body += "当前设置不会暂停后台执行，可在 15 页用量与预算调整。"
+			body += "当前设置不会暂停后台执行，可在「设置 → 用量与预算」调整。"
 		default:
-			body += "后台请求将被暂停，可在 15 页用量与预算调整。"
+			body += "后台请求将被暂停，可在「设置 → 用量与预算」调整。"
 		}
 		items = append(items, Notification{
 			ID:       "budget:month:" + month + ":over",
@@ -623,15 +623,15 @@ func notificationBudgetItems(d *Demo) []Notification {
 			UsageFormatTokens(status.LimitTokens), status.Percent)
 		switch {
 		case status.Held:
-			body += "该任务后台执行已暂停，可在 15 页用量与预算解除。"
+			body += "该任务后台执行已暂停，可在「设置 → 用量与预算」解除。"
 		case status.State == BudgetStateExceeded && status.Released:
 			title = name + " 预算超出上限 · 已解除暂停"
 			severity = NotificationSeverityWarn
 			body += "站长已人工解除暂停，该任务后台执行已恢复，用量仍超出模拟预算。"
 		case status.State == BudgetStateExceeded:
-			body += "该任务后台执行将被暂停，可在 15 页用量与预算调整。"
+			body += "该任务后台执行将被暂停，可在「设置 → 用量与预算」调整。"
 		default:
-			body += "该任务后台执行仍受预算暂停记录限制，可在 15 页用量与预算解除。"
+			body += "该任务后台执行仍受预算暂停记录限制，可在「设置 → 用量与预算」解除。"
 		}
 		items = append(items, Notification{
 			ID:       "budget:task:" + normalizeTaskID(task.ID),
@@ -1098,7 +1098,13 @@ func (c *NotificationCenter) Locate(id string) bool {
 	a := c.app
 	src := n.Source
 	c.Close()
-	if n.Kind == NotificationKindApproval && src.ApprovalID != "" {
+	if src.ApprovalID != "" && (n.Kind == NotificationKindApproval || n.Kind == NotificationKindResult) {
+		if p14FocusApproval(a, src.ApprovalID) {
+			return notificationGoPage(a, 14)
+		}
+		if n.Kind == NotificationKindApproval {
+			return false
+		}
 		return notificationGoPage(a, 14)
 	}
 	if src.SessionID != "" {
@@ -1124,6 +1130,9 @@ func (c *NotificationCenter) Locate(id string) bool {
 		return true
 	}
 	if src.PlanID != "" {
+		if !p06FocusPlan(a, src.PlanID) {
+			return false
+		}
 		return notificationGoPage(a, 6)
 	}
 	if src.Page > 0 {

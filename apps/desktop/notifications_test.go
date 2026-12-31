@@ -8,6 +8,8 @@ package main
 
 import (
 	"encoding/json"
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -807,6 +809,9 @@ func TestNotificationWiredUsageBudgetAndRelease(t *testing.T) {
 	if !strings.Contains(over.Body, "后台请求将被暂停") {
 		t.Errorf("超额未暂停前文案不符：%q", over.Body)
 	}
+	if !strings.Contains(over.Body, "设置 → 用量与预算") || strings.Contains(over.Body, "15 页") {
+		t.Errorf("超额提醒应指向用户入口而非页码：%q", over.Body)
+	}
 
 	// 后台请求触发预算暂停记录，同一编号更新为已暂停。
 	if _, dec := d.RecordUsageCall(UsageCall{
@@ -1068,4 +1073,259 @@ func TestNotificationTargetDeletionAndNarrowLayout(t *testing.T) {
 		t.Fatal("窄窗关闭后通知面板仍打开")
 	}
 	checkViewClean(t, tn)
+}
+
+func notifClickPanelScroll(t *testing.T, tt *ui.Tester, label string, width, height float32) error {
+	t.Helper()
+	var err error
+	for i := 0; i < 40; i++ {
+		tt.Frame()
+		if err = tt.Click(label); err == nil {
+			tt.Frame()
+			return nil
+		}
+		tt.Scroll(ui.Point{X: width / 2, Y: height / 2}, 0, 120)
+	}
+	return err
+}
+
+func notifBoundsVisible(b ui.Rect, width, height float32) bool {
+	if b.W <= 0 || b.H <= 0 {
+		return false
+	}
+	return b.X >= 0 && b.Y >= 0 && b.X+b.W <= width && b.Y+b.H <= height
+}
+
+func TestNotificationLocatePlanUsesStableIDScrollAndSamePage(t *testing.T) {
+	// 验收复现路径：390×480 从通知面板定位计划，目标计划必须滚动到可见区，
+	// 且实际开关与编辑按钮都可点可见。
+	const width, height float32 = 390, 480
+	a := NewApp()
+	tt := testerFor(t, a, width, height)
+	tt.Frame()
+	if err := tt.Click("通知"); err != nil {
+		t.Fatalf("打开通知失败：%v", err)
+	}
+	tt.Frame()
+	const target = "周报摘要与待验收汇总"
+	if err := notifClickPanelScroll(t, tt, "定位来源：计划上次结果 · "+target, width, height); err != nil {
+		t.Fatalf("点击计划通知定位失败：%v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 6 || notificationCenterFor(a).IsOpen() {
+		t.Fatalf("计划定位后状态 = page %d open %v", a.Page(), notificationCenterFor(a).IsOpen())
+	}
+	if got := p06StateOf(a).focusPlanID.Peek(); got != "plan-weekly" {
+		t.Fatalf("定位计划 ID = %q，want plan-weekly", got)
+	}
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, target)
+	if !ok || !notifBoundsVisible(sw.Bounds, width, height) {
+		t.Fatalf("定位后计划开关不在可见区：%+v ok=%v", sw.Bounds, ok)
+	}
+	edit, ok := tt.AccessByRole(ui.RoleButton, "编辑："+target)
+	if !ok || !notifBoundsVisible(edit.Bounds, width, height) {
+		t.Fatalf("定位后计划编辑按钮不在可见区：%+v ok=%v", edit.Bounds, ok)
+	}
+	checkViewClean(t, tt)
+
+	// 同页定位也滚动到目标，不要求先离开第 6 页。
+	b := NewApp()
+	b.startAt(6)
+	tb := testerFor(t, b, width, height)
+	tb.Frame()
+	// 先把计划区滚到顶部，再通过通知面板定位最后一项计划。
+	if info, ok := tb.AccessNamed("计划与执行记录"); ok {
+		tb.Scroll(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2}, 0, -2000)
+		tb.Frame()
+	}
+	if err := tb.Click("通知"); err != nil {
+		t.Fatalf("同页打开通知失败：%v", err)
+	}
+	tb.Frame()
+	if err := notifClickPanelScroll(t, tb, "定位来源：计划上次结果 · "+target, width, height); err != nil {
+		t.Fatalf("同页点击计划定位失败：%v", err)
+	}
+	tb.Frame()
+	tb.Frame()
+	if b.Page() != 6 || p06StateOf(b).focusPlanID.Peek() != "plan-weekly" {
+		t.Fatalf("同页定位状态 = page %d focus %q", b.Page(), p06StateOf(b).focusPlanID.Peek())
+	}
+	sw2, ok := tb.AccessByRole(ui.RoleSwitch, target)
+	if !ok || !notifBoundsVisible(sw2.Bounds, width, height) {
+		t.Fatalf("同页定位后计划开关不在可见区：%+v ok=%v", sw2.Bounds, ok)
+	}
+	checkViewClean(t, tb)
+
+	// 计划已删除或不存在时定位安全失败，不能误跳到第 6 页。
+	c := NewApp()
+	tc := testerFor(t, c, 1000, 700)
+	tc.Frame()
+	cn := notificationCenterFor(c)
+	stale := Notification{
+		ID: "plan:deleted", Kind: NotificationKindPlan, Title: "计划上次结果 · 已删除计划",
+		Source: NotificationSource{PlanID: "deleted-plan", Page: 6, Detail: "定时计划"},
+	}
+	if !cn.Ingest(stale) {
+		t.Fatal("写入已删除计划事件失败")
+	}
+	if cn.Locate(stale.ID) {
+		t.Fatal("已删除计划不应定位成功")
+	}
+	tc.Frame()
+	if c.Page() != 1 {
+		t.Fatalf("已删除计划定位改变了页面：%d", c.Page())
+	}
+	// 已存在计划可定位，且同页再次定位不同计划时更新高亮并滚动。
+	d := c.Demo()
+	sched := scheduleStoreFor(c)
+	other, err := sched.CreatePlan("底部可见计划", scheduleKindOnce, "", sched.Now.Add(2*time.Hour), SessionMioMain, "mio", scheduleOutcomeOK)
+	if err != nil {
+		t.Fatalf("创建底部计划失败：%v", err)
+	}
+	_ = d
+	loc := Notification{ID: "plan:other", Kind: NotificationKindPlan, Title: "计划已执行 · 底部可见计划", Source: NotificationSource{PlanID: other.ID, Page: 6}}
+	if !cn.Ingest(loc) {
+		t.Fatal("写入可见计划事件失败")
+	}
+	if !cn.Locate(loc.ID) {
+		t.Fatal("定位新建计划失败")
+	}
+	tc.Frame()
+	tc.Frame()
+	if c.Page() != 6 || p06StateOf(c).focusPlanID.Peek() != other.ID {
+		t.Fatalf("新建计划定位状态 = page %d focus %q", c.Page(), p06StateOf(c).focusPlanID.Peek())
+	}
+	if sw, ok := tc.AccessByRole(ui.RoleSwitch, "底部可见计划"); !ok || !notifBoundsVisible(sw.Bounds, 1000, 700) {
+		t.Fatalf("新建计划未滚动到可见区：%+v ok=%v", sw.Bounds, ok)
+	}
+}
+
+func TestNotificationLocateApprovalByID(t *testing.T) {
+	const width, height float32 = 390, 480
+	a := NewApp()
+	tt := testerFor(t, a, width, height)
+	tt.Frame()
+	if err := tt.Click("通知"); err != nil {
+		t.Fatalf("打开通知失败：%v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("定位来源：待审批：新增独立终端依赖包"); err != nil {
+		t.Fatalf("点击审批通知定位失败：%v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 14 || a.Demo().Nav != NavUpdate || notificationCenterFor(a).IsOpen() {
+		t.Fatalf("审批定位状态 = page %d nav %q open %v", a.Page(), a.Demo().Nav, notificationCenterFor(a).IsOpen())
+	}
+	if got := p14StateFor(a).focusApprovalID.Peek(); got != "dependency-xterm" {
+		t.Fatalf("定位审批 ID = %q，want dependency-xterm", got)
+	}
+	approve, ok := tt.AccessByRole(ui.RoleButton, "批准 新增独立终端依赖包")
+	if !ok || !notifBoundsVisible(approve.Bounds, width, height) {
+		t.Fatalf("定位后对应审批按钮不在可见区：%+v ok=%v", approve.Bounds, ok)
+	}
+	checkViewClean(t, tt)
+
+	// 同页定位另一条审批，高亮 ID 切换且目标可见。
+	b := NewApp()
+	b.startAt(14)
+	tb := testerFor(t, b, width, height)
+	tb.Frame()
+	cn := notificationCenterFor(b)
+	cn.Open()
+	tb.Frame()
+	if err := notifClickPanelScroll(t, tb, "定位来源：待审批：正式环境热更新", width, height); err != nil {
+		t.Fatalf("同页点击热更新审批定位失败：%v", err)
+	}
+	tb.Frame()
+	tb.Frame()
+	if b.Page() != 14 || p14StateFor(b).focusApprovalID.Peek() != "hot-update-14" {
+		t.Fatalf("同页审批定位状态 = page %d focus %q", b.Page(), p14StateFor(b).focusApprovalID.Peek())
+	}
+	if btn, ok := tb.AccessByRole(ui.RoleButton, "拒绝 #14 正式环境热更新"); !ok || !notifBoundsVisible(btn.Bounds, width, height) {
+		t.Fatalf("同页定位后热更新审批按钮不可见：%+v ok=%v", btn.Bounds, ok)
+	}
+	checkViewClean(t, tb)
+
+	// 审批不存在时定位失败，不切页也不改高亮。
+	c := NewApp()
+	tc := testerFor(t, c, 900, 700)
+	tc.Frame()
+	cc := notificationCenterFor(c)
+	stale := Notification{ID: "approval:deleted", Kind: NotificationKindApproval, Title: "待审批：已删除", Source: NotificationSource{ApprovalID: "deleted-approval", Page: 14}}
+	if !cc.Ingest(stale) {
+		t.Fatal("写入已删除审批事件失败")
+	}
+	if cc.Locate(stale.ID) {
+		t.Fatal("不存在审批不应定位成功")
+	}
+	if c.Page() != 1 {
+		t.Fatalf("不存在审批定位改变了页面：%d", c.Page())
+	}
+}
+
+func TestNotificationCapture148(t *testing.T) {
+	out := strings.TrimSpace(os.Getenv("MIO_CAPTURE_148"))
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_148=<path.png> to write the issue 148 screenshot")
+	}
+	a := NewApp()
+	d := a.Demo()
+	w := sessionWorkspaceFor(a)
+	s := delegateSceneFor(a)
+	c := notificationCenterFor(a)
+	if err := w.SwitchTab(SessionMioMain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AppendIncomingReply(SessionBotMain, "后台模拟回复已到达。"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DelegateChat(DelegateChatRequest{
+		SessionID: SessionMioMain, ProjectID: ContactBotID,
+		Text: "交办：通知中心面板核对\n- 核对六类通知与定位", RequestKey: "capture-148",
+	})
+	if err != nil || res == nil || res.Task == nil {
+		t.Fatalf("交办失败：%v", err)
+	}
+	taskID := res.Task.ID
+	if !s.StartDelegatedTask(taskID) || !s.AdvanceDelegatedTask(taskID) || !s.ReviewDelegatedTaskRound(taskID, 1, true, "检查通过") {
+		t.Fatal("推进任务失败")
+	}
+	if err := d.SetMonthlyBudgetTokens(12_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if _, dec := d.RecordUsageCall(UsageCall{
+		RequestID: "capture:bg:over", SessionID: SessionMioMain, Role: RoleMain,
+		Phase: UsagePhaseBackground, Background: true, PromptTokens: 60, CompletionTokens: 6,
+	}); dec.Allowed {
+		t.Fatal("超额后台请求应被拒绝")
+	}
+	connectionStoreFor(a).SimulateOffline()
+	c.Open()
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	for _, want := range []string{"通知中心", "仅本地模拟，不发送系统通知", "会话未读 1", "审批 2", "计划 3", "执行结果 2", "超额 1", "异常 1"} {
+		if !tt.HasText(want) {
+			t.Fatalf("截图缺少 %q：%q", want, tt.Texts())
+		}
+	}
+	if dir := filepath.Dir(out); dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("创建截图目录失败：%v", err)
+		}
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatalf("创建截图文件失败：%v", err)
+	}
+	if err := png.Encode(f, tt.Image()); err != nil {
+		f.Close()
+		t.Fatalf("编码截图失败：%v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("关闭截图文件失败：%v", err)
+	}
+	checkViewClean(t, tt)
 }
