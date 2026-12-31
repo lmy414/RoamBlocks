@@ -18,7 +18,7 @@ func TestShortcutIntegrationSidebarSearchPaletteAndRestart(t *testing.T) {
 	path := filepath.Join(dir, "desktop-demo.json")
 
 	a := NewApp()
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	if ws == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}
@@ -115,7 +115,7 @@ func TestShortcutIntegrationSidebarSearchPaletteAndRestart(t *testing.T) {
 
 	// 重启恢复后，提示、面板显示和行为都使用保存的绑定。
 	a2 := NewApp()
-	ws2 := attachWorkspaceStore(a2, path)
+	ws2 := wsTestAttachOn(t, a2, path)
 	if ws2 == nil {
 		t.Fatal("attach reload returned nil")
 	}
@@ -145,7 +145,7 @@ func TestShortcutIntegrationSidebarSearchPaletteAndRestart(t *testing.T) {
 
 	// 窄窗抽屉的搜索入口显示并执行同一实际绑定。
 	a3 := NewApp()
-	ws3 := attachWorkspaceStore(a3, path)
+	ws3 := wsTestAttachOn(t, a3, path)
 	if ws3 == nil {
 		t.Fatal("attach narrow reload returned nil")
 	}

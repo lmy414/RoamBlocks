@@ -117,7 +117,7 @@ func TestShortcutPersistenceReloadAndWorkspaceReset(t *testing.T) {
 	path := filepath.Join(dir, "desktop-demo.json")
 
 	a := NewApp()
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	if ws == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}
@@ -167,7 +167,7 @@ func TestShortcutPersistenceReloadAndWorkspaceReset(t *testing.T) {
 
 	// 重启：同路径新 App 恢复用户修改与取消绑定。
 	a2 := NewApp()
-	ws2 := attachWorkspaceStore(a2, path)
+	ws2 := wsTestAttachOn(t, a2, path)
 	if ws2 == nil {
 		t.Fatal("attachWorkspaceStore reload returned nil")
 	}
@@ -213,7 +213,7 @@ func TestShortcutRestoreIgnoresConflictingBindings(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "desktop-demo.json")
 	a := NewApp()
-	ws := attachWorkspaceStore(a, path)
+	ws := wsTestAttachOn(t, a, path)
 	if ws == nil {
 		t.Fatal("attachWorkspaceStore returned nil")
 	}
@@ -254,7 +254,7 @@ func TestShortcutRestoreIgnoresConflictingBindings(t *testing.T) {
 	}
 
 	a2 := NewApp()
-	ws2 := attachWorkspaceStore(a2, path)
+	ws2 := wsTestAttachOn(t, a2, path)
 	if ws2 == nil {
 		t.Fatal("attach reload returned nil")
 	}
