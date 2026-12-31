@@ -3,184 +3,102 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
-	"flag"
-	"image"
-	"image/color"
-	"image/draw"
+	"fmt"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
-var genWinRes = flag.Bool("gen-winres", false, "regenerate Mio Windows icon assets, .syso files, and preview image")
+//go:generate go run gen_icon.go
 
-const mioV8EmblemSourcePath = "../../design/mio-ui/assets/mio-emblem-v8-1024.png"
+var mioExpectedIconSizes = []int{16, 24, 32, 48, 64, 128, 256}
 
-func loadMioV8EmblemSource(t *testing.T) image.Image {
-	t.Helper()
-	raw, err := os.ReadFile(mioV8EmblemSourcePath)
-	if err != nil {
-		t.Fatalf("read v8 emblem source %s: %v", mioV8EmblemSourcePath, err)
+func splitTestICOResources(src []byte) ([]byte, map[uint16][]byte, error) {
+	le := binary.LittleEndian
+	if len(src) < 6 || le.Uint16(src) != 0 || le.Uint16(src[2:]) != 1 {
+		return nil, nil, fmt.Errorf("invalid ICO header")
 	}
-	img, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("decode v8 emblem source: %v", err)
+	count := int(le.Uint16(src[4:]))
+	end := 6 + 16*count
+	if count == 0 || end > len(src) {
+		return nil, nil, fmt.Errorf("invalid ICO directory")
 	}
-	return img
-}
-
-func TestMain(m *testing.M) {
-	flag.Parse()
-	if *genWinRes {
-		if err := regenerateMioWinRes(); err != nil {
-			panic(err)
+	group := make([]byte, 6, 6+14*count)
+	copy(group, src[:6])
+	images := make(map[uint16][]byte, count)
+	for i := range count {
+		entry := src[6+16*i:]
+		size := int64(le.Uint32(entry[8:]))
+		off := int64(le.Uint32(entry[12:]))
+		if size == 0 || off < int64(end) || off+size > int64(len(src)) {
+			return nil, nil, fmt.Errorf("invalid ICO image %d offset or size", i+1)
 		}
-		os.Exit(0)
+		id := uint16(i + 1)
+		images[id] = src[off : off+size]
+		group = append(group, entry[:12]...)
+		group = le.AppendUint16(group, id)
 	}
-	os.Exit(m.Run())
-}
-
-func regenerateMioWinRes() error {
-	raw, err := os.ReadFile(mioV8EmblemSourcePath)
-	if err != nil {
-		return err
-	}
-	src, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	images, err := encodeMioICOImages(src)
-	if err != nil {
-		return err
-	}
-	ico, err := encodeMultiSizeICO(images)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile("assets/mio-app-icon.png", images[len(images)-1], 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile("assets/mio-app-icon.ico", ico, 0o644); err != nil {
-		return err
-	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		syso, err := buildMioWinResSyso(ico, arch)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile("rsrc_windows_"+arch+".syso", syso, 0o644); err != nil {
-			return err
-		}
-	}
-	preview := renderMioIconPreviewSheet(images)
-	var pbuf bytes.Buffer
-	if err := png.Encode(&pbuf, preview); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join("..", "..", "docs", "images", "desktop"), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join("..", "..", "docs", "images", "desktop", "issue-214.png"), pbuf.Bytes(), 0o644)
-}
-
-// renderMioIconPreviewSheet 把真实生成的 .ico 各尺寸绘制到浅色与深色对比底板上，
-// 供 issue-214.png 预览透明边缘与多尺寸清晰度。
-func renderMioIconPreviewSheet(images [][]byte) *image.RGBA {
-	const w, h = 920, 600
-	canvas := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(canvas, image.Rect(0, 0, w, h/2), &image.Uniform{color.RGBA{244, 245, 247, 255}}, image.Point{}, draw.Src)
-	draw.Draw(canvas, image.Rect(0, h/2, w, h), &image.Uniform{color.RGBA{24, 26, 32, 255}}, image.Point{}, draw.Src)
-
-	// 在浅色和深色半区分别绘制全部 7 个真实解码后的 ICO 尺寸（256..16）。
-	for row := range 2 {
-		x := 36
-		baseY := row*(h/2) + (h/2)/2
-		for i := len(images) - 1; i >= 0; i-- {
-			img, err := png.Decode(bytes.NewReader(images[i]))
-			if err != nil {
-				continue
-			}
-			sz := img.Bounds().Dx()
-			y := baseY - sz/2
-			draw.Draw(canvas, image.Rect(x, y, x+sz, y+sz), img, image.Point{}, draw.Over)
-			x += sz + 28
-		}
-	}
-	return canvas
+	return group, images, nil
 }
 
 func TestMioAppIconAssetsMatchSource(t *testing.T) {
-	src := loadMioV8EmblemSource(t)
-	images, err := encodeMioICOImages(src)
+	tmpDir := t.TempDir()
+	cmd := exec.Command("go", "run", "gen_icon.go", "-dir", tmpDir, "-preview", "")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go run gen_icon.go failed: %v\n%s", err, out)
+	}
+
+	for _, rel := range []string{
+		filepath.Join("assets", "mio-app-icon.png"),
+		filepath.Join("assets", "mio-app-icon.ico"),
+		"rsrc_windows_amd64.syso",
+		"rsrc_windows_arm64.syso",
+	} {
+		want, err := os.ReadFile(filepath.Join(tmpDir, rel))
+		if err != nil {
+			t.Fatalf("read generated %s: %v", rel, err)
+		}
+		got, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read committed %s: %v", rel, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s does not match deterministic generator output (run `go generate .`)", rel)
+		}
+	}
+
+	gotICO, err := os.ReadFile(filepath.Join("assets", "mio-app-icon.ico"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantICO, err := encodeMultiSizeICO(images)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	gotPNG, err := os.ReadFile("assets/mio-app-icon.png")
-	if err != nil {
-		t.Fatalf("read assets/mio-app-icon.png: %v", err)
-	}
-	if !bytes.Equal(gotPNG, images[len(images)-1]) {
-		t.Fatal("assets/mio-app-icon.png does not match deterministic v8 badge output (run go generate .)")
-	}
-
-	gotICO, err := os.ReadFile("assets/mio-app-icon.ico")
-	if err != nil {
-		t.Fatalf("read assets/mio-app-icon.ico: %v", err)
-	}
-	if !bytes.Equal(gotICO, wantICO) {
-		t.Fatal("assets/mio-app-icon.ico does not match deterministic v8 ICO output (run go generate .)")
-	}
-
-	// 核对 ICO 目录与每个尺寸的透明边缘和中心非空像素。
 	le := binary.LittleEndian
 	count := int(le.Uint16(gotICO[4:6]))
-	if count != len(mioWindowsIconSizes) {
-		t.Fatalf("ICO image count = %d, want %d", count, len(mioWindowsIconSizes))
+	if count != len(mioExpectedIconSizes) {
+		t.Fatalf("ICO image count = %d, want %d", count, len(mioExpectedIconSizes))
 	}
-	_, split, err := splitICOResources(gotICO)
+	_, split, err := splitTestICOResources(gotICO)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, sz := range mioWindowsIconSizes {
-		payload := split[uint16(i+1)]
-		decoded, err := png.Decode(bytes.NewReader(payload))
+	for i, sz := range mioExpectedIconSizes {
+		decoded, err := png.Decode(bytes.NewReader(split[uint16(i+1)]))
 		if err != nil {
 			t.Fatalf("decode ICO size %d: %v", sz, err)
 		}
 		if decoded.Bounds().Dx() != sz || decoded.Bounds().Dy() != sz {
 			t.Fatalf("ICO entry %d size = %dx%d, want %dx%d", i+1, decoded.Bounds().Dx(), decoded.Bounds().Dy(), sz, sz)
 		}
-		// 四个角必须是完全透明（透明边缘）。
 		for _, pt := range [][2]int{{0, 0}, {sz - 1, 0}, {0, sz - 1}, {sz - 1, sz - 1}} {
 			_, _, _, a := decoded.At(pt[0], pt[1]).RGBA()
 			if a != 0 {
 				t.Errorf("size %d corner (%d,%d) alpha = %d, want 0 (transparent edge)", sz, pt[0], pt[1], a)
 			}
 		}
-		// 中心徽章必须完全不透明。
 		_, _, _, ca := decoded.At(sz/2, sz/2).RGBA()
 		if ca != 0xffff {
 			t.Errorf("size %d center alpha = %d, want 65535", sz, ca)
-		}
-	}
-
-	for _, arch := range []string{"amd64", "arm64"} {
-		wantSyso, err := buildMioWinResSyso(wantICO, arch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		gotSyso, err := os.ReadFile("rsrc_windows_" + arch + ".syso")
-		if err != nil {
-			t.Fatalf("read rsrc_windows_%s.syso: %v", arch, err)
-		}
-		if !bytes.Equal(gotSyso, wantSyso) {
-			t.Fatalf("rsrc_windows_%s.syso does not match deterministic output (run go generate .)", arch)
 		}
 	}
 }

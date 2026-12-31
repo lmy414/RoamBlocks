@@ -36,16 +36,15 @@ func TestMioDesktopPEIconResources(t *testing.T) {
 		t.Fatalf("read .rsrc section: %v", err)
 	}
 
-	icoRaw, err := os.ReadFile("assets/mio-app-icon.ico")
+	icoRaw, err := os.ReadFile(filepath.Join("assets", "mio-app-icon.ico"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantGroup, wantImages, err := splitICOResources(icoRaw)
+	wantGroup, wantImages, err := splitTestICOResources(icoRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 解析 PE 资源目录：type -> id -> data。
 	resources := parsePEResources(t, raw, rsrc.VirtualAddress)
 	const (
 		rtIcon      = 3
@@ -61,7 +60,6 @@ func TestMioDesktopPEIconResources(t *testing.T) {
 	if !bytes.Equal(gotGroup, wantGroup) {
 		t.Fatal("PE RT_GROUP_ICON(1) does not match mio-app-icon.ico directory")
 	}
-
 	for id, wantImg := range wantImages {
 		gotImg, ok := resources[rtIcon][id]
 		if !ok {
@@ -71,14 +69,13 @@ func TestMioDesktopPEIconResources(t *testing.T) {
 			t.Fatalf("PE RT_ICON(%d) does not match mio-app-icon.ico image", id)
 		}
 	}
-	if _, ok := resources[rtManifest][1]; !ok {
-		t.Fatal("missing RT_MANIFEST id 1 in PE .rsrc")
+	if _, ok := resources[rtVersion]; ok {
+		t.Fatal("unexpected RT_VERSION in icon-only PE .rsrc")
 	}
-	if _, ok := resources[rtVersion][1]; !ok {
-		t.Fatal("missing RT_VERSION id 1 in PE .rsrc")
+	if _, ok := resources[rtManifest]; ok {
+		t.Fatal("unexpected RT_MANIFEST in icon-only PE .rsrc")
 	}
 
-	// 用 Win32 API 真实加载已构建 EXE 的资源模块并验证 LoadIconW(1) 与多尺寸 LoadImageW(1)。
 	k32 := syscall.NewLazyDLL("kernel32.dll")
 	u32 := syscall.NewLazyDLL("user32.dll")
 	loadLibraryExW := k32.NewProc("LoadLibraryExW")
