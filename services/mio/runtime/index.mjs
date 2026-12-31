@@ -171,11 +171,11 @@ export async function createRuntime(options = {}) {
 				const created = await live.invoke("create", { folder: binding.folder, model: choice }, signal);
 				session = created.session;
 				agent = created.agent;
-				db.bind(job, binding.scope, session, agent);
 			}
 			body = { session, agent, folder: binding.folder, model: choice, request };
 			await live.invoke("verify", { ...body, update: !recover }, signal);
 			ensure(!signal.aborted, "CANCELLED");
+			if (!binding.native) db.bind(job, binding.scope, session, agent);
 			context.emit({
 				type: "bound",
 				nativeSessionId: session,
@@ -183,12 +183,16 @@ export async function createRuntime(options = {}) {
 			});
 			task.body = body;
 			if (!recover) {
-				db.reserve(job, binding, choice);
 				await live.invoke("arm", { ...body, paths, write: job.grant.write }, signal);
 				armed = true;
-				submitting();
-				if (person) await live.submit(session, job.requestId, text, job.attachments, signal);
+				const begin = () => {
+					signal.throwIfAborted();
+					db.reserve(job, binding, choice);
+					submitting();
+				};
+				if (person) await live.submit(session, job.requestId, text, job.attachments, signal, begin);
 				else {
+					begin();
 					await live.invoke("send", { ...body, text }, signal);
 				}
 			}

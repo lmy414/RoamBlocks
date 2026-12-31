@@ -117,8 +117,13 @@ export function storage(options) {
 			config.root ? identity(config.root) : null,
 		]);
 		const row = db.prepare("SELECT * FROM bindings WHERE session=?").get(job.sessionId);
-		if (row) ensure(row.scope === scope && row.native === job.nativeSessionId, "CONFLICT");
-		else ensure(!job.nativeSessionId && !readonly, "FORBIDDEN");
+		if (row) {
+			const first =
+				!readonly &&
+				job.nativeSessionId === null &&
+				!db.prepare("SELECT 1 FROM requests WHERE session=?").get(job.sessionId);
+			ensure(row.scope === scope && (row.native === job.nativeSessionId || first), "CONFLICT");
+		} else ensure(!job.nativeSessionId && !readonly, "FORBIDDEN");
 		const request = db.prepare("SELECT * FROM requests WHERE request=?").get(job.requestId);
 		if (request) {
 			ensure(

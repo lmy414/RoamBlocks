@@ -201,7 +201,21 @@ test("实测 Pi 连接、私有会话、模型和原生回执", { skip: !piRoot,
 	assert.equal(calls.length, 0);
 	const task = job();
 	const events = [];
+	let original;
+	await assert.rejects(
+		live.run(task, {
+			signal: t.signal,
+			emit(event) {
+				original = event.nativeSessionId;
+				throw Error("绑定中断");
+			},
+		}),
+		{ beforeSubmit: true },
+	);
+	assert.equal(calls.length, 0);
+	await assert.rejects(live.run({ ...task, role: "main" }, context(t, task)), { beforeSubmit: true });
 	const reply = await live.run(task, context(t, task, events));
+	assert.equal(task.nativeSessionId, original);
 	assert.equal(reply.text, "本机回复");
 	assert.equal(calls.length, 1);
 	assert.equal(events[0].type, "bound");
@@ -337,7 +351,13 @@ test("附件、真实取消、授权拒绝与重复停止", { skip: !piRoot, tim
 		live.run(job({ attachments: [{ ...file, mime: "application/pdf" }] }), context(t, chat)),
 		{ code: "INVALID_ARGUMENT" },
 	);
+	const failed = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+	await assert.rejects(live.run(chat, context(t, chat)), { code: "UNAVAILABLE", beforeSubmit: true });
+	failed.mock.restore();
+	assert.equal(calls.length, 0);
+	const original = chat.nativeSessionId;
 	await live.run(chat, context(t, chat));
+	assert.equal(chat.nativeSessionId, original);
 	assert.ok(JSON.stringify(calls[0].messages).includes("附件核验数据"));
 	assert.ok(!calls[0].tools?.length);
 	const follow = job({ ...chat, attachments: [], progress: [{ taskId: "progress-only", state: "queued" }] });

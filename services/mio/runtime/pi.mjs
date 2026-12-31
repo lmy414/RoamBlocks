@@ -147,12 +147,14 @@ export async function connect(options) {
 			invoke,
 			close,
 			available: () => socket.readyState === 1,
-			async submit(session, requestId, text, attachments, signal) {
+			async submit(session, requestId, text, attachments, signal, submitting) {
 				await conversation(session, signal, async (feed, ctx) => {
 					const send = api.withTicks(feed, "send");
 					if (!send) throw Error("会话未授权");
 					const parts = [text];
 					for (const file of attachments) parts.push("\n", await upload(ctx, session, file));
+					signal.throwIfAborted();
+					submitting();
 					await send.submit({ parts, whenBusy: "followUp", requestId }, ctx);
 				});
 			},
