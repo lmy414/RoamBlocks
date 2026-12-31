@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mioBadge } from "../coordinator/attribution.ts";
+import { docsOnly } from "./checks.mjs";
 
 // All I/O belongs to the local operator. Neither the task agent nor this module gets credentials.
 const repo = "lmy414/RoamBlocks";
@@ -38,7 +39,7 @@ function validateTarget({ branch, issue, base, pr }, head) {
 function validate(job) {
 	const { head, reviewed, tested, title, uiImage } = job;
 	validateTarget(job, head);
-	check(reviewed === head && tested === head, "独立审查和本机隔离测试必须覆盖当前提交");
+	check(reviewed === head && tested === head, "独立审查和本机隔离检查必须覆盖当前提交");
 	check(typeof title === "string" && title.trim() && title.length <= 256 && !/\p{C}/u.test(title), "公开标题无效");
 	check(uiImage === undefined || (typeof uiImage === "string" && imageName.test(uiImage)), "截图路径无效");
 }
@@ -47,6 +48,9 @@ async function local(job, git) {
 	check((await git(["symbolic-ref", "HEAD"])).trim() === `refs/heads/${job.branch}`, "工作树分支已变化");
 	check((await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim() === job.head, "任务 HEAD 已变化");
 	check((await git(["merge-base", job.base, job.head])).trim() === job.base, "任务没有基于登记的主线提交");
+	if (job.docsOnly) {
+		check(await docsOnly((...args) => git(args), job.base, job.head), "纯文档检查回执与当前改动不符");
+	}
 	const status = await git([
 		"status",
 		"--porcelain=v1",
@@ -444,7 +448,7 @@ ${job.title}
 ${job.uiImage ? `\n## 改动后的界面截图\n\n打开项目直聊，查看隔离测试中的模拟对话。\n\n${image(job)}\n` : ""}
 ## 测了什么
 
-- [x] 当前提交已通过独立审查和本机隔离测试
+- [x] 当前提交已通过独立审查和本机隔离${job.docsOnly ? "检查（纯文档，免构建和测试）" : "测试"}
 - [x] 已通过全量门禁 \`node scripts/guard.mjs all\`
 
 ## 没测到什么
