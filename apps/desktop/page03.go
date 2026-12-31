@@ -16,6 +16,7 @@ package main
 // 任何命令、不热更新、不写入正式环境、不发送数据。
 
 import (
+	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -63,6 +64,7 @@ func init() {
 // p03Draw 画第 3 页主卡片内顶栏以下的内容：上下文条、可滚动的审查会话和底部
 // 输入器。输入器在静态分支里，不受审查消息的局部重画影响，打字时不会重建或失焦。
 func p03Draw(a *App) {
+	updateFlowBind(a)
 	c := palette(false)
 	d := a.Demo()
 	sess := d.Session(p03SessionID)
@@ -150,10 +152,14 @@ func p03Chat(a *App, c Colors, sess *Session) {
 			// 消息与确认卡不重画，底部输入器也始终留在原处。
 			ui.DynamicOn(func() string {
 				a.DemoVersion().Get()
-				if ap := a.Demo().Approval(p03ApprovalID); ap != nil {
-					return ap.Status
+				d := a.Demo()
+				status := ""
+				if ap := d.Approval(p03ApprovalID); ap != nil {
+					status = ap.Status
 				}
-				return ""
+				flow := d.UpdateFlowState()
+				return fmt.Sprintf("%s|%s|%s|%s|%d|%s|%v", status, flow.Phase, flow.Outcome,
+					flow.RequestID, flow.Attempts, flow.LastError, flow.Snoozed)
 			}, func(string) {
 				p03SeedMessages(a, c, sessionID)
 			})
@@ -224,7 +230,7 @@ func p03Block(a *App, c Colors, b Block) {
 	case BlockToolBlock:
 		p03ToolBlock(c, b)
 	case BlockProse:
-		p03Prose(c, b.Text)
+		p03Prose(c, p03ProseText(b.Text))
 	case BlockApproval:
 		ap := a.Demo().Approval(b.ApprovalID)
 		if ap != nil {
@@ -325,6 +331,21 @@ func p03ToolBlock(c Colors, b Block) {
 			})
 		}
 	})
+}
+
+// p03LegacyProse 与 p03LocalProse 是旧存档与新版 03 审查正文。显示时替换旧
+// 样例，避免旧档继续声称会改动正式环境。
+const (
+	p03LegacyProse = "键盘焦点与 1440×900 / 390×844 折叠复核已通过，可以热更新到当前窗口。该操作会改动正式环境，请确认后执行。"
+	p03LocalProse  = "键盘焦点与 1440×900 / 390×844 折叠复核已通过。这里只做本地模拟：批准后进入模拟执行，不执行真实命令，也不改动正式环境，只有模拟成功才更新版本与快照。"
+)
+
+// p03ProseText 把旧档审查正文替换为本地演示说明。
+func p03ProseText(text string) string {
+	if text == p03LegacyProse {
+		return p03LocalProse
+	}
+	return text
 }
 
 // p03Prose 画审查正文（.prose）：13px、行高 1.65、深色正文色 #E4E4E7；句子里的
@@ -442,15 +463,22 @@ func p03ApprovalCard(a *App, c Colors, ap *Approval) {
 			s.PaddingTop(10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line),
 		).Children(func() {
 			p03ApprovalLine(c, "目标命令", ap.Command, true, false)
-			p03ApprovalLine(c, "回退快照", ap.RollbackNote, false, true)
+			p03ApprovalLine(c, "回退快照", updateFlowRollbackNote(a.Demo()), false, true)
 			p03ApprovalLine(c, "影响范围", ap.Scope, false, false)
 		})
 
-		// 底部 .ap-foot：提示与待确认时的两个按钮。
-		hint := ap.Hint
-		if !pending {
-			hint = "本地演示：未执行任何命令"
+		flow := a.Demo().UpdateFlowState()
+		if pending || flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
+			updateOutcomeRow(false, a.Demo())
 		}
+		if !pending {
+			if text, tone := updateFlowStatus(a.Demo()); text != "" {
+				p03ExecutionStatus(c, text, tone, flow.Phase == UpdateFlowRunning)
+			}
+		}
+
+		// 底部 .ap-foot：提示与待确认时的两个按钮。
+		hint := updateFlowApprovalHint(pending)
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
 			s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true),
@@ -473,14 +501,39 @@ func p03ApprovalCard(a *App, c Colors, ap *Approval) {
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
 				).Children(func() {
 					kitButton(false, kitBtnSecondary, reject, func() {
-						a.Demo().ResolveApproval(id, false)
+						updateFlowReject(a, id)
 					})
 					kitButton(false, kitBtnPrimary, approve, func() {
-						a.Demo().ResolveApproval(id, true)
+						updateFlowApprove(a, id)
 					})
+				})
+			} else if flow.Phase == UpdateFlowFailed || flow.Phase == UpdateFlowStale {
+				kitButtonWith(false, kitBtnSecondary, "重试模拟执行", func() {
+					updateFlowRetry(a)
+				}, func() {
+					icon("rotate-ccw", 12, c.Muted)
+					ui.Text("重试模拟执行")
 				})
 			}
 		})
+	})
+}
+
+// p03ExecutionStatus 画审批之后的模拟执行结果行，把批准状态与执行结果分开。
+func p03ExecutionStatus(c Colors, text string, tone kitTone, running bool) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+	).Children(func() {
+		if running {
+			kitSpinRing()
+		} else {
+			kitDot(false, tone)
+		}
+		ui.Text(text).Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+			s.LineHeight(p03LineHeight), s.TextColor(kitToneText(false, tone)),
+			s.Grow(1), s.MinWidth(0),
+		)
 	})
 }
 
@@ -553,7 +606,7 @@ func p03MessageText(m *Message) string {
 	var parts []string
 	for _, b := range m.Blocks {
 		if b.Text != "" {
-			parts = append(parts, b.Text)
+			parts = append(parts, p03ProseText(b.Text))
 		}
 		if len(b.Output) > 0 {
 			parts = append(parts, strings.Join(b.Output, "\n"))
