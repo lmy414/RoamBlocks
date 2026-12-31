@@ -124,6 +124,9 @@ type Contact struct {
 	Name   string // "Mio" | "RoamBlocks 工程 Bot"
 	Kind   string // ContactKindMio | ContactKindBot
 	Avatar string // "mio" | "eng"
+
+	// 项目 Bot 的资料、目录、权限、四角色与监听状态；Mio 为 nil。见 project_model.go。
+	Profile *ProjectProfile `json:"profile,omitempty"`
 }
 
 // Session 是一条会话；草稿、消息、模型和右栏页签都按会话保存。
@@ -143,6 +146,11 @@ type Session struct {
 	TaskLink    string // 上下文条任务链接文字
 	PaneTab     string // 右栏页签：board/history/browser/terminal/files；空表示无右栏
 	Messages    []*Message
+
+	// 身份会话模型（#129）。初始五个会话按 Kind 推断，新会话显式写入。
+	Role     string `json:"role,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
+	ParentID string `json:"parentId,omitempty"`
 }
 
 // Message 是会话中的一条消息。Origin 区分定稿示例与本地新增内容。
@@ -364,6 +372,10 @@ type Demo struct {
 	nextMsg  int
 	rev      uint64
 	observer func(uint64)
+
+	// 稳定的项目 Bot 与会话编号游标（导出字段随 json.Marshal 持久化，不回退重用）。
+	NextProject int
+	NextSession int
 }
 
 // newDemo 构建定稿默认状态：01 Mio 主对话、01 右侧看板停在 #12、看板 21 项、
@@ -393,6 +405,7 @@ func newDemo() *Demo {
 	d.Update = newUpdateState()
 	d.History = newHistory()
 	d.archived = newArchivedHistory()
+	d.initProjectModel()
 	return d
 }
 
@@ -1014,8 +1027,13 @@ func (d *Demo) Approval(id string) *Approval {
 
 // ActiveSession 返回当前会话；默认回到 Mio 主对话。
 func (d *Demo) ActiveSession() *Session {
-	if s := d.Session(d.SessionID); s != nil {
+	if s := d.Session(d.SessionID); s != nil && !s.Archived && !sessionProjectArchived(d, s) {
 		return s
+	}
+	for _, s := range d.Sessions {
+		if s != nil && !s.Archived && !sessionProjectArchived(d, s) {
+			return s
+		}
 	}
 	if len(d.Sessions) > 0 {
 		return d.Sessions[0]
@@ -1033,8 +1051,13 @@ func (d *Demo) ActiveTask() *Task {
 
 // Tabs 返回顶栏会话标签顺序：Mio、工程 Bot、统筹、开发、独立审查。
 func (d *Demo) Tabs() []*Session {
-	out := make([]*Session, len(d.Sessions))
-	copy(out, d.Sessions)
+	out := make([]*Session, 0, len(d.Sessions))
+	for _, s := range d.Sessions {
+		if s == nil || s.Archived || sessionProjectArchived(d, s) {
+			continue
+		}
+		out = append(out, s)
+	}
 	return out
 }
 
@@ -1071,7 +1094,10 @@ func (d *Demo) SessionsForContact(contactID string) []*Session {
 func (d *Demo) SubSessions(contactID string) []*Session {
 	var out []*Session
 	for _, s := range d.Sessions {
-		if s.ContactID == contactID && (s.Kind == SessionKindCoord || s.Kind == SessionKindDev || s.Kind == SessionKindReview) {
+		if s == nil || s.ContactID != contactID || s.Archived || sessionProjectArchived(d, s) {
+			continue
+		}
+		if s.Kind == SessionKindCoord || s.Kind == SessionKindDev || s.Kind == SessionKindReview {
 			out = append(out, s)
 		}
 	}
@@ -1399,9 +1425,10 @@ func (d *Demo) OpenContact(contactID string) bool {
 }
 
 // OpenSession 打开会话；保留所有会话的草稿与 PaneTab。
+// 已归档会话或已归档项目的会话不能通过任何入口重新打开（#129）。
 func (d *Demo) OpenSession(sessionID string) bool {
 	s := d.Session(sessionID)
-	if s == nil {
+	if s == nil || s.Archived || sessionProjectArchived(d, s) {
 		return false
 	}
 	d.Nav = NavChat
