@@ -1137,3 +1137,246 @@ func TestP08EntranceMotion(t *testing.T) {
 	}
 	p08CheckClean(t, tdr)
 }
+
+// p08TestSizes are the four window sizes #122 checks: the short narrow
+// window from the review capture, the regular narrow window, a short desktop
+// window and the 1440×900 design reference.
+var p08TestSizes = []struct {
+	w, h float32
+}{{390, 480}, {390, 796}, {960, 600}, {1440, 900}}
+
+// p08TestWindowName formats a window size for subtest names.
+func p08TestWindowName(w, h float32) string {
+	return fmt.Sprintf("%dx%d", int(w), int(h))
+}
+
+// TestP08ToastClearanceAcrossSizes checks #122: the command results max-height
+// leaves the update toast visible at all four sizes, 稍后 releases the reserved
+// space, and the regular narrow and 1440×900 design layouts keep their palette.
+func TestP08ToastClearanceAcrossSizes(t *testing.T) {
+	// Natural height of the default nine-row result list (palette 568 =
+	// 48 search + 484 results + 34 footer + 2 borders).
+	const naturalBodyH float32 = 484
+	for _, sz := range p08TestSizes {
+		t.Run(p08TestWindowName(sz.w, sz.h), func(t *testing.T) {
+			a := NewApp()
+			a.startAt(p08Page)
+			tt := p08NewTester(t, a, sz.w, sz.h)
+
+			pal, ok := tt.Find("命令面板")
+			if !ok {
+				t.Fatal("命令面板 missing")
+			}
+			body, ok := tt.Find("命令结果")
+			if !ok {
+				t.Fatal("命令结果 missing")
+			}
+			if !p08Near(pal.Y, p08PaletteTop) || !p08Near(pal.W, p08PaletteWidth(sz.w)) {
+				t.Errorf("palette rect = %+v, want top %v width %v", pal, p08PaletteTop, p08PaletteWidth(sz.w))
+			}
+			toastTop := sz.h - p08ToastInset - p08ToastH
+			if pal.Y+pal.H > toastTop-8 {
+				t.Errorf("palette %+v overlaps toast top %v at %v", pal, toastTop, p08TestWindowName(sz.w, sz.h))
+			}
+			wantBody := p08ResultsMaxHeight(sz.h, true)
+			if wantBody > naturalBodyH {
+				wantBody = naturalBodyH
+			}
+			if !p08Near(body.H, wantBody) {
+				t.Errorf("body height = %v, want %v (toast max %v)", body.H, wantBody, p08ResultsMaxHeight(sz.h, true))
+			}
+			if wantPalH := p08SearchH + body.H + p08FootH + 2; !p08Near(pal.H, wantPalH) {
+				t.Errorf("palette height = %v, want search+body+footer+border %v", pal.H, wantPalH)
+			}
+			// The two design sizes keep the exact reference palette height.
+			if (sz.w == 390 && sz.h == 796) || (sz.w == 1440 && sz.h == 900) {
+				if !p08Near(pal.H, 568) {
+					t.Errorf("design palette at %v = %+v, want height 568", p08TestWindowName(sz.w, sz.h), pal)
+				}
+			}
+			for _, want := range []string{"v0.3.17 可用", "稍后", "查看更新"} {
+				if !tt.HasExactText(want) {
+					t.Errorf("toast missing %q", want)
+				}
+			}
+
+			// 稍后 hides the toast, keeps the palette open and expands the
+			// result list where the toast used to constrain it.
+			if err := tt.Click("稍后"); err != nil {
+				t.Fatalf("click 稍后: %v", err)
+			}
+			tt.Frame()
+			if a.Page() != p08Page {
+				t.Errorf("稍后 changed page to %d", a.Page())
+			}
+			if tt.HasExactText("稍后") || tt.HasExactText("查看更新") || tt.HasExactText("v0.3.17 可用") {
+				t.Error("toast still shows after 稍后")
+			}
+			if !tt.Focused(p08SearchLabel) {
+				t.Error("稍后 did not restore focus to the command search")
+			}
+			body2, ok := tt.Find("命令结果")
+			if !ok {
+				t.Fatal("命令结果 missing after 稍后")
+			}
+			pal2, _ := tt.Find("命令面板")
+			wantAfter := p08ResultsMaxHeight(sz.h, false)
+			if wantAfter > naturalBodyH {
+				wantAfter = naturalBodyH
+			}
+			if !p08Near(body2.H, wantAfter) {
+				t.Errorf("body height after 稍后 = %v, want %v", body2.H, wantAfter)
+			}
+			if wantBody < naturalBodyH && !(body2.H > body.H) {
+				t.Errorf("body did not expand after 稍后: %v -> %v", body.H, body2.H)
+			}
+			if wantBody == naturalBodyH && !p08Near(body2.H, body.H) {
+				t.Errorf("unconstrained body changed after 稍后: %v -> %v", body.H, body2.H)
+			}
+			if pal2.Y+pal2.H > sz.h-20+1 {
+				t.Errorf("palette after 稍后 exceeds the window bottom inset: %+v", pal2)
+			}
+
+			// 查看更新 remains clickable next to the constrained palette and
+			// opens page 14 with the update nav selected.
+			b := NewApp()
+			b.startAt(p08Page)
+			tb := p08NewTester(t, b, sz.w, sz.h)
+			if err := tb.Click("查看更新"); err != nil {
+				t.Fatalf("click 查看更新: %v", err)
+			}
+			tb.Frame()
+			if b.Page() != 14 || b.Demo().Nav != NavUpdate {
+				t.Errorf("查看更新: page=%d nav=%q, want 14/update", b.Page(), b.Demo().Nav)
+			}
+			if _, ok := tb.Find(p08SearchLabel); ok {
+				t.Error("palette stayed open after 查看更新")
+			}
+			p08CheckClean(t, tt)
+			p08CheckClean(t, tb)
+		})
+	}
+}
+
+// TestP08ShortWindowKeyboardClick checks #122 interactions at each size:
+// Ctrl+K/Esc, keyboard selection and scrolling to the last default row,
+// clicking the scrolled row, and filtering with Enter while the toast shows.
+func TestP08ShortWindowKeyboardClick(t *testing.T) {
+	for _, sz := range p08TestSizes {
+		t.Run(p08TestWindowName(sz.w, sz.h), func(t *testing.T) {
+			// Ctrl+K opens from page 1, Esc returns, Ctrl+K toggles closed.
+			b := NewApp()
+			tb := p08NewTester(t, b, sz.w, sz.h)
+			tb.Key(ui.Cmd, ui.KeyK)
+			tb.Frame()
+			tb.Advance(240 * time.Millisecond)
+			tb.Frame()
+			if b.Page() != p08Page || !tb.Focused(p08SearchLabel) {
+				t.Fatalf("Ctrl+K: page=%d searchFocused=%v, want 8/true", b.Page(), tb.Focused(p08SearchLabel))
+			}
+			if pal, ok := tb.Find("命令面板"); !ok || pal.Y+pal.H > sz.h-p08ToastInset-p08ToastH-8 {
+				t.Errorf("palette opened via Ctrl+K overlaps toast: %+v ok=%v", pal, ok)
+			}
+			tb.Key(0, ui.KeyEscape)
+			tb.Frame()
+			if b.Page() != 1 || len(b.history) != 0 {
+				t.Errorf("Esc from 08: page=%d history=%v, want 1/[]", b.Page(), b.history)
+			}
+			if _, ok := tb.Find(p08SearchLabel); ok {
+				t.Error("palette stayed open after Esc")
+			}
+			tb.Key(ui.Cmd, ui.KeyK)
+			tb.Frame()
+			tb.Advance(240 * time.Millisecond)
+			tb.Frame()
+			if b.Page() != p08Page {
+				t.Fatalf("second Ctrl+K went to page %d, want 8", b.Page())
+			}
+			tb.Key(ui.Cmd, ui.KeyK)
+			tb.Frame()
+			if b.Page() != 1 || len(b.history) != 0 {
+				t.Errorf("Ctrl+K close: page=%d history=%v, want 1/[]", b.Page(), b.history)
+			}
+			p08CheckClean(t, tb)
+
+			// Keyboard moves the selection, wraps Up to the last default row
+			// and scrolls it into the shortened result viewport; clicking that
+			// row executes it above the toast.
+			c := NewApp()
+			c.startAt(p08Page)
+			tc := p08NewTester(t, c, sz.w, sz.h)
+			tc.Key(0, ui.KeyDown)
+			tc.Frame()
+			if !tc.Checked("RoamBlocks 工程 Bot") || tc.Checked("Mio") {
+				t.Errorf("Down did not select the second row: %q", tc.Texts())
+			}
+			tc.Key(0, ui.KeyUp)
+			tc.Frame()
+			if !tc.Checked("Mio") {
+				t.Error("Up did not return to the first row")
+			}
+			tc.Key(0, ui.KeyUp)
+			tc.Frame()
+			const lastLabel = "#14 导航焦点与热更新"
+			if !tc.Checked(lastLabel) {
+				t.Errorf("Up from the first row did not wrap to %q", lastLabel)
+			}
+			last, ok := tc.Find(lastLabel)
+			if !ok {
+				t.Fatalf("last row %q missing", lastLabel)
+			}
+			body, ok := tc.Find("命令结果")
+			if !ok {
+				t.Fatal("命令结果 missing")
+			}
+			if last.Y < body.Y || last.Y+last.H > body.Y+body.H+1 {
+				t.Errorf("last row %+v is not inside the scrolled result viewport %+v", last, body)
+			}
+			pal, _ := tc.Find("命令面板")
+			if pal.Y+pal.H > sz.h-p08ToastInset-p08ToastH-8 {
+				t.Errorf("palette %+v overlaps toast at %v", pal, p08TestWindowName(sz.w, sz.h))
+			}
+			if last.Y+last.H > pal.Y+pal.H {
+				t.Errorf("last row %+v extends below palette %+v", last, pal)
+			}
+			if !tc.Focused(p08SearchLabel) {
+				t.Error("search lost focus after scrolling to the last row")
+			}
+			if err := tc.Click(lastLabel); err != nil {
+				t.Fatalf("click scrolled last row: %v", err)
+			}
+			tc.Frame()
+			if c.Page() != 11 || c.Demo().TaskID != "#14" || c.Demo().Nav != NavBoard {
+				t.Errorf("click last row: page=%d task=%q nav=%q, want 11/#14/board",
+					c.Page(), c.Demo().TaskID, c.Demo().Nav)
+			}
+			p08CheckClean(t, tc)
+
+			// Filtering by keyboard, moving down and Enter keeps working while
+			// the toast is shown and the palette is constrained.
+			d := NewApp()
+			d.startAt(p08Page)
+			td := p08NewTester(t, d, sz.w, sz.h)
+			td.Type("14")
+			td.Frame()
+			res := p08Results(d, "14")
+			if len(res) != 2 {
+				t.Fatalf("results for 14 = %d, want 2", len(res))
+			}
+			td.Key(0, ui.KeyDown)
+			td.Frame()
+			if !td.Checked(res[1].label) {
+				t.Errorf("Down did not select %q", res[1].label)
+			}
+			td.Key(0, ui.KeyEnter)
+			td.Frame()
+			if d.Page() != 11 || d.Demo().TaskID != "#14" {
+				t.Errorf("Enter on task #14: page=%d task=%q, want 11/#14", d.Page(), d.Demo().TaskID)
+			}
+			if _, ok := td.Find(p08SearchLabel); ok {
+				t.Error("palette stayed open after Enter")
+			}
+			p08CheckClean(t, td)
+		})
+	}
+}
