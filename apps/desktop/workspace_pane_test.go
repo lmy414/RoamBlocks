@@ -91,7 +91,7 @@ func wpToolCases() []wpToolCase {
 			return wpHasRole(tt, ui.RoleNavigation, "会话历史分页") && tt.HasText("1–25 / 128") && tt.HasText("128 条")
 		}},
 		{"浏览器", PaneBrowser, func(tt *ui.Tester) bool {
-			return tt.HasText("Mio Preview") && tt.HasText("侧栏与分页检查") && tt.HasText("切至安全终端 ⌘\\")
+			return tt.HasText("Mio Preview") && tt.HasText("侧栏与分页检查") && tt.HasText("切至安全终端")
 		}},
 		{"终端", PaneTerminal, func(tt *ui.Tester) bool {
 			_, out := tt.AccessNamed("安全终端输出")
@@ -566,7 +566,7 @@ func TestWorkspacePaneNarrowSheetToolsOverlayAndScreenshot(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "本页工具 · 终端"); !ok || !tt.HasText("Memory: 186.4M") {
 		t.Errorf("narrow browser->terminal did not switch sheet body/title: %q", tt.Texts())
 	}
-	wpClick(t, tt, "切至内置浏览器 ⌘B")
+	wpClick(t, tt, "切至内置浏览器 Ctrl+B")
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "本页工具 · 浏览器"); !ok || !tt.HasText("Mio Preview") {
 		t.Errorf("narrow terminal->browser did not switch sheet body/title: %q", tt.Texts())
 	}

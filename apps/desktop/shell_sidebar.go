@@ -523,8 +523,12 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		}
 		return "收起侧栏"
 	}
+	foldKey := shortcutBindingOptionalFunc(a, shortcutActionFoldSidebar)
 	foldTip := func() string {
-		return foldLabel() + " (" + shellFoldKeyLabel() + ")"
+		if key := foldKey(); key != "" {
+			return foldLabel() + " (" + key + ")"
+		}
+		return foldLabel()
 	}
 	foldColor := p.Muted
 
@@ -733,6 +737,13 @@ func drawSessionSubs(a *App, th shellColors, page int, rowH float32, open func(s
 // palette action (page 08 once registered, the built-in picker before).
 func drawSearchRow(a *App, th shellColors) {
 	p := th.p
+	searchKey := shortcutBindingOptionalFunc(a, shortcutActionOpenPalette)
+	searchTip := func() string {
+		if key := searchKey(); key != "" {
+			return "打开命令面板（" + key + "）"
+		}
+		return "打开命令面板"
+	}
 	search := ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(0, 10),
@@ -740,7 +751,7 @@ func drawSearchRow(a *App, th shellColors) {
 		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), shellHoverMotion,
 		s.Hover(s.TextColor(p.Muted)),
-	)).Label("搜索").Role(ui.RoleButton).Focusable().OnClick(a.openPalette)
+	)).Label("搜索").Role(ui.RoleButton).Focusable().OnClick(a.openPalette).Tooltip(searchTip)
 	search.Children(func() {
 		shellIconSlot(18, func() { icon("search", 18, p.Subtle) })
 		ui.Row().Style(s.Of(
@@ -748,7 +759,7 @@ func drawSearchRow(a *App, th shellColors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
 			ui.Text("搜索").Style(s.NoWrap(true))
-			ui.Text("⌘K").Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
+			ui.Text(searchKey).Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
 		})
 	})
 }
@@ -933,6 +944,13 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 // cancelled palette return the focus to this entry while the drawer stays open.
 func drawMobileDrawerSearchRow(a *App, th shellColors) {
 	p := th.p
+	searchKey := shortcutBindingOptionalFunc(a, shortcutActionOpenPalette)
+	searchTip := func() string {
+		if key := searchKey(); key != "" {
+			return "打开命令面板（" + key + "）"
+		}
+		return "打开命令面板"
+	}
 	search := ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(kitTouchHeight), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(0, 10),
@@ -941,7 +959,7 @@ func drawMobileDrawerSearchRow(a *App, th shellColors) {
 		s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
 		s.Cursor(s.CursorPointer), shellHoverMotion,
 		s.Hover(s.Background(p.Active()), s.TextColor(p.Ink)),
-	)).Label("搜索").Role(ui.RoleButton).Focusable()
+	)).Label("搜索").Role(ui.RoleButton).Focusable().Tooltip(searchTip)
 	search = search.OnClick(func() {
 		search.Focus()
 		a.openPalette()
@@ -953,7 +971,7 @@ func drawMobileDrawerSearchRow(a *App, th shellColors) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
 			ui.Text("搜索").Style(s.NoWrap(true))
-			ui.Text("⌘K").Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
+			ui.Text(searchKey).Style(s.FontSize(kitSizeCaption), s.NoWrap(true))
 		})
 	})
 }
@@ -974,11 +992,14 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 		workspaceOpenSession(a, sessionID)
 	}
 	ui.DialogBase(st.drawerOpen, func(backdrop, panel ui.Element) {
+		// #147 抽屉是模态层，窗口根快捷入口会让位于它；在抽屉层内按当前绑定
+		// 原位打开或关闭命令面板，取消后焦点回到抽屉里的「搜索」入口。
+		shortcutBind(a, shortcutActionOpenPalette, a.openPalette)
 		backdrop.Style(s.Of(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(s.RGBA(0, 0, 0, 0.52)),
 			s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Stretch),
-		)).OverlayShortcut(ui.Cmd, ui.KeyK, a.openPalette)
+		))
 		panel.Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width * 0.84

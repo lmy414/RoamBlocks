@@ -157,7 +157,7 @@ func TestP08DesignBackdropAndPalette(t *testing.T) {
 		"快速跳转", "Mio", "RoamBlocks 工程 Bot", "统筹 · 侧栏重构",
 		"常用操作", "新建项目 Bot", "打开独立安全终端", "打开内置浏览器", "进入设置",
 		"最近任务", "#12 侧栏与看板去杂乱", "#14 导航焦点与热更新",
-		"常驻", "项目 Bot", "运行中", "⌘N", "⌘\\", "⌘B", "⌘,", "进行中", "待审查",
+		"常驻", "项目 Bot", "运行中", "Ctrl+N", "页面", "Ctrl+B", "Ctrl+,", "进行中", "待审查",
 		p08FootHint, "9 项结果",
 	} {
 		if !tt.HasExactText(want) {
@@ -481,7 +481,7 @@ func TestP08FilterPure(t *testing.T) {
 		"常用操作", "常用操作", "常用操作", "常用操作",
 		"最近任务", "最近任务",
 	}
-	metas := []string{"常驻", "项目 Bot", "运行中", "⌘N", "⌘\\", "⌘B", "⌘,", "进行中", "待审查"}
+	metas := []string{"常驻", "项目 Bot", "运行中", "Ctrl+N", "页面", "Ctrl+B", "Ctrl+,", "进行中", "待审查"}
 	if len(defaults) != 9 {
 		t.Fatalf("empty query returned %d rows, want 9", len(defaults))
 	}
