@@ -132,7 +132,9 @@ const current = await rpc("message.get", {sessionId,id:message.id})
 console.log(status.available, current.state)
 ```
 
-成功响应为 `{"result":...}`，失败为 `{"error":{"code":"...","message":"..."}}`。HTTP 请求体上限 8 MiB，WebSocket 单帧上限 4 MiB。读取请求不传幂等编号。写请求同号改参返回 `CONFLICT`。临时工具操作只保存摘要，重放时先核对现场，不自动再执行。调用 `message.recover` 或 `task.resume` 只核对原请求，未知结果继续显示待核实。
+成功响应为 `{"result":...}`，失败为 `{"error":{"code":"...","message":"..."}}`。HTTP 请求体上限 8 MiB，WebSocket 单帧上限 4 MiB。读取请求不传幂等编号。写请求同号改参返回 `CONFLICT`。临时工具操作只保存摘要，重放时先核对现场，不自动再执行。
+
+消息或任务处于 `uncertain` 时，分别调用 `message.recover` 或 `task.resume` 核对原请求。结果仍未知时继续显示待核实。任务处于 `queued` 或 `reviewQueued` 时，`task.resume` 会恢复排队，可能启动执行或审查。只想查看状态时调用 `task.get`。
 
 ### WebSocket 订阅与重连
 
