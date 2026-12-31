@@ -704,6 +704,8 @@ func drawMainCard(a *App, st *shellState, page int, next func(), th shellColors,
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 	)).Children(func() {
 		drawMainHeader(a, page, th, size)
+		// 共享连接横幅（#138）：断线或重连失败时显示在所有页面的主卡片顶部。
+		connectionBannerDynamic(a, th.light)
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
@@ -904,6 +906,8 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 			s.Background(p.Card), s.Overflow(s.Clip),
 		)).Children(func() {
 			drawMainHeader(a, page, th, size)
+			// 窄窗顶部同样显示共享连接横幅，断线限制与桌面一致。
+			connectionBannerDynamic(a, th.light)
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 				s.Direction(s.Vertical), s.Overflow(s.Clip),

@@ -72,6 +72,8 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 				s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Semibold), s.TextColor(p.Ink), s.NoWrap(true),
 			)
 		})
+		ui.Spacer()
+		connectionToggle(a, th.light)
 	})
 }
 
@@ -100,6 +102,7 @@ func drawTopFallback(a *App, th shellColors, size ui.Reader[ui.Size]) {
 			)
 		})
 		ui.Spacer()
+		connectionToggle(a, th.light)
 		ui.Show(func() bool { return a.HasPanel() }, func() {
 			shellPanelToggleButton(a, th)
 		})
