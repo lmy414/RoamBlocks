@@ -27,6 +27,11 @@ func composerPlaceholder(page int) string {
 	return "发消息，@ 或 /"
 }
 
+// composerWantReply 返回当前场景下第 turn 条本地模拟回复正文。
+func composerWantReply(a *App, sessionID, query string, turn int) string {
+	return chatSceneReply(a.Demo(), sessionID, query, nil, turn)
+}
+
 // composerTestView builds the body the chat pages share: the main card,
 // the scroll column with the page's local turns, and the composer dock.
 func composerTestView(a *App, page int, placeholder string) func() {
@@ -171,7 +176,7 @@ func TestComposerSendStreamStop(t *testing.T) {
 
 	tt.Advance(100 * time.Millisecond)
 	part := composerMessageText(reply)
-	if part == "" || len(part) >= len(composerReply(1)) {
+	if part == "" || len(part) >= len(composerWantReply(a, SessionMioMain, "你好 Mio", 1)) {
 		t.Fatalf("after 100ms the reply is %q", part)
 	}
 	if !tt.HasText(part + " ▍") {
@@ -219,13 +224,13 @@ func TestComposerSendStreamStop(t *testing.T) {
 	if sess.Running || second.Streaming {
 		t.Errorf("after streaming: running %v, streaming %v", sess.Running, second.Streaming)
 	}
-	if got := composerMessageText(second); got != composerReply(2) {
-		t.Errorf("second reply %q, want %q", got, composerReply(2))
+	if got := composerMessageText(second); got != composerWantReply(a, SessionMioMain, "再来一条", 2) {
+		t.Errorf("second reply %q, want %q", got, composerWantReply(a, SessionMioMain, "再来一条", 2))
 	}
 	if got := composerMessageText(reply); got != stopped {
 		t.Errorf("the stopped reply changed to %q", got)
 	}
-	if !tt.HasText(composerReply(2)) || !tt.HasText("复制") || !tt.HasText("重试") {
+	if !tt.HasText("本地模拟回复（Mio）") || !tt.HasText("任务 #12") || !tt.HasText("复制") || !tt.HasText("重试") {
 		t.Errorf("the finished reply shows no text or actions: %q", tt.Texts())
 	}
 
@@ -237,7 +242,7 @@ func TestComposerSendStreamStop(t *testing.T) {
 	if len(sess.Messages) != seed+5 {
 		t.Errorf("messages after retry: %d, want %d", len(sess.Messages), seed+5)
 	}
-	if last := sess.Messages[seed+4]; last.Origin != OriginMock || last.Streaming || composerMessageText(last) != composerReply(3) {
+	if last := sess.Messages[seed+4]; last.Origin != OriginMock || last.Streaming || composerMessageText(last) != composerWantReply(a, SessionMioMain, "再来一条", 3) {
 		t.Errorf("retry reply: %+v", last)
 	}
 }
@@ -285,7 +290,7 @@ func TestComposerSharedDraft(t *testing.T) {
 	tt17 := ui.NewTesterWith(composerTestView(a, 17, composerPlaceholder(17)), 1440, 900,
 		ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 4, 0, 0, time.Local)})
 	t.Cleanup(tt17.Close)
-	if !tt17.HasText("草稿先写着") || !tt17.HasText(composerReply(1)) {
+	if !tt17.HasText("草稿先写着") || !tt17.HasText("本地模拟回复（RoamBlocks 工程 Bot）") {
 		t.Errorf("page 17 does not show the shared turn: %q", tt17.Texts())
 	}
 	if !tt17.HasText("上下文用量 34%") {
@@ -398,7 +403,7 @@ func TestComposerAttachments(t *testing.T) {
 	if tt.HasText("移除附件 sidebar.diff") || tt.HasText("移除附件 guard.log") {
 		t.Error("attachments are still pending after sending")
 	}
-	if !tt.HasExactText(want) {
+	if !tt.HasText("看下这两份文件") || !tt.HasExactText("合成附件：sidebar.diff") || !tt.HasExactText("合成附件：guard.log") {
 		t.Errorf("the sent message with attachments is not shown: %q", tt.Texts())
 	}
 }
@@ -428,8 +433,8 @@ func TestComposerPage02Stop(t *testing.T) {
 	if len(sess.Messages) != seed+2 {
 		t.Fatalf("messages after sending: %d, want %d", len(sess.Messages), seed+2)
 	}
-	if got := composerMessageText(sess.Messages[seed+1]); got != composerReply(1) {
-		t.Errorf("page 02 reply %q, want %q", got, composerReply(1))
+	if got := composerMessageText(sess.Messages[seed+1]); got != composerWantReply(a, SessionCoord, "补充一句", 1) {
+		t.Errorf("page 02 reply %q, want %q", got, composerWantReply(a, SessionCoord, "补充一句", 1))
 	}
 	if sess.Running {
 		t.Error("page 02 still running after the reply finished")
@@ -491,8 +496,8 @@ func TestComposerOffline17(t *testing.T) {
 		t.Errorf("draft after sending online: %q", got)
 	}
 	tt.Advance(3 * time.Second)
-	if got := composerMessageText(sess.Messages[seed+1]); got != composerReply(1) {
-		t.Errorf("reply after reconnecting %q", got)
+	if got := composerMessageText(sess.Messages[seed+1]); got != composerWantReply(a, SessionBotMain, "离线时写的草稿", 1) {
+		t.Errorf("reply after reconnecting %q, want %q", got, composerWantReply(a, SessionBotMain, "离线时写的草稿", 1))
 	}
 }
 

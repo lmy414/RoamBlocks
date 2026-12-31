@@ -126,6 +126,33 @@ func chatReplyForTurn(a *App, sessionID, query string, attachments []string, cit
 	return chatSceneReply(a.Demo(), sessionID, query, attachments, turn)
 }
 
+// composerQueryContext 返回某条模拟回复之前最近的站长消息正文与合成附件，
+// 供场景化重试与重新生成复用上下文。
+func composerQueryContext(sess *Session, reply *Message) (string, []string) {
+	if sess == nil {
+		return "", nil
+	}
+	idx := len(sess.Messages) - 1
+	if reply != nil {
+		if _, i := chatFindMessage(sess, reply.ID); i >= 0 {
+			idx = i
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		m := sess.Messages[i]
+		if m != nil && (m.FromUser || m.Origin == OriginUser) {
+			return strings.TrimSpace(chatMessageDisplayMarkdown(m)), chatAttachmentNames(m)
+		}
+	}
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		m := sess.Messages[i]
+		if m != nil && (m.FromUser || m.Origin == OriginUser) {
+			return strings.TrimSpace(chatMessageDisplayMarkdown(m)), chatAttachmentNames(m)
+		}
+	}
+	return "", nil
+}
+
 // composerEditAndResend 实现「编辑重发」：改写站长消息、移除旧回复并从
 // 该位置重新生成一条本地模拟回复。成功返回 true。
 func composerEditAndResend(a *App, conv *composerConv, messageID, newText string) bool {
@@ -216,14 +243,14 @@ func (conv *composerConv) startSceneReply(a *App, query string, attachments []st
 // 回到最新
 // ---------------------------------------------------------------------------
 
-// chatScrollStateFor 返回某个会话独立的聊天滚动状态；页面用 TrackScroll
-// 绑定同一个状态，滚动位置按会话隔离（#139 接入后改用工作台持久化滚动）。
+// chatScrollStateFor 返回某个会话的聊天滚动状态，复用 #139 工作台的每会话
+// ui.ScrollState，与持久化滚动绑定和解绑共用同一对象；「回到最新」按钮与
+// 页面滚动容器因此总是同步。
 func chatScrollStateFor(a *App, sessionID string) *ui.ScrollState {
 	if a == nil || sessionID == "" {
 		return ui.NewScrollState()
 	}
-	key := "chat.scroll/" + sessionID
-	return a.Local(key, func() any { return ui.NewScrollState() }).(*ui.ScrollState)
+	return sessionWorkspaceFor(a).chatScrollState(sessionID)
 }
 
 // chatScrollAtLatest 报告滚动容器是否在底部附近（24 DIP 以内）。

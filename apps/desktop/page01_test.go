@@ -544,7 +544,7 @@ func TestP01SendMessage(t *testing.T) {
 	if sess.Running || reply.Streaming {
 		t.Errorf("流式结束后 running=%v streaming=%v", sess.Running, reply.Streaming)
 	}
-	if !tt.HasText("本地模拟的流式回复") {
+	if !tt.HasText("本地模拟回复（Mio）") || !tt.HasText("任务 #12") {
 		t.Errorf("界面未显示模拟回复：%q", tt.Texts())
 	}
 	if !tt.HasExactText("发送") || tt.HasExactText("停止生成") {

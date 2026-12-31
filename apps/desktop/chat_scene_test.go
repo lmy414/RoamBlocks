@@ -16,7 +16,7 @@ func TestChatSceneReplyByContactTaskAndTool(t *testing.T) {
 	d := newDemo()
 
 	mio := chatSceneReply(d, SessionMioMain, "帮我汇总当前状态", nil, 1)
-	for _, want := range []string{"本地模拟回复（Mio）", "汇总当前状态", "> 任务 #12「侧栏与看板去杂乱」", "工具「看板」", "| 上下文 | 本地模拟值 |", "联系人 | Mio", "| 任务 | #12", "不会连接真实模型"} {
+	for _, want := range []string{"本地模拟回复（Mio）", "已收到你的本地消息", "> 任务 #12「侧栏与看板去杂乱」", "工具「看板」", "| 上下文 | 本地模拟值 |", "联系人 | Mio", "| 任务 | #12", "不会连接真实模型"} {
 		if !strings.Contains(mio, want) {
 			t.Errorf("Mio 回复缺少 %q：\n%s", want, mio)
 		}

@@ -203,21 +203,6 @@ func chatSceneIdentity(sc ChatScene) string {
 	return role + " · " + contact
 }
 
-func chatSceneExcerpt(text string, maxRunes int) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return "（空消息）"
-	}
-	if i := strings.IndexByte(text, '\n'); i >= 0 {
-		text = strings.TrimSpace(text[:i])
-	}
-	runes := []rune(text)
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes]) + "…"
-	}
-	return string(runes)
-}
-
 func chatSceneWantsTable(sc ChatScene) bool {
 	q := sc.Query
 	if strings.Contains(q, "表格") || strings.Contains(q, "对比") || strings.Contains(q, "汇总") ||
@@ -284,8 +269,7 @@ func chatSceneReply(d *Demo, sessionID, query string, attachments []string, turn
 	sc := chatSceneFor(d, sessionID, query, attachments)
 	var b strings.Builder
 	identity := chatSceneIdentity(sc)
-	fmt.Fprintf(&b, "本地模拟回复（%s）：收到「%s」。这里只演示本机界面，不连接真实模型、真实会话、终端、文件或网络。",
-		identity, chatSceneExcerpt(sc.Query, 36))
+	fmt.Fprintf(&b, "本地模拟回复（%s）：已收到你的本地消息。这里只演示本机界面，不连接真实模型、真实会话、终端、文件或网络。", identity)
 	if turn > 0 {
 		fmt.Fprintf(&b, "（第 %d 条本地模拟回复）", turn)
 	}

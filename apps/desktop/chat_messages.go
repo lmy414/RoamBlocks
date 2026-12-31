@@ -40,6 +40,21 @@ const (
 	chatLongOutputMaxLines   = 24
 )
 
+// chatMessageAttachmentsFromChat 把工作台会话附件转成消息携带的合成附件。
+func chatMessageAttachmentsFromChat(atts []ChatAttachment) []MessageAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]MessageAttachment, 0, len(atts))
+	for _, at := range atts {
+		if strings.TrimSpace(at.Name) == "" {
+			continue
+		}
+		out = append(out, MessageAttachment{Name: at.Name, Meta: at.Meta})
+	}
+	return out
+}
+
 // chatMessageAttachments 收集一条消息的合成附件：优先使用结构化字段，同时
 // 兼容旧输入器写入正文末尾的「附件：a、b」行与附件块。
 func chatMessageAttachments(m *Message) []MessageAttachment {

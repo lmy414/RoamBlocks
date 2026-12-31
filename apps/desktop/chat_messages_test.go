@@ -214,7 +214,7 @@ func TestChatMessageEditAndResend(t *testing.T) {
 	if sess.Messages[seed+1].Streaming || sess.Running {
 		t.Errorf("新回复未完成：streaming=%v running=%v", sess.Messages[seed+1].Streaming, sess.Running)
 	}
-	if got := composerMessageText(sess.Messages[seed+1]); !strings.Contains(got, "本地模拟回复") || !strings.Contains(got, "修改版") {
+	if got := composerMessageText(sess.Messages[seed+1]); !strings.Contains(got, "本地模拟回复") || !strings.Contains(got, "任务 #12") {
 		t.Errorf("新回复正文 = %q", got)
 	}
 }
