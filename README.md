@@ -17,6 +17,12 @@ Mio 是站长基于 Pi Roam 搭建的个人工作台。站长在这里处理个�
 
 原生界面的切换和回退见[原生 Pi 界面](docs/原生Pi界面.md)。旧页面的操作步骤见[首页插件说明](plugins/roamblocks-home/README.md)，各功能说明在 `docs/`。项目自主维护的三个循环见[项目自主维护的三个循环](docs/项目自主维护的三个循环.md)。
 
+## Windows 原生前端（本地模拟）
+
+`apps/desktop` 已合入 18 页 Windows Go + MyGo Native UI 原生前端，只使用本地合成数据，不接入真实会话，不安装或热更新正式环境。编译、启动和自测见 [apps/desktop/README.md](apps/desktop/README.md)，逐页入口、PR、应用模块说明、原生截图和验证状态见[Mio Windows 18 页原生前端验收清单](docs/Mio桌面端18页原生前端验收清单.md)。
+
+最短试用路径：在 `apps/desktop` 按说明设置 `GOWORK=off`、`CGO_ENABLED=0` 和 `GOFLAGS=-mod=readonly` 后运行 `go run . -page 1`。进入后按 `Ctrl+K` 打开命令面板，输入 `01` 至 `18` 跳页（输入 `08` 留在命令面板本身），按 `Ctrl+\` 收起或展开侧栏，把窗口缩到 390 宽核对底部导航和抽屉。18 页均未站长验收，真实接入另行决定。
+
 ## 本机环境
 
 以下步骤适用于已配置的本机环境。新克隆不含 `.local/`、原有插件联接和兼容副本。单独运行启动脚本无法复现正式工作台。
@@ -66,6 +72,7 @@ node scripts/guard.mjs install-hooks
 | `plugins/` | 首页与联系人 `roamblocks-home`、总管入口 `roamblocks-lead`、窗口外壳 `roamblocks-shell`、工作树模块 `roamblocks-bunny`、会话内步骤 `roamblocks-steps`、旧工作台源码 `roamblocks-ui`、骨架 `roamblocks-starter` |
 | `coordinator/` | Bunny 协调服务 |
 | `github-loop/` | 本仓库 GitHub 事件循环 |
+| `apps/desktop/` | Windows 18 页原生前端 Go 模块，只用本地模拟数据。编译、启动和最短试用见[原生客户端说明](apps/desktop/README.md)，逐页状态见[验收清单](docs/Mio桌面端18页原生前端验收清单.md) |
 | `vendor/mygo/` | Mio 独立客户端采用的 Go 原生界面框架。来源、构建与补丁见 [MyGo 同仓维护](docs/工程资产清单.md#mygo-同仓维护) |
 | `ui/tone/` | Tone UI 官方组件的构建入口、独立预览入口 `browser/` 和源样式 `styles/` |
 | `scripts/` | 启动、门禁、本机发布、隔离测试、工作树迁移与回收 |
