@@ -48,11 +48,19 @@ const (
 	p08ResultsGroup      = "搜索结果"
 	p08UpdateNote        = "修复终端缩放"
 
-	p08PaletteW   = 560
-	p08PaletteTop = 112
-	p08SearchH    = 48
-	p08ItemH      = 36
-	p08FootH      = 34
+	p08PaletteW    = 560
+	p08PaletteTop  = 112
+	p08SearchH     = 48
+	p08ItemH       = 36
+	p08FootH       = 34
+	p08ResultsMinH = 120
+	p08BottomGap   = 24
+
+	// Update toast geometry (.update-toast): 20px from the bottom and sides,
+	// 44px high. While it shows, the command results keep this bottom inset.
+	p08ToastInset = 20
+	p08ToastH     = 44
+	p08ToastGap   = 12
 
 	// Entrance durations of design screen 08: mio-pop-in 160ms and
 	// mio-toast-in 200ms (both cubic-bezier(0.16,1,0.3,1)).
@@ -879,12 +887,7 @@ func p08Layer(a *App, st *p08State) {
 
 	p08Palette(a, st, p, c, motionOn)
 	ui.Show(func() bool {
-		_ = a.DemoVersion().Get()
-		if st.dismissed.Get() {
-			return false
-		}
-		d := a.Demo()
-		return d != nil && d.Update.AvailableVersion != ""
+		return p08ToastShown(a, st)
 	}, func() {
 		p08UpdateToast(a, st, p, motionOn)
 	})
@@ -911,11 +914,11 @@ func p08Palette(a *App, st *p08State, p Colors, c *ui.Context, motionOn func() b
 		p08SearchRow(a, st, p)
 		ui.Dynamic(func() {
 			q := st.query.Get()
-			_ = a.DemoVersion().Get()
+			toast := p08ToastShown(a, st)
 			results := p08Filter(p08Entries(a), q)
 			n := len(results)
 			st.items = map[string]ui.Element{}
-			p08ResultsBody(a, st, p, results, q)
+			p08ResultsBody(a, st, p, results, q, toast)
 			p08Footer(n, p)
 		})
 	})
@@ -964,19 +967,43 @@ func p08SearchRow(a *App, st *p08State, p Colors) {
 	})
 }
 
+// p08ToastShown reports whether the update toast is shown for this App.
+// Call it in a binding: it reads the demo version and the 稍后 dismissal.
+func p08ToastShown(a *App, st *p08State) bool {
+	if a == nil {
+		return false
+	}
+	_ = a.DemoVersion().Get()
+	if st == nil || st.dismissed.Get() {
+		return false
+	}
+	d := a.Demo()
+	return d != nil && d.Update.AvailableVersion != ""
+}
+
+// p08ResultsMaxHeight bounds the result list so the palette fits the window.
+// While the update toast shows, its 20px bottom inset, 44px height and a 12px
+// gap stay clear above it; once dismissed only the 24px window inset remains.
+func p08ResultsMaxHeight(windowH float32, toast bool) float32 {
+	bottom := float32(p08BottomGap)
+	if toast {
+		bottom = p08ToastInset + p08ToastH + p08ToastGap
+	}
+	m := windowH - p08PaletteTop - bottom - p08SearchH - p08FootH
+	if m < p08ResultsMinH {
+		m = p08ResultsMinH
+	}
+	return m
+}
+
 // p08ResultsBody draws the scrollable result list: the three design groups
 // for an empty query, one 搜索结果 group for a query, or an empty state.
-func p08ResultsBody(a *App, st *p08State, p Colors, results []p08Entry, query string) {
+func p08ResultsBody(a *App, st *p08State, p Colors, results []p08Entry, query string, toast bool) {
 	emptyQuery := p08NormalizeQuery(query) == ""
 	body := ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.MinWidth(0),
 		s.MaxHeight(func() float32 {
-			h := ui.Current().Size().Get().Height
-			m := h - p08PaletteTop - 24 - p08SearchH - p08FootH
-			if m < 120 {
-				m = 120
-			}
-			return m
+			return p08ResultsMaxHeight(ui.Current().Size().Get().Height, toast)
 		}),
 	)).Label("命令结果").Scrollbars(false)
 	body.Children(func() {
@@ -1133,9 +1160,9 @@ func p08UpdateToast(a *App, st *p08State, p Colors, motionOn func() bool) {
 		return ""
 	}
 	ui.Row().Style(s.Of(
-		s.Position(s.Absolute), s.Right(20), s.Bottom(20), s.ZIndex(30),
+		s.Position(s.Absolute), s.Right(p08ToastInset), s.Bottom(p08ToastInset), s.ZIndex(30),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
-		s.Height(44), s.Padding(0, 12, 0, 14), s.Radius(10),
+		s.Height(p08ToastH), s.Padding(0, 12, 0, 14), s.Radius(10),
 		s.Background(p08ToastBG), s.BorderWidth(1), s.BorderColor(p.Strong),
 		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.45)}),
 		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Ink),
