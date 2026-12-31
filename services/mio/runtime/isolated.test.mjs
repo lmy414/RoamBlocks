@@ -1,4 +1,7 @@
 import { test } from "node:test";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, symlinkSync } from "node:fs";
@@ -44,6 +47,10 @@ async function setup(t) {
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		const msg = payload.messages.findLast((m) => m.role === "user");
 		const input = JSON.stringify(msg?.content);
+		if (input.includes("取消样例")) {
+			chunk({ role: "assistant", content: "等待取消" });
+			return;
+		}
 		if (input.includes("执行样例") && payload.messages.at(-1).role !== "tool") {
 			const before = input.includes("第二轮") ? "after" : "before";
 			const after = before === "before" ? "after" : "fixed";
@@ -99,10 +106,13 @@ async function setup(t) {
 		}),
 	);
 	const key = randomUUID() + randomUUID();
+	const prior = process.env.MIO_BRIDGE_KEY;
 	process.env.MIO_BRIDGE_KEY = key;
 	let pi, live;
 	t.after(async () => {
 		await live?.close();
+		if (prior === undefined) delete process.env.MIO_BRIDGE_KEY;
+		else process.env.MIO_BRIDGE_KEY = prior;
 		if (pi) await pi.close(api.api.BACKGROUND_CONTEXT);
 		server.closeAllConnections();
 		server.close();
@@ -127,7 +137,24 @@ async function setup(t) {
 		projects: { a: { root: folder, paths: ["sample.md"], write: true } },
 	};
 	live = await createRuntime(options);
-	return { options, folder, calls, pi, testing, context, live };
+	return {
+		options,
+		folder,
+		calls,
+		pi,
+		testing,
+		context,
+		live,
+		base,
+		async restart() {
+			await live.close();
+			pi = await pi.restart(context);
+			options.origin = "http://127.0.0.1:" + pi.port;
+			options.token = pi.token(await testing.owner(pi, context));
+			live = await createRuntime(options);
+			return live;
+		},
+	};
 }
 
 function job(overrides = {}) {
@@ -162,7 +189,7 @@ function context(t, job, events = []) {
 	};
 }
 test("实测 Pi 连接、私有会话、模型和原生回执", { skip: !piRoot, timeout: 120000 }, async (t) => {
-	const { options, calls, live } = await setup(t);
+	const { options, calls, live, restart } = await setup(t);
 	assert.ok(live.status().available);
 	assert.equal(live.models()[0].model, "local");
 	const task = job();
@@ -179,10 +206,12 @@ test("实测 Pi 连接、私有会话、模型和原生回执", { skip: !piRoot,
 		reply.text,
 	);
 	assert.equal(events.find((event) => event.type === "usage")?.input, 8);
-	const result = await live.recover({ ...task, text: "" }, context(t, task));
+	const resumed = await restart();
+	assert.ok(resumed.status().available);
+	const result = await resumed.recover({ ...task, text: "" }, context(t, task));
 	assert.equal(result.text, reply.text);
 	assert.equal(calls.length, 1);
-	await assert.rejects(live.run(task, context(t, task)), { code: "CONFLICT" });
+	await assert.rejects(resumed.run(task, context(t, task)), { code: "CONFLICT" });
 });
 
 test(
@@ -266,3 +295,92 @@ test(
 		await assert.rejects(live.run(dirty, context(t, dirty)), { code: "CONFLICT" });
 	},
 );
+
+async function waitUntil(fn, ms = 30000) {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		const result = await fn();
+		if (result) return result;
+		await wait(150);
+	}
+	assert.fail("隔离运行超时");
+}
+
+test("附件、真实取消、授权拒绝与重复停止", { skip: !piRoot, timeout: 120000 }, async (t) => {
+	const { live, calls } = await setup(t);
+	const file = {
+		id: "file",
+		name: "sample.txt",
+		mime: "text/plain",
+		data: Buffer.from("附件核验数据").toString("base64"),
+	};
+	const chat = job({ attachments: [file] });
+	await live.run(chat, context(t, chat));
+	assert.ok(JSON.stringify(calls[0].messages).includes("附件核验数据"));
+	assert.ok(!calls[0].tools?.length);
+	const invalid = job({ nativeSessionId: chat.nativeSessionId });
+	await assert.rejects(live.run(invalid, context(t, invalid)), { code: "FORBIDDEN" });
+	const task = job({ text: "取消样例" });
+	const cancel = new AbortController();
+	const promise = live.run(task, { ...context(t, task), signal: cancel.signal });
+	const check = assert.rejects(promise, { code: "CANCELLED" });
+	await waitUntil(() => calls.length === 2);
+	cancel.abort();
+	await check;
+	assert.equal(await live.recover({ ...task, text: "" }, context(t, task)), null);
+	assert.equal(calls.length, 2);
+});
+
+test("CLI 离线启动、积压接续与只提交一次", { skip: !piRoot, timeout: 120000 }, async (t) => {
+	const { options, base, calls, live } = await setup(t);
+	await live.close();
+	const data = join(base, "service");
+	mkdirSync(data);
+	const key = randomBytes(32).toString("hex");
+	const config = join(base, "config.json");
+	const { token, key: bridgeKey, dir, ...rest } = options;
+	writeFileSync(config, JSON.stringify({ runtime: { ...rest, directory: dir } }));
+	process.env.MIO_BRIDGE_KEY = randomUUID() + randomUUID();
+	const child = spawn(process.execPath, [join(root, "services/mio/cli.mjs"), data, config], {
+		windowsHide: true,
+		env: {
+			SystemRoot: process.env.SystemRoot,
+			PATH: process.env.PATH,
+			NODE_PATH: process.env.NODE_PATH,
+			MIO_TOKEN: key,
+			MIO_PI_TOKEN: token,
+			MIO_BRIDGE_KEY: bridgeKey,
+		},
+	});
+	const stopped = once(child, "exit", { signal: AbortSignal.timeout(90000) });
+	t.after(async () => {
+		if (child.exitCode === null) child.kill();
+		await stopped;
+	});
+	child.stderr.resume();
+	const [output] = await once(child.stdout, "data", { signal: AbortSignal.timeout(20000) });
+	const port = output.toString().match(/127\.0\.0\.1:(\d+)/)[1];
+	const call = async (method, params = {}) => {
+		const headers = { authorization: "Bearer " + key, "content-type": "application/json" };
+		if (method === "message.send") headers["idempotency-key"] = randomUUID();
+		const response = await fetch("http://127.0.0.1:" + port + "/v1/rpc", {
+			method: "POST",
+			headers,
+			signal: AbortSignal.timeout(5000),
+			body: JSON.stringify({ method, params }),
+		});
+		const body = await response.json();
+		assert.equal(body.error, undefined, method);
+		return body.result;
+	};
+	assert.equal((await call("service.status")).available, false);
+	const message = await call("message.send", { sessionId: "main", text: "离线消息" });
+	assert.equal(message.state, "queued");
+	process.env.MIO_BRIDGE_KEY = bridgeKey;
+	await waitUntil(async () => (await call("service.status")).available);
+	const get = () => call("message.get", { id: message.id, sessionId: "main" });
+	await waitUntil(async () => (await get()).state === "completed");
+	assert.equal(calls.length, 1);
+	child.kill();
+	await stopped;
+});

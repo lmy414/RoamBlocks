@@ -105,7 +105,7 @@ export function storage(options) {
 	function check(job, readonly) {
 		const config = policy(options, job, readonly);
 		const scope = digest([
-			options.origin,
+			options.piIdentity,
 			options.owner,
 			job.sessionId,
 			job.role,

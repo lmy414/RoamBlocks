@@ -74,21 +74,39 @@ function requestName(job, owner) {
 }
 
 export async function createRuntime(options = {}) {
-	const config = { ...options, projects: options.projects ?? {} };
+	const config = { ...options, dir: options.directory ?? options.dir, projects: options.projects ?? {} };
 	let live, db;
 	let closed = false;
 	const tasks = new Map();
-	try {
-		if (options.dir && options.owner && options.origin) {
+	let connecting;
+	let next = 0;
+	function reconnect() {
+		if (closed || connecting || !db || live?.available() || Date.now() < next) return;
+		next = Date.now() + 3000;
+		connecting = (async () => {
+			await live?.close();
+			const connection = await connect(options);
+			if (closed) await connection.close();
+			else {
+				live = connection;
+				config.piIdentity = [live.probe.parent, live.probe.machine];
+			}
+		})()
+			.catch(() => {})
+			.finally(() => {
+				connecting = undefined;
+			});
+		return connecting;
+	}
+	if (config.dir && options.owner && options.origin) {
+		try {
 			db = storage(config);
-			live = await connect(options);
-		}
-	} catch {
-		db?.close();
-		db = undefined;
+		} catch {}
+		await reconnect();
 	}
 	const online = () => !closed && db && live?.available();
 	function status() {
+		if (!online()) reconnect();
 		return online()
 			? { available: true }
 			: { available: false, reason: "Pi 原生运行时不可用，请核对本机桥接与授权" };
@@ -181,7 +199,7 @@ export async function createRuntime(options = {}) {
 			controller.abort();
 			await observe;
 			ensure(!context.signal.aborted, "CANCELLED");
-			const cleared = await live.invoke("release", body, context.signal);
+			const cleared = recover ? null : await live.invoke("release", body, context.signal);
 			armed = false;
 			usage(receipt.rows, choice, context.emit, live.probe.offers);
 			if (!streamed && receipt.text) context.emit({ type: "delta", text: receipt.text });
@@ -237,6 +255,7 @@ export async function createRuntime(options = {}) {
 		if (closed) return;
 		closed = true;
 		for (const task of tasks.values()) task.controller.abort();
+		await connecting;
 		await live?.close();
 		db?.close();
 	}
