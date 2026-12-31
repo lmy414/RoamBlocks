@@ -115,19 +115,28 @@ func init() {
 // #63 的底部输入器。定稿种子消息由本页负责，本地新消息与模拟回复由 chatTurns
 // 画在会话末尾。
 func p10Draw(a *App) {
-	c := palette(false)
-	sess := a.Demo().Session(p10SessionID)
-	placeholder := "发消息，@ 或 /"
-	if sess != nil && sess.Placeholder != "" {
-		placeholder = sess.Placeholder
-	}
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		p10ContextStrip(a, c)
-		p10Chat(a, c, sess)
-		composer(a, placeholder)
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != p10SessionID {
+			drawDynamicSession(a, sess)
+			return
+		}
+		c := palette(false)
+		sess := a.Demo().Session(p10SessionID)
+		placeholder := "发消息，@ 或 /"
+		if sess != nil && sess.Placeholder != "" {
+			placeholder = sess.Placeholder
+		}
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+			s.Background(c.Card), s.Font(kitFontSans),
+		).Children(func() {
+			p10ContextStrip(a, c)
+			p10Chat(a, c, sess)
+			composer(a, placeholder)
+		})
 	})
 }
 
