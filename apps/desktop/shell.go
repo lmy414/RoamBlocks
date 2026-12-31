@@ -661,6 +661,8 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
+		// Notification panel (#148) sits above the shell on every page.
+		notificationDialog(a, light)
 	})
 }
 
