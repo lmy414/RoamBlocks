@@ -119,15 +119,30 @@ type p11State struct {
 	eventsAll  *ui.Signal[bool]   // 时间线是否已显示全部
 	returnOpen *ui.Signal[bool]   // 退回修改确认弹层
 	acceptOpen *ui.Signal[bool]   // 验收结案确认弹层
+
+	// #134 流程操作弹层与提示：暂停恢复开始直接执行，取消 / 重新打开 /
+	// 审查退回在就地弹层里确认并填写可选原因，操作提示显示被拒绝的原因。
+	opNote           *ui.Signal[string]
+	opNotice         *ui.Signal[string]
+	acceptAttempt    *ui.Signal[string]
+	cancelOpen       *ui.Signal[bool]
+	reopenOpen       *ui.Signal[bool]
+	reviewRejectOpen *ui.Signal[bool]
 }
 
 func p11NewState() *p11State {
 	return &p11State{
-		note:       ui.NewSignal(""),
-		descOpen:   ui.NewSignal(false),
-		eventsAll:  ui.NewSignal(false),
-		returnOpen: ui.NewSignal(false),
-		acceptOpen: ui.NewSignal(false),
+		note:             ui.NewSignal(""),
+		descOpen:         ui.NewSignal(false),
+		eventsAll:        ui.NewSignal(false),
+		returnOpen:       ui.NewSignal(false),
+		acceptOpen:       ui.NewSignal(false),
+		opNote:           ui.NewSignal(""),
+		opNotice:         ui.NewSignal(""),
+		acceptAttempt:    ui.NewSignal(""),
+		cancelOpen:       ui.NewSignal(false),
+		reopenOpen:       ui.NewSignal(false),
+		reviewRejectOpen: ui.NewSignal(false),
 	}
 }
 
@@ -145,21 +160,9 @@ func p11Task(d *Demo) *Task {
 	return d.Task(p11DefaultTaskID)
 }
 
-// p11StatusLabel 返回任务状态在页头的文案与语义色。
+// p11StatusLabel 返回任务状态在页头的文案与语义色，与看板共用同一映射。
 func p11StatusLabel(t *Task) (string, kitTone) {
-	switch t.Status {
-	case TaskDoing:
-		return "进行中", kitToneLive
-	case TaskReviewing:
-		return "待审查", kitToneWarn
-	case TaskDone:
-		return "已完成", kitToneOK
-	default:
-		if t.Status != "" {
-			return t.Status, kitToneNeutral
-		}
-		return "进行中", kitToneNeutral
-	}
+	return taskStatusLabel(t)
 }
 
 // p11ChecksSummary 返回右栏标题旁的整体检查结论与语义色。
@@ -352,55 +355,101 @@ func p11Head(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 }
 
 // p11Status 是页头的状态标记：进行中为旋转环加扫光文字，待审查为呼吸点，
-// 已完成为常亮点，后跟「第 N 轮」。
+// 排队中为中性空心环，待验收为蓝色圆点，已完成为绿色圆点，后跟「第 N 轮」。
 func p11Status(t *Task, c Colors) ui.Element {
 	label, tone := p11StatusLabel(t)
-	text := fmt.Sprintf("%s · 第 %d 轮", label, t.Round)
+	text := fmt.Sprintf("%s · 第 %d 轮", label, roundAtLeastOne(t.Round))
 	return ui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
 	).Children(func() {
 		switch tone {
 		case kitToneLive:
-			kitSpinRing()
-			shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
-			ui.Text(text).Style(
-				s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(func() s.Color {
-					k := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(shimmer.Get())))
-					return c.Muted.Mix(c.Ink, k)
-				}),
-				s.NoWrap(true), s.MaxLines(1),
-			)
+			if t.Status == TaskDoing {
+				kitSpinRing()
+				shimmer := ui.Loop(2400*time.Millisecond, ui.EaseInOut)
+				ui.Text(text).Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(func() s.Color {
+						k := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(shimmer.Get())))
+						return c.Muted.Mix(c.Ink, k)
+					}),
+					s.NoWrap(true), s.MaxLines(1),
+				)
+				return
+			}
+			kitDot(false, kitToneLive)
+			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		case kitToneWarn:
-			kitBeacon(false, kitToneWarn)
+			if t.Status == TaskReviewing {
+				kitBeacon(false, kitToneWarn)
+			} else {
+				kitDot(false, kitToneWarn)
+			}
 			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		case kitToneOK:
 			kitDot(false, kitToneOK)
 			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		default:
+			if t.Status == TaskQueued {
+				taskQueuedMark(c)
+			} else if t.Status == TaskCancelled {
+				kitDot(false, kitToneNeutral)
+			}
 			ui.Text(text).Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.NoWrap(true), s.MaxLines(1))
 		}
 	})
 }
 
-// p11ReturnButton 是「退回修改」次按钮，就地弹出确认弹层。
+// p11ReturnButton 是「退回修改」次按钮，就地弹出确认弹层。新流程任务只在
+// 进行中、待审查或待验收时允许退回，其他状态禁用；退回沿用原执行会话。
 func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+	flow := taskIsFlow(t)
+	allowed := true
+	if flow {
+		switch t.Status {
+		case TaskDoing, TaskReviewing, TaskAwaitingAcceptance:
+		default:
+			allowed = false
+		}
+	}
 	btn := kitButton(false, kitBtnSecondary, "退回修改", func() {
+		if !allowed {
+			return
+		}
+		open := st.returnOpen.Peek()
 		st.acceptOpen.Set(false)
-		st.returnOpen.Set(!st.returnOpen.Peek())
+		st.cancelOpen.Set(false)
+		st.reopenOpen.Set(false)
+		st.reviewRejectOpen.Set(false)
+		st.returnOpen.Set(!open)
 	})
+	if !allowed {
+		btn.Style(s.Opacity(0.45))
+		btn.Disabled(true)
+	}
 	confirm := func() {
+		if !allowed {
+			return
+		}
 		note := st.note.Peek()
 		st.returnOpen.Set(false)
 		st.note.Set("")
-		d.ReturnTask(t.ID, note)
+		if flow {
+			d.ReturnTaskRound(t.ID, t.Round, note)
+		} else {
+			d.ReturnTask(t.ID, note)
+		}
 	}
 	ui.Popover(btn, st.returnOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("退回修改？").Style(
 			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
-		ui.Text("状态将回到进行中，轮次 +1。").Style(
+		hint := "状态将回到进行中，轮次 +1。"
+		if flow {
+			hint = "状态将回到进行中，轮次 +1，沿用原执行会话；本轮验收标准需重新勾选。"
+		}
+		ui.Text(hint).Style(
 			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		p11PopInput(st, "退回原因（可选）", "退回原因", c).OnSubmit(confirm)
@@ -412,38 +461,71 @@ func p11ReturnButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
 	return btn
 }
 
-// p11AcceptButton 是「验收结案」主按钮，就地弹出确认弹层；任务已完成时禁用。
+// p11AcceptButton 是「验收结案」主按钮，就地弹出确认弹层。新流程任务按
+// TaskAcceptance 条件校验：不满足时拒绝弹出误导确认并展示未满足条件；已完成
+// 或已取消时禁用。
 func p11AcceptButton(d *Demo, t *Task, st *p11State, c Colors) ui.Element {
+	flow := taskIsFlow(t)
 	done := t.Status == TaskDone
+	cancelled := t.Status == TaskCancelled
+	disabled := done || cancelled
 	btn := kitButtonWith(false, kitBtnPrimary, "验收结案", func() {
-		if done {
+		if disabled {
 			return
 		}
 		st.returnOpen.Set(false)
+		st.cancelOpen.Set(false)
+		st.reopenOpen.Set(false)
+		st.reviewRejectOpen.Set(false)
+		if flow {
+			acc := d.TaskAcceptance(t.ID)
+			if !acc.Ready {
+				st.acceptOpen.Set(false)
+				st.acceptAttempt.Set(taskAcceptanceAttemptKey(t))
+				return
+			}
+		}
+		st.acceptAttempt.Set("")
 		st.acceptOpen.Set(!st.acceptOpen.Peek())
 	}, func() {
 		icon("check", 13, c.OnAccent())
 		ui.Text("验收结案").Style(s.SingleLine(true))
 	})
-	if done {
+	if disabled {
 		btn.Style(s.Opacity(0.45))
 	}
-	btn.Disabled(done)
+	btn.Disabled(disabled)
 	confirm := func() {
-		if done {
+		if disabled {
 			return
 		}
 		note := st.note.Peek()
+		if flow {
+			acc := d.TaskAcceptance(t.ID)
+			if !acc.Ready {
+				st.acceptOpen.Set(false)
+				st.acceptAttempt.Set(taskAcceptanceAttemptKey(t))
+				return
+			}
+		}
 		st.acceptOpen.Set(false)
 		st.note.Set("")
-		d.AcceptTask(t.ID, note)
+		if flow {
+			d.AcceptTaskRound(t.ID, t.Round, note)
+		} else {
+			d.AcceptTask(t.ID, note)
+		}
 	}
 	ui.Popover(btn, st.acceptOpen, func(panel ui.Element) {
 		p11ConfirmPanel(panel, c)
 		ui.Text("验收结案？").Style(
 			s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
 		)
-		ui.Text("全部验收标准标记为完成，状态改为已完成。").Style(
+		text := "全部验收标准标记为完成，状态改为已完成。"
+		if flow {
+			text = "全部验收条件已满足，状态改为已完成。"
+		}
+		ui.Text(text).Style(
 			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
 		)
 		p11PopInput(st, "验收意见（可选）", "验收意见", c).OnSubmit(confirm)
@@ -529,7 +611,13 @@ func p11Body(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Direction(s.Vertical), s.Gap(20),
 		).Children(func() {
 			p11Facts(a, d, t, c)
+			if taskIsFlow(t) {
+				p11FlowOps(a, d, t, st, c)
+			}
 			p11Criteria(d, t, st, c)
+			if taskIsFlow(t) {
+				p11AcceptanceConditions(a, d, t, st, c)
+			}
 			if compact {
 				// 紧凑宽度下右栏不显示，把意见输入放进主区，退回与结案
 				// 的弹层也各自带输入框，任何宽度都能填写意见后再操作。
@@ -537,6 +625,9 @@ func p11Body(a *App, d *Demo, t *Task, st *p11State, c Colors) {
 					kitSectionTitle(false, "验收意见").Style(s.LineHeight(1.5))
 					p11NoteInput(d, t, st, c)
 				})
+			}
+			if taskIsFlow(t) {
+				p11ExecutionRecords(d, t, c)
 			}
 			p11Timeline(d, t, st, c)
 		})
@@ -586,6 +677,14 @@ func p11Facts(a *App, d *Demo, t *Task, c Colors) {
 				icon("arrow-up-right", 12, c.Muted)
 			})
 		})
+		if taskIsFlow(t) {
+			p11KVRow("执行进度", c, func() {
+				ui.Text(taskProgressSummary(d, t)).Style(
+					s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted),
+					s.FontFeatures("tnum"), s.SingleLine(true),
+				)
+			})
+		}
 		p11KVRow("工作树", c, func() {
 			if t.Worktree == "" {
 				ui.Text("—").Style(s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Muted))
@@ -632,6 +731,11 @@ func p11Criteria(d *Demo, t *Task, st *p11State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical)).Children(func() {
 		title := fmt.Sprintf("验收标准（%d / %d）", p11DoneCount(t.Criteria), len(t.Criteria))
 		kitSectionTitle(false, title).Style(s.LineHeight(1.5))
+		if taskIsFlow(t) {
+			ui.Text("每轮需重新勾选全部验收标准，修改标准文字会清除该项勾选。").Style(
+				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle),
+			)
+		}
 		if len(t.Criteria) == 0 {
 			ui.Text("暂无验收标准。").Style(
 				s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(c.Subtle), s.Padding(10, 0),
