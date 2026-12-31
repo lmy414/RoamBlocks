@@ -7,6 +7,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// p16NewApp 返回停在 16 页的 App，让 App.Page 和 HasPanel 都指向 16 页。
+func p16NewApp() *App {
+	a := NewApp()
+	a.GoTo(16)
+	return a
+}
+
 // p16TestView 只画第 16 页主体，画布取定稿主卡片内的可用区域 1140×832，
 // 与 #61 的页面插槽一致。
 func p16TestView(a *App) func() {
@@ -47,7 +54,7 @@ func p16Near(t *testing.T, what string, got, want float32) {
 
 // TestP16Defaults 核对定稿 16 页的默认文字、开关状态和几何位置。
 func TestP16Defaults(t *testing.T) {
-	a := NewApp()
+	a := p16NewApp()
 	tt := ui.NewTester(p16TestView(a), 1140, 832)
 	defer tt.Close()
 
@@ -96,8 +103,14 @@ func TestP16Defaults(t *testing.T) {
 	p16Near(t, "标题左边界", r.X, 210)
 	p16Near(t, "标题上边界", r.Y, 36)
 
+	if a.Page() != 16 {
+		t.Fatalf("测试应停在 16 页，当前 %d 页", a.Page())
+	}
 	if a.HasPanel() {
 		t.Error("16 页不应注册右栏")
+	}
+	if _, ok := a.routes.panels[16]; ok {
+		t.Error("16 页不应注册面板绘制函数")
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("有信号在绑定之外被读取 %v", u)
@@ -106,7 +119,7 @@ func TestP16Defaults(t *testing.T) {
 
 // TestP16DiagnoseAndCloud 核对「诊断」与云端节点「配置」只改本地示例状态。
 func TestP16DiagnoseAndCloud(t *testing.T) {
-	a := NewApp()
+	a := p16NewApp()
 	tt := ui.NewTester(p16TestView(a), 1140, 832)
 	defer tt.Close()
 	st := p16StateOf(a)
@@ -195,7 +208,7 @@ func TestP16DiagnoseAndCloud(t *testing.T) {
 
 // TestP16Hosts 核对终端主机的连接测试、编辑、取消、Esc 与添加节点。
 func TestP16Hosts(t *testing.T) {
-	a := NewApp()
+	a := p16NewApp()
 	tt := ui.NewTester(p16TestView(a), 1140, 832)
 	defer tt.Close()
 	st := p16StateOf(a)
@@ -318,7 +331,7 @@ func TestP16Hosts(t *testing.T) {
 
 // TestP16Channels 核对三个渠道开关的切换与说明更新。
 func TestP16Channels(t *testing.T) {
-	a := NewApp()
+	a := p16NewApp()
 	tt := ui.NewTester(p16TestView(a), 1140, 832)
 	defer tt.Close()
 	st := p16StateOf(a)
