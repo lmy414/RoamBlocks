@@ -969,7 +969,8 @@ func p06NewDialog(a *App, st *p06State, sched *ScheduleStore, c Colors) {
 	opts := p06SessionOptions(a)
 	ui.Dialog(st.newOpen, func(panel ui.Element) {
 		panel.Label("新建计划").Style(
-			s.Width(p06DialogWidth), s.Direction(s.Vertical), s.Padding(18), s.Gap(10), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(p06DialogWidth), s.Direction(s.Vertical),
+			s.Padding(18), s.Gap(10), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Font(kitFontSans),
 			s.MaxHeight(func() float32 {
@@ -1032,7 +1033,8 @@ func p06EditDialog(a *App, st *p06State, sched *ScheduleStore, c Colors) {
 	opts := p06SessionOptions(a)
 	ui.Dialog(st.editOpen, func(panel ui.Element) {
 		panel.Label("编辑计划").Style(
-			s.Width(p06DialogWidth), s.Direction(s.Vertical), s.Padding(18), s.Gap(10), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(p06DialogWidth), s.Direction(s.Vertical),
+			s.Padding(18), s.Gap(10), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Font(kitFontSans),
 			s.MaxHeight(func() float32 {
@@ -1078,7 +1080,8 @@ func p06EditDialog(a *App, st *p06State, sched *ScheduleStore, c Colors) {
 		})
 		p06ErrorText(st.editErr, c)
 		ui.Row().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+			s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Gap(8), s.Wrap(true),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Dynamic(func() {
@@ -1115,7 +1118,8 @@ func p06EditDialog(a *App, st *p06State, sched *ScheduleStore, c Colors) {
 func p06AdjustDialog(st *p06State, sched *ScheduleStore, c Colors) {
 	ui.Dialog(st.adjustOpen, func(panel ui.Element) {
 		panel.Label("仅调整下一次").Style(
-			s.Width(p06DialogWidth), s.Direction(s.Vertical), s.Padding(18), s.Gap(10), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(p06DialogWidth), s.Direction(s.Vertical),
+			s.Padding(18), s.Gap(10), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Font(kitFontSans),
 			s.MaxHeight(func() float32 {

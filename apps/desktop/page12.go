@@ -668,7 +668,8 @@ var p12DirEntries = []struct {
 func p12DirViewDialog(a *App, st *p12State, c Colors) {
 	ui.Dialog(st.dirViewOpen, func(panel ui.Element) {
 		panel.Label("示例项目目录").Style(
-			s.Width(440), s.Direction(s.Vertical), s.Padding(18), s.Gap(12),
+			s.Width(s.Fill), s.MaxWidth(440), s.MaxHeight(s.Percent(92)),
+			s.Direction(s.Vertical), s.Padding(18), s.Gap(12),
 			s.Radius(16), s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong),
 			s.Font(kitFontSans),
 		)

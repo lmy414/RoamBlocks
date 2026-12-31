@@ -65,47 +65,62 @@ const (
 
 // p18Slot 是一幅手机的本地状态。宽屏三幅与窄屏一幅各自保存，切页后保留。
 type p18Slot struct {
-	mode      *ui.Signal[int]    // p18ModeChat / p18ModeDrawer / p18ModeDetail
-	expanded  *ui.Signal[bool]   // 验收说明是否展开（去掉 72px 渐隐）
-	moreOpen  *ui.Signal[bool]   // 详情右上「更多」菜单
-	postponed *ui.Signal[bool]   // 「稍后」只记本页，不写共享审批
-	query     *ui.Signal[string] // 抽屉搜索框
-	draft     *ui.Signal[string] // 对话输入草稿
-	sent      *ui.Signal[*p18SentList]
-}
-
-// p18SentList 是本页追加的站长消息列表；用指针满足 Signal 的可比较要求。
-type p18SentList struct {
-	Items []string
+	mode     *ui.Signal[int]    // p18ModeChat / p18ModeDrawer / p18ModeDetail
+	expanded *ui.Signal[bool]   // 验收说明是否展开（去掉 72px 渐隐）
+	moreOpen *ui.Signal[bool]   // 详情右上「更多」菜单
+	query    *ui.Signal[string] // 抽屉搜索框
+	draft    *ui.Signal[string] // 对话输入草稿
 }
 
 func newP18Slot(mode int) *p18Slot {
 	return &p18Slot{
-		mode:      ui.NewSignal(mode),
-		expanded:  ui.NewSignal(false),
-		moreOpen:  ui.NewSignal(false),
-		postponed: ui.NewSignal(false),
-		query:     ui.NewSignal(""),
-		draft:     ui.NewSignal(""),
-		sent:      ui.NewSignal(&p18SentList{}),
+		mode:     ui.NewSignal(mode),
+		expanded: ui.NewSignal(false),
+		moreOpen: ui.NewSignal(false),
+		query:    ui.NewSignal(""),
+		draft:    ui.NewSignal(""),
 	}
 }
 
-// p18State 是本页状态，挂在 App.Local("page18") 上。
+// p18State 是本页状态，挂在 App.Local("page18") 上。草稿、抽屉搜索、说明
+// 展开与更多菜单由宽屏样例和窄窗共用，缩放或切换宽度时不丢失；选中会话与
+// 任务来自共享 Demo，不保存在本页私有状态中。
 type p18State struct {
 	wide   [3]*p18Slot
 	narrow *p18Slot
 }
 
-func newP18State() *p18State {
-	return &p18State{
-		wide:   [3]*p18Slot{newP18Slot(p18ModeChat), newP18Slot(p18ModeDrawer), newP18Slot(p18ModeDetail)},
-		narrow: newP18Slot(p18ModeChat),
+func newP18State(draft string) *p18State {
+	narrow := newP18Slot(p18ModeChat)
+	narrow.draft = ui.NewSignal(draft)
+	wide := [3]*p18Slot{newP18Slot(p18ModeChat), newP18Slot(p18ModeDrawer), newP18Slot(p18ModeDetail)}
+	// 宽屏对话手机与窄窗对话共用草稿，抽屉搜索和详情折叠也共用同一状态。
+	wide[0].draft = narrow.draft
+	wide[1].query = narrow.query
+	wide[2].expanded = narrow.expanded
+	wide[2].moreOpen = narrow.moreOpen
+	return &p18State{wide: wide, narrow: narrow}
+}
+
+// p18SessionID 返回第 18 页当前沿用的共享会话身份。第 18 页没有自己的外壳
+// 会话映射，跟随 App.CurrentSessionID 并在无效时回落到 Mio 主聊。
+func p18SessionID(a *App) string {
+	if a != nil {
+		if id := a.CurrentSessionID(); id != "" {
+			if d := a.Demo(); d != nil && d.Session(id) != nil {
+				return id
+			}
+		}
 	}
+	return SessionMioMain
 }
 
 func p18StateOf(a *App) *p18State {
-	st, _ := a.Local("page18", func() any { return newP18State() }).(*p18State)
+	draft := ""
+	if a != nil && a.Demo() != nil {
+		draft = a.Demo().Draft(p18SessionID(a))
+	}
+	st, _ := a.Local("page18", func() any { return newP18State(draft) }).(*p18State)
 	return st
 }
 
@@ -163,12 +178,27 @@ func p18Draw(a *App) {
 
 	ui.Shortcut(0, ui.KeyEscape, func() { p18Escape(st) })
 
+	// 共享草稿与当前会话保持一致：题头/侧栏草稿修改会写入 Demo，外部
+	// 改动（其他页或重置）也会同步回本页输入框。
+	ui.Watch(func() string {
+		_ = a.DemoVersion().Get()
+		return p18SessionID(a) + "|" + a.Demo().Draft(p18SessionID(a))
+	}, func(cur, _ string) {
+		parts := strings.SplitN(cur, "|", 2)
+		if len(parts) != 2 {
+			return
+		}
+		if sl := st.narrow; sl != nil && sl.draft.Peek() != parts[1] {
+			sl.draft.Set(parts[1])
+		}
+	})
+
 	ui.Themed(kitTheme(false)).Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Ground),
 	).Children(func() {
 		ui.Dynamic(func() {
-			// 订阅共享演示状态（审批与任务）与窗口尺寸，变化时整页重建。
-			_ = a.DemoVersion().Get()
+			// 整页只跟随窗口尺寸重建；共享演示状态在各自区块内订阅，避免
+			// 输入草稿或更新用量时重建输入框。
 			sz := size.Get()
 			narrow := sz.Width <= p18NarrowMax
 			ui.Column().Style(
@@ -377,7 +407,10 @@ func p18PhoneSized(a *App, sl *p18Slot, mode int, c Colors, width, height float3
 		case p18ModeDrawer:
 			p18DrawerPhone(a, sl, c)
 		case p18ModeDetail:
-			p18DetailPhone(a, sl, c)
+			ui.Dynamic(func() {
+				_ = a.DemoVersion().Get()
+				p18DetailPhone(a, sl, c)
+			})
 		default:
 			p18ChatPhone(a, sl, c)
 		}
@@ -417,6 +450,22 @@ func p18TouchButton(label, iconName string, onClick func()) ui.Element {
 // p18ChatPhone 画「对话与工具流」状态：顶栏、消息区、热更新卡、输入区与底部五栏。
 func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
+	sid := p18SessionID(a)
+	name := "Mio"
+	avatarMio := true
+	if d := a.Demo(); d != nil {
+		if sess := d.Session(sid); sess != nil {
+			if ct := d.Contact(sess.ContactID); ct != nil {
+				if strings.TrimSpace(ct.Name) != "" {
+					name = ct.Name
+				}
+				avatarMio = ct.Kind == ContactKindMio
+				if !avatarMio && ct.Avatar != "" {
+					avatarMio = false
+				}
+			}
+		}
+	}
 	p18TopBar(c,
 		func() {
 			p18TouchButton("打开侧栏", "sidebar", func() { sl.mode.Set(p18ModeDrawer) })
@@ -425,8 +474,12 @@ func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
 			ui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.NoShrink(true),
 			).Children(func() {
-				avatar(true, 20)
-				ui.Text("Mio").Style(
+				if avatarMio {
+					avatar(true, 20)
+				} else {
+					p12ContactAvatar(a, contactIDForSession(a, sid), 20)
+				}
+				ui.Text(name).Style(
 					s.FontSize(14), s.FontWeight(s.Semibold), s.LineHeight(1.5), s.TextColor(p.Ink), s.NoWrap(true),
 				)
 			})
@@ -446,20 +499,82 @@ func p18ChatPhone(a *App, sl *p18Slot, c Colors) {
 			ui.Column().Style(
 				s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(14),
 			).Children(func() {
-				p18UserBubble("帮我看下 #12 审查通过没，通过的话发我结论。", c)
-				p18BotMessage(a, c)
-				ui.Dynamic(func() {
-					for _, text := range sl.sent.Get().Items {
-						p18UserBubble(text, c)
-					}
-				})
+				if sid == SessionMioMain {
+					p18UserBubble("帮我看下 #12 审查通过没，通过的话发我结论。", c)
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						p18BotMessage(a, c)
+					})
+				} else {
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						title := name
+						if sess := a.Demo().Session(sid); sess != nil && strings.TrimSpace(sess.Title) != "" {
+							title = sess.Title
+						}
+						ui.Column().Style(
+							s.Width(s.Fill), s.Padding(10, 12), s.Radius(10),
+							s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
+						).Children(func() {
+							ui.Text("当前会话 · "+title).Style(
+								s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
+								s.LineHeight(1.5), s.TextColor(p.Muted),
+							)
+						})
+					})
+					ui.Dynamic(func() {
+						_ = a.DemoVersion().Get()
+						p18SessionSeedPreview(a, sid, c)
+					})
+				}
+				// 共享输入器产生的本地消息与模拟回复（同一工作台状态）。
+				chatTurns(a)
 			})
 		})
-		p18ApprovalBlock(a, sl, c)
+		ui.Dynamic(func() {
+			_ = a.DemoVersion().Get()
+			p18ApprovalBlock(a, sl, c)
+		})
 	})
 
 	p18Composer(a, sl, c)
 	p18NavBar(a, c)
+}
+
+func contactIDForSession(a *App, sid string) string {
+	if a != nil && a.Demo() != nil {
+		if sess := a.Demo().Session(sid); sess != nil && sess.ContactID != "" {
+			return sess.ContactID
+		}
+	}
+	return ContactMioID
+}
+
+// p18SessionSeedPreview 在动态会话里显示当前会话已有正文，避免只看到空样机。
+func p18SessionSeedPreview(a *App, sid string, c Colors) {
+	d := a.Demo()
+	if d == nil {
+		return
+	}
+	sess := d.Session(sid)
+	if sess == nil {
+		return
+	}
+	shown := 0
+	for _, m := range sess.Messages {
+		if m == nil || m.Origin == OriginUser || m.Origin == OriginMock {
+			continue
+		}
+		text := composerMessageText(m)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		ui.Text(text).Style(s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(s.Hex("#E4E4E7")))
+		shown++
+		if shown >= 6 {
+			break
+		}
+	}
 }
 
 // p18UserBubble 是右对齐的站长消息气泡（.msg-user，最大宽 86%）。
@@ -534,7 +649,7 @@ func p18BotMessage(a *App, c Colors) {
 				s.Background(p.Well), s.BorderWidth(1), s.BorderColor(p.Line),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
 				s.Hover(s.BorderColor(p.Strong)),
-			).Label("独立审查 #14 · 通过").OnClick(func() { workspaceOpenSession(a, SessionReview) })
+			).Label("独立审查 #14 · 通过").OnClick(func() { _ = a.OpenSession(SessionReview) })
 			row.Children(func() {
 				icon("shield", 14, p.Muted)
 				ui.Text("独立审查 #14 · 通过").Style(
@@ -670,11 +785,13 @@ func p18ApprovalBlock(a *App, sl *p18Slot, c Colors) {
 	})
 }
 
-// p18Composer 是对话底部的模型条与输入行。
+// p18Composer 是对话底部的模型条与输入行。草稿绑定到共享会话的 Demo
+// 草稿，模型与上下文用量也取当前会话，缩放和切页都不丢失。
 func p18Composer(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
+	sid := p18SessionID(a)
 	model, effort, pct := "Claude Sonnet 4", "高", 28
-	if sess := a.Demo().Session(SessionMioMain); sess != nil {
+	if sess := a.Demo().Session(sid); sess != nil {
 		if strings.TrimSpace(sess.Model) != "" {
 			model = sess.Model
 		}
@@ -685,7 +802,7 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 			pct = sess.ContextPct
 		}
 	}
-	send := func() { p18Send(sl) }
+	send := func() { p18Send(a, sl) }
 
 	ui.Column().Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Direction(s.Vertical), s.Gap(8),
@@ -732,6 +849,11 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 				s.SelectionColor(p.Ink.Alpha(0.2)),
 			)
 			in.Label("发消息")
+			in.OnChange(func() {
+				if d := a.Demo(); d != nil {
+					_ = d.SetDraft(p18SessionID(a), sl.draft.Peek())
+				}
+			})
 			in.OnSubmit(send)
 			btn := ui.Button("").Style(
 				s.Width(36), s.Height(36), s.Radius(kitRadiusPill), s.NoShrink(true),
@@ -746,17 +868,28 @@ func p18Composer(a *App, sl *p18Slot, c Colors) {
 	})
 }
 
-// p18Send 把草稿作为本页追加的站长气泡；空草稿忽略。只改本页状态。
-func p18Send(sl *p18Slot) {
+// p18Send 把草稿发送到当前共享会话（本地模拟消息与模拟回复），离线时保留
+// 草稿不发送。窄窗与宽屏样例、第 01 页与其他会话入口看到同一条消息。
+func p18Send(a *App, sl *p18Slot) {
 	text := strings.TrimSpace(sl.draft.Peek())
-	if text == "" {
+	if text == "" || a == nil {
 		return
 	}
-	prev := sl.sent.Peek().Items
-	next := make([]string, len(prev)+1)
-	copy(next, prev)
-	next[len(prev)] = text
-	sl.sent.Set(&p18SentList{Items: next})
+	d := a.Demo()
+	if d == nil {
+		return
+	}
+	sid := p18SessionID(a)
+	if connectionStoreFor(a).Offline() {
+		return
+	}
+	if cfg, _ := d.ResolveSessionModel(sid); cfg.Model != "" && !d.ModelAvailable(cfg.Model) {
+		return
+	}
+	if !d.SetDraft(sid, text) || !d.SendDraft(sid) {
+		return
+	}
+	d.AppendMockReply(sid, "（本地模拟回复）已收到，本期只演示本机交互，不会发送到真实服务。")
 	sl.draft.Set("")
 }
 
@@ -781,7 +914,7 @@ func p18NavBar(a *App, c Colors) {
 	).Children(func() {
 		for i, tab := range tabs {
 			t := tab
-			active := i == 0
+			active := i == 0 || a.Page() == t.page
 			col := p.Subtle
 			weight := s.Regular
 			if active {
@@ -789,7 +922,11 @@ func p18NavBar(a *App, c Colors) {
 			}
 			onClick := func() { a.GoTo(t.page) }
 			if t.page == 1 {
-				onClick = func() { workspaceOpenSession(a, SessionMioMain) }
+				onClick = func() {
+					if !a.OpenSession(p18SessionID(a)) {
+						_ = a.OpenSession(SessionMioMain)
+					}
+				}
 			}
 			el := ui.Button("").Style(
 				s.Grow(1), s.Height(55), s.MinHeight(44), s.NoShrink(true),
@@ -837,11 +974,26 @@ func p18DrawerPhone(a *App, sl *p18Slot, c Colors) {
 	})
 }
 
+// p18DrawerWidth 返回手机内会话抽屉宽度：390 宽手机为 327.6（84%，上限
+// 328），更窄窗口按同一比例收窄，不超出客户区。
+func p18DrawerWidth(windowW float32) float32 {
+	phone := windowW
+	if phone <= 0 || phone > p18PhoneW {
+		phone = p18PhoneW
+	}
+	w := phone * 0.84
+	if w > p18DrawerW {
+		w = p18DrawerW
+	}
+	return w
+}
+
 // p18DrawerPanel 是遮罩上的 328px 会话抽屉面板。
 func p18DrawerPanel(a *App, sl *p18Slot, c Colors) ui.Element {
 	p := palette(false)
 	panel := ui.Column().Style(
-		s.Width(p18DrawerW), s.Height(s.Fill), s.NoShrink(true),
+		s.Width(p18DrawerWidth(ui.Current().Size().Get().Width)),
+		s.Height(s.Fill), s.NoShrink(true),
 		s.Direction(s.Vertical), s.Padding(8, 0), s.Background(p.Card),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.Strong),
 	).Role(ui.RoleRegion).Label("会话抽屉")
@@ -878,10 +1030,15 @@ func p18DrawerSearch(sl *p18Slot, c Colors) {
 	})
 }
 
-// p18DrawerRows 是抽屉里的 Mio 与项目 Bots 行，按搜索词过滤。
+// p18DrawerRows 是抽屉里的 Mio 与项目 Bots 行，按搜索词过滤。数据全部
+// 来自共享 Demo：Bot 行用 OpenProjectMain，会话行用 OpenSession，身份与
+// 权限跟随 #133 的会话模型，不按第 18 页样例写死会话编号。
 func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
 	d := a.Demo()
+	if d == nil {
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(sl.query.Get()))
 	hit := func(parts ...string) bool {
 		if q == "" {
@@ -896,13 +1053,14 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	}
 
 	mioName := "Mio"
+	mioID := SessionMioMain
 	if ct := d.Contact(ContactMioID); ct != nil && ct.Name != "" {
 		mioName = ct.Name
 	}
-	botName := "RoamBlocks 工程 Bot"
-	if ct := d.Contact(ContactBotID); ct != nil && ct.Name != "" {
-		botName = ct.Name
+	if s := d.PrimarySession(ContactMioID); s != nil {
+		mioID = s.ID
 	}
+	activeID := p18SessionID(a)
 	sub := "热更新待你确认"
 	switch ap := d.Approval(p18ApprovalID); {
 	case ap != nil && ap.Status == ApprovalApproved:
@@ -923,25 +1081,49 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 			sub = "热更新稍后提醒"
 		}
 	}
-	coordTitle, devTitle, reviewTitle := "统筹", "开发 · 侧栏重构", "独立审查 · #14"
-	if sess := d.Session(SessionCoord); sess != nil && strings.TrimSpace(sess.Title) != "" {
-		coordTitle = sess.Title
-	}
-	if sess := d.Session(SessionDev); sess != nil && strings.TrimSpace(sess.Title) != "" {
-		devTitle = sess.Title
-	}
-	if sess := d.Session(SessionReview); sess != nil && strings.TrimSpace(sess.Title) != "" {
-		reviewTitle = sess.Title
-	}
-
 	mioShown := hit(mioName, sub, "刚刚")
-	botNameMatch := hit(botName)
-	coordShown := hit(coordTitle) || botNameMatch
-	devShown := hit(devTitle) || botNameMatch
-	reviewShown := hit(reviewTitle) || botNameMatch
-	botShown := hit(botName, "侧栏重构 · 审查中") || coordShown || devShown || reviewShown
 
-	if !mioShown && !botShown {
+	type p18BotGroup struct {
+		bot      *Contact
+		sessions []*Session
+	}
+	var groups []p18BotGroup
+	for _, bot := range d.ProjectBots() {
+		if bot == nil {
+			continue
+		}
+		botName := strings.TrimSpace(bot.Name)
+		if botName == "" {
+			botName = "项目 Bot"
+		}
+		botMatch := hit(botName)
+		main := d.PrimarySession(bot.ID)
+		var sessions []*Session
+		for _, sess := range d.ActiveSessionsOfProject(bot.ID) {
+			if sess == nil || (main != nil && sess.ID == main.ID) {
+				continue
+			}
+			role := sess.Role
+			if role == "" {
+				role = defaultRoleForKind(sess.Kind)
+			}
+			if role == RoleMain {
+				continue
+			}
+			title := strings.TrimSpace(sess.Title)
+			if title == "" {
+				title = SessionRoleDisplay(role)
+			}
+			if botMatch || hit(title, SessionRoleDisplay(role)) {
+				sessions = append(sessions, sess)
+			}
+		}
+		if botMatch || len(sessions) > 0 {
+			groups = append(groups, p18BotGroup{bot: bot, sessions: sessions})
+		}
+	}
+
+	if !mioShown && len(groups) == 0 {
 		ui.Text("没有匹配的会话或任务").Style(
 			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle), s.Padding(14, 14),
 		)
@@ -954,13 +1136,18 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 8, 10, 8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line), s.MarginBottom(4),
 		).Children(func() {
+			rowBg := s.Transparent
+			hoverBg := p.Active()
+			if activeID == mioID {
+				rowBg = p.Active()
+			}
 			row := ui.Button("").Style(
 				s.Width(s.Fill), s.MinHeight(48), s.Padding(8), s.Radius(7),
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-				s.Background(p.Active()), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Background(rowBg), s.BorderWidth(0), s.BorderColor(s.Transparent),
 				s.Cursor(s.CursorPointer), kitButtonMotion,
-				s.Hover(s.Background(p.Active())),
-			).Label(mioName).OnClick(func() { workspaceOpenSession(a, SessionMioMain) })
+				s.Hover(s.Background(hoverBg)),
+			).Label(mioName).OnClick(func() { _ = a.OpenSession(mioID) })
 			row.Children(func() {
 				avatar(true, 28)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
@@ -987,7 +1174,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	}
 
 	// 项目 Bots 区
-	if botShown {
+	if len(groups) > 0 {
 		ui.Column().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
 		).Children(func() {
@@ -1004,7 +1191,7 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 					s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 					s.Cursor(s.CursorPointer), kitButtonMotion,
 					s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-				).Label("新建项目 Bot").OnClick(func() { a.GoTo(12) })
+				).Label("新建项目 Bot").OnClick(func() { p12OpenCreate(a) })
 				plus.Children(func() { icon("plus", 15, p.Muted) })
 			})
 			ui.ScrollView().Style(
@@ -1013,67 +1200,128 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 				ui.Column().Style(
 					s.Width(s.Fill), s.Padding(2, 8, 0, 8), s.Direction(s.Vertical),
 				).Children(func() {
-					botRow := ui.Button("").Style(
-						s.Width(s.Fill), s.MinHeight(48), s.Padding(7, 8), s.Radius(7),
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-						s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-						s.Cursor(s.CursorPointer), kitButtonMotion,
-						s.Hover(s.Background(p.Hover())),
-					).Label(botName).OnClick(func() { workspaceOpenSession(a, SessionBotMain) })
-					botRow.Children(func() {
-						avatar(false, 28)
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
-							ui.Row().Style(
-								s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-								s.Justify(s.SpaceBetween), s.Gap(6),
-							).Children(func() {
-								ui.Text(botName).Style(
-									s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
-									s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
-								)
+					for _, g := range groups {
+						bot := g.bot
+						botName := strings.TrimSpace(bot.Name)
+						if botName == "" {
+							botName = "项目 Bot"
+						}
+						subtitle := "主对话 · 本地模拟"
+						if bot.ID == ContactBotID {
+							subtitle = "侧栏重构 · 审查中"
+						}
+						rowBg := s.Transparent
+						main := d.PrimarySession(bot.ID)
+						if main != nil && activeID == main.ID {
+							rowBg = p.Active()
+						}
+						botRow := ui.Button("").Style(
+							s.Width(s.Fill), s.MinHeight(48), s.Padding(7, 8), s.Radius(7),
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
+							s.Background(rowBg), s.BorderWidth(0), s.BorderColor(s.Transparent),
+							s.Cursor(s.CursorPointer), kitButtonMotion,
+							s.Hover(s.Background(p.Hover())),
+						).Label(botName).OnClick(func() { _ = a.OpenProjectMain(bot.ID) })
+						botRow.Children(func() {
+							p12ContactAvatar(a, bot.ID, 28)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical)).Children(func() {
 								ui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
+									s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
+									s.Justify(s.SpaceBetween), s.Gap(6),
 								).Children(func() {
-									kitBeacon(false, kitToneLive)
-									ui.Text(fmt.Sprintf("%d", d.RunningCount(ContactBotID))).Style(
-										s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-										s.FontFeatures("tnum"),
+									ui.Text(botName).Style(
+										s.FontSize(kitSizeBody), s.FontWeight(s.Medium), s.LineHeight(1.5),
+										s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0), s.Grow(1),
 									)
+									ui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
+									).Children(func() {
+										kitBeacon(false, kitToneLive)
+										ui.Text(fmt.Sprintf("%d", d.RunningCount(bot.ID))).Style(
+											s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+											s.FontFeatures("tnum"),
+										)
+									})
 								})
+								ui.Text(subtitle).Style(
+									s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
+									s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
+								)
 							})
-							ui.Text("侧栏重构 · 审查中").Style(
-								s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Subtle),
-								s.MarginTop(1), s.SingleLine(true), s.MinWidth(0),
-							)
 						})
-					})
 
-					// 统筹 -> 缩进的开发与独立审查。
-					if coordShown || devShown || reviewShown {
-						ui.Column().Style(
-							s.Width(s.Fill), s.NoShrink(true), s.Margin(2, 0, 6, 18), s.PaddingLeft(9),
-							s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-							s.Direction(s.Vertical), s.Gap(1),
-						).Children(func() {
-							if coordShown {
-								p18SubRow(coordTitle, func() { icon("git-branch", 13, p.Muted) },
-									func() { workspaceOpenSession(a, SessionCoord) })
+						shown := g.sessions
+						if len(shown) > 0 {
+							var top, workers []*Session
+							for _, sess := range shown {
+								role := sess.Role
+								if role == "" {
+									role = defaultRoleForKind(sess.Kind)
+								}
+								switch role {
+								case RoleExecutor, RoleReviewer:
+									workers = append(workers, sess)
+								default:
+									top = append(top, sess)
+								}
 							}
-							if devShown || reviewShown {
-								ui.Column().Style(
-									s.Width(s.Fill), s.NoShrink(true), s.Margin(1, 0, 4, 12), s.PaddingLeft(9),
-									s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-									s.Direction(s.Vertical), s.Gap(1),
-								).Children(func() {
-									if devShown {
-										p18SubRow(devTitle, func() { kitSpinRing() }, func() { workspaceOpenSession(a, SessionDev) })
+							ui.Column().Style(
+								s.Width(s.Fill), s.NoShrink(true), s.Margin(2, 0, 6, 18), s.PaddingLeft(9),
+								s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+								s.Direction(s.Vertical), s.Gap(1),
+							).Children(func() {
+								for _, sess := range top {
+									sess := sess
+									role := sess.Role
+									if role == "" {
+										role = defaultRoleForKind(sess.Kind)
 									}
-									if reviewShown {
-										p18SubRow(reviewTitle, func() { kitBeacon(false, kitToneWarn) }, func() { workspaceOpenSession(a, SessionReview) })
+									title := strings.TrimSpace(sess.Title)
+									if title == "" {
+										title = SessionRoleDisplay(role)
 									}
-								})
-							}
-						})
+									leading := func() {
+										if role == RoleListener {
+											icon("clock", 13, p.Muted)
+										} else {
+											icon("git-branch", 13, p.Muted)
+										}
+									}
+									p18SubRowActive(title, activeID == sess.ID, leading, func() {
+										_ = a.OpenSession(sess.ID)
+									})
+								}
+								if len(workers) > 0 {
+									ui.Column().Style(
+										s.Width(s.Fill), s.NoShrink(true), s.Margin(1, 0, 4, 12), s.PaddingLeft(9),
+										s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+										s.Direction(s.Vertical), s.Gap(1),
+									).Children(func() {
+										for _, sess := range workers {
+											sess := sess
+											role := sess.Role
+											if role == "" {
+												role = defaultRoleForKind(sess.Kind)
+											}
+											title := strings.TrimSpace(sess.Title)
+											if title == "" {
+												title = SessionRoleDisplay(role)
+											}
+											leading := func() {
+												if role == RoleReviewer {
+													kitBeacon(false, kitToneWarn)
+												} else {
+													kitSpinRing()
+												}
+											}
+											p18SubRowActive(title, activeID == sess.ID, leading, func() {
+												_ = a.OpenSession(sess.ID)
+											})
+										}
+									})
+								}
+							})
+						}
 					}
 				})
 			})
@@ -1081,30 +1329,42 @@ func p18DrawerRows(a *App, sl *p18Slot, c Colors) {
 	}
 }
 
-// p18SubRow 是抽屉里 44px 的缩进子会话行（.sub-row）。
-func p18SubRow(label string, leading, onClick func()) {
+// p18SubRowActive 是抽屉里 44px 的缩进子会话行（.sub-row），当前共享会话
+// 使用激活底色。
+func p18SubRowActive(label string, active bool, leading, onClick func()) {
 	p := palette(false)
+	bg := s.Transparent
+	col := p.Muted
+	if active {
+		bg = p.Active()
+		col = p.Ink
+	}
 	row := ui.Button("").Style(
 		s.Width(s.Fill), s.Height(44), s.Padding(0, 8), s.Radius(6),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Background(bg), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(col),
 		s.Cursor(s.CursorPointer), kitButtonMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 	).Label(label).OnClick(onClick)
 	row.Children(func() {
 		leading()
 		ui.Text(label).Style(
-			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(p.Muted),
+			s.FontSize(kitSizeCaption), s.LineHeight(1.5), s.TextColor(col),
 			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextAlign(s.Start),
 		)
 	})
 }
 
+// p18SubRow 是抽屉里 44px 的缩进子会话行（.sub-row）。
+func p18SubRow(label string, leading, onClick func()) {
+	p18SubRowActive(label, false, leading, onClick)
+}
+
 // p18DetailPhone 是「任务详情与 72px 渐隐折叠」状态。
 func p18DetailPhone(a *App, sl *p18Slot, c Colors) {
 	p := palette(false)
-	t := p18Task(a.Demo())
+	t := p18Task(a)
 
 	p18TopBar(c,
 		func() {
@@ -1382,10 +1642,16 @@ const p18DetailText = "1. 物理隔离 Mio 与项目 Bots，执行会话缩进�
 	"4. 长输出与长说明使用 72px 渐隐折叠，确保手机端下一区块开头始终可见，不截断关键验收条件与费用限额。\n" +
 	"5. 独立审查通过后由站长手动确认热更新，自动保留上一版快照。"
 
-// p18Task 返回共享任务 #12；演示数据缺失时退回合成的定稿值，避免空指针。
-func p18Task(d *Demo) *Task {
-	if t := d.Task(p18TaskID); t != nil {
-		return t
+// p18Task 返回共享选中任务：看板/命令面板/详情选中的任务优先，没有选中
+// 时回落到样例 #12；演示数据缺失时退回合成的定稿值，避免空指针。
+func p18Task(a *App) *Task {
+	if a != nil && a.Demo() != nil {
+		if t := a.Demo().ActiveTask(); t != nil {
+			return t
+		}
+		if t := a.Demo().Task(p18TaskID); t != nil {
+			return t
+		}
 	}
 	return &Task{ID: p18TaskID, Title: "侧栏与看板去杂乱", Status: TaskDoing, Round: 2, Owner: "RoamBlocks 工程 Bot", OwnerID: ContactBotID}
 }

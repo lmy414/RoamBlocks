@@ -54,12 +54,27 @@ func p16NotifyDesc(on bool) string {
 	return "已停用 · 不再提醒待批事项与审查结果（本地示例）"
 }
 
-// p16RowStyle 是设置行的公共样式：上下 15、底部分隔线。
-func p16RowStyle(c Colors) s.Attr {
+// p16RowStyle 是设置行的公共样式：上下 15、底部分隔线。窄窗改为纵排，
+// 让标题与说明占满可用宽度，操作组折到下方，避免挤压文案或横向溢出。
+func p16RowStyle(c Colors, narrow bool) s.Attr {
+	if narrow {
+		return s.Of(
+			s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(10),
+			s.Padding(15, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		)
+	}
 	return s.Of(
 		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(20),
 		s.Padding(15, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	)
+}
+
+// p16ActionStyle 把窄窗操作按钮提升到 44px 触控高度并占满一行。
+func p16ActionStyle(el ui.Element, narrow bool) ui.Element {
+	if !narrow {
+		return el
+	}
+	return el.Style(s.Width(s.Fill), s.Height(kitTouchHeight))
 }
 
 // p16Title 是设置行的标题文字：13px medium ink（--st-row-title）。
@@ -93,31 +108,31 @@ func p16RowHeading(c Colors, leading func(), title string) {
 func p16Draw(a *App) {
 	st := p16StateOf(a)
 	c := palette(false)
-	ui.ScrollView().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
-		s.Padding(36, 40, 160),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(24),
+	ui.Dynamic(func() {
+		narrow := ui.Current().Size().Get().Width <= shellNarrowMax
+		ui.ScrollView().Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Padding(36, 40, 160),
+			s.Background(c.Card), s.Font(kitFontSans),
 		).Children(func() {
-			p16Head(st, c)
-			p16Nodes(st, c)
-			p16Hosts(st, c)
-			p16Channels(st, c)
-			p16Events(st, c)
+			ui.Column().Style(
+				s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(24),
+			).Children(func() {
+				p16Head(st, c, narrow)
+				p16Nodes(st, c, narrow)
+				p16Hosts(st, c, narrow)
+				p16Channels(st, c, narrow)
+				p16Events(st, c, narrow)
+			})
 		})
+		p16HostDialog(st, c, narrow)
+		p16CloudDialog(st, c, narrow)
 	})
-	p16HostDialog(st, c)
-	p16CloudDialog(st, c)
 }
 
-// p16Head 是标题区和「添加节点」主按钮。
-func p16Head(st *p16State, c Colors) {
-	ui.Row().Style(
-		s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(16),
-		s.PaddingBottom(18), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-	).Children(func() {
+// p16Head 是标题区和「添加节点」主按钮。窄窗按钮独占一行、44px 高。
+func p16Head(st *p16State, c Colors, narrow bool) {
+	title := func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
 			ui.Text("服务器、节点与渠道").Style(
 				s.Font(kitFontSans), s.FontSize(20), s.FontWeight(s.Semibold),
@@ -128,6 +143,25 @@ func p16Head(st *p16State, c Colors) {
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
+	}
+	if narrow {
+		ui.Column().Style(
+			s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(12),
+			s.PaddingBottom(18), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		).Children(func() {
+			title()
+			kitButtonWith(false, kitBtnPrimary, "添加节点", func() { st.openAdd() }, func() {
+				icon("plus", 13, c.OnAccent())
+				ui.Text("添加节点")
+			}).Style(s.Width(s.Fill), s.Height(kitTouchHeight))
+		})
+		return
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(16),
+		s.PaddingBottom(18), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		title()
 		kitButtonWith(false, kitBtnPrimary, "添加节点", func() { st.openAdd() }, func() {
 			icon("plus", 13, c.OnAccent())
 			ui.Text("添加节点")
@@ -136,11 +170,11 @@ func p16Head(st *p16State, c Colors) {
 }
 
 // p16Nodes 是「运行节点与桥接」分区：本机运行节点与云端常驻节点。
-func p16Nodes(st *p16State, c Colors) {
+func p16Nodes(st *p16State, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "运行节点与桥接")
 		// 本机运行节点
-		ui.Row().Style(p16RowStyle(c)).Children(func() {
+		ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
@@ -161,10 +195,10 @@ func p16Nodes(st *p16State, c Colors) {
 					}
 				})
 			})
-			kitButton(false, kitBtnSecondary, "诊断", func() { st.diagnose() })
+			p16ActionStyle(kitButton(false, kitBtnSecondary, "诊断", func() { st.diagnose() }), narrow)
 		})
 		// 云端常驻节点
-		ui.Row().Style(p16RowStyle(c)).Children(func() {
+		ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				p16RowHeading(c, func() { kitDot(false, kitToneNeutral) }, "云端常驻节点")
 				ui.Dynamic(func() {
@@ -172,19 +206,19 @@ func p16Nodes(st *p16State, c Colors) {
 					ui.Text(st.cloudDesc()).Style(p16DescStyle(c))
 				})
 			})
-			kitButton(false, kitBtnSecondary, "配置", func() { st.openCloud() })
+			p16ActionStyle(kitButton(false, kitBtnSecondary, "配置", func() { st.openCloud() }), narrow)
 		})
 	})
 }
 
 // p16Hosts 是「独立终端主机（PTY）」分区，按版本重画主机行。
-func p16Hosts(st *p16State, c Colors) {
+func p16Hosts(st *p16State, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "独立终端主机（PTY）")
 		ui.Dynamic(func() {
 			_ = st.version.Get()
 			for i := range st.hosts {
-				p16HostRow(st, i, c)
+				p16HostRow(st, i, c, narrow)
 			}
 		})
 	})
@@ -201,9 +235,9 @@ func p16HostDot(h p16Host, c Colors) {
 	}
 }
 
-func p16HostRow(st *p16State, i int, c Colors) {
+func p16HostRow(st *p16State, i int, c Colors, narrow bool) {
 	h := st.hosts[i]
-	ui.Row().Style(p16RowStyle(c)).Children(func() {
+	ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
@@ -220,60 +254,65 @@ func p16HostRow(st *p16State, i int, c Colors) {
 				)
 			}
 		})
-		ui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
-		).Children(func() {
+		actions := func() {
 			idx := i
 			if h.CanTest {
-				kitButtonWith(false, kitBtnGhost, "测试连接 "+h.Name, func() {
+				p16ActionStyle(kitButtonWith(false, kitBtnGhost, "测试连接 "+h.Name, func() {
 					st.testHost(idx)
 				}, func() {
 					ui.Text("测试连接")
-				})
+				}), narrow)
 			}
 			if h.ConnState == NodeConnConnected {
-				kitButtonWith(false, kitBtnGhost, "断开 "+h.Name, func() {
+				p16ActionStyle(kitButtonWith(false, kitBtnGhost, "断开 "+h.Name, func() {
 					st.disconnectHost(idx)
 				}, func() {
 					ui.Text("断开")
-				})
+				}), narrow)
 			} else if h.ConnState == NodeConnDisconnected {
-				kitButtonWith(false, kitBtnGhost, "重试 "+h.Name, func() {
+				p16ActionStyle(kitButtonWith(false, kitBtnGhost, "重试 "+h.Name, func() {
 					st.retryHost(idx)
 				}, func() {
 					ui.Text("重试")
-				})
+				}), narrow)
 			} else {
-				kitButtonWith(false, kitBtnGhost, "连接 "+h.Name, func() {
+				p16ActionStyle(kitButtonWith(false, kitBtnGhost, "连接 "+h.Name, func() {
 					st.connectHost(idx)
 				}, func() {
 					ui.Text("连接")
-				})
+				}), narrow)
 			}
-			kitButtonWith(false, kitBtnSecondary, "编辑 "+h.Name, func() {
+			p16ActionStyle(kitButtonWith(false, kitBtnSecondary, "编辑 "+h.Name, func() {
 				st.openEdit(idx)
 			}, func() {
 				ui.Text("编辑")
-			})
-		})
+			}), narrow)
+		}
+		if narrow {
+			ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8)).Children(actions)
+			return
+		}
+		ui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+		).Children(actions)
 	})
 }
 
 // p16Channels 是「外部渠道与事件监听」分区：三个本地示例开关。
-func p16Channels(st *p16State, c Colors) {
+func p16Channels(st *p16State, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "外部渠道与事件监听")
-		p16ChannelRow(st, c, "git-branch", "GitHub Issues / PR",
+		p16ChannelRow(st, c, narrow, "git-branch", "GitHub Issues / PR",
 			func() string { return p16GithubDesc(st.githubOn.Get()) }, st.githubOn, "GitHub 监听")
-		p16ChannelRow(st, c, "globe", "项目网站反馈入口",
+		p16ChannelRow(st, c, narrow, "globe", "项目网站反馈入口",
 			func() string { return p16SiteDesc(st.siteOn.Get()) }, st.siteOn, "网站反馈入口")
-		p16ChannelRow(st, c, "app-window", "桌面系统通知",
+		p16ChannelRow(st, c, narrow, "app-window", "桌面系统通知",
 			func() string { return p16NotifyDesc(st.notifyOn.Get()) }, st.notifyOn, "桌面系统通知")
 	})
 }
 
-func p16ChannelRow(st *p16State, c Colors, iconName, title string, desc func() string, on *ui.Signal[bool], label string) {
-	ui.Row().Style(p16RowStyle(c)).Children(func() {
+func p16ChannelRow(st *p16State, c Colors, narrow bool, iconName, title string, desc func() string, on *ui.Signal[bool], label string) {
+	ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			p16RowHeading(c, func() { icon(iconName, 14, c.Ink) }, title)
 			ui.Text(desc).Style(p16DescStyle(c))
@@ -284,7 +323,7 @@ func p16ChannelRow(st *p16State, c Colors, iconName, title string, desc func() s
 
 // p16Events 是「监听与模拟事件」分区：选择目标项目、暂停/恢复监听、触发
 // 或重放本地合成事件，并显示接收与派发结果（区分监听与执行状态）。
-func p16Events(st *p16State, c Colors) {
+func p16Events(st *p16State, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "监听与模拟事件")
 		ui.Dynamic(func() {
@@ -315,10 +354,10 @@ func p16Events(st *p16State, c Colors) {
 				}
 			}
 			// 目标项目与监听状态
-			ui.Row().Style(p16RowStyle(c)).Children(func() {
+			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Wrap(true),
 					).Children(func() {
 						kitDot(false, tone)
 						p16Title("项目监听 · "+name, c)
@@ -326,35 +365,45 @@ func p16Events(st *p16State, c Colors) {
 					})
 					ui.Text("模拟事件只派发给选中的项目 Bot；暂停不派单，同事件重放去重，已归档与只读项目不派单。").Style(p16DescStyle(c))
 				})
-				ui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
-				).Children(func() {
-					kitButton(false, kitBtnGhost, "切换项目", func() { st.cycleEventProject() })
+				actions := func() {
+					p16ActionStyle(kitButton(false, kitBtnGhost, "切换项目", func() { st.cycleEventProject() }), narrow)
 					if project != nil && !project.Profile.Archived {
 						pauseLabel := "暂停监听"
 						if project.Profile.ListenerPaused {
 							pauseLabel = "恢复监听"
 						}
-						kitButton(false, kitBtnSecondary, pauseLabel, func() { st.toggleEventListenerPause() })
+						p16ActionStyle(kitButton(false, kitBtnSecondary, pauseLabel, func() { st.toggleEventListenerPause() }), narrow)
 					}
-				})
+				}
+				if narrow {
+					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8)).Children(actions)
+				} else {
+					ui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+					).Children(actions)
+				}
 			})
 			// 触发模拟事件
-			ui.Row().Style(p16RowStyle(c)).Children(func() {
+			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					p16RowHeading(c, func() { icon("activity", 14, c.Ink) }, "模拟渠道事件")
 					ui.Text("在当前渠道开关下生成本地合成事件；不访问 GitHub、网站或任何网络。").Style(p16DescStyle(c))
 				})
-				ui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
-				).Children(func() {
-					kitButton(false, kitBtnGhost, "模拟 GitHub 事件", func() { st.simulateEvent(NodeEventGitHub) })
-					kitButton(false, kitBtnGhost, "模拟网站反馈", func() { st.simulateEvent(NodeEventSite) })
-					kitButton(false, kitBtnSecondary, "重放上一条", func() { st.replayLastEvent() })
-				})
+				actions := func() {
+					p16ActionStyle(kitButton(false, kitBtnGhost, "模拟 GitHub 事件", func() { st.simulateEvent(NodeEventGitHub) }), narrow)
+					p16ActionStyle(kitButton(false, kitBtnGhost, "模拟网站反馈", func() { st.simulateEvent(NodeEventSite) }), narrow)
+					p16ActionStyle(kitButton(false, kitBtnSecondary, "重放上一条", func() { st.replayLastEvent() }), narrow)
+				}
+				if narrow {
+					ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(8)).Children(actions)
+				} else {
+					ui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+					).Children(actions)
+				}
 			})
 			if len(st.events) == 0 {
-				ui.Row().Style(p16RowStyle(c)).Children(func() {
+				ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Text("暂无模拟事件").Style(p16DescStyle(c))
 						ui.Text("开启渠道后点击「模拟 GitHub 事件」或「模拟网站反馈」查看接收与派发结果。").Style(p16DescStyle(c))
@@ -374,10 +423,10 @@ func p16Events(st *p16State, c Colors) {
 						projName = pc.Name
 					}
 				}
-				ui.Row().Style(p16RowStyle(c)).Children(func() {
+				ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Wrap(true),
 						).Children(func() {
 							kitDot(false, nodeEventStatusTone(ev.Status))
 							p16Title(ev.Title, c)
@@ -397,7 +446,7 @@ func p16Events(st *p16State, c Colors) {
 				})
 			}
 			if len(st.events) > nodesEventVisibleMax {
-				ui.Row().Style(p16RowStyle(c)).Children(func() {
+				ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Text(fmt.Sprintf("仅显示最近 %d 条 · 共保留 %d 条本地记录（更早记录已截断）", nodesEventVisibleMax, len(st.events))).Style(p16DescStyle(c))
 					})
@@ -423,8 +472,30 @@ func p16ErrorLine(text string, c Colors) {
 	)
 }
 
-// p16HostDialog 是添加 / 编辑终端主机的本地示例弹层。
-func p16HostDialog(st *p16State, c Colors) {
+// p16DialogFooter 画固定底栏按钮；窄窗按钮纵向占满一行并保持 44px 触控高度。
+func p16DialogFooter(narrow bool, children func()) {
+	if narrow {
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.NoShrink(true), s.Direction(s.Vertical), s.Gap(8),
+			s.Padding(0, 18, 18, 18),
+		)).Children(children)
+		return
+	}
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End), s.Gap(8),
+		s.Padding(0, 18, 18, 18),
+	)).Children(children)
+}
+
+func p16DialogButtons(narrow bool, buttons ...ui.Element) {
+	for _, btn := range buttons {
+		p16ActionStyle(btn, narrow)
+	}
+}
+
+// p16HostDialog 是添加 / 编辑终端主机的本地示例弹层。宽度与高度限制在
+// 当前客户区内，表单在中间滚动、底栏固定，390×480 与更小窗口也完整可达。
+func p16HostDialog(st *p16State, c Colors, narrow bool) {
 	ui.Dialog(st.edOpen, func(panel ui.Element) {
 		editing := st.edIndex >= 0 && st.edIndex < len(st.hosts)
 		title := "添加节点"
@@ -434,110 +505,120 @@ func p16HostDialog(st *p16State, c Colors) {
 			primary = "保存"
 		}
 		panel.Label(title).Style(
-			s.Width(440), s.Direction(s.Vertical), s.Padding(18), s.Gap(12), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(440), s.MaxHeight(s.Percent(92)),
+			s.Direction(s.Vertical), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
-		ui.Text(title).Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		ui.Text("仅保存本地示例配置，不连接任何服务，也不保存真实密码、凭据或终端输入。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-			s.TextColor(c.Subtle),
-		)
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p16FieldLabel("节点名称", c)
-			in := kitInput(false, st.edName, "例如：staging-srv")
-			in.Label("节点名称")
-			in.Style(s.Width(s.Fill))
-			in.AutoFocus()
-			in.OnSubmit(func() { st.submitHost() })
-			ui.Dynamic(func() {
-				if !st.edTried.Get() {
-					return
-				}
-				if msg := nodesHostNameProblem(st.edName.Get()); msg != "" {
-					p16ErrorLine(msg, c)
-				}
-			})
-			ui.Text(fmt.Sprintf("最多 %d 个字符；终端标签会追加「 · zsh」，标识不得包含密码、令牌或私钥。", nodesHostNameMax)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(c.Subtle),
-			)
-		})
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p16FieldLabel("连接说明", c)
-			in := kitInput(false, st.edDesc, "例如：SSH 直连 · 本地示例节点")
-			in.Label("连接说明")
-			in.Style(s.Width(s.Fill))
-			in.OnSubmit(func() { st.submitHost() })
-			ui.Dynamic(func() {
-				if !st.edTried.Get() {
-					return
-				}
-				if msg := nodesHostDescProblem(st.edDesc.Get()); msg != "" {
-					p16ErrorLine(msg, c)
-				}
-			})
-			ui.Text(fmt.Sprintf("显示在终端主机列表中的说明文字，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接。", nodesHostDescMax)).Style(
-				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-				s.TextColor(c.Subtle),
-			)
-		})
-
-		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.MarginTop(4),
+		ui.Column().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+			s.Padding(18, 18, 12, 18), s.Gap(12),
 		).Children(func() {
-			kitButton(false, kitBtnSecondary, "取消", func() { st.edOpen.Set(false) })
-			kitButton(false, kitBtnPrimary, primary, func() { st.submitHost() })
+			ui.Text(title).Style(
+				s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+				s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text("仅保存本地示例配置，不连接任何服务，也不保存真实密码、凭据或终端输入。").Style(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+				s.TextColor(c.Subtle),
+			)
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p16FieldLabel("节点名称", c)
+				in := kitInput(false, st.edName, "例如：staging-srv")
+				in.Label("节点名称")
+				in.Style(s.Width(s.Fill))
+				in.AutoFocus()
+				in.OnSubmit(func() { st.submitHost() })
+				ui.Dynamic(func() {
+					if !st.edTried.Get() {
+						return
+					}
+					if msg := nodesHostNameProblem(st.edName.Get()); msg != "" {
+						p16ErrorLine(msg, c)
+					}
+				})
+				ui.Text(fmt.Sprintf("最多 %d 个字符；终端标签会追加「 · zsh」，标识不得包含密码、令牌或私钥。", nodesHostNameMax)).Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(c.Subtle),
+				)
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p16FieldLabel("连接说明", c)
+				in := kitInput(false, st.edDesc, "例如：SSH 直连 · 本地示例节点")
+				in.Label("连接说明")
+				in.Style(s.Width(s.Fill))
+				in.OnSubmit(func() { st.submitHost() })
+				ui.Dynamic(func() {
+					if !st.edTried.Get() {
+						return
+					}
+					if msg := nodesHostDescProblem(st.edDesc.Get()); msg != "" {
+						p16ErrorLine(msg, c)
+					}
+				})
+				ui.Text(fmt.Sprintf("显示在终端主机列表中的说明文字，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接。", nodesHostDescMax)).Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(c.Subtle),
+				)
+			})
+		})
+
+		p16DialogFooter(narrow, func() {
+			cancel := kitButton(false, kitBtnSecondary, "取消", func() { st.edOpen.Set(false) })
+			submit := kitButton(false, kitBtnPrimary, primary, func() { st.submitHost() })
+			p16DialogButtons(narrow, cancel, submit)
 		})
 	})
 }
 
 // p16CloudDialog 是云端常驻节点的本地示例配置弹层。
-func p16CloudDialog(st *p16State, c Colors) {
+func p16CloudDialog(st *p16State, c Colors, narrow bool) {
 	ui.Dialog(st.cloudOpen, func(panel ui.Element) {
 		panel.Label("配置云端常驻节点").Style(
-			s.Width(420), s.Direction(s.Vertical), s.Padding(18), s.Gap(12), s.Radius(16),
+			s.Width(s.Fill), s.MaxWidth(420), s.MaxHeight(s.Percent(92)),
+			s.Direction(s.Vertical), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
 		)
-		ui.Text("配置云端常驻节点").Style(
-			s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		ui.Text("云端常驻节点在第二期启用。这里只保存本地示例配置，不连接云端、不发起网络请求。").Style(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
-			s.TextColor(c.Subtle),
-		)
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			p16FieldLabel("节点地址（示例）", c)
-			in := kitInput(false, st.cloudDraft, "例如：cloud-node.demo.invalid")
-			in.Label("节点地址（示例）")
-			in.Style(s.Width(s.Fill))
-			in.AutoFocus()
-			in.OnSubmit(func() { st.submitCloud() })
-			ui.Dynamic(func() {
-				if !st.cloudTried.Get() {
-					return
-				}
-				if msg := nodesCloudAddrProblem(st.cloudDraft.Get()); msg != "" {
-					p16ErrorLine(msg, c)
-				}
-			})
-			ui.Text(fmt.Sprintf("仅作为本地示例文本显示在列表中，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接与参数。", nodesCloudAddrMax)).Style(
+		ui.Column().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
+			s.Padding(18, 18, 12, 18), s.Gap(12),
+		).Children(func() {
+			ui.Text("配置云端常驻节点").Style(
+				s.Font(kitFontSans), s.FontSize(15), s.FontWeight(s.Semibold),
+				s.LineHeight(1.5), s.TextColor(c.Ink),
+			)
+			ui.Text("云端常驻节点在第二期启用。这里只保存本地示例配置，不连接云端、不发起网络请求。").Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
 				s.TextColor(c.Subtle),
 			)
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+				p16FieldLabel("节点地址（示例）", c)
+				in := kitInput(false, st.cloudDraft, "例如：cloud-node.demo.invalid")
+				in.Label("节点地址（示例）")
+				in.Style(s.Width(s.Fill))
+				in.AutoFocus()
+				in.OnSubmit(func() { st.submitCloud() })
+				ui.Dynamic(func() {
+					if !st.cloudTried.Get() {
+						return
+					}
+					if msg := nodesCloudAddrProblem(st.cloudDraft.Get()); msg != "" {
+						p16ErrorLine(msg, c)
+					}
+				})
+				ui.Text(fmt.Sprintf("仅作为本地示例文本显示在列表中，最多 %d 个字符；不得包含密码、令牌、私钥或带凭据的链接与参数。", nodesCloudAddrMax)).Style(
+					s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.LineHeight(1.5),
+					s.TextColor(c.Subtle),
+				)
+			})
 		})
 
-		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.MarginTop(4),
-		).Children(func() {
-			kitButton(false, kitBtnSecondary, "取消", func() { st.cloudOpen.Set(false) })
-			kitButton(false, kitBtnPrimary, "保存", func() { st.submitCloud() })
+		p16DialogFooter(narrow, func() {
+			cancel := kitButton(false, kitBtnSecondary, "取消", func() { st.cloudOpen.Set(false) })
+			save := kitButton(false, kitBtnPrimary, "保存", func() { st.submitCloud() })
+			p16DialogButtons(narrow, cancel, save)
 		})
 	})
 }

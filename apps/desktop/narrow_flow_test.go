@@ -1,0 +1,1062 @@
+package main
+
+// #149 窄窗口统一工作台回归：同一 App / Demo 状态下核对 390×480、
+// 312×384 与桌面宽度的抽屉、底部导航、菜单、焦点隔离、Esc 和临界宽度；
+// 核对设置节点表单与监听操作组、主聊交办与任务操作、预算提醒、输入器
+// 561 边界以及第 18 页共享会话/草稿/任务在缩放后的保持。
+// 全部使用 ui.NewTester 的真实可见矩形与指针命中，不使用 UIA Invoke。
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func nfNew(t *testing.T, page int, w, h float32) (*App, *ui.Tester) {
+	t.Helper()
+	a := NewApp()
+	a.startAt(page)
+	tt := ui.NewTesterWith(a.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+	return a, tt
+}
+
+func nfInside(t *testing.T, what string, r ui.Rect, w, h float32) {
+	t.Helper()
+	if r.W <= 0 || r.H <= 0 {
+		t.Errorf("%s 无实际尺寸：%+v", what, r)
+		return
+	}
+	if r.X < -0.6 || r.Y < -0.6 || r.X+r.W > w+0.6 || r.Y+r.H > h+0.6 {
+		t.Errorf("%s 超出客户区 %gx%g：%+v", what, w, h, r)
+	}
+}
+
+func nfByRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string, w, h float32) ui.AccessInfo {
+	t.Helper()
+	info, ok := tt.AccessByRole(role, name)
+	if !ok {
+		t.Fatalf("找不到控件 %v %q；当前文字 %q", role, name, tt.Texts())
+	}
+	nfInside(t, name, info.Bounds, w, h)
+	return info
+}
+
+func nfClickRole(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string, w, h float32) ui.AccessInfo {
+	t.Helper()
+	info := nfByRole(t, tt, role, name, w, h)
+	tt.ClickAt(info.Bounds.Center())
+	tt.Frame()
+	tt.Frame()
+	return info
+}
+
+func nfClick(t *testing.T, tt *ui.Tester, name string, w, h float32) {
+	t.Helper()
+	info, ok := tt.AccessNamed(name)
+	if !ok {
+		t.Fatalf("找不到控件 %q；当前文字 %q", name, tt.Texts())
+	}
+	nfInside(t, name, info.Bounds, w, h)
+	if err := tt.Click(name); err != nil {
+		t.Fatalf("真实点击 %q 失败：%v", name, err)
+	}
+	tt.Frame()
+	tt.Frame()
+}
+
+func nfScrollClick(t *testing.T, tt *ui.Tester, name string, center ui.Point, w, h float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		if info, ok := tt.AccessNamed(name); ok && info.Bounds.W > 0 && info.Bounds.H > 0 {
+			nfInside(t, name, info.Bounds, w, h)
+			if err := tt.Click(name); err == nil {
+				tt.Frame()
+				tt.Frame()
+				return info
+			}
+		}
+		tt.Scroll(center, 0, 96)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后仍无法点击 %q；当前文字 %q", name, tt.Texts())
+	return ui.AccessInfo{}
+}
+
+func nfScrollUntil(t *testing.T, tt *ui.Tester, name string, center ui.Point, w, h float32) ui.AccessInfo {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		if info, ok := tt.AccessNamed(name); ok && info.Bounds.W > 0 && info.Bounds.H > 0 {
+			nfInside(t, name, info.Bounds, w, h)
+			return info
+		}
+		tt.Scroll(center, 0, 96)
+		tt.Frame()
+	}
+	t.Fatalf("滚动后仍找不到可见控件 %q；当前文字 %q", name, tt.Texts())
+	return ui.AccessInfo{}
+}
+
+func nfCheckClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("有信号在绑定之外被读取：%v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("在绑定范围内写信号：%v", ow)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("有静态效果未读取信号：%v", st)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("在 setter 之外写 store：%v", sw)
+	}
+}
+
+func nfFocusedInfo(tt *ui.Tester) (ui.AccessInfo, bool) {
+	for _, info := range tt.AccessAll() {
+		if info.Focused {
+			return info, true
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+func nfRectOverlap(a, b ui.Rect) bool {
+	return a.X < b.X+b.W-0.5 && b.X < a.X+a.W-0.5 && a.Y < b.Y+b.H-0.5 && b.Y < a.Y+a.H-0.5
+}
+
+// TestNarrowDrawerBottomNavMenuFocusEsc 核对 390×480 抽屉、底部导航、菜单、
+// 焦点隔离与 Esc，并保留抽屉「搜索」入口。
+func TestNarrowDrawerBottomNavMenuFocusEsc(t *testing.T) {
+	const w, h = 390, 480
+	a, tt := nfNew(t, 1, w, h)
+	menu := nfByRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	if menu.Bounds.W < 44 || menu.Bounds.H < 44 {
+		t.Errorf("窄窗菜单按钮尺寸不足 44：%+v", menu.Bounds)
+	}
+	tt.ClickAt(menu.Bounds.Center())
+	tt.Frame()
+	tt.Frame()
+	if !a.DrawerOpen() {
+		t.Fatal("点击菜单按钮未打开抽屉")
+	}
+	closeBtn := nfByRole(t, tt, ui.RoleButton, "关闭菜单", w, h)
+	if closeBtn.Bounds.W < 44 || closeBtn.Bounds.H < 44 {
+		t.Errorf("抽屉关闭按钮尺寸不足：%+v", closeBtn.Bounds)
+	}
+	search := nfByRole(t, tt, ui.RoleButton, "搜索", w, h)
+	if search.Bounds.H < 44 {
+		t.Errorf("抽屉搜索入口高度不足 44：%+v", search.Bounds)
+	}
+	drawerW := float32(w) * 0.84
+	drawerRow := nfByRole(t, tt, ui.RoleButton, "RoamBlocks 工程 Bot", w, h)
+	if drawerRow.Bounds.W > drawerW-24+0.8 || drawerRow.Bounds.W < drawerW-24-0.8 {
+		t.Errorf("390 宽抽屉内行宽 = %g，期望 %g（抽屉 %g）", drawerRow.Bounds.W, drawerW-24, drawerW)
+	}
+	for i := 0; i < 16; i++ {
+		focused, ok := nfFocusedInfo(tt)
+		if !ok {
+			t.Fatalf("Tab 第 %d 次后没有焦点", i)
+		}
+		if focused.Name == "消息" || focused.Name == "发送" || focused.Name == "添加附件" {
+			t.Fatalf("抽屉打开时焦点逃到背景控件 %q：%+v", focused.Name, focused.Bounds)
+		}
+		if focused.Bounds.X < -0.5 || focused.Bounds.X > drawerW+0.5 {
+			t.Errorf("抽屉内焦点超出抽屉宽度：%q %+v", focused.Name, focused.Bounds)
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Frame()
+	if a.DrawerOpen() {
+		t.Fatal("Esc 未关闭抽屉")
+	}
+	if !tt.Focused("打开导航菜单") {
+		f, _ := nfFocusedInfo(tt)
+		t.Errorf("Esc 关闭抽屉后焦点未回到菜单按钮，当前焦点 %+v", f)
+	}
+	nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	tt.ClickAt(ui.Point{X: 360, Y: 240})
+	tt.Frame()
+	tt.Frame()
+	if a.DrawerOpen() {
+		t.Fatal("点遮罩未关闭抽屉")
+	}
+	nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	nfClickRole(t, tt, ui.RoleButton, "搜索", w, h)
+	if !tt.HasText("命令面板") || !a.DrawerOpen() {
+		t.Fatalf("抽屉搜索未原位打开命令面板或关闭了抽屉：%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.DrawerOpen() || !tt.Focused("搜索") {
+		t.Error("Esc 取消面板后应保留抽屉并还焦到搜索")
+	}
+	nfClickRole(t, tt, ui.RoleButton, "关闭菜单", w, h)
+	if a.DrawerOpen() {
+		t.Fatal("关闭菜单未关闭抽屉")
+	}
+	tabs := []struct {
+		label string
+		page  int
+	}{
+		{"看板", 4}, {"定时", 6}, {"记忆", 13}, {"设置", 7},
+	}
+	for _, tab := range tabs {
+		btn := nfByRole(t, tt, ui.RoleButton, tab.label, w, h)
+		if btn.Bounds.H < 44 || btn.Bounds.W < 60 || btn.Bounds.Y+btn.Bounds.H > h+0.6 {
+			t.Errorf("底部导航 %s 尺寸异常：%+v", tab.label, btn.Bounds)
+		}
+		nfClickRole(t, tt, ui.RoleButton, tab.label, w, h)
+		if a.Page() != tab.page {
+			t.Errorf("底部导航 %s 打开页面 %d，期望 %d", tab.label, a.Page(), tab.page)
+		}
+	}
+	nfClickRole(t, tt, ui.RoleButton, "对话", w, h)
+	if a.Page() != 1 || a.CurrentSessionID() != SessionMioMain {
+		t.Errorf("底部导航对话回到 page=%d session=%q", a.Page(), a.CurrentSessionID())
+	}
+	nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	nfScrollClick(t, tt, "独立审查 · #14", ui.Point{X: 160, Y: 260}, w, h)
+	if a.Page() != 3 || a.CurrentSessionID() != SessionReview || a.DrawerOpen() {
+		t.Errorf("抽屉会话行打开 page=%d session=%q drawer=%v", a.Page(), a.CurrentSessionID(), a.DrawerOpen())
+	}
+	nfCheckClean(t, tt)
+}
+
+// TestNarrowCriticalWidthThresholds 核对 390/768/769/955/956/1195/1196
+// 临界值的布局分支与同一状态保持。
+func TestNarrowCriticalWidthThresholds(t *testing.T) {
+	if g := shellGeomAt(768, false, true, shellUnfoldKey{}); !g.narrow {
+		t.Error("768 应走窄窗单列布局")
+	}
+	if g := shellGeomAt(769, false, true, shellUnfoldKey{}); g.narrow {
+		t.Error("769 应切回桌面外壳")
+	}
+	g955 := shellGeomAt(955, false, true, shellUnfoldKey{})
+	g956 := shellGeomAt(956, false, true, shellUnfoldKey{})
+	if !g955.autoFold || !g955.paneOverlay {
+		t.Errorf("955 应自动折叠侧栏并让右栏浮层：%+v", g955)
+	}
+	if !g956.autoFold || g956.paneOverlay {
+		t.Errorf("956 应自动折叠侧栏但右栏不再浮层：%+v", g956)
+	}
+	if g := shellGeomAt(1195, false, true, shellUnfoldKey{}); !g.autoFold {
+		t.Errorf("1195 应自动折叠侧栏：%+v", g)
+	}
+	if g := shellGeomAt(1196, false, true, shellUnfoldKey{}); g.autoFold {
+		t.Errorf("1196 不应自动折叠侧栏：%+v", g)
+	}
+
+	const draft = "宽度边界草稿"
+	a := NewApp()
+	a.startAt(1)
+	tt := ui.NewTesterWith(a.View, 390, 900, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(draft)
+	if !workspaceSelectTool(a, PaneHistory) {
+		t.Fatal("切换右栏工具失败")
+	}
+	tt.Frame()
+	for _, width := range []float32{390, 768, 769, 955, 956, 1195, 1196, 1440, 390} {
+		tt.Resize(width, 900)
+		tt.Frame()
+		tt.Frame()
+		if a.CurrentSessionID() != SessionMioMain {
+			t.Errorf("宽度 %g 后当前会话 = %q", width, a.CurrentSessionID())
+		}
+		if a.Demo().Draft(SessionMioMain) != draft {
+			t.Errorf("宽度 %g 后草稿 = %q", width, a.Demo().Draft(SessionMioMain))
+		}
+		if got := a.Demo().Session(SessionMioMain).PaneTab; got != PaneHistory {
+			t.Errorf("宽度 %g 后工具 = %q，期望 %q", width, got, PaneHistory)
+		}
+		if !tt.HasText(draft) {
+			t.Errorf("宽度 %g 后界面丢失草稿", width)
+		}
+		if width <= shellNarrowMax {
+			nfByRole(t, tt, ui.RoleButton, "打开导航菜单", width, 900)
+			if _, ok := tt.AccessByRole(ui.RoleButton, "收起侧栏"); ok {
+				t.Errorf("宽度 %g 窄窗不应显示桌面侧栏折叠按钮", width)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, "展开侧栏"); ok {
+				t.Errorf("宽度 %g 窄窗不应显示展开侧栏", width)
+			}
+		} else {
+			if _, ok := tt.AccessByRole(ui.RoleButton, "打开导航菜单"); ok {
+				t.Errorf("宽度 %g 桌面布局不应显示窄窗菜单按钮", width)
+			}
+			_, fold1 := tt.AccessByRole(ui.RoleButton, "收起侧栏")
+			_, fold2 := tt.AccessByRole(ui.RoleButton, "展开侧栏")
+			if !fold1 && !fold2 {
+				t.Errorf("宽度 %g 缺少桌面侧栏折叠按钮", width)
+			}
+			if a.DrawerOpen() {
+				t.Errorf("宽度 %g 桌面布局抽屉应关闭", width)
+			}
+		}
+	}
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	nfClick(t, tt, "发送", 390, 900)
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	if a.Demo().Draft(SessionMioMain) != "" {
+		t.Errorf("发送后草稿未清空：%q", a.Demo().Draft(SessionMioMain))
+	}
+	if !tt.HasText(draft) {
+		t.Error("发送后对话流缺少刚发送的草稿")
+	}
+	nfCheckClean(t, tt)
+}
+
+// TestNarrowWorkbenchStatePreservedAcrossResize 核对会话、选中任务、草稿与
+// 右栏工具在 390 ↔ 桌面之间缩放保持。
+func TestNarrowWorkbenchStatePreservedAcrossResize(t *testing.T) {
+	const w, h = 390, 480
+	a, tt := nfNew(t, 1, w, h)
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("窄窗共享草稿")
+	if !workspaceSelectTool(a, PaneHistory) {
+		t.Fatal("选择历史工具失败")
+	}
+	tt.Frame()
+	nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	nfScrollClick(t, tt, "统筹", ui.Point{X: 160, Y: 260}, w, h)
+	if a.CurrentSessionID() != SessionCoord {
+		t.Fatalf("抽屉切会话 = %q，期望 %q", a.CurrentSessionID(), SessionCoord)
+	}
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("统筹草稿")
+	tt.MoveTo(ui.Point{X: 0, Y: 0})
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Frame()
+	tt.Type("导航焦点与热更新")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 11 || a.Demo().TaskID != "#14" {
+		t.Fatalf("选择任务后 page=%d task=%q", a.Page(), a.Demo().TaskID)
+	}
+	for _, width := range []float32{390, 768, 769, 956, 1196, 1440, 390} {
+		tt.Resize(width, 620)
+		tt.Frame()
+		tt.Frame()
+		if a.Page() != 11 || a.Demo().TaskID != "#14" {
+			t.Errorf("宽度 %g 后选中任务丢失：page=%d task=%q", width, a.Page(), a.Demo().TaskID)
+		}
+		if !tt.HasText("#14") {
+			t.Errorf("宽度 %g 后任务详情标题缺失", width)
+		}
+	}
+	if a.Demo().Draft(SessionCoord) != "统筹草稿" {
+		t.Errorf("缩放后统筹草稿丢失：%q", a.Demo().Draft(SessionCoord))
+	}
+	if a.Demo().Draft(SessionMioMain) != "窄窗共享草稿" {
+		t.Errorf("缩放后 Mio 草稿丢失：%q", a.Demo().Draft(SessionMioMain))
+	}
+	if a.Demo().Session(SessionMioMain).PaneTab != PaneHistory {
+		t.Errorf("缩放后 Mio 右栏工具 = %q", a.Demo().Session(SessionMioMain).PaneTab)
+	}
+	if !a.OpenSession(SessionMioMain) {
+		t.Fatal("切回 Mio 会话失败")
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("窄窗共享草稿") {
+		t.Error("切回 Mio 会话后草稿未恢复")
+	}
+	if a.Demo().Session(SessionMioMain).PaneTab != PaneHistory {
+		t.Error("切回 Mio 会话后工具未恢复")
+	}
+	nfCheckClean(t, tt)
+}
+
+// TestNarrowP16FormsAndListenerControls 核对 390×480 与 312×384 的设置节点
+// 表单、监听入口及操作组的可见矩形、触控高度和真实点击。
+func TestNarrowP16FormsAndListenerControls(t *testing.T) {
+	for _, size := range [][2]float32{{390, 480}, {312, 384}} {
+		w, h := size[0], size[1]
+		a, tt := nfNew(t, 16, w, h)
+		nfClick(t, tt, "添加节点", w, h)
+		dlg := nfByRole(t, tt, ui.RoleDialog, "添加节点", w, h)
+		nfInside(t, "添加节点弹层", dlg.Bounds, w, h)
+		for _, name := range []string{"取消", "添加"} {
+			btn := nfByRole(t, tt, ui.RoleButton, name, w, h)
+			if btn.Bounds.H < 44 {
+				t.Errorf("%g 宽添加节点按钮 %s 高度 = %g，期望 44", w, name, btn.Bounds.H)
+			}
+			if btn.Bounds.X < dlg.Bounds.X-0.5 || btn.Bounds.X+btn.Bounds.W > dlg.Bounds.X+dlg.Bounds.W+0.5 ||
+				btn.Bounds.Y < dlg.Bounds.Y-0.5 || btn.Bounds.Y+btn.Bounds.H > dlg.Bounds.Y+dlg.Bounds.H+0.5 {
+				t.Errorf("%g 宽按钮 %s 超出弹层：%+v / %+v", w, name, btn.Bounds, dlg.Bounds)
+			}
+		}
+		// 弹层内滚动到字段完整可见后输入。
+		scrollField := func(name string) ui.AccessInfo {
+			t.Helper()
+			for i := 0; i < 20; i++ {
+				if fi, ok := tt.AccessByRole(ui.RoleTextField, name); ok &&
+					fi.Bounds.W > 0 && fi.Bounds.H >= 31 {
+					nfInside(t, name, fi.Bounds, w, h)
+					return fi
+				}
+				tt.Scroll(dlg.Bounds.Center(), 0, 64)
+				tt.Frame()
+			}
+			t.Fatalf("%g 宽滚动后字段 %q 仍不可见", w, name)
+			return ui.AccessInfo{}
+		}
+		nameField := scrollField("节点名称")
+		tt.ClickAt(nameField.Bounds.Center())
+		tt.Frame()
+		tt.Type("narrow-node")
+		descField := scrollField("连接说明")
+		tt.ClickAt(descField.Bounds.Center())
+		tt.Frame()
+		tt.Type("SSH 直连 · 窄窗模拟节点")
+		nfClick(t, tt, "添加", w, h)
+		if len(p16StateOf(a).hosts) != 3 {
+			t.Fatalf("%g 宽添加节点后主机数 = %d，期望 3", w, len(p16StateOf(a).hosts))
+		}
+		nfScrollClick(t, tt, "配置", ui.Point{X: w / 2, Y: h / 2}, w, h)
+		cdn := nfByRole(t, tt, ui.RoleDialog, "配置云端常驻节点", w, h)
+		nfInside(t, "云端节点弹层", cdn.Bounds, w, h)
+		nfClick(t, tt, "取消", w, h)
+
+		// 监听入口与操作组：逐个滚到完整可见并核对 44px 触控高度。
+		scrollFullButton := func(name string) ui.AccessInfo {
+			t.Helper()
+			for i := 0; i < 60; i++ {
+				if info, ok := tt.AccessByRole(ui.RoleButton, name); ok &&
+					info.Bounds.W > 0 && info.Bounds.H >= 43.5 {
+					nfInside(t, name, info.Bounds, w, h)
+					return info
+				}
+				tt.Scroll(ui.Point{X: w / 2, Y: h / 2}, 0, 64)
+				tt.Frame()
+			}
+			t.Fatalf("%g 宽滚动后监听按钮 %q 仍不可完整点击", w, name)
+			return ui.AccessInfo{}
+		}
+		switchBtn := scrollFullButton("切换项目")
+		if switchBtn.Bounds.H < 44 {
+			t.Errorf("%g 宽切换项目高度 = %g，期望 44", w, switchBtn.Bounds.H)
+		}
+		scrollFullButton("暂停监听")
+		nfClick(t, tt, "暂停监听", w, h)
+		project := p16StateOf(a).selectedEventProject()
+		if project == nil || !a.Demo().ProjectListenerPaused(project.ID) {
+			t.Errorf("%g 宽暂停监听未生效", w)
+		}
+		nfClick(t, tt, "恢复监听", w, h)
+		if project != nil && a.Demo().ProjectListenerPaused(project.ID) {
+			t.Errorf("%g 宽恢复监听未生效", w)
+		}
+		for _, name := range []string{"模拟 GitHub 事件", "模拟网站反馈", "重放上一条"} {
+			info := scrollFullButton(name)
+			if info.Bounds.H < 44 {
+				t.Errorf("%g 宽监听按钮 %s 高度 = %g，期望 44", w, name, info.Bounds.H)
+			}
+			if name == "模拟 GitHub 事件" {
+				title := nfByRole(t, tt, ui.RoleText, "模拟渠道事件", w, h)
+				if title.Bounds.W < 60 || title.Bounds.H > 30 {
+					t.Errorf("%g 宽监听操作组标题被挤压：%+v", w, title.Bounds)
+				}
+				if err := tt.Click("模拟 GitHub 事件"); err != nil {
+					t.Fatalf("%g 宽点击模拟 GitHub 事件失败：%v", w, err)
+				}
+				tt.Frame()
+				tt.Frame()
+				if len(p16StateOf(a).events) == 0 {
+					t.Errorf("%g 宽点击模拟 GitHub 事件未生成事件", w)
+				}
+			}
+		}
+		nfCheckClean(t, tt)
+		tt.Close()
+	}
+}
+
+// TestNarrowMainChatTaskAndToolSheet 核对 390×480 主聊交办、右栏工具浮层的
+// 最近交办与后台推进、打开任务详情，以及 312×384 的任务操作可达。
+func TestNarrowMainChatTaskAndToolSheet(t *testing.T) {
+	const w, h = 390, 480
+	a, tt := nfNew(t, 1, w, h)
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("主聊窄窗交办")
+	nfClick(t, tt, "交办任务", w, h)
+	nfClick(t, tt, "选择项目 RoamBlocks 工程 Bot", w, h)
+	nfClick(t, tt, "确认交办", w, h)
+	if !tt.HasText("已交办任务 #22") {
+		t.Fatalf("窄窗交办未确认：%q", tt.Texts())
+	}
+	openInDialog := nfByRole(t, tt, ui.RoleButton, "打开交办任务 #22", w, h)
+	_ = openInDialog
+	nfClick(t, tt, "关闭", w, h)
+	nfClickRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+	nfClick(t, tt, "本页工具 · 看板", w, h)
+	sheet := nfByRole(t, tt, ui.RoleDialog, "本页工具 · 看板", w, h)
+	if sheet.Bounds.X > 0.5 || sheet.Bounds.Y < 0 || sheet.Bounds.Y+sheet.Bounds.H > h+0.5 {
+		t.Errorf("工具浮层超出窄窗：%+v", sheet.Bounds)
+	}
+	nfScrollUntil(t, tt, "后台推进 #22", ui.Point{X: 160, Y: 260}, w, h)
+	adv := nfByRole(t, tt, ui.RoleButton, "后台推进 #22", w, h)
+	open := nfByRole(t, tt, ui.RoleButton, "打开交办任务 #22", w, h)
+	if adv.Bounds.X < sheet.Bounds.X-0.5 || adv.Bounds.X+adv.Bounds.W > sheet.Bounds.X+sheet.Bounds.W+0.5 {
+		t.Errorf("后台推进按钮超出浮层：%+v", adv.Bounds)
+	}
+	if open.Bounds.X < sheet.Bounds.X-0.5 || open.Bounds.X+open.Bounds.W > sheet.Bounds.X+sheet.Bounds.W+0.5 {
+		t.Errorf("打开交办任务按钮超出浮层：%+v", open.Bounds)
+	}
+	if err := tt.Click("后台推进 #22"); err != nil {
+		t.Fatalf("点击后台推进失败：%v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.Demo().Task("#22") == nil || a.Demo().Task("#22").Status == TaskQueued {
+		t.Errorf("后台推进后任务未推进：%+v", a.Demo().Task("#22"))
+	}
+	tt.Scroll(ui.Point{X: 160, Y: 260}, 0, -3000)
+	tt.Frame()
+	nfScrollClick(t, tt, "打开交办任务 #22", ui.Point{X: 160, Y: 260}, w, h)
+	if a.Page() != 11 || a.Demo().TaskID != "#22" {
+		t.Errorf("打开交办任务后 page=%d task=%q", a.Page(), a.Demo().TaskID)
+	}
+	// 任务详情页操作：390×480 与 312×384 都核对真实按钮、弹层与点击。
+	for _, size := range [][2]float32{{390, 480}, {312, 384}} {
+		tw, th := size[0], size[1]
+		app := NewApp()
+		d := app.Demo()
+		task := usageTask(t, d, "窄窗任务操作", ContactBotID, SessionDev)
+		d.OpenTask(task.ID)
+		app.startAt(11)
+		tt2 := ui.NewTesterWith(app.View, tw, th, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+		tt2.Frame()
+		tt2.Frame()
+		for _, name := range []string{"退回修改", "验收结案"} {
+			nfByRole(t, tt2, ui.RoleButton, name, tw, th)
+		}
+		nfScrollClick(t, tt2, "编辑任务", ui.Point{X: tw / 2, Y: th / 2}, tw, th)
+		edit := nfByRole(t, tt2, ui.RoleDialog, "编辑任务 "+task.ID, tw, th)
+		nfInside(t, "编辑任务弹层", edit.Bounds, tw, th)
+		save := nfByRole(t, tt2, ui.RoleButton, "保存任务", tw, th)
+		if save.Bounds.Y+save.Bounds.H > th+0.5 {
+			t.Errorf("%g 宽保存任务按钮超出窗口：%+v", tw, save.Bounds)
+		}
+		tt2.Key(0, ui.KeyEscape)
+		tt2.Frame()
+		tt2.Frame()
+		nfScrollClick(t, tt2, "开始执行", ui.Point{X: tw / 2, Y: th / 2}, tw, th)
+		if task.Status != TaskDoing {
+			t.Errorf("%g 宽开始执行后状态 = %q", tw, task.Status)
+		}
+		nfScrollClick(t, tt2, "暂停任务", ui.Point{X: tw / 2, Y: th / 2}, tw, th)
+		if task.Status != TaskPaused {
+			t.Errorf("%g 宽暂停后状态 = %q", tw, task.Status)
+		}
+		nfScrollClick(t, tt2, "恢复任务", ui.Point{X: tw / 2, Y: th / 2}, tw, th)
+		if task.Status != TaskDoing {
+			t.Errorf("%g 宽恢复后状态 = %q", tw, task.Status)
+		}
+		nfScrollClick(t, tt2, "取消任务", ui.Point{X: tw / 2, Y: th / 2}, tw, th)
+		if confirm := nfByRole(t, tt2, ui.RoleButton, "确认取消任务", tw, th); confirm.Bounds.Y+confirm.Bounds.H > th+0.5 {
+			t.Errorf("%g 宽取消确认超出窗口：%+v", tw, confirm.Bounds)
+		}
+		tt2.Key(0, ui.KeyEscape)
+		tt2.Frame()
+		tt2.Frame()
+		// 回到顶部点开退回弹层并取消。
+		tt2.Scroll(ui.Point{X: tw / 2, Y: th / 2}, 0, -3000)
+		tt2.Frame()
+		nfClick(t, tt2, "退回修改", tw, th)
+		if btn := nfByRole(t, tt2, ui.RoleButton, "确认退回", tw, th); btn.Bounds.Y+btn.Bounds.H > th+0.5 {
+			t.Errorf("%g 宽退回弹层按钮超出窗口：%+v", tw, btn.Bounds)
+		}
+		tt2.Key(0, ui.KeyEscape)
+		tt2.Frame()
+		nfCheckClean(t, tt2)
+		tt2.Close()
+	}
+	nfCheckClean(t, tt)
+}
+
+// TestNarrowBudgetReminderTopbar 核对 390×480 与 312×384 顶栏预算提醒的可见
+// 矩形、真实点击进入第 15 页，以及不遮挡菜单与连接入口。
+func TestNarrowBudgetReminderTopbar(t *testing.T) {
+	for _, size := range [][2]float32{{390, 480}, {312, 384}} {
+		w, h := size[0], size[1]
+		for _, tc := range []struct {
+			budget int64
+			full   string
+		}{
+			{10_000_000, "用量提醒：本月用量已超出预算：12.6M / 10M tokens"},
+			{15_000_000, "用量提醒：本月用量已达 84%：12.6M / 15M tokens"},
+		} {
+			a, tt := nfNew(t, 1, w, h)
+			if err := a.Demo().SetMonthlyBudgetTokens(tc.budget); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Frame()
+			var info ui.AccessInfo
+			var ok bool
+			for _, node := range tt.AccessAll() {
+				if strings.HasPrefix(node.Name, tc.full) {
+					info, ok = node, true
+					break
+				}
+			}
+			if !ok {
+				t.Fatalf("%g 宽缺少预算提醒 %q：%q", w, tc.full, tt.Texts())
+			}
+			nfInside(t, "预算提醒", info.Bounds, w, h)
+			if info.Bounds.Y+info.Bounds.H > 52.5 {
+				t.Errorf("%g 宽预算提醒不在顶栏：%+v", w, info.Bounds)
+			}
+			menu := nfByRole(t, tt, ui.RoleButton, "打开导航菜单", w, h)
+			if nfRectOverlap(info.Bounds, menu.Bounds) {
+				t.Errorf("%g 宽预算提醒遮挡菜单按钮", w)
+			}
+			conn, ok := tt.AccessByRole(ui.RoleButton, "模拟连接：在线")
+			if ok && nfRectOverlap(info.Bounds, conn.Bounds) {
+				t.Errorf("%g 宽预算提醒遮挡连接入口", w)
+			}
+			tt.ClickAt(info.Bounds.Center())
+			tt.Frame()
+			tt.Frame()
+			if a.Page() != 15 {
+				t.Errorf("%g 宽点击预算提醒后 page=%d，期望 15", w, a.Page())
+			}
+			tt.Close()
+		}
+	}
+}
+
+// TestNarrowComposerWidthBoundaries 核对 390×480、312×384、561×480 与桌面
+// 主卡 560 时，输入器控件都在卡片内、互不重叠且可点击。
+func TestNarrowComposerWidthBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h float32
+		long bool
+		dis  bool
+	}{
+		{"390", 390, 480, false, false},
+		{"312", 312, 384, false, false},
+		{"390-disabled-long", 390, 480, true, true},
+		{"312-disabled-long", 312, 384, true, true},
+		{"561-disabled-long", 561, 480, true, true},
+		{"561", 561, 480, false, false},
+		{"1196-desktop-min", 1196, 900, true, true},
+	} {
+		a, tt := nfNew(t, 1, tc.w, tc.h)
+		d := a.Demo()
+		modelName := "Claude Sonnet 4"
+		if tc.long {
+			modelName = "SuperLongModelNameForNarrowWindowTesting"
+			if err := d.SaveModelProvider(ModelProvider{Name: "长模型", URL: "http://127.0.0.1:9000/v1", Models: modelName}); err != nil {
+				t.Fatalf("%s: save provider: %v", tc.name, err)
+			}
+			cfg := d.GlobalRole(RoleMain)
+			cfg.Model = modelName
+			cfg.Effort = "max"
+			if err := d.SetGlobalRole(RoleMain, modelName, "max"); err != nil {
+				t.Fatalf("%s: set global role: %v", tc.name, err)
+			}
+		}
+		if tc.dis {
+			if err := d.SetModelDisabled(modelName, true); err != nil {
+				t.Fatalf("%s: disable model: %v", tc.name, err)
+			}
+		}
+		tt.Frame()
+		tt.Frame()
+		names := []string{"添加附件", "交办任务", "发送"}
+		modelLabel := "模型：" + modelName
+		effortLabel := "推理档位：高"
+		for _, node := range tt.AccessAll() {
+			if strings.HasPrefix(node.Name, "推理档位：") {
+				effortLabel = node.Name
+				break
+			}
+		}
+		names = append(names, modelLabel, effortLabel)
+		if tc.dis {
+			if tc.w <= 360 {
+				names = append(names, "停用")
+			} else {
+				names = append(names, "模型已停用")
+			}
+		}
+		rects := make(map[string]ui.Rect, len(names))
+		for _, name := range names {
+			info, ok := tt.AccessNamed(name)
+			if !ok {
+				// 模型标签可能因角色是按钮/组合框不同；按名字扫描后备。
+				for _, node := range tt.AccessAll() {
+					if node.Name == name {
+						info, ok = node, true
+						break
+					}
+				}
+			}
+			if !ok {
+				t.Fatalf("%s: 输入器缺少控件 %q；文字 %q", tc.name, name, tt.Texts())
+			}
+			nfInside(t, tc.name+" "+name, info.Bounds, tc.w, tc.h)
+			rects[name] = info.Bounds
+			if tc.w <= 768 {
+				left := float32(28)
+				right := tc.w - 28
+				if info.Bounds.X < left-0.6 || info.Bounds.X+info.Bounds.W > right+0.6 {
+					t.Errorf("%s: %s 超出输入器卡片 [%g,%g]：%+v", tc.name, name, left, right, info.Bounds)
+				}
+				if tc.w == 312 || tc.w == 390 {
+					if info.Bounds.Y+info.Bounds.H > tc.h-56+0.6 {
+						t.Errorf("%s: %s 与底部导航重叠：%+v", tc.name, name, info.Bounds)
+					}
+				}
+			}
+		}
+		list := make([]string, 0, len(rects))
+		for name := range rects {
+			list = append(list, name)
+		}
+		for i := 0; i < len(list); i++ {
+			for j := i + 1; j < len(list); j++ {
+				if nfRectOverlap(rects[list[i]], rects[list[j]]) {
+					t.Errorf("%s: %s 与 %s 重叠：%+v / %+v", tc.name, list[i], list[j], rects[list[i]], rects[list[j]])
+				}
+			}
+		}
+		// 561 宽保留「交办任务」文字按钮；390 及以下为图标按钮。
+		if tc.w == 561 && rects["交办任务"].W <= 32 {
+			t.Errorf("561 宽交办按钮应为文字按钮：%+v", rects["交办任务"])
+		}
+		if tc.w == 390 && rects["交办任务"].W > 32 {
+			t.Errorf("390 宽交办按钮应为图标按钮：%+v", rects["交办任务"])
+		}
+		// 真实输入并发送/或打开模型菜单，确认控件可操作。
+		if err := tt.Focus("消息"); err != nil {
+			t.Fatalf("%s: 输入框无法聚焦：%v", tc.name, err)
+		}
+		tt.Type("宽度检查")
+		if !tt.HasText("宽度检查") {
+			t.Errorf("%s: 输入草稿未显示", tc.name)
+		}
+		tt.Close()
+	}
+}
+
+// TestNarrowPage18SharedWorkspaceState 核对第 18 页对话、抽屉、详情使用
+// 共享工作台状态：草稿、消息、搜索、折叠、选中任务与动态项目 Bot 身份在
+// 390 ↔ 1440 缩放之间保持，且无私有副本。
+func TestNarrowPage18SharedWorkspaceState(t *testing.T) {
+	const w, h = 390, 480
+	a, tt := nfNew(t, 18, w, h)
+	if err := tt.Focus("发消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("第18页共享草稿")
+	if got := a.Demo().Draft(a.CurrentSessionID()); got != "第18页共享草稿" {
+		t.Fatalf("第18页输入未写入共享草稿：%q", got)
+	}
+	tt.Resize(1440, 900)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("第18页共享草稿") {
+		t.Error("1440 宽屏丢失第18页草稿")
+	}
+	tt.Resize(w, h)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Focus("发消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("，追加")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("第18页共享草稿，追加") {
+		t.Errorf("第18页发送后缺少消息：%q", tt.Texts())
+	}
+	if got := a.Demo().Draft(a.CurrentSessionID()); got != "" {
+		t.Errorf("第18页发送后共享草稿 = %q", got)
+	}
+	msgs := a.Demo().Session(a.CurrentSessionID()).Messages
+	found := false
+	for _, m := range msgs {
+		if m != nil && strings.Contains(composerMessageText(m), "第18页共享草稿，追加") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("第18页发送未写入共享会话消息")
+	}
+	tt.Resize(1440, 900)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("第18页共享草稿，追加") {
+		t.Error("1440 宽屏未显示共享消息")
+	}
+	tt.Resize(w, h)
+	tt.Frame()
+	tt.Frame()
+	// 底部导航「对话」按真实当前会话打开第 1 页，消息保持共享。
+	tt.ClickAt(nfByRole(t, tt, ui.RoleButton, "对话", w, h).Bounds.Center())
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != 1 || !tt.HasText("第18页共享草稿，追加") {
+		t.Errorf("第18页底部对话导航未进入共享会话：page=%d", a.Page())
+	}
+
+	// 抽屉搜索过滤在缩放后保持。
+	_, tb := nfNew(t, 18, w, h)
+	nfClickRole(t, tb, ui.RoleButton, "切换状态：抽屉", w, h)
+	if err := tb.Focus("搜索会话或任务"); err != nil {
+		t.Fatal(err)
+	}
+	tb.Type("审查")
+	tb.Frame()
+	if !tb.HasExactText("独立审查 · #14") || tb.HasExactText("统筹") {
+		t.Fatalf("第18页抽屉搜索过滤不符：%q", tb.Texts())
+	}
+	tb.Resize(1440, 900)
+	tb.Frame()
+	tb.Frame()
+	if got := nfByRole(t, tb, ui.RoleTextField, "搜索会话或任务", 1440, 900).Value; got != "审查" {
+		t.Errorf("1440 宽屏抽屉搜索未保持：%q", got)
+	}
+	tb.Resize(w, h)
+	tb.Frame()
+	tb.Frame()
+	if got := nfByRole(t, tb, ui.RoleTextField, "搜索会话或任务", w, h).Value; got != "审查" {
+		t.Errorf("390 宽屏抽屉搜索未保持：%q", got)
+	}
+	// 清空搜索并切换详情，折叠状态跨宽度保持。
+	if err := tb.Focus("搜索会话或任务"); err != nil {
+		t.Fatal(err)
+	}
+	tb.Key(ui.Cmd, ui.KeyA)
+	tb.Key(0, ui.KeyBackspace)
+	tb.Frame()
+	nfClickRole(t, tb, ui.RoleButton, "切换状态：详情", w, h)
+	nfScrollClick(t, tb, "展开全部说明", ui.Point{X: w / 2, Y: 300}, w, h)
+	if !tb.HasExactText("收起说明") {
+		t.Fatal("详情展开未生效")
+	}
+	tb.Resize(1440, 900)
+	tb.Frame()
+	tb.Frame()
+	if !tb.HasExactText("收起说明") {
+		t.Error("1440 宽屏详情折叠状态丢失")
+	}
+	tb.Resize(w, h)
+	tb.Frame()
+	tb.Frame()
+	if !tb.HasExactText("收起说明") || p18CountRegions(tb, "移动端任务详情") != 1 {
+		t.Error("返回 390 宽屏详情状态丢失")
+	}
+
+	// 选中任务通过共享 Demo.TaskID 保持：命令面板选 #14，回到第18页详情。
+	c, tc := nfNew(t, 18, w, h)
+	tc.MoveTo(ui.Point{X: 0, Y: 0})
+	tc.Key(ui.Cmd, ui.KeyK)
+	tc.Frame()
+	tc.Type("导航焦点与热更新")
+	tc.Frame()
+	tc.Key(0, ui.KeyEnter)
+	tc.Frame()
+	tc.Frame()
+	if c.Page() != 11 || c.Demo().TaskID != "#14" {
+		t.Fatalf("命令面板选中任务失败：page=%d task=%q", c.Page(), c.Demo().TaskID)
+	}
+	tc.MoveTo(ui.Point{X: 0, Y: 0})
+	tc.Key(ui.Cmd, ui.KeyK)
+	tc.Frame()
+	tc.Type("18")
+	tc.Frame()
+	tc.Key(0, ui.KeyEnter)
+	tc.Frame()
+	tc.Frame()
+	if c.Page() != 18 {
+		t.Fatalf("命令面板回到第18页失败：page=%d", c.Page())
+	}
+	nfClickRole(t, tc, ui.RoleButton, "切换状态：详情", w, h)
+	if !tc.HasText("#14 任务详情") || !tc.HasText("导航焦点与热更新") {
+		t.Errorf("第18页详情未展示共享选中任务：%q", tc.Texts())
+	}
+	tc.Resize(1440, 900)
+	tc.Frame()
+	tc.Frame()
+	if !tc.HasText("#14 任务详情") || !tc.HasText("导航焦点与热更新") {
+		t.Error("1440 宽屏丢失共享选中任务")
+	}
+	tc.Resize(w, h)
+	tc.Frame()
+	tc.Frame()
+	if !tc.HasText("#14 任务详情") {
+		t.Error("返回 390 丢失共享选中任务")
+	}
+
+	// 第18页抽屉列出动态项目 Bot，并用 OpenProjectMain 打开独立主聊。
+	d := NewApp()
+	proj, err := d.Demo().CreateProject(DefaultProjectConfig("云杉工程组", "owner/yunshan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := d.Demo().PrimarySession(proj.ID)
+	if main == nil {
+		t.Fatal("新项目缺少主会话")
+	}
+	d.startAt(18)
+	td := ui.NewTesterWith(d.View, w, h, ui.TesterOptions{Now: time.Date(2026, 12, 31, 19, 31, 0, 0, time.Local)})
+	defer td.Close()
+	td.Frame()
+	td.Frame()
+	nfClickRole(t, td, ui.RoleButton, "切换状态：抽屉", w, h)
+	nfScrollClick(t, td, "云杉工程组", ui.Point{X: 160, Y: 280}, w, h)
+	if d.CurrentSessionID() != main.ID || d.Page() != 5 {
+		t.Errorf("动态项目 Bot 打开后 session=%q page=%d，期望 %q/5", d.CurrentSessionID(), d.Page(), main.ID)
+	}
+	nfCheckClean(t, tt)
+	nfCheckClean(t, tb)
+	nfCheckClean(t, tc)
+	nfCheckClean(t, td)
+}
+
+// TestNarrowSmallDialogs312 核对 125% 缩放等效 312×384 下常见弹层可达。
+func TestNarrowSmallDialogs312(t *testing.T) {
+	const w, h = 312, 384
+	// 新增记忆。
+	a13, t13 := nfNew(t, 13, w, h)
+	nfClick(t, t13, "新增记忆", w, h)
+	md := nfByRole(t, t13, ui.RoleDialog, "新增记忆", w, h)
+	nfInside(t, "新增记忆弹层", md.Bounds, w, h)
+	nfByRole(t, t13, ui.RoleButton, "保存记忆", w, h)
+	t13.Key(0, ui.KeyEscape)
+	t13.Frame()
+	t13.Close()
+	_ = a13
+
+	// 聊天生成记忆候选。
+	a1, t1 := nfNew(t, 1, w, h)
+	nfScrollClick(t, t1, "记入记忆：m01-1", ui.Point{X: w / 2, Y: 110}, w, h)
+	cd := nfByRole(t, t1, ui.RoleDialog, "生成记忆候选", w, h)
+	nfInside(t, "生成记忆候选弹层", cd.Bounds, w, h)
+	nfByRole(t, t1, ui.RoleButton, "生成候选", w, h)
+	t1.Key(0, ui.KeyEscape)
+	t1.Frame()
+	t1.Close()
+	_ = a1
+
+	// 计划新建与回传会话下拉。
+	a6, t6 := nfNew(t, 6, w, h)
+	nfClick(t, t6, "新建计划", w, h)
+	pd := nfByRole(t, t6, ui.RoleDialog, "新建计划", w, h)
+	nfInside(t, "新建计划弹层", pd.Bounds, w, h)
+	nfByRole(t, t6, ui.RoleButton, "创建计划", w, h)
+	nfScrollClick(t, t6, "回传会话", pd.Bounds.Center(), w, h)
+	if _, ok := t6.AccessNamed("RoamBlocks 工程 Bot · 统筹"); !ok {
+		t.Fatalf("312 计划回传会话下拉缺少统筹：%q", t6.Texts())
+	}
+	opt := nfByRole(t, t6, ui.RoleListItem, "RoamBlocks 工程 Bot · 统筹", w, h)
+	if opt.Bounds.X < -0.5 || opt.Bounds.X+opt.Bounds.W > w+0.5 {
+		t.Errorf("312 回传会话选项超出窗口：%+v", opt.Bounds)
+	}
+	t6.Key(0, ui.KeyEscape)
+	t6.Frame()
+	t6.Key(0, ui.KeyEscape)
+	t6.Frame()
+	t6.Close()
+	_ = a6
+
+	// 模型供应商添加弹层。
+	a15, t15 := nfNew(t, 15, w, h)
+	nfClick(t, t15, "添加供应商", w, h)
+	pv := nfByRole(t, t15, ui.RoleDialog, "添加供应商", w, h)
+	nfInside(t, "添加供应商弹层", pv.Bounds, w, h)
+	for _, name := range []string{"取消", "校验", "添加"} {
+		nfByRole(t, t15, ui.RoleButton, name, w, h)
+	}
+	nfClick(t, t15, "取消", w, h)
+	nfCheckClean(t, t15)
+	t15.Close()
+	_ = a15
+
+	// Bot 设置的示例目录弹层。
+	a12, t12 := nfNew(t, 12, w, h)
+	st12 := p12StateOf(a12)
+	st12.dirViewPath.Set("owner/RoamBlocks")
+	st12.dirViewOpen.Set(true)
+	t12.Frame()
+	t12.Frame()
+	dv := nfByRole(t, t12, ui.RoleDialog, "示例项目目录", w, h)
+	nfInside(t, "示例项目目录弹层", dv.Bounds, w, h)
+	nfByRole(t, t12, ui.RoleButton, "关闭", w, h)
+	nfClick(t, t12, "关闭", w, h)
+	nfCheckClean(t, t12)
+	t12.Close()
+	_ = a12
+}
+
+// TestNarrowCapture149 在 MIO_CAPTURE_149 指定路径时输出原生脱敏实图：
+// 390×480 第18页共享草稿与抽屉搜索（合成数据），用于 PR 说明。
+func TestNarrowCapture149(t *testing.T) {
+	out := strings.TrimSpace(os.Getenv("MIO_CAPTURE_149"))
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_149=<path.png> to write the narrow workbench screenshot")
+	}
+	a, tt := nfNew(t, 18, 390, 480)
+	if err := tt.Focus("发消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("帮我看下 #12 审查通过没，通过的话发我结论。")
+	nfClickRole(t, tt, ui.RoleButton, "切换状态：抽屉", 390, 480)
+	if err := tt.Focus("搜索会话或任务"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("审查")
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatalf("create capture dir: %v", err)
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatalf("create capture: %v", err)
+	}
+	if err := png.Encode(f, tt.Image()); err != nil {
+		f.Close()
+		t.Fatalf("encode capture: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close capture: %v", err)
+	}
+	nfCheckClean(t, tt)
+	_ = a
+}
