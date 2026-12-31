@@ -29,13 +29,15 @@ func p04PageView(a *App) func() {
 	}
 }
 
-// p04PageTester 返回只画第 4 页的测试窗口。
+// p04PageTester 返回只画第 4 页的测试窗口。NewTester 后再推进一帧，让列表量到宽度后
+// 按实测宽度定行布局（首帧先用窗口宽估算）。
 func p04PageTester(t *testing.T, width, height float32) (*App, *Demo, *ui.Tester) {
 	t.Helper()
 	a := NewApp()
 	a.startAt(4)
 	tt := ui.NewTester(p04PageView(a), width, height)
 	t.Cleanup(tt.Close)
+	p04Settle(tt)
 	return a, a.Demo(), tt
 }
 
@@ -46,6 +48,7 @@ func p04AppTester(t *testing.T, width, height float32) (*App, *Demo, *ui.Tester)
 	a.startAt(4)
 	tt := ui.NewTester(a.View, width, height)
 	t.Cleanup(tt.Close)
+	p04Settle(tt)
 	return a, a.Demo(), tt
 }
 
@@ -81,6 +84,12 @@ func p04Click(t *testing.T, tt *ui.Tester, label string) {
 	if err := tt.Click(label); err != nil {
 		t.Fatalf("click %q: %v", label, err)
 	}
+}
+
+// p04Settle 推进一帧：换页与状态变化后的挂载在本帧完成布局（列宽与显隐是绑定，
+// 不重建行），测试同步推进时钟，不等待真实时间。
+func p04Settle(tt *ui.Tester) {
+	tt.Frame()
 }
 
 // p04Box 取元素在窗口中的框。
@@ -318,7 +327,7 @@ func TestP04BoardOpenAndReturn(t *testing.T) {
 		t.Errorf("TaskID = %q, want #12", d.TaskID)
 	}
 	a.Back()
-	tt.Frame()
+	p04Settle(tt)
 	if a.Page() != 4 {
 		t.Fatalf("page after Back = %d, want 4", a.Page())
 	}
@@ -335,7 +344,7 @@ func TestP04BoardOpenAndReturn(t *testing.T) {
 	if !d.SetBoardPage(2) {
 		t.Fatalf("set page 2 failed")
 	}
-	tt.Frame()
+	p04Settle(tt)
 	want2 := []string{"#6", "#5", "#4", "#3", "#2", "#1"}
 	if got := p04RowIDs(tt); !slices.Equal(got, want2) {
 		t.Fatalf("已完成 page 2 rows = %v, want %v", got, want2)
@@ -345,7 +354,7 @@ func TestP04BoardOpenAndReturn(t *testing.T) {
 		t.Fatalf("after opening #6: page %d, TaskID %q", a.Page(), d.TaskID)
 	}
 	a.Back()
-	tt.Frame()
+	p04Settle(tt)
 	if a.Page() != 4 {
 		t.Fatalf("page after Back = %d, want 4", a.Page())
 	}
@@ -364,13 +373,13 @@ func TestP04BoardOpenAndReturn(t *testing.T) {
 	if !d.SetBoardPage(2) {
 		t.Fatalf("set page 2 failed")
 	}
-	tt.Frame()
+	p04Settle(tt)
 	p04Click(t, tt, "统一空状态与重试提示")
 	if a.Page() != 11 || d.TaskID != "#17" {
 		t.Fatalf("after opening #17: page %d, TaskID %q", a.Page(), d.TaskID)
 	}
 	a.Back()
-	tt.Frame()
+	p04Settle(tt)
 	if v := d.BoardView(); v.Filter != FilterAll || v.Page != 2 || v.Total != 21 {
 		t.Fatalf("board state after Back = %+v, want 全部 / 第 2 页 / 21 项", v)
 	}
@@ -392,7 +401,7 @@ func TestP04BoardSessionChip(t *testing.T) {
 		t.Errorf("coord chip: nav %q, task %q; want chat and no task", d.Nav, d.TaskID)
 	}
 	a.GoTo(4)
-	tt.Frame()
+	p04Settle(tt)
 
 	// #15 的「Mio」→ Mio 主对话，第 1 页。
 	p04Click(t, tt, "打开会话 Mio")
@@ -442,7 +451,7 @@ func TestP04BoardCreate(t *testing.T) {
 	// 输入中文标题；演示状态变化（DemoChanged）后输入框仍保有焦点与内容，
 	// 继续输入仍是同一个输入框，说明输入框不在看板列表的 Dynamic 里。
 	a.DemoChanged()
-	tt.Frame()
+	p04Settle(tt)
 	if !tt.Focused("任务标题") || !tt.HasExactText("   核对 04 页看板实图") {
 		t.Fatalf("input lost focus or text after DemoChanged: focused %v, text %v", tt.Focused("任务标题"), tt.HasExactText("   核对 04 页看板实图"))
 	}
@@ -501,7 +510,7 @@ func TestP04BoardCreate(t *testing.T) {
 	if !d.SetBoardPage(2) {
 		t.Fatalf("set page 2 failed")
 	}
-	tt.Frame()
+	p04Settle(tt)
 	p04Click(t, tt, "新建任务")
 	tt.Type("从已完成页新建")
 	p04Click(t, tt, "新建")
@@ -524,46 +533,203 @@ func TestP04BoardCreate(t *testing.T) {
 	p04CheckClean(t, tt)
 }
 
-// TestP04BoardNarrow 核对窄窗口不横向溢出：固定列不撑破行，页头换行，分页条仍
-// 42px 高且完整可见。
+// TestP04BoardNarrow 核对窄窗口不横向溢出，以及宽版与紧凑行的切换：正文宽度
+// （列表去掉左右内边距，最大 980）小于 560 时改用紧凑行，负责人只留头像、会话
+// 只留图标，宽度留给标题；可访问名称不变。
 func TestP04BoardNarrow(t *testing.T) {
-	for _, width := range []float32{1100, 760, 520, 390} {
-		_, _, tt := p04PageTester(t, width, 700)
+	// 宽版：正文宽（宽 - 56）≥ 560，即窗口宽 ≥ 616。
+	for _, c := range []struct {
+		width float32
+		title float32 // 标题列宽
+	}{
+		{1100, 494},
+		{760, 327},
+		{616, 240.3},
+	} {
+		_, _, tt := p04PageTester(t, c.width, 700)
+		width := c.width
 
-		pager := p04Box(t, tt, "看板分页")
-		if !p04Near(pager.H, p04PagerHeight) {
-			t.Errorf("w=%.0f: pager height = %.2f, want %d", width, pager.H, p04PagerHeight)
-		}
-		if !p04Near(pager.Y+pager.H, 700) {
-			t.Errorf("w=%.0f: pager bottom = %.2f, want 700", width, pager.Y+pager.H)
-		}
-		if !p04Near(pager.X+pager.W, width) {
-			t.Errorf("w=%.0f: pager right = %.2f, want %.0f", width, pager.X+pager.W, width)
-		}
+		p04CheckPagerFixed(t, tt, width, 700)
 		for _, label := range []string{"#12", "18:40", "新建任务", "上一页", "下一页", "已完成"} {
 			p04ExpectInside(t, tt, label, width)
 		}
-		// 分页条的左右 28px 内边距内的元素不能越出。
-		if r := p04Box(t, tt, "1–10 / 21"); !p04Near(r.X, 28) {
-			t.Errorf("w=%.0f: range text x = %.1f, want 28", width, r.X)
+		// 宽版保留负责人名称与会话名称。
+		if !tt.HasExactText("RoamBlocks 工程 Bot") {
+			t.Errorf("w=%.0f: wide row missing owner name; texts %q", width, tt.Texts())
 		}
-		p04ExpectInside(t, tt, "看板分页", width)
-		// 行的五列不重叠：序号列、标题列、负责人、会话、时间依次向右。
+		if !tt.HasExactText("统筹 · 侧栏重构") {
+			t.Errorf("w=%.0f: wide row missing session name; texts %q", width, tt.Texts())
+		}
 		id, title := p04Box(t, tt, "#12"), p04Box(t, tt, "侧栏与看板去杂乱")
 		time := p04Box(t, tt, "18:40")
-		if id.X+id.W > title.X+0.75 {
-			t.Errorf("w=%.0f: id right %.1f overlaps title left %.1f", width, id.X+id.W, title.X)
+		if id.X+id.W > title.X+0.75 || title.X+title.W > time.X+0.75 {
+			t.Errorf("w=%.0f: wide columns overlap: id %.1f..%.1f title %.1f..%.1f time %.1f..%.1f", width, id.X, id.X+id.W, title.X, title.X+title.W, time.X, time.X+time.W)
 		}
-		if title.X+title.W > time.X+0.75 {
-			t.Errorf("w=%.0f: title right %.1f overlaps time left %.1f", width, title.X+title.W, time.X)
+		if !p04Near(title.W, c.title) {
+			t.Errorf("w=%.0f: wide title column = %.1f, want %.1f", width, title.W, c.title)
 		}
 		if time.X+time.W > width-28+0.75 {
 			t.Errorf("w=%.0f: time right %.1f passes the list padding %.0f", width, time.X+time.W, width-28)
 		}
-		// 标题按比例收窄而不是撑出：满 980 内容区为 494，窄于它时按比例变小。
-		if width < 1100 && title.W > 494.5 {
-			t.Errorf("w=%.0f: title column %.1f wider than the design's 494", width, title.W)
+	}
+
+	// 紧凑行：正文宽（宽 - 56）< 560，即窗口宽 < 616。
+	for _, c := range []struct {
+		width float32
+		title float32 // 标题列宽 = 正文宽 - 16 - 164
+	}{
+		{615, 379},
+		{520, 284},
+		{390, 154},
+	} {
+		_, _, tt := p04PageTester(t, c.width, 700)
+		width := c.width
+
+		p04CheckPagerFixed(t, tt, width, 700)
+		for _, label := range []string{"#12", "18:40", "新建任务", "上一页", "下一页", "已完成"} {
+			p04ExpectInside(t, tt, label, width)
 		}
+		// 只留头像与会话图标：宽版的两段文字不再显示。
+		if tt.HasExactText("RoamBlocks 工程 Bot") {
+			t.Errorf("w=%.0f: compact row still shows the owner name", width)
+		}
+		if tt.HasExactText("统筹 · 侧栏重构") {
+			t.Errorf("w=%.0f: compact row still shows the session name", width)
+		}
+		if tt.HasExactText("Mio") {
+			t.Errorf("w=%.0f: compact row still shows the Mio owner name", width)
+		}
+		// 可访问名称保留：行、会话按钮与负责人。
+		for _, want := range []string{"打开任务 #12", "打开会话 统筹 · 侧栏重构", "负责人 RoamBlocks 工程 Bot", "负责人 Mio", "打开会话 Mio"} {
+			if _, ok := tt.Find(want); !ok {
+				t.Errorf("w=%.0f: compact row lost accessible name %q; texts %q", width, want, tt.Texts())
+			}
+		}
+
+		// 紧凑列：36 / 1fr / 18 / 26 / 52，间距 8；内容从 36 开始，右到 width - 36。
+		id, title := p04Box(t, tt, "#12"), p04Box(t, tt, "侧栏与看板去杂乱")
+		owner := p04Box(t, tt, "负责人 RoamBlocks 工程 Bot")
+		chip := p04Box(t, tt, "打开会话 统筹 · 侧栏重构")
+		time := p04Box(t, tt, "18:40")
+		if !p04Near(id.X, 36) || !p04Near(id.W, 36) || !p04Near(title.X, 80) || !p04Near(title.W, c.title) {
+			t.Errorf("w=%.0f: compact id/title = %.1f,%.1f / %.1f,%.1f; want 36,36 / 80,%.1f", width, id.X, id.W, title.X, title.W, c.title)
+		}
+		if !p04Near(owner.W, 18) || !p04Near(chip.W, 26) || !p04Near(chip.H, 26) {
+			t.Errorf("w=%.0f: compact owner %.1fx%.1f, chip %.1fx%.1f; want owner 18 wide and chip 26x26", width, owner.W, owner.H, chip.W, chip.H)
+		}
+		if !p04Near(time.W, 52) || !p04Near(time.X+time.W, width-36) {
+			t.Errorf("w=%.0f: compact time = %.1f..%.1f, want ...%.1f", width, time.X, time.X+time.W, width-36)
+		}
+		// 五列依次不重叠。
+		if id.X+id.W > title.X+0.75 || title.X+title.W > owner.X+0.75 || owner.X+owner.W > chip.X+0.75 || chip.X+chip.W > time.X+0.75 {
+			t.Errorf("w=%.0f: compact columns overlap: id %.1f..%.1f title %.1f..%.1f owner %.1f..%.1f chip %.1f..%.1f time %.1f..%.1f",
+				width, id.X, id.X+id.W, title.X, title.X+title.W, owner.X, owner.X+owner.W, chip.X, chip.X+chip.W, time.X, time.X+time.W)
+		}
+		if !tt.HasExactText("侧栏与看板去杂乱") {
+			t.Errorf("w=%.0f: compact row lost the task title", width)
+		}
+	}
+}
+
+// p04CheckPagerFixed 核对 42px 分页条固定在窗口底部、满宽可见，范围文字从左侧 28 开始。
+func p04CheckPagerFixed(t *testing.T, tt *ui.Tester, width, height float32) {
+	t.Helper()
+	pager := p04Box(t, tt, "看板分页")
+	if !p04Near(pager.H, p04PagerHeight) {
+		t.Errorf("w=%.0f: pager height = %.2f, want %d", width, pager.H, p04PagerHeight)
+	}
+	if !p04Near(pager.Y+pager.H, height) {
+		t.Errorf("w=%.0f: pager bottom = %.2f, want %.0f", width, pager.Y+pager.H, height)
+	}
+	if !p04Near(pager.X, 0) || !p04Near(pager.W, width) {
+		t.Errorf("w=%.0f: pager box = %+v, want full width", width, pager)
+	}
+	if r := p04Box(t, tt, "1–10 / 21"); !p04Near(r.X, 28) {
+		t.Errorf("w=%.0f: range text x = %.1f, want 28", width, r.X)
+	}
+	if r := p04Box(t, tt, "1–10 / 21"); r.X+r.W > width-28+0.5 {
+		t.Errorf("w=%.0f: range text right = %.1f, past the list padding", width, r.X+r.W)
+	}
+}
+
+// TestP04BoardCompactMobile 核对 390×844 窄窗（带外壳）下用紧凑行：无“…”占位，
+// 标题变宽，点头像行与会话图标仍能进入详情与对应会话页。
+func TestP04BoardCompactMobile(t *testing.T) {
+	a, d, tt := p04AppTester(t, 390, 844)
+
+	if tt.HasExactText("RoamBlocks 工程 Bot") {
+		t.Errorf("390 mobile: compact row still shows the owner name")
+	}
+	if !tt.HasExactText("侧栏与看板去杂乱") || !tt.HasExactText("#12") || !tt.HasExactText("18:40") {
+		t.Errorf("390 mobile: row content missing; texts %q", tt.Texts())
+	}
+	for _, want := range []string{"打开任务 #12", "打开会话 统筹 · 侧栏重构", "负责人 RoamBlocks 工程 Bot"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("390 mobile: accessible name %q missing; texts %q", want, tt.Texts())
+		}
+	}
+	// 标题列明显比宽版正文下更大：390 时 146px（宽版在 390 只能得 94px）。
+	if title := p04Box(t, tt, "侧栏与看板去杂乱"); !p04Near(title.W, 154) {
+		t.Errorf("390 mobile: title column = %.1f, want 154", title.W)
+	}
+	// 分页条仍 42px 高，在底部导航之上，不越出窗口。
+	pager := p04Box(t, tt, "看板分页")
+	if !p04Near(pager.H, p04PagerHeight) {
+		t.Errorf("390 mobile: pager height = %.1f, want %d", pager.H, p04PagerHeight)
+	}
+	if pager.Y+pager.H > 844 {
+		t.Errorf("390 mobile: pager bottom %.1f past the window", pager.Y+pager.H)
+	}
+	for _, label := range []string{"#12", "18:40", "新建任务", "1–10 / 21", "下一页"} {
+		p04ExpectInside(t, tt, label, 390)
+	}
+
+	// 紧凑行里点会话图标 → 统筹会话第 2 页。
+	p04Click(t, tt, "打开会话 统筹 · 桥接协议")
+	if a.Page() != 2 || d.SessionID != SessionCoord {
+		t.Fatalf("390 mobile chip: page %d session %q, want 2 / %q", a.Page(), d.SessionID, SessionCoord)
+	}
+
+	// 回到看板点标题 → 进入任务详情 #12。
+	a.GoTo(4)
+	p04Settle(tt)
+	p04Click(t, tt, "侧栏与看板去杂乱")
+	if a.Page() != 11 || d.TaskID != "#12" {
+		t.Fatalf("390 mobile row: page %d task %q, want 11 / #12", a.Page(), d.TaskID)
+	}
+}
+
+// TestP04SingleFrame 核对只推进一帧（与 -capture 截图相同）时页面已完成布局并且
+// 可点：390×844 首帧就是紧凑行（标题列 154），1440×900 首帧就是宽版（494）。
+func TestP04SingleFrame(t *testing.T) {
+	a := NewApp()
+	a.startAt(4)
+	tt := ui.NewTester(a.View, 390, 844)
+	defer tt.Close()
+	if r := p04Box(t, tt, "侧栏与看板去杂乱"); !p04Near(r.W, 154) {
+		t.Errorf("390 first frame title width = %.1f, want 154 (compact)", r.W)
+	}
+	if r := p04Box(t, tt, "打开任务 #12"); !p04Near(r.W, 334) || !p04Near(r.H, 46) {
+		t.Errorf("390 first frame row = %v, want 334x46", r)
+	}
+	p04Click(t, tt, "打开会话 统筹 · 桥接协议")
+	if a.Page() != 2 || a.Demo().SessionID != SessionCoord {
+		t.Fatalf("390 first frame chip: page %d session %q, want 2 / %q", a.Page(), a.Demo().SessionID, SessionCoord)
+	}
+
+	a2 := NewApp()
+	a2.startAt(4)
+	t2 := ui.NewTester(a2.View, 1440, 900)
+	defer t2.Close()
+	if r := p04Box(t, t2, "侧栏与看板去杂乱"); !p04Near(r.W, 494) {
+		t.Errorf("1440 first frame title width = %.1f, want 494 (wide)", r.W)
+	}
+	if r := p04Box(t, t2, "打开任务 #12"); !p04Near(r.W, 980) || !p04Near(r.H, 46) {
+		t.Errorf("1440 first frame row = %v, want 980x46", r)
+	}
+	p04Click(t, t2, "侧栏与看板去杂乱")
+	if a2.Page() != 11 || a2.Demo().TaskID != "#12" {
+		t.Fatalf("1440 first frame row: page %d task %q, want 11 / #12", a2.Page(), a2.Demo().TaskID)
 	}
 }
 
@@ -581,7 +747,7 @@ func TestP04BoardScroll(t *testing.T) {
 	}
 	before := p04Box(t, tt, "#12")
 	tt.Scroll(ui.Point{X: 300, Y: list.Y + list.H/2}, 0, 240)
-	tt.Frame()
+	p04Settle(tt)
 	after := p04Box(t, tt, "#12")
 	if after.Y >= before.Y {
 		t.Fatalf("list did not scroll: #12 y %.1f -> %.1f", before.Y, after.Y)
@@ -648,5 +814,22 @@ func TestP04Helpers(t *testing.T) {
 	}
 	if _, ok := p04SessionPage("unknown"); ok {
 		t.Errorf("p04SessionPage of an unknown session reported ok")
+	}
+
+	// 紧凑行门槛：正文宽度（列表实测去掉左右 28，最大 980）小于 560。
+	for _, c := range []struct {
+		listW, winW float32
+		want        bool
+	}{
+		{615, 0, true}, {616, 0, false}, {1140, 0, false}, {390, 0, true}, {1440, 0, false},
+		{520, 1440, true}, // 实测优先于窗口宽
+		// 首帧按窗口宽估算：≤768 窄窗、768–859 自动收起侧栏、≥860 侧栏展开。
+		{0, 390, true}, {0, 615, true}, {0, 616, false}, {0, 768, false},
+		{0, 769, false}, {0, 859, false}, {0, 860, true}, {0, 900, true},
+		{0, 915, true}, {0, 916, false}, {0, 1024, false}, {0, 1440, false}, {0, 0, false},
+	} {
+		if got := p04Compact(c.listW, c.winW); got != c.want {
+			t.Errorf("p04Compact(list %.0f, window %.0f) = %v, want %v", c.listW, c.winW, got, c.want)
+		}
 	}
 }

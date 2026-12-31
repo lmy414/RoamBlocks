@@ -15,6 +15,10 @@ package main
 // 等值比例 Fr(494) / Fr(172) / Fr(152)：内容区满 980 时三列正好是 494 / 172 /
 // 152，与定稿一致；窗口变窄时同比例收窄并由 SingleLine 截断省略，固定列不会把
 // 行撑出横向溢出。
+//
+// 正文宽度（列表去掉左右 28px 内边距后的可用宽）小于 560 时改用紧凑行：
+// 36px / 1fr / 18px / 26px / 52px，间距 8px，负责人只留头像、会话只留图标，
+// 把宽度留给标题；行与会话按钮的可访问名称不变（「打开任务 #N」「打开会话 …」）。
 
 import (
 	"math"
@@ -33,6 +37,10 @@ func init() {
 const (
 	// p04WrapWidth 是任务列表的最大内容宽（.kb-wrap max-width:980px），居中。
 	p04WrapWidth = 980
+	// p04SidePadding 是列表左右内边距（.kb-scroll padding:0 28px 20px）。
+	p04SidePadding = 28
+	// p04CompactBelow 是紧凑行的门槛：正文宽度小于它时负责人只留头像、会话只留图标。
+	p04CompactBelow = 560
 	// p04PagerHeight 是固定底部分页条的高度（.pager height:42px）。
 	p04PagerHeight = 42
 	// p04DisabledOpacity 是禁用分页按钮的不透明度（.pg-btn:disabled opacity:.3）。
@@ -71,29 +79,74 @@ func p04StateOf(a *App) *p04State {
 func p04Draw(a *App) {
 	st := p04StateOf(a)
 	c := palette(false)
+	win := ui.Current().Size()
 
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(c.Card),
 	).Children(func() {
 		p04Head(a, st, c)
-		ui.ScrollView().Style(
+		list := ui.ScrollView().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-			s.Padding(0, 28, 20),
-		).Label("任务列表").Children(func() {
-			ui.Dynamic(func() { p04Board(a, c) })
+			s.Padding(0, p04SidePadding, 20),
+		).Label("任务列表")
+		listW := list.Size()
+		list.Children(func() {
+			ui.Dynamic(func() { p04Board(a, c, listW, win) })
 		})
 		p04Pager(a, c)
 	})
 }
 
+// p04Compact 报告是否用紧凑行：正文宽度（列表去掉左右 28px 内边距，最大 980）
+// 小于 560。listW 为列表实测宽度；首帧为 0 时由 windowW 按 #61 外壳的几何估算。
+func p04Compact(listW, windowW float32) bool {
+	if listW <= 0 {
+		return p04CompactByWindow(windowW)
+	}
+	body := listW - 2*p04SidePadding
+	if body > p04WrapWidth {
+		body = p04WrapWidth
+	}
+	return body < p04CompactBelow
+}
+
+// p04CompactByWindow 在列表还没量到宽度（首帧）时按窗口宽估算主卡宽度，沿用
+// #61 外壳的几何：≤768 窄窗外壳主卡铺满；768–859 侧栏自动收起，主卡 = 窗口 - 60；
+// ≥860 侧栏展开，主卡 = 窗口 - 300。下一帧量到列表宽后以实测为准。
+func p04CompactByWindow(windowW float32) bool {
+	if windowW <= 0 {
+		return false
+	}
+	main := windowW
+	switch {
+	case windowW <= 768:
+	case windowW < 860:
+		main = windowW - 60
+	default:
+		main = windowW - 300
+	}
+	body := main - 2*p04SidePadding
+	if body > p04WrapWidth {
+		body = p04WrapWidth
+	}
+	return body < p04CompactBelow
+}
+
 // p04Board 画当前筛选和页码下的分组列表。它只在 ui.Dynamic 里读取
 // DemoVersion：任务、筛选或页码变化时只重画这一块，页头、新建浮层里的输入框和
 // 分页条都不在它的重建范围里。
-func p04Board(a *App, c Colors) {
+//
+// 紧凑行不靠重建：compact 是绑定，读列表实测宽度（listW，首帧为 0 时按窗口宽
+// 估算），行的列宽、间距和文字显隐都跟着它走。这样宽度变化只重排已有节点，
+// 不会在首帧或换页时把行重建成一帧无尺寸的新节点。
+func p04Board(a *App, c Colors, listW, window ui.Reader[ui.Size]) {
 	a.DemoVersion().Get()
 	d := a.Demo()
 	v := d.BoardView()
+	compact := func() bool {
+		return p04Compact(listW.Get().Width, window.Get().Width)
+	}
 	ui.Column().Style(
 		s.Width(s.Fill), s.MaxWidth(p04WrapWidth), s.AlignSelf(s.Center),
 	).Children(func() {
@@ -102,7 +155,7 @@ func p04Board(a *App, c Colors) {
 			return
 		}
 		for _, g := range v.Groups {
-			p04Group(a, d, g, c)
+			p04Group(a, d, g, c, compact)
 		}
 	})
 }
@@ -263,7 +316,7 @@ func p04TaskPage(d *Demo, taskID string) int {
 }
 
 // p04Group 是一个状态分组：分组头（圆环或圆点、组名、本页条数）和本页的任务行。
-func p04Group(a *App, d *Demo, g TaskGroup, c Colors) {
+func p04Group(a *App, d *Demo, g TaskGroup, c Colors, compact func() bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
@@ -288,7 +341,7 @@ func p04Group(a *App, d *Demo, g TaskGroup, c Colors) {
 			)
 		})
 		for _, t := range g.Tasks {
-			p04Row(a, d, t, c)
+			p04Row(a, d, t, c, compact)
 		}
 	})
 }
@@ -301,27 +354,47 @@ func p04GroupLabel(label string, c Colors) {
 	)
 }
 
-// p04Shimmer 是「进行中」的 live-shimmer：在二级与一级文字色之间往复 2.4 秒；
-// 减少动态时 ui.Loop 停在初始值，颜色保持不变。
+// p04Shimmer 是「进行中」的 live-shimmer：在二级与一级文字色之间往复 2.4 秒，
+// 静态帧停在一级文字色（与定稿实图一致）；减少动态时 ui.Loop 停在初始值。
 func p04Shimmer(label string, c Colors) {
 	wave := ui.Loop(2400*time.Millisecond, ui.Linear)
 	ui.Text(label).Style(
 		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.FontWeight(s.Medium),
 		s.LineHeight(1.5), s.SingleLine(true),
 		s.TextColor(func() s.Color {
-			k := 1 - math.Abs(2*float64(wave.Get())-1) // 0 → 1 → 0
+			k := math.Abs(2*float64(wave.Get()) - 1) // 1 → 0 → 1
 			return c.Muted.Mix(c.Ink, float32(k))
 		}),
 	)
 }
 
-// p04RowStyle 是任务行（.kb-row）的样式：五列网格、12px 列距、至少 46px 高、
-// 底部分隔线，以及悬停和按下的浅色底。列宽见文件头。
-func p04RowStyle(c Colors) s.Attr {
+// p04TracksWide 与 p04TracksCompact 是宽版与紧凑行的五列轨道：宽版按定稿
+// 44 / 494 / 172 / 152 / 54（弹性三列写成等值比例），紧凑行 36 / 1fr / 18 / 26 / 52。
+var (
+	p04TracksWide    = s.Tracks(s.Fixed(44), s.Fr(494), s.Fr(172), s.Fr(152), s.Fixed(54))
+	p04TracksCompact = s.Tracks(s.Fixed(36), s.Fr(1), s.Fixed(18), s.Fixed(26), s.Fixed(52))
+)
+
+// p04RowStyle 是任务行（.kb-row）的样式：五列网格、至少 46px 高、底部分隔线，
+// 以及悬停和按下的浅色底。宽版列宽见文件头；紧凑行（正文宽 < 560）用
+// 36 / 1fr / 18 / 26 / 52、间距 8px，把负责人与会话的文字宽度让给标题。
+// 列与间距是绑定，跟随 compact 切换，不重建行。
+func p04RowStyle(c Colors, compact func() bool) s.Attr {
 	return s.Of(
 		s.Width(s.Fill), s.MinHeight(46), s.Padding(8, 8),
-		s.Columns(s.Tracks(s.Fixed(44), s.Fr(494), s.Fr(172), s.Fr(152), s.Fixed(54))),
-		s.Gap(12), s.Align(s.Center), s.AlignContent(s.Center),
+		s.Columns(func() s.TrackList {
+			if compact() {
+				return p04TracksCompact
+			}
+			return p04TracksWide
+		}),
+		s.Gap(func() float32 {
+			if compact() {
+				return 8
+			}
+			return 12
+		}),
+		s.Align(s.Center), s.AlignContent(s.Center),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 		s.Background(s.Transparent), s.TextColor(c.Ink),
 		s.Font(kitFontSans), s.FontSize(kitSizeBody),
@@ -333,8 +406,10 @@ func p04RowStyle(c Colors) s.Attr {
 
 // p04Row 是一条任务行：序号、标题、负责人（头像与名称）、关联会话和时间。
 // 整行可点，打开任务详情（#11）；行内的会话按钮单独可点，打开对应会话页。
-func p04Row(a *App, d *Demo, t *Task, c Colors) {
-	row := ui.ButtonBase().Label("打开任务 " + t.ID).Style(p04RowStyle(c)).OnClick(func() {
+// 紧凑行只画负责人头像与会话图标，但行的可访问名称和「负责人 …」「打开会话 …」
+// 的名称不变：负责人名称隐藏时由负责人格的标签代替，会话按钮始终带「打开会话 …」。
+func p04Row(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
+	row := ui.ButtonBase().Label("打开任务 " + t.ID).Style(p04RowStyle(c, compact)).OnClick(func() {
 		d.OpenTask(t.ID)
 		a.GoTo(11)
 	})
@@ -347,14 +422,21 @@ func p04Row(a *App, d *Demo, t *Task, c Colors) {
 			s.Font(kitFontSans), s.FontSize(kitSizeBody), s.FontWeight(s.Medium),
 			s.TextColor(c.Ink), s.SingleLine(true),
 		)
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+		owner := ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0))
+		owner.Label(func() string {
+			if compact() {
+				return "负责人 " + t.Owner
+			}
+			return ""
+		})
+		owner.Children(func() {
 			avatar(t.OwnerID == ContactMioID, 18)
 			ui.Text(t.Owner).Style(
 				s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Muted),
 				s.SingleLine(true),
-			)
+			).Hidden(func() bool { return compact() })
 		})
-		p04SessionChip(a, d, t, c)
+		p04SessionChip(a, d, t, c, compact)
 		ui.Text(t.Time).Style(
 			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(c.Subtle),
 			s.FontFeatures("tnum"), s.TextAlign(s.End), s.Width(s.Fill), s.SingleLine(true),
@@ -363,13 +445,14 @@ func p04Row(a *App, d *Demo, t *Task, c Colors) {
 }
 
 // p04SessionChip 是任务行里的关联会话按钮（.kb-sess）：图标加会话名，26px 高、
-// 6px 圆角，点击打开该会话并切到对应页面。
-func p04SessionChip(a *App, d *Demo, t *Task, c Colors) {
+// 6px 圆角，点击打开该会话并切到对应页面。紧凑行里隐藏会话名，只留 26×26 居中
+// 的图标（格子宽 26），可访问名称仍是「打开会话 …」。
+func p04SessionChip(a *App, d *Demo, t *Task, c Colors, compact func() bool) {
 	if t.SessionLabel == "" {
 		ui.Box()
 		return
 	}
-	ui.ButtonBase().Label("打开会话 "+t.SessionLabel).Style(
+	chip := ui.ButtonBase().Label("打开会话 "+t.SessionLabel).Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Start), s.Gap(5),
 		s.Height(26), s.Padding(0, 8), s.Radius(kitRadiusSmall), s.MinWidth(0),
 		s.BorderWidth(0), s.BorderColor(s.Transparent),
@@ -378,13 +461,17 @@ func p04SessionChip(a *App, d *Demo, t *Task, c Colors) {
 		s.Cursor(s.CursorPointer), p04Wash,
 		s.Hover(s.Background(c.Hover()), s.TextColor(c.Ink)),
 		s.Pressed(s.Background(c.Active()), s.TextColor(c.Ink)),
+		s.When(func() bool { return compact() }, s.Padding(0), s.Justify(s.Center)),
 	).OnClick(func() {
 		if page, ok := p04SessionPage(t.SessionID); ok && d.OpenSession(t.SessionID) {
 			a.GoTo(page)
 		}
-	}).Children(func() {
+	})
+	chip.Children(func() {
 		icon(t.SessionIcon, 12, c.Subtle)
-		ui.Text(t.SessionLabel).Style(s.FontSize(kitSizeCaption), s.SingleLine(true))
+		ui.Text(t.SessionLabel).Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.SingleLine(true),
+		).Hidden(func() bool { return compact() })
 	})
 }
 
