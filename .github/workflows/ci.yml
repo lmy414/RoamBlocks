@@ -65,11 +65,12 @@ jobs:
         run: npx pi-roam plugin check .
 
   mygo:
-    name: MyGo 原生组件与示例构建
-    runs-on: ubuntu-latest
+    name: Windows 桌面端 · MyGo 原生组件与示例构建
+    runs-on: windows-latest
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: vendor/mygo
     env:
       GOWORK: 'off'
@@ -82,15 +83,15 @@ jobs:
         with:
           go-version-file: vendor/mygo/go.mod
           cache-dependency-path: vendor/mygo/go.sum
-      - name: 从同仓源码构建桌面与浏览器示例
+      - name: 从同仓源码构建 Windows 原生聊天示例
+        run: go build -o "$RUNNER_TEMP/chat.exe" ./examples/markdown-chat
+      - name: 验证桌面输入、列表、渲染和本地修改
         run: |
-          go build -o "$RUNNER_TEMP/chat" ./examples/markdown-chat
-          GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/chat.wasm" ./examples/markdown-chat
-      - name: 验证原生组件和本地修改
-        run: |
-          go test -short ./i18n ./netproxy ./native ./ui/markdown ./ui/editor
-          go test -short -run 'TestRoute|TestBreakAllMinContent|TestList' ./ui
+          go test -short ./examples/markdown-chat ./i18n ./netproxy ./native ./ui/markdown ./ui/editor
+          go test -short -run 'TestRoute|TestBreakAllMinContent|TestList|TestTextInputComposition|TestTextAreaIME' ./ui
+          go test -short -run 'TestIME|TestPhysicalKeyDoesNotEscapeIME|TestLoaderVariables' ./internal/windows
+          go test -short -run 'TestShaderBytecode|TestResizeSettles' ./internal/gpu/d3d11
           go test -short -run 'TestS3Signature|TestParsePlayServiceAccount|TestWindowsManifest' ./cmd/mygo
-          go test -short -run 'TestPathAt|TestQuotePaths|TestTrashInfoPath|TestExtractArchiveLinkChain' ./plugins/terminal ./internal/linux ./internal/update
+          go test -short -run 'TestPathAt|TestQuotePaths|TestSameDir' ./plugins/terminal ./internal/update
           go mod verify
           git diff --exit-code -- go.mod go.sum
