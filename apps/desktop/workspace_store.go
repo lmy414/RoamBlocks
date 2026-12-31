@@ -116,6 +116,14 @@ type WorkspaceStore struct {
 	dirty    bool
 	timer    *time.Timer
 	timerGen uint64
+	// editGen increments on every Touch that marks dirty state. Debounced main
+	// thread callbacks carry the generation they were scheduled from, so a
+	// callback delivered before a newer edit, Flush or Reset is discarded
+	// instead of serializing and writing stale state.
+	editGen uint64
+	// resetEpoch increments whenever Reset starts, so an in-flight Flush that
+	// began before a successful Reset must not write again afterwards.
+	resetEpoch uint64
 	// postMain, when set by the production window view, posts the debounced
 	// snapshot to the UI main thread. Without it (tests/headless) Touch
 	// captures the snapshot immediately in memory.
@@ -336,35 +344,54 @@ func (s *WorkspaceStore) Touch() error {
 		return err
 	}
 	if s.postMain != nil {
+		// Every edit restarts the silence window: no save happens until
+		// debounce has elapsed since the most recent Touch.
+		s.editGen++
 		s.dirty = true
-		if s.timer == nil {
-			s.scheduleTimerLocked()
-		}
+		s.scheduleTimerLocked()
 		s.mu.Unlock()
 		return nil
 	}
+	// Reserve this edit and invalidate the previous timer before encoding. A
+	// slow encode that crosses the old deadline must not let an older timer
+	// write an earlier snapshot and then schedule a second write.
+	s.editGen++
+	edit := s.editGen
+	s.dirty = true
+	s.stopTimerLocked()
 	s.mu.Unlock()
 
 	data, err := s.encode()
 	if err != nil {
-		s.recordError(err)
+		s.mu.Lock()
+		if s.editGen == edit && !s.resetting && s.path != "" && !s.readOnly {
+			s.dirty = false
+			s.lastErr = err
+		}
+		s.mu.Unlock()
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.resetting || s.path == "" || s.readOnly {
+	if s.resetting || s.path == "" || s.readOnly || s.editGen != edit {
+		return nil
+	}
+	// If Flush wrote this state while we were encoding, dirty is already clear
+	// and no second write should be scheduled.
+	if !s.dirty {
 		return nil
 	}
 	s.pending = data
-	s.dirty = true
-	if s.timer == nil {
-		s.scheduleTimerLocked()
-	}
+	s.scheduleTimerLocked()
 	return nil
 }
 
+// scheduleTimerLocked replaces any pending timer so the debounce window is
+// measured from the latest Touch. stopTimerLocked bumps timerGen and thereby
+// invalidates both queued timer callbacks and callbacks already posted to the
+// UI main thread.
 func (s *WorkspaceStore) scheduleTimerLocked() {
-	s.timerGen++
+	s.stopTimerLocked()
 	gen := s.timerGen
 	d := s.debounce
 	if d <= 0 {
@@ -380,7 +407,7 @@ func (s *WorkspaceStore) onTimer(gen uint64) {
 		return
 	}
 	s.timer = nil
-	if s.resetting || s.path == "" || s.readOnly {
+	if s.resetting || s.path == "" || s.readOnly || !s.dirty {
 		s.pending = nil
 		s.dirty = false
 		s.mu.Unlock()
@@ -388,10 +415,11 @@ func (s *WorkspaceStore) onTimer(gen uint64) {
 	}
 	if s.postMain != nil {
 		post := s.postMain
+		edit := s.editGen
 		// Serialize on the UI main thread, not on this timer goroutine: Demo
 		// stays main-thread-only and fast typing pays no per-keystroke cost.
 		s.mu.Unlock()
-		post(s.flushDebounced)
+		post(func() { s.flushDebounced(gen, edit) })
 		return
 	}
 	data := s.pending
@@ -414,36 +442,41 @@ func (s *WorkspaceStore) onTimer(gen uint64) {
 }
 
 // flushDebounced runs on the UI main thread for the production debounced save.
-func (s *WorkspaceStore) flushDebounced() {
+// gen and edit identify the silence window and edit revision that scheduled
+// this callback. If a newer Touch, Flush or Reset superseded them before or
+// during encoding, the callback is stale and must not write anything.
+func (s *WorkspaceStore) flushDebounced(gen, edit uint64) {
 	s.mu.Lock()
-	if s.resetting || s.path == "" || s.readOnly {
-		s.pending = nil
-		s.dirty = false
+	if gen != s.timerGen || edit != s.editGen || s.resetting || s.path == "" || s.readOnly || !s.dirty {
 		s.mu.Unlock()
 		return
 	}
-	s.stopTimerLocked()
-	s.pending = nil
-	s.dirty = false
+	path := s.path
 	s.mu.Unlock()
 
 	data, err := s.encode()
 	if err != nil {
-		s.recordError(err)
+		s.mu.Lock()
+		if gen == s.timerGen && edit == s.editGen && !s.resetting && s.path != "" && !s.readOnly {
+			s.pending = nil
+			s.dirty = false
+			s.lastErr = err
+		}
+		s.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.resetting || s.path == "" || s.readOnly {
+	if gen != s.timerGen || edit != s.editGen || s.resetting || s.path == "" || s.readOnly || !s.dirty {
+		// A newer edit, Flush or Reset superseded this snapshot while it was
+		// encoding; keep the newer pending state and timer untouched.
 		return
 	}
-	// A newer Touch that arrived while encoding schedules its own timer; stop
-	// it because this write already includes the latest state.
 	s.stopTimerLocked()
 	s.pending = nil
 	s.dirty = false
-	if err := writeWorkspaceFile(s.path, data); err != nil {
-		s.lastErr = fmt.Errorf("workspace: write %s: %w", s.path, err)
+	if err := writeWorkspaceFile(path, data); err != nil {
+		s.lastErr = fmt.Errorf("workspace: write %s: %w", path, err)
 		return
 	}
 	s.writes++
@@ -457,47 +490,75 @@ func (s *WorkspaceStore) Flush() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	s.stopTimerLocked()
-	if s.path == "" {
+	for {
+		s.mu.Lock()
+		s.stopTimerLocked()
+		if s.path == "" {
+			s.pending = nil
+			s.dirty = false
+			s.mu.Unlock()
+			return nil
+		}
+		if s.readOnly {
+			// 只读时不覆盖原文件，也保留尚未落盘的快照供修复后重试。
+			err := s.readOnlyErrorLocked()
+			s.mu.Unlock()
+			return err
+		}
+		edit := s.editGen
+		epoch := s.resetEpoch
+		path := s.path
+		// Clear dirty now; a Touch racing with encode bumps editGen and
+		// schedules a fresh timer, so the post-encode check retries instead of
+		// dropping that newer state.
 		s.pending = nil
 		s.dirty = false
 		s.mu.Unlock()
+
+		data, err := s.encode()
+		if err != nil {
+			s.mu.Lock()
+			if s.editGen == edit && s.resetEpoch == epoch && !s.resetting && !s.readOnly {
+				s.dirty = true
+				s.lastErr = err
+			}
+			s.mu.Unlock()
+			return err
+		}
+
+		s.mu.Lock()
+		if s.readOnly {
+			err := s.readOnlyErrorLocked()
+			s.mu.Unlock()
+			return err
+		}
+		if s.resetting || s.resetEpoch != epoch || s.path == "" {
+			// Reset owns the file now; returning avoids a duplicate write of
+			// the freshly reset document or a post-abort write.
+			s.mu.Unlock()
+			return nil
+		}
+		if s.editGen != edit {
+			// Newer edits arrived while encoding; encode and write the latest
+			// state instead of an older snapshot.
+			s.mu.Unlock()
+			continue
+		}
+		s.stopTimerLocked()
+		s.pending = nil
+		s.dirty = false
+		if err := writeWorkspaceFile(path, data); err != nil {
+			werr := fmt.Errorf("workspace: write %s: %w", path, err)
+			s.lastErr = werr
+			s.mu.Unlock()
+			return werr
+		}
+		s.writes++
+		s.version = WorkspaceVersion
+		s.lastErr = nil
+		s.mu.Unlock()
 		return nil
 	}
-	if s.readOnly {
-		// 只读时不覆盖原文件，也保留尚未落盘的快照供修复后重试。
-		err := s.readOnlyErrorLocked()
-		s.mu.Unlock()
-		return err
-	}
-	s.pending = nil
-	s.dirty = false
-	path := s.path
-	s.mu.Unlock()
-
-	data, err := s.encode()
-	if err != nil {
-		s.recordError(err)
-		return err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.readOnly {
-		return s.readOnlyErrorLocked()
-	}
-	s.stopTimerLocked()
-	s.pending = nil
-	s.dirty = false
-	if err := writeWorkspaceFile(path, data); err != nil {
-		s.lastErr = fmt.Errorf("workspace: write %s: %w", path, err)
-		return s.lastErr
-	}
-	s.writes++
-	s.version = WorkspaceVersion
-	s.lastErr = nil
-	return nil
 }
 
 // Reset 安全重置工作台。先快照已注册扩展、Demo 和未落盘的去抖修改，再重置
@@ -513,6 +574,10 @@ func (s *WorkspaceStore) Reset() error {
 	s.mu.Lock()
 	s.resetting = true
 	s.stopTimerLocked()
+	// Invalidate any callback or in-flight Flush that captured the pre-reset
+	// generation even if it was already running encode when Reset began.
+	s.editGen++
+	s.resetEpoch++
 	prevPending := append([]byte(nil), s.pending...)
 	prevDirty := s.dirty
 	hasPending := prevDirty || len(prevPending) > 0
