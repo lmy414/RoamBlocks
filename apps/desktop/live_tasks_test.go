@@ -27,7 +27,7 @@ type fakeTaskTransport struct {
 	calls    []string
 	keys     []string
 	failNext error
-	projects []liveProject
+	projects []liveTaskProject
 	tasks    map[string]liveTask
 	steps    map[string][]liveTaskStep
 	seq      int64
@@ -35,7 +35,7 @@ type fakeTaskTransport struct {
 
 func newFakeTaskTransport() *fakeTaskTransport {
 	return &fakeTaskTransport{
-		projects: []liveProject{
+		projects: []liveTaskProject{
 			{
 				ID:           "proj-alpha",
 				Revision:     1,
@@ -536,19 +536,20 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 			t.Fatalf("expected %q on page 11", want)
 		}
 	}
-	shotPath := filepath.Join("..", "..", "docs", "images", "desktop", "issue-216.png")
-	if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Create(shotPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, tt11.Image()); err != nil {
+	if capPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_216")); capPath != "" {
+		if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(capPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, tt11.Image()); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
 		_ = f.Close()
-		t.Fatal(err)
 	}
-	_ = f.Close()
 
 	// Narrow window check on Page 11
 	ttNarrow := ui.NewTester(a.View, 390, 480)
@@ -560,12 +561,12 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 
 func TestLiveTasksWithRealNodeService(t *testing.T) {
 	cliPath := filepath.Join("..", "..", "services", "mio", "cli.mjs")
+	if _, err := os.Stat(cliPath); err != nil {
+		t.Skipf("services/mio/cli.mjs not found at %s: %v", cliPath, err)
+	}
 	if _, err := os.Stat(filepath.Join("..", "..", "services", "mio", "node_modules", "ws")); err != nil {
-		alt := filepath.Join("..", "..", "..", "mio-accept", "services", "mio", "cli.mjs")
-		if _, err2 := os.Stat(alt); err2 == nil {
-			cliPath = alt
-		} else {
-			t.Skipf("services/mio node_modules/ws not installed and no mio-accept fixture: %v", err)
+		if err := exec.Command("node", "-e", "require.resolve('ws')").Run(); err != nil {
+			t.Skipf("ws module not found locally or via NODE_PATH: %v", err)
 		}
 	}
 

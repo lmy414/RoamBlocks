@@ -22,7 +22,7 @@ const (
 	liveTaskPageSize = 10
 )
 
-type liveProject struct {
+type liveTaskProject struct {
 	ID           string   `json:"id"`
 	Revision     int64    `json:"revision"`
 	Name         string   `json:"name"`
@@ -118,7 +118,7 @@ type livePendingTaskOp struct {
 }
 
 type liveTaskSnapshot struct {
-	Projects         []liveProject
+	Projects         []liveTaskProject
 	Tasks            []liveTask
 	ActiveTask       *liveTask
 	ActiveSteps      []liveTaskStep
@@ -143,7 +143,7 @@ type liveTaskStore struct {
 	mu               sync.Mutex
 	subLC            *liveClient
 	unsub            func()
-	projects         []liveProject
+	projects         []liveTaskProject
 	tasks            []liveTask
 	activeTask       *liveTask
 	activeSteps      []liveTaskStep
@@ -262,7 +262,7 @@ func (st *liveTaskStore) Snapshot() liveTaskSnapshot {
 		pendingCopy = &op
 	}
 	return liveTaskSnapshot{
-		Projects:         append([]liveProject(nil), st.projects...),
+		Projects:         append([]liveTaskProject(nil), st.projects...),
 		Tasks:            append([]liveTask(nil), st.tasks...),
 		ActiveTask:       activeCopy,
 		ActiveSteps:      append([]liveTaskStep(nil), st.activeSteps...),
@@ -338,7 +338,7 @@ func (st *liveTaskStore) RefreshBoard() {
 			st.lastError = formatLiveError(err)
 		} else {
 			var res struct {
-				Items []liveProject `json:"items"`
+				Items []liveTaskProject `json:"items"`
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
 				st.projects = res.Items
@@ -812,7 +812,7 @@ func liveTaskMatchesFilter(t liveTask, filter string) bool {
 	}
 }
 
-func liveProjectName(projects []liveProject, projectID string) string {
+func liveTaskProjectName(projects []liveTaskProject, projectID string) string {
 	for _, p := range projects {
 		if p.ID == projectID {
 			if p.Name != "" {
@@ -904,7 +904,7 @@ func liveBoardPanelDraw(a *App) {
 				)).Children(func() {
 					for _, t := range snap.Tasks {
 						t := t
-						projName := liveProjectName(snap.Projects, t.ProjectID)
+						projName := liveTaskProjectName(snap.Projects, t.ProjectID)
 						ui.Column().Style(s.Of(
 							s.Width(s.Fill), s.Padding(10, 12), s.Radius(kitRadiusInner),
 							s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Line),
@@ -1087,7 +1087,7 @@ func liveBoardPageDraw(a *App) {
 					}
 					for _, t := range filtered[start:end] {
 						t := t
-						projName := liveProjectName(snap.Projects, t.ProjectID)
+						projName := liveTaskProjectName(snap.Projects, t.ProjectID)
 						ui.Row().Style(s.Of(
 							s.Width(s.Fill), s.Padding(12, 14), s.Radius(kitRadiusInner),
 							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
@@ -1431,7 +1431,7 @@ func liveTaskDetailView(
 	editOpenSig *ui.Signal[bool],
 	titleSig, textSig, criteriaSig *ui.Signal[string],
 ) {
-	projName := liveProjectName(snap.Projects, t.ProjectID)
+	projName := liveTaskProjectName(snap.Projects, t.ProjectID)
 
 	// Summary card
 	ui.Column().Style(s.Of(
