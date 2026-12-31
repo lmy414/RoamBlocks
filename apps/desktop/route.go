@@ -137,6 +137,8 @@ func NewApp() *App {
 	_ = connectionStoreFor(a)
 	// #147 快捷键扩展在 App 创建时注册一次，重启恢复与退出 Flush 跟随工作台存储。
 	_ = shortcutStoreFor(a)
+	// 节点与监听服务（#142）同样在首次初始化时注册一次工作台扩展。
+	_ = p16StateOf(a)
 	return a
 }
 

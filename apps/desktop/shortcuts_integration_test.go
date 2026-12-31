@@ -4,6 +4,8 @@ package main
 // 本地演示存储的集成回归。全部使用隔离临时文件和合成数据。
 
 import (
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -395,4 +397,43 @@ func TestShortcutIntegrationNewBotAndSettingsActions(t *testing.T) {
 	}
 	checkViewClean(t, tt)
 	checkViewClean(t, tb)
+}
+
+// TestShortcutCapture147 writes the native issue-147 screenshot when
+// MIO_CAPTURE_147 is set: 1440x900 workbench preferences page with the real
+// shortcuts section text (no custom or synthetic private data).
+func TestShortcutCapture147(t *testing.T) {
+	out := strings.TrimSpace(os.Getenv("MIO_CAPTURE_147"))
+	if out == "" {
+		t.Skip("set MIO_CAPTURE_147=<path.png> to write the issue 147 screenshot")
+	}
+	a := NewApp()
+	a.startAt(prefsPage)
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	for _, want := range []string{
+		"工作台偏好", "快捷键", "折叠或展开侧栏", "Ctrl+\\", "命令面板", "Ctrl+K",
+		"切换内置浏览器", "Ctrl+B", "新建项目 Bot", "Ctrl+N", "进入设置", "Ctrl+,",
+		"关闭浮层", "Esc", "恢复默认快捷键",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("capture state missing %q; texts %q", want, tt.Texts())
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatalf("create capture dir: %v", err)
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatalf("create capture: %v", err)
+	}
+	if err := png.Encode(f, tt.Image()); err != nil {
+		f.Close()
+		t.Fatalf("encode capture: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close capture: %v", err)
+	}
+	checkViewClean(t, tt)
 }
