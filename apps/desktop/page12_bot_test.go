@@ -676,11 +676,15 @@ func TestBotDynamicBackScreenshotAndPersistence(t *testing.T) {
 		t.Errorf("screenshot changed draft: %q", got)
 	}
 
-	// Ctrl+K and Back return to the same dynamic session, tab and tool.
+	// Ctrl+K opens in place over the same dynamic session; Esc preserves the
+	// page, session, tab, tool and draft.
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
-	if a.Page() != 8 {
-		t.Fatalf("Ctrl+K page = %d", a.Page())
+	if a.Page() != 5 || a.CurrentSessionID() != main.ID {
+		t.Fatalf("Ctrl+K changed context: page=%d active=%q", a.Page(), a.CurrentSessionID())
+	}
+	if !tt.Focused(jnyPaletteSearch) {
+		t.Error("Ctrl+K did not focus the in-place command search")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()

@@ -947,7 +947,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(s.RGBA(0, 0, 0, 0.52)),
 			s.Direction(s.Vertical), s.Align(s.Start), s.Justify(s.Stretch),
-		))
+		)).OverlayShortcut(ui.Cmd, ui.KeyK, a.openPalette)
 		panel.Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width * 0.84

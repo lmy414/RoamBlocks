@@ -810,7 +810,7 @@ func TestP09FullOverlayKeyboardNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt2.Key(ui.Cmd, ui.KeyK)
-	if a2.Page() != 8 || st2.expanded.Peek() {
+	if a2.Page() != 9 || st2.expanded.Peek() {
 		t.Fatalf("Ctrl+K from terminal overlay: page=%d expanded=%v", a2.Page(), st2.expanded.Peek())
 	}
 	if !tt2.HasText("命令面板") || !tt2.Focused("搜索会话、任务或命令") {
