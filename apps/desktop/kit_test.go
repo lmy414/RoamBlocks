@@ -16,6 +16,8 @@ import (
 // TestPaletteMatchesDesignTokens checks the fixed palette contract from the
 // design (DESIGN.md §3): dark pages 02–18 and light page 01.
 func TestPaletteMatchesDesignTokens(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	dark := palette(false)
 	light := palette(true)
 
@@ -65,6 +67,8 @@ func TestPaletteMatchesDesignTokens(t *testing.T) {
 // TestThemeMapsPalette checks that the window theme carries the Mio palette
 // for built-in widgets.
 func TestThemeMapsPalette(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	for _, light := range []bool{false, true} {
 		p := palette(light)
 		th := kitTheme(light)
@@ -187,6 +191,8 @@ func TestKitButtonClicks(t *testing.T) {
 // TestKitButtonPixels checks the primary fill and secondary veil colors are
 // actually painted in both appearances.
 func TestKitButtonPixels(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	for _, light := range []bool{false, true} {
 		p := palette(light)
 		tr := ui.NewTester(func() {
@@ -359,6 +365,8 @@ func TestKitHoverWash(t *testing.T) {
 // TestKitSwitchPixels checks the switch paints its checked and unchecked
 // tracks and moves its knob when toggled.
 func TestKitSwitchPixels(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	for _, light := range []bool{false, true} {
 		p := palette(light)
 		on := ui.NewSignal(false)
@@ -450,6 +458,8 @@ func nearRGB(got color.RGBA, want color.RGBA, tol int) bool {
 // Tester. With MIO_KIT_SCREENSHOT set to a path it also writes the
 // screenshot used by the PR (docs/images/desktop/issue-58.png).
 func TestKitShowcase(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	name := ui.NewSignal("RoamBlocks 工程 Bot")
 	search := ui.NewSignal("")
 	draft := ui.NewSignal("")

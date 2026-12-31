@@ -1002,7 +1002,14 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 			}
 			onClick := func() { a.GoTo(t.page) }
 			if t.section == "chat" {
-				onClick = func() { workspaceOpenSession(a, SessionMioMain) }
+				onClick = func() {
+					if lc := liveFor(a); lc != nil {
+						lc.OpenSession("", liveDefaultSession)
+						a.GoTo(1)
+						return
+					}
+					workspaceOpenSession(a, SessionMioMain)
+				}
 			}
 			btn := ui.Column().Style(s.Of(
 				s.Grow(1), s.MinHeight(kitTouchHeight),
@@ -1137,6 +1144,55 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				drawBackToWorkspaceRow(a, th, kitTouchHeight, nav)
 				shellGroupTitle(p, "设置")
 				drawSettingsGroups(a, th, page, kitTouchHeight, nav)
+				return
+			}
+
+			if lc := liveFor(a); lc != nil {
+				ui.Dynamic(func() {
+					_ = lc.Watch()
+					snap := lc.Snapshot()
+					shellGroupTitle(p, "会话")
+					shellRow(th, kitTouchHeight, page == 1 && snap.SessionID == liveDefaultSession, "Mio", func() {
+						st.drawerOpen.Set(false)
+						lc.OpenSession("", liveDefaultSession)
+						a.GoTo(1)
+					}, func() {
+						shellIconSlot(18, func() { avatar(true, 18) })
+						shellRowLabel("Mio", nil)
+					})
+					for _, sess := range snap.Sessions {
+						if sess.Archived || sess.ID == liveDefaultSession {
+							continue
+						}
+						sess := sess
+						title := sess.Title
+						if title == "" {
+							title = sess.ID
+						}
+						projID := ""
+						if sess.ProjectID != nil {
+							projID = *sess.ProjectID
+						}
+						active := page == 1 && snap.SessionID == sess.ID && snap.ProjectID == projID
+						shellRow(th, kitTouchHeight, active, title, func() {
+							st.drawerOpen.Set(false)
+							lc.OpenSession(projID, sess.ID)
+							a.GoTo(1)
+						}, func() {
+							shellIconSlot(18, func() { icon("message-square", 15, p.Muted) })
+							shellRowLabel(title, nil)
+						})
+					}
+					shellGroupTitle(p, "项目与设置")
+					shellRow(th, kitTouchHeight, page == 12, "项目管理", func() { nav(12) }, func() {
+						shellIconSlot(18, func() { icon("folder", 15, p.Muted) })
+						shellRowLabel("项目管理", nil)
+					})
+					shellRow(th, kitTouchHeight, page == prefsPage, "外观与快捷键", func() { nav(prefsPage) }, func() {
+						shellIconSlot(18, func() { icon("settings", 15, p.Muted) })
+						shellRowLabel("外观与快捷键", nil)
+					})
+				})
 				return
 			}
 

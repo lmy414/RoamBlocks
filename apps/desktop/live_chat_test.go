@@ -343,11 +343,12 @@ func TestLiveUnwiredPageAndRenderScreenshot(t *testing.T) {
 			}
 		}
 		if w == 1440 && h == 900 && zoom == 100 {
-			shotPath := filepath.Join("..", "..", "docs", "images", "desktop", "issue-209.png")
-			if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err == nil {
-				if f, err := os.Create(shotPath); err == nil {
-					_ = png.Encode(f, tt.Image())
-					_ = f.Close()
+			if shotPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_209")); shotPath != "" {
+				if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err == nil {
+					if f, err := os.Create(shotPath); err == nil {
+						_ = png.Encode(f, tt.Image())
+						_ = f.Close()
+					}
 				}
 			}
 		}
@@ -367,12 +368,63 @@ func TestLiveUnwiredPageAndRenderScreenshot(t *testing.T) {
 	if imgPrefs.Bounds().Dx() != 1440 {
 		t.Fatal("failed rendering live prefs page")
 	}
+
+	// Verify narrow tool entry and shortcuts stay in live mode without touching Demo.
+	a.GoTo(1)
+	shortcutToggleBrowser(a)
+	if lc.ActivePanelTab() != PaneBrowser {
+		t.Fatalf("expected live browser panel tab, got %q", lc.ActivePanelTab())
+	}
+	if spec, ok := shellNarrowToolSpecNow(a, 1); !ok || spec.label != "浏览器" {
+		t.Fatalf("expected narrow tool spec 浏览器, got %+v ok=%v", spec, ok)
+	}
+	shortcutRunCommand(a, "cmd:new-bot")
+	if a.Page() != 12 {
+		t.Fatalf("expected cmd:new-bot to route to page 12, got %d", a.Page())
+	}
+	shortcutRunCommand(a, "cmd:settings")
+	if a.Page() != 7 {
+		t.Fatalf("expected cmd:settings to route to page 7, got %d", a.Page())
+	}
+
+	// Verify client appearance persistence under MIO_CLIENT_DIR in live mode.
+	appDir := t.TempDir()
+	aApp := NewApp()
+	if err := attachClientAppearance(aApp, appDir); err != nil {
+		t.Fatalf("attachClientAppearance: %v", err)
+	}
+	appearanceFor(aApp).SetTheme(appearanceThemeDark)
+	aApp2 := NewApp()
+	if err := attachClientAppearance(aApp2, appDir); err != nil {
+		t.Fatalf("attachClientAppearance 2: %v", err)
+	}
+	if got := appearanceFor(aApp2).Theme(); got != appearanceThemeDark {
+		t.Fatalf("expected persisted dark theme, got %q", got)
+	}
+}
+
+func hasNodeWSDependency() bool {
+	if _, err := os.Stat(filepath.Join("..", "..", "services", "mio", "node_modules", "ws")); err == nil {
+		return true
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("NODE_PATH")) {
+		if dir == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ws")); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func TestLiveWithRealNodeService(t *testing.T) {
-	cliPath := filepath.Join("..", "..", "..", "mio-accept", "services", "mio", "cli.mjs")
+	cliPath := filepath.Join("..", "..", "services", "mio", "cli.mjs")
 	if _, err := os.Stat(cliPath); err != nil {
-		t.Skipf("real node service fixture not present at %s: %v", cliPath, err)
+		t.Skipf("real node service cli.mjs not present at %s: %v", cliPath, err)
+	}
+	if !hasNodeWSDependency() {
+		t.Skip("ws dependency not found in services/mio/node_modules or NODE_PATH")
 	}
 
 	dataDir := t.TempDir()

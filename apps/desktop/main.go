@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -90,6 +91,7 @@ func run(args []string, stderr io.Writer) error {
 	}
 	a := NewApp()
 	if o.capture != "" {
+		applySampleAppearance(a)
 		a.startAt(o.page)
 		return captureApp(a, o.width, o.height, o.capture)
 	}
@@ -102,9 +104,17 @@ func run(args []string, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
+			if err := attachClientAppearance(a, cfg.ClientDir); err != nil {
+				fmt.Fprintln(stderr, "mio: appearance:", err)
+			}
 			lc := attachLiveClient(a, client, cfg.ClientDir)
 			lc.Refresh()
 			return runWindow(a, o)
+		}
+	}
+	if clientDir := strings.TrimSpace(os.Getenv("MIO_CLIENT_DIR")); clientDir != "" {
+		if err := attachClientAppearance(a, clientDir); err != nil {
+			fmt.Fprintln(stderr, "mio: appearance:", err)
 		}
 	}
 	restored := false
@@ -122,6 +132,9 @@ func run(args []string, stderr io.Writer) error {
 		// existing sample page entry.
 		openRestoredWorkspacePage(a)
 	} else {
+		if o.pageSet {
+			applySampleAppearance(a)
+		}
 		a.startAt(o.page)
 	}
 	return runWindow(a, o)

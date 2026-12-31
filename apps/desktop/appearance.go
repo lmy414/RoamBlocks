@@ -1,17 +1,20 @@
 package main
 
-// 主题与显示偏好（#145）。
+// 主题与显示偏好（#145、#210）。
 //
-// 本模块把外观偏好挂在工作台存储的 "appearance" 扩展上，首次初始化时注册
-// 一次，不随每次绘制重复注册；所有值都只是本地模拟设置，不保存凭据或会话
-// 内容。App.View 在开始绘制前应用窗口主题、字号、界面缩放与减弱动效，并按
-// 外观版本重建界面，使各页、工具、弹层与窄窗使用同一套解析后的调色板。
-// 默认模式是 v12 定稿对照（01 浅色，02 至 18 深色），保留第一阶段回归。
+// 本模块把外观偏好挂在工作台存储的 "appearance" 扩展上，同时提供不依赖 Demo
+// 存储的 InitAppearance 初始化接口供真实模式与 main 使用；首次初始化时注册
+// 一次，不随每次绘制重复注册。所有值都只是显示偏好，不保存凭据或会话内容。
+// 默认模式为跟随系统（system），启动、会话、浮层、设置与窄窗全局一致，不随
+// 路由页面编号变色；旧 v12 分页特例（01 浅色，02 至 18 深色）仅限显式样例
+// 或截屏与「v12 定稿对照」手动入口，且不覆盖用户手动主题。
 
 import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -20,9 +23,10 @@ import (
 )
 
 const (
-	appearanceLocalKey = "appearance.store"
-	appearanceExtKey   = "appearance"
-	appearanceSchema   = 1
+	appearanceLocalKey     = "appearance.store"
+	appearanceExtKey       = "appearance"
+	appearanceLegacySchema = 1
+	appearanceSchema       = 2
 )
 
 const (
@@ -48,6 +52,9 @@ var (
 	appearanceZoomPercents = []int{100, 110, 125}
 )
 
+// AppearancePrefs 是写入存储或通过独立初始化传入/回传的外观偏好结构。
+type AppearancePrefs = appearanceSettings
+
 // appearanceSettings 是写入工作台扩展的 JSON 结构，只保存显示偏好。
 type appearanceSettings struct {
 	Version     int    `json:"version"`
@@ -60,7 +67,7 @@ type appearanceSettings struct {
 func defaultAppearanceSettings() appearanceSettings {
 	return appearanceSettings{
 		Version:     appearanceSchema,
-		Theme:       appearanceThemeV12,
+		Theme:       appearanceThemeSystem,
 		FontPercent: appearanceDefaultFontPercent,
 		ZoomPercent: appearanceDefaultZoomPercent,
 		Motion:      appearanceMotionSystem,
@@ -96,7 +103,7 @@ func normalizeAppearanceSettings(in appearanceSettings) appearanceSettings {
 	out := in
 	out.Version = appearanceSchema
 	if !validAppearanceTheme(out.Theme) {
-		out.Theme = appearanceThemeV12
+		out.Theme = appearanceThemeSystem
 	}
 	if !validPercent(out.FontPercent, appearanceFontPercents) {
 		out.FontPercent = appearanceDefaultFontPercent
@@ -108,6 +115,21 @@ func normalizeAppearanceSettings(in appearanceSettings) appearanceSettings {
 		out.Motion = appearanceMotionSystem
 	}
 	return out
+}
+
+// migrateAppearanceSettings 校验版本并执行旧偏好迁移：
+// v1 中默认的 "v12" 迁移为默认跟随系统（"system"），v1 中手动选择过的
+// "light" / "dark" / "system" 原样保留；v2 保留所有合法主题值。
+func migrateAppearanceSettings(in appearanceSettings) (appearanceSettings, error) {
+	if in.Version < appearanceLegacySchema || in.Version > appearanceSchema {
+		return appearanceSettings{}, fmt.Errorf("appearance: unsupported version %d", in.Version)
+	}
+	if in.Version == appearanceLegacySchema {
+		if in.Theme == appearanceThemeV12 || !validAppearanceTheme(in.Theme) {
+			in.Theme = appearanceThemeSystem
+		}
+	}
+	return normalizeAppearanceSettings(in), nil
 }
 
 // appearanceState 是一个 App 的外观偏好状态，保存在 App.Local 的
@@ -129,6 +151,11 @@ type appearanceState struct {
 	// initializing 在首次注册扩展并同步应用旧数据时为 true，避免在视图
 	// body 内写信号触发 MyGo 的 owned write 诊断。
 	initializing bool
+	// hasPersisted 标记是否已从存储/外部配置恢复或由用户手动修改过主题，
+	// 用于防止显式 -page 样例覆盖用户手动主题。
+	hasPersisted bool
+	// onChange 是不依赖 Demo 工作台存储的偏好变更回调（供真实模式使用）。
+	onChange func(AppearancePrefs)
 
 	rev *ui.Signal[uint64]
 }
@@ -190,19 +217,24 @@ func (st *appearanceState) Restore(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return fmt.Errorf("appearance: decode: %w", err)
 	}
-	if in.Version != appearanceSchema {
-		return fmt.Errorf("appearance: unsupported version %d", in.Version)
+	norm, err := migrateAppearanceSettings(in)
+	if err != nil {
+		return err
 	}
-	norm := normalizeAppearanceSettings(in)
+	return st.applyNormalized(norm, true)
+}
+
+func (st *appearanceState) applyNormalized(norm appearanceSettings, persisted bool) error {
 	st.mu.Lock()
 	st.theme = norm.Theme
 	st.fontPercent = norm.FontPercent
 	st.zoomPercent = norm.ZoomPercent
 	st.motion = norm.Motion
-	st.mu.Unlock()
-	st.mu.RLock()
+	if persisted {
+		st.hasPersisted = true
+	}
 	init := st.initializing
-	st.mu.RUnlock()
+	st.mu.Unlock()
 	if !init {
 		st.bump()
 	}
@@ -220,8 +252,13 @@ func (st *appearanceState) Reset() {
 	st.fontPercent = def.FontPercent
 	st.zoomPercent = def.ZoomPercent
 	st.motion = def.Motion
+	st.hasPersisted = false
+	cb := st.onChange
 	st.mu.Unlock()
 	st.bump()
+	if cb != nil {
+		cb(def)
+	}
 }
 
 func (st *appearanceState) bump() {
@@ -234,11 +271,17 @@ func (st *appearanceState) touch() {
 	if st.app != nil {
 		_ = st.app.WorkspaceStore().Touch()
 	}
+	st.mu.RLock()
+	cb := st.onChange
+	st.mu.RUnlock()
+	if cb != nil {
+		cb(st.Settings())
+	}
 }
 
 func (st *appearanceState) Theme() string {
 	if st == nil {
-		return appearanceThemeV12
+		return appearanceThemeSystem
 	}
 	st.mu.RLock()
 	defer st.mu.RUnlock()
@@ -277,12 +320,13 @@ func (st *appearanceState) SetTheme(theme string) {
 		return
 	}
 	st.mu.Lock()
-	if st.theme == theme {
-		st.mu.Unlock()
+	changed := st.theme != theme
+	st.theme = theme
+	st.hasPersisted = true
+	st.mu.Unlock()
+	if !changed {
 		return
 	}
-	st.theme = theme
-	st.mu.Unlock()
 	st.bump()
 	st.touch()
 }
@@ -330,6 +374,180 @@ func (st *appearanceState) SetMotion(motion string) {
 	st.mu.Unlock()
 	st.bump()
 	st.touch()
+}
+
+// AppearanceOptions 用于不依赖 Demo 工作台存储初始化外观偏好（供真实模式与 main 使用）。
+type AppearanceOptions struct {
+	// Initial 可选初始偏好；传入 Version=1 时会自动迁移到当前版本。
+	Initial *AppearancePrefs
+	// Raw 可选初始偏好 JSON；优先级高于 Initial。
+	Raw json.RawMessage
+	// OnChange 在主题、字号、缩放、动效修改或重置时触发，不依赖 WorkspaceStore。
+	OnChange func(AppearancePrefs)
+}
+
+// InitAppearance 为 App 初始化外观偏好，不依赖 Demo 的 WorkspaceStore。
+// 真实模式可在连接服务或读取独立配置后调用，保留主题解析、缩放与动效绑定。
+func InitAppearance(a *App, opts AppearanceOptions) (*appearanceState, error) {
+	st := appearanceFor(a)
+	if st == nil {
+		return nil, fmt.Errorf("appearance: app is nil")
+	}
+	if opts.OnChange != nil {
+		st.mu.Lock()
+		st.onChange = opts.OnChange
+		st.mu.Unlock()
+	}
+	if len(opts.Raw) > 0 {
+		if err := st.Restore(opts.Raw); err != nil {
+			return st, err
+		}
+		return st, nil
+	}
+	if opts.Initial != nil {
+		norm, err := migrateAppearanceSettings(*opts.Initial)
+		if err != nil {
+			return st, err
+		}
+		_ = st.applyNormalized(norm, true)
+	}
+	return st, nil
+}
+
+// applySampleAppearance 仅用于显式 -page 样例启动或 -capture 截屏：
+// 当尚未恢复或设置用户手动主题时切到 v12 分页样例，且不覆盖用户手动主题。
+func applySampleAppearance(a *App) {
+	st := appearanceFor(a)
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.hasPersisted {
+		st.mu.Unlock()
+		return
+	}
+	changed := st.theme != appearanceThemeV12
+	st.theme = appearanceThemeV12
+	st.mu.Unlock()
+	if changed {
+		st.bump()
+	}
+}
+
+// AppearanceThemeInfo 描述当前解析后的主题状态，供自绘标题栏、浮层、设置、
+// 窄窗与真实模式主窗口统一读取主题来源。
+type AppearanceThemeInfo struct {
+	Mode    string // 当前偏好模式："system" | "light" | "dark" | "v12"
+	IsLight bool   // 当前解析是否为浅色
+	IsDark  bool   // 当前解析是否为深色
+	Colors  Colors // 解析后的 Mio 调色板
+}
+
+// appearanceThemeInfo 返回 App 当前解析后的主题信息；在全局模式下各页一致，
+// 仅在 v12 对照模式下按当前页（01 浅色、其余深色）解析。
+func appearanceThemeInfo(a *App) AppearanceThemeInfo {
+	st := activeAppearanceState()
+	page := defaultPage
+	if a != nil {
+		st = appearanceFor(a)
+		if p := a.Page(); p > 0 {
+			page = p
+		}
+	}
+	mode := appearanceThemeSystem
+	if st != nil {
+		mode = st.Theme()
+	}
+	var light bool
+	if mode == appearanceThemeV12 {
+		light = page == 1
+	} else {
+		light = appearanceGlobalLight(st)
+	}
+	return AppearanceThemeInfo{
+		Mode:    mode,
+		IsLight: light,
+		IsDark:  !light,
+		Colors:  paletteBase(light),
+	}
+}
+
+// appearanceTitlebarTheme 返回自绘标题栏与窗口图标应遵循的主题信息。
+func appearanceTitlebarTheme(a *App) AppearanceThemeInfo {
+	return appearanceThemeInfo(a)
+}
+
+const appearanceClientFileName = "appearance.json"
+
+// clientAppearancePath 返回真实模式独立外观配置文件路径（不碰 Demo 存储）。
+func clientAppearancePath(clientDir string) string {
+	dir := strings.TrimSpace(clientDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(dir), appearanceClientFileName)
+}
+
+// attachClientAppearance 在真实模式（MIO_CLIENT_DIR 非空）下从独立文件读取并
+// 持久化外观偏好（主题、字号、缩放与减弱动效），不依赖也不触碰 Demo 存储。
+func attachClientAppearance(a *App, clientDir string) error {
+	path := clientAppearancePath(clientDir)
+	if path == "" {
+		return nil
+	}
+	var raw json.RawMessage
+	var readErr error
+	data, err := os.ReadFile(path)
+	if err == nil {
+		raw = json.RawMessage(data)
+	} else if !os.IsNotExist(err) {
+		readErr = fmt.Errorf("read %s: %w", path, err)
+	}
+	var initErr error
+	_, initErr = InitAppearance(a, AppearanceOptions{
+		Raw: raw,
+		OnChange: func(prefs AppearancePrefs) {
+			_ = writeAppearanceFile(path, prefs)
+		},
+	})
+	if readErr != nil {
+		return readErr
+	}
+	return initErr
+}
+
+func writeAppearanceFile(path string, prefs AppearancePrefs) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dir, ".appearance-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // ResetThemeV12 是「v12 定稿对照」入口：只恢复主题到定稿映射，保留字号、
@@ -499,20 +717,20 @@ func init() {
 
 func appearanceThemeSummary(st *appearanceState) string {
 	if st == nil {
-		return "01 浅色，02 至 18 深色"
+		return "跟随系统（当前深色）"
 	}
 	switch st.Theme() {
 	case appearanceThemeLight:
 		return "所有页面浅色"
 	case appearanceThemeDark:
 		return "所有页面深色"
-	case appearanceThemeSystem:
+	case appearanceThemeV12:
+		return "01 浅色，02 至 18 深色"
+	default:
 		if st.systemIsLight() {
 			return "跟随系统（当前浅色）"
 		}
 		return "跟随系统（当前深色）"
-	default:
-		return "01 浅色，02 至 18 深色"
 	}
 }
 
@@ -583,8 +801,44 @@ func appearanceChoiceRow(light bool, title string, c Colors, children func()) {
 	})
 }
 
-// p20AppearanceSection 是第 20 页「外观」区块的正式内容：主题模式（含 v12
-// 对照入口）、字号、界面缩放与减弱动效，全部即时生效并持久化。
+// DrawAppearancePrefs 绘制常规外观与显示偏好区块（主题、字号、界面缩放与减弱动效），
+// 不依赖任何 Demo 业务状态，可供第 20 页及真实模式设置页直接复用。
+func DrawAppearancePrefs(a *App, c Colors) {
+	p20AppearanceSection(a, c)
+}
+
+// DrawAppearancePrefsPage 绘制不依赖 Demo 业务行为的独立外观设置页（供真实模式与 #209 复用）。
+func DrawAppearancePrefsPage(a *App) {
+	c := palette(false)
+	ui.ScrollView().Style(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Padding(28, 40, 48),
+		s.Background(c.Card), s.Font(kitFontSans),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(20),
+		).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.PaddingBottom(18),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+			).Children(func() {
+				ui.Text("工作台偏好").Style(
+					s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
+					s.LineHeight(1.5), s.TextColor(c.Ink),
+				)
+				ui.Text("外观与显示偏好设置。").Style(
+					s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5),
+					s.TextColor(c.Muted), s.MarginTop(4),
+				)
+			})
+			kitSectionTitle(false, "外观").Style(s.LineHeight(1.5))
+			DrawAppearancePrefs(a, c)
+		})
+	})
+}
+
+// p20AppearanceSection 是第 20 页「外观」区块的正式内容：主题模式（浅色/深色/跟随系统）、
+// 字号、界面缩放与减弱动效，全部即时生效并持久化；普通界面不暴露按页变色的 v12 入口。
 func p20AppearanceSection(a *App, c Colors) {
 	st := appearanceFor(a)
 	light := c.IsLight()
@@ -599,7 +853,6 @@ func p20AppearanceSection(a *App, c Colors) {
 				appearanceChoiceButton(light, theme == appearanceThemeLight, "浅色", func() { st.SetTheme(appearanceThemeLight) })
 				appearanceChoiceButton(light, theme == appearanceThemeDark, "深色", func() { st.SetTheme(appearanceThemeDark) })
 				appearanceChoiceButton(light, theme == appearanceThemeSystem, "跟随系统", func() { st.SetTheme(appearanceThemeSystem) })
-				appearanceChoiceButton(light, theme == appearanceThemeV12, "v12 定稿对照", func() { st.ResetThemeV12() })
 			})
 			appearanceChoiceRow(light, "字号", c, func() {
 				font := st.FontPercent()
@@ -621,7 +874,7 @@ func p20AppearanceSection(a *App, c Colors) {
 			})
 			ui.Text("当前："+appearanceFontLabel(st.FontPercent())+" · 缩放 "+
 				strings.TrimSpace(fmt.Sprintf("%d%%", st.ZoomPercent()))+" · "+appearanceMotionLabel(st.Motion())+
-				"。偏好保存在本地演示存储，重启恢复；v12 定稿对照保持 01 浅色，02 至 18 深色。").Style(
+				"。默认跟随系统，所有页面与会话全局一致。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)

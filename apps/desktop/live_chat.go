@@ -10,7 +10,7 @@ import (
 
 func init() {
 	registerLivePage(1, liveChatDraw)
-	registerLivePage(prefsPage, livePrefsPageDraw)
+	registerLivePage(prefsPage, DrawAppearancePrefsPage)
 	registerLivePanel(PaneHistory, liveHistoryPanelDraw)
 }
 
@@ -61,28 +61,6 @@ func (a *App) drawLiveUnwiredPanel(tab string) {
 		ui.Text("该工具面板尚未接入实时服务。").Style(
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 		)
-	})
-}
-
-func livePrefsPageDraw(a *App) {
-	p := palette(false)
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Scroll),
-		s.Padding(28, 40, 48),
-		s.Background(p.Card), s.Font(kitFontSans),
-	).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(20),
-		).Children(func() {
-			p20Header(p)
-			for _, sec := range workbenchPrefsSnapshot() {
-				sec := sec
-				ui.Column().Style(s.Width(s.Fill)).Children(func() {
-					kitSectionTitle(false, sec.Title).Style(s.LineHeight(1.5))
-					sec.Draw(a, p)
-				})
-			}
-		})
 	})
 }
 

@@ -416,6 +416,18 @@ func (a *App) drawPageContent(page int) {
 // by returning to the previous page. Before 08 is registered, Ctrl+K opens and
 // closes the built-in page picker.
 func (a *App) openPalette() {
+	if liveFor(a) != nil {
+		if _, ok := a.routes.livePages[overlaysPage]; !ok {
+			a.GoTo(overlaysPage)
+			return
+		}
+		if a.page.Peek() == overlaysPage {
+			a.closeOverlays()
+			return
+		}
+		a.palette.Set(!a.palette.Peek())
+		return
+	}
 	if _, ok := a.routes.pages[overlaysPage]; ok {
 		if a.page.Peek() == overlaysPage {
 			a.closeOverlays()
