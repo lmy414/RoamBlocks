@@ -590,9 +590,12 @@ func TestProjectRolesAndSessions(t *testing.T) {
 	if err := d.SetProjectRole(lab.ID, RoleMain, "Claude Sonnet 4", "off"); err != nil {
 		t.Fatalf("SetProjectRole main: %v", err)
 	}
-	// 已有 main 会话不被配置变更偷偷改写；新配置用于后续读取。
-	if d.Session(labMain.ID).Model != "Claude Sonnet 4" || d.Session(labMain.ID).Effort != "低" {
-		t.Fatalf("修改角色不应改写已有会话：%+v", d.Session(labMain.ID))
+	// 未单独指定的会话继承项目角色配置，跟随变更；显式指定的会话保持不变。
+	if d.Session(labMain.ID).Model != "Claude Sonnet 4" || d.Session(labMain.ID).Effort != "关闭" {
+		t.Fatalf("继承项目角色的会话应跟随配置：%+v", d.Session(labMain.ID))
+	}
+	if d.Session(reviewer.ID).Model != "GPT-5" || d.Session(reviewer.ID).Effort != "极高" {
+		t.Fatalf("显式指定会话不应被项目角色变更改写：%+v", d.Session(reviewer.ID))
 	}
 	if err := d.ArchiveProject(lab.ID); err != nil {
 		t.Fatal(err)
