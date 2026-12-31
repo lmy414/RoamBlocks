@@ -659,6 +659,34 @@ func TestDelegateComposerNarrowAndDialogFits(t *testing.T) {
 	}
 }
 
+func TestDelegateEntryHiddenWhileOffline(t *testing.T) {
+	a := NewApp()
+	a.startAt(1)
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	if _, ok := tt.AccessNamed("交办任务"); !ok {
+		t.Fatalf("在线时应显示交办任务入口：%q", tt.Texts())
+	}
+	connectionStoreFor(a).SimulateOffline()
+	tt.Frame()
+	if _, ok := tt.AccessNamed("交办任务"); ok {
+		t.Fatalf("离线时不应显示交办任务入口：%q", tt.Texts())
+	}
+	before := len(a.Demo().Tasks)
+	if err := tt.Focus("消息"); err == nil {
+		tt.Type("离线不交办")
+		tt.Click("交办任务")
+	}
+	if len(a.Demo().Tasks) != before {
+		t.Fatal("离线时创建了交办任务")
+	}
+	connectionStoreFor(a).ForceOnline()
+	tt.Frame()
+	if _, ok := tt.AccessNamed("交办任务"); !ok {
+		t.Fatalf("重连后应恢复交办任务入口：%q", tt.Texts())
+	}
+}
+
 // TestDelegateUICapture140 writes the PR screenshot when MIO_CAPTURE_140 names
 // the output path. It renders the real 1440×900 app with synthetic local demo
 // data: Mio main chat, explicit delegate confirmation for task #22, recent

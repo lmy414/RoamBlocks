@@ -442,13 +442,17 @@ func TestComposerPage02Stop(t *testing.T) {
 func TestComposerOffline17(t *testing.T) {
 	a := NewApp()
 	tt := openComposer(t, a, 17)
+	// 共享断线状态覆盖所有聊天页：页面 17 的离线示例由页面首次绘制时
+	// 的共享状态种子驱动，这里直接模拟全局断线核对输入器保护。
+	connectionStoreFor(a).SimulateOffline()
+	tt.Frame()
 	sess := a.Demo().Session(SessionBotMain)
 	seed := len(sess.Messages)
 	if !composerOffline(a) {
-		t.Fatal("page 17 does not open offline")
+		t.Fatal("shared connection does not report offline")
 	}
-	if composerOfflinePage(a, 5) {
-		t.Error("page 05 opens offline")
+	if !composerOfflinePage(a, 5) {
+		t.Error("shared offline state should cover page 05 too")
 	}
 	tt.Type("离线时写的草稿")
 	tt.Key(0, ui.KeyEnter)

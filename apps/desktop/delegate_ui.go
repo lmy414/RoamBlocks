@@ -161,6 +161,7 @@ func delegateConfirm(a *App, st *delegateUIState, light bool) {
 // delegateComposerButton 是输入器左侧的显式「交办任务」入口，在 Mio 对话与项目
 // Bot 会话显示；窄窗只显示图标但保留「交办任务」可访问标签。点击打开项目选择与
 // 交办确认弹层。page 由输入器传入，避免在非绑定渲染中读取页码信号。
+// 共享断线状态（#138）下不显示入口，避免绕过离线禁止发送的限制。
 func delegateComposerButton(a *App, conv *composerConv, page int, light bool) {
 	if a == nil || page == 8 || conv == nil || conv.session == "" {
 		return
@@ -184,6 +185,14 @@ func delegateComposerButton(a *App, conv *composerConv, page int, light bool) {
 	if st == nil {
 		return
 	}
+	ui.Show(func() bool {
+		return !composerOfflineFor(a, page).Get()
+	}, func() {
+		delegateComposerButtonBody(a, conv, page, light, st)
+	}, func() {})
+}
+
+func delegateComposerButtonBody(a *App, conv *composerConv, page int, light bool, st *delegateUIState) {
 	p := palette(light)
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= 560 }

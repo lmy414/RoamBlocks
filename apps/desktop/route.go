@@ -132,7 +132,10 @@ func NewApp() *App {
 	desktopRegistryMu.RLock()
 	routes := desktopRegistry.clone()
 	desktopRegistryMu.RUnlock()
-	return newApp(routes)
+	a := newApp(routes)
+	// 共享连接模块在 App 创建时初始化一次，工作台扩展随 #130 存储挂载与读取。
+	_ = connectionStoreFor(a)
+	return a
 }
 
 func newApp(routes routeTable) *App {

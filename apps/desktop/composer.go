@@ -114,10 +114,11 @@ type composerConv struct {
 // composerStream is one simulated reply being appended to Demo chunk by
 // chunk through Context.After, so the UI thread sets every signal.
 type composerStream struct {
-	full   []rune
-	shown  int
-	cancel func()
-	done   bool
+	full      []rune
+	shown     int
+	cancel    func()
+	done      bool
+	requestID string // 关联的发送请求标识（#138），重试回复为空
 }
 
 // composerSessionFor resolves the conversation the composer and chat turns
@@ -218,13 +219,19 @@ func composer(a *App, placeholder string) {
 					})
 			})
 		})
-		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
-			s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
-			s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
-		)).Children(func() {
-			composerField(a, conv, light, placeholder)
-			composerBar(a, conv, page, light, model, effort, modelDisabled, usage)
+		ui.Dynamic(func() {
+			ph := placeholder
+			if composerOfflineFor(a, page).Get() {
+				ph = connectionOfflinePlaceholder
+			}
+			ui.Column().Style(s.Of(
+				s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
+				s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
+				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
+			)).Children(func() {
+				composerField(a, conv, light, ph)
+				composerBar(a, conv, page, light, model, effort, modelDisabled, usage)
+			})
 		})
 	})
 }
@@ -577,49 +584,91 @@ func (conv *composerConv) toggleAttachment(at composerAttachment) {
 	})
 }
 
-// composerSubmit sends the draft through Demo (#60): SendDraft appends
-// the user message and clears the draft, then a simulated reply streams
-// in through StartMockReply and AppendMockReplyChunk. It reports whether
-// the message was sent. While the page is offline nothing is sent and
-// the draft is kept, so page 17 can send it after reconnecting.
+// composerSubmit sends the draft through the shared simulated connection
+// (#138): while offline or after a failed reconnect nothing is sent and
+// the draft and attachments stay put, while a pending request id is kept
+// so a resend after reconnecting in the same request dedupes. Online it
+// appends the user message once per request id and starts the local
+// streaming reply. It reports whether the message was sent.
 func composerSubmit(a *App, conv *composerConv, text string) bool {
-	if composerOfflineFor(a, a.Page()).Peek() {
+	raw := strings.TrimSpace(text)
+	if raw == "" {
 		return false
 	}
 	if cfg, _ := a.Demo().ResolveSessionModel(conv.session); cfg.Model != "" && !a.Demo().ModelAvailable(cfg.Model) {
 		return false
 	}
-	text = strings.TrimSpace(text)
-	if text == "" || conv.sending.Peek() {
-		return false
-	}
-	query := text
-	if attached := conv.attach.Peek(); len(attached) > 0 {
-		names := make([]string, len(attached))
-		for i, at := range attached {
-			names[i] = at.Name
-		}
-		text += "\n附件：" + strings.Join(names, "、")
-	}
 	d := a.Demo()
-	if !d.SetDraft(conv.session, text) || !d.SendDraft(conv.session) {
+	sess := d.Session(conv.session)
+	if sess == nil {
 		return false
+	}
+	if conv.sending.Peek() || sess.Running {
+		return false
+	}
+	attached := conv.attach.Peek()
+	names := make([]string, len(attached))
+	for i, at := range attached {
+		names[i] = at.Name
+	}
+	conn := connectionStoreFor(a)
+	sig := connectionSendSignature(conv.session, raw, names)
+	req := conn.RequestForDraft(conv.session, sig)
+	if conn.Offline() {
+		// Keep the draft and attachments; remember the request id so the
+		// same resend after reconnecting is deduped.
+		conn.Touch()
+		return false
+	}
+	fullText := raw
+	if len(names) > 0 {
+		fullText += "\n附件：" + strings.Join(names, "、")
+	}
+	if req.UserMsgID != "" && connectionFindMessage(sess, req.UserMsgID) == nil {
+		// The old delivered message no longer exists (for example reset);
+		// allow this request to deliver again exactly once.
+		req.UserMsgID = ""
+		req.ReplyID = ""
+		req.Status = connectionReqPending
+	}
+	if req.UserMsgID == "" {
+		if !d.SetDraft(conv.session, fullText) || !d.SendDraft(conv.session) {
+			return false
+		}
+		if s := d.Session(conv.session); s != nil && len(s.Messages) > 0 {
+			conn.connectionRecordUserMessage(req, s.Messages[len(s.Messages)-1].ID)
+		}
+	} else {
+		// Same request already delivered a user message: never append a
+		// duplicate. Clear the matching draft/attachments like a successful send.
+		if cur := d.Draft(conv.session); cur == fullText || strings.TrimSpace(cur) == raw {
+			_ = d.SetDraft(conv.session, "")
+		}
 	}
 	conv.draft.Set("")
 	conv.attach.Set(nil)
-	citations := RecallMemories(memoryStoreFor(a), d, conv.session, query, 2)
-	msg := d.StartMockReply(conv.session)
-	if msg == nil {
-		return true
-	}
-	if len(citations) > 0 {
-		msg.Citations = append([]MemoryCitation(nil), citations...)
-		d.Touch()
-	}
-	if reply := composerCitationReply(citations); reply != "" {
-		conv.startReplyText(a, reply)
+	query := raw
+	if req.ReplyID == "" || connectionFindMessage(d.Session(conv.session), req.ReplyID) == nil {
+		citations := RecallMemories(memoryStoreFor(a), d, conv.session, query, 2)
+		msg := d.StartMockReply(conv.session)
+		if msg == nil {
+			conn.Touch()
+			return true
+		}
+		conn.connectionRecordReply(req, msg.ID)
+		if len(citations) > 0 {
+			msg.Citations = append([]MemoryCitation(nil), citations...)
+			d.Touch()
+		}
+		if reply := composerCitationReply(citations); reply != "" {
+			conv.startReplyTextRequest(a, reply, req.ID)
+		} else {
+			conv.startReplyRequest(a, req.ID)
+		}
 	} else {
-		conv.startReply(a)
+		// An earlier reply for this request exists (streaming or interrupted):
+		// do not create a second one on duplicate send.
+		conn.Touch()
 	}
 	return true
 }
@@ -638,65 +687,128 @@ func composerCitationReply(citations []MemoryCitation) string {
 		"。未确认的候选记忆不参与引用，也不会连接真实模型或真实会话。"
 }
 
-// composerOfflineFor returns the offline flag of the page's composer:
-// page 17 (offline and recovery) opens offline, the other chat pages
-// online. While offline, sending keeps the draft and sends nothing.
+// composerOfflineFor returns the shared simulated connection signal; every
+// chat page and session follows the same workstation state (#138).
 func composerOfflineFor(a *App, page int) *ui.Signal[bool] {
-	return a.Local(fmt.Sprintf("composer/offline/%d", page), func() any {
-		return ui.NewSignal(page == 17)
-	}).(*ui.Signal[bool])
+	_ = page
+	return connectionStoreFor(a).OfflineSignal()
 }
 
-// composerSetOffline marks the current page's composer offline or back
-// online. Page 17 calls composerSetOffline(a, false) from its reconnect
-// action so the draft kept while offline can be sent; passing true puts
-// it back offline for the demo.
+// composerSetOffline simulates the shared workstation going offline or
+// being forced back online. It drives the same state as the global toggle.
 func composerSetOffline(a *App, offline bool) {
-	composerOfflineFor(a, a.Page()).Set(offline)
+	c := connectionStoreFor(a)
+	if offline {
+		c.SimulateOffline()
+	} else {
+		c.ForceOnline()
+	}
 }
 
-// composerOffline reports whether the current page's composer is offline.
+// composerOffline reports whether the shared composer connection is offline
+// (offline or failed reconnect).
 func composerOffline(a *App) bool {
-	return composerOfflineFor(a, a.Page()).Peek()
+	return connectionStoreFor(a).Offline()
 }
 
 // composerStop stops the simulated reply: the timer is cancelled and
 // Demo marks the streaming message Stopped and the session not Running.
 func composerStop(a *App, conv *composerConv) {
+	requestID := ""
+	if conv.stream != nil {
+		requestID = conv.stream.requestID
+	}
 	conv.cancelStream()
 	a.Demo().StopGeneration(conv.session)
+	if requestID != "" {
+		connectionStoreFor(a).CompleteRequest(requestID)
+	}
 }
 
 // composerRetry starts another simulated reply for the conversation; an
-// offline page keeps it from sending, as it does for the composer.
+// offline connection keeps it from sending, as it does for the composer.
 func composerRetry(a *App, conv *composerConv) {
-	if conv.sending.Peek() || composerOfflineFor(a, a.Page()).Peek() {
+	composerRetryMessage(a, conv, nil)
+}
+
+// composerRetryMessage retries the reply action under a specific turn. It
+// binds only to the interrupted request of that reply (so an old message's
+// retry button never consumes another interrupted request), preserves the
+// original author and memory citations, and cleans the request on success.
+func composerRetryMessage(a *App, conv *composerConv, target *Message) {
+	if conv.sending.Peek() || composerOffline(a) {
 		return
 	}
-	if a.Demo().Session(conv.session) == nil {
+	sess := a.Demo().Session(conv.session)
+	if sess == nil || sess.Running {
 		return
 	}
 	conv.cancelStream()
-	if a.Demo().StartMockReply(conv.session) == nil {
+	conn := connectionStoreFor(a)
+	var interrupted *connectionRequest
+	if target != nil {
+		interrupted = conn.InterruptedRequestForReply(conv.session, target.ID)
+	} else {
+		interrupted = conn.InterruptedRequestForSession(conv.session)
+	}
+	msg := a.Demo().StartMockReply(conv.session)
+	if msg == nil {
 		return
 	}
-	conv.startReply(a)
+	citationsChanged := false
+	if target != nil {
+		if target.Author != "" && msg.Author != target.Author {
+			msg.Author = target.Author
+			citationsChanged = true
+		}
+		if len(target.Citations) > 0 {
+			msg.Citations = append([]MemoryCitation(nil), target.Citations...)
+			citationsChanged = true
+		}
+	}
+	if citationsChanged {
+		a.Demo().Touch()
+	}
+	replyText := composerCitationReply(msg.Citations)
+	if interrupted != nil {
+		conn.connectionBindRetry(interrupted, msg.ID)
+		if replyText != "" {
+			conv.startReplyTextRequest(a, replyText, interrupted.ID)
+		} else {
+			conv.startReplyRequest(a, interrupted.ID)
+		}
+		return
+	}
+	if replyText != "" {
+		conv.startReplyText(a, replyText)
+	} else {
+		conv.startReply(a)
+	}
 }
 
 // startReply schedules the chunks of the next canned reply.
 func (conv *composerConv) startReply(a *App) {
+	conv.startReplyRequest(a, "")
+}
+
+func (conv *composerConv) startReplyRequest(a *App, requestID string) {
 	conv.replies++
-	conv.startStream(a, composerReply(conv.replies))
+	conv.startStream(a, composerReply(conv.replies), requestID)
 }
 
 // startReplyText schedules a reply with a specific local text (for citations).
 func (conv *composerConv) startReplyText(a *App, text string) {
 	conv.replies++
-	conv.startStream(a, text)
+	conv.startStream(a, text, "")
 }
 
-func (conv *composerConv) startStream(a *App, text string) {
-	st := &composerStream{full: []rune(text)}
+func (conv *composerConv) startReplyTextRequest(a *App, text, requestID string) {
+	conv.replies++
+	conv.startStream(a, text, requestID)
+}
+
+func (conv *composerConv) startStream(a *App, text, requestID string) {
+	st := &composerStream{full: []rune(text), requestID: requestID}
 	conv.stream = st
 	conv.schedule(a, st)
 }
@@ -717,6 +829,9 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 		a.Demo().FinishMockReply(conv.session)
 		st.done = true
 		conv.stream = nil
+		if st.requestID != "" {
+			connectionStoreFor(a).CompleteRequest(st.requestID)
+		}
 		return
 	}
 	st.cancel = conv.ctx.After(composerChunkSize, func() {
@@ -735,6 +850,9 @@ func (conv *composerConv) schedule(a *App, st *composerStream) {
 			a.Demo().FinishMockReply(conv.session)
 			st.done = true
 			conv.stream = nil
+			if st.requestID != "" {
+				connectionStoreFor(a).CompleteRequest(st.requestID)
+			}
 			return
 		}
 		conv.schedule(a, st)
@@ -798,7 +916,7 @@ func chatTurns(a *App) {
 			if m.Origin != OriginUser && m.Origin != OriginMock {
 				continue
 			}
-			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%s|%s|%d\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Author, m.Time, len(m.Citations))
+			fmt.Fprintf(&b, "%s|%s|%t|%t|%t|%t|%s|%s|%d\n", m.ID, m.Origin, m.FromUser, m.Streaming, m.Stopped, m.Interrupted, m.Author, m.Time, len(m.Citations))
 			b.WriteString(composerMessageText(m))
 			b.WriteByte('\n')
 		}
@@ -905,7 +1023,9 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 				ui.Text(text).Selectable().Style(s.Of(
 					s.FontSize(kitSizeBody), s.LineHeight(1.65), s.TextColor(p.Ink),
 				))
-				if m.Stopped {
+				if m.Interrupted {
+					ui.Text("连接中断，已保留已输出内容").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
+				} else if m.Stopped {
 					ui.Text("已停止生成").Style(s.Of(s.FontSize(kitSizeCaption), s.TextColor(p.Subtle)))
 				}
 			}
@@ -921,7 +1041,7 @@ func composerTurn(a *App, conv *composerConv, light bool, m *Message, focused bo
 						conv.focusDraft()
 					})
 					composerActionButton(light, "重试", "rotate-ccw", func() {
-						composerRetry(a, conv)
+						composerRetryMessage(a, conv, m)
 						conv.focusDraft()
 					})
 					if conv.session == SessionMioMain {

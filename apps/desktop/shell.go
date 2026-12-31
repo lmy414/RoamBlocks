@@ -83,9 +83,11 @@ const (
 	shellPaneFadeDur    = 220 * time.Millisecond
 )
 
-// Page roles the shell keys on. The numbers follow the design's 01..18.
+// Page roles the shell keys on. The numbers follow the design's 01..18,
+// plus the #137 owner (19) and workbench preferences (20) pages that reuse the
+// settings layout and sidebar.
 func isSettingsPage(page int) bool {
-	return page == 7 || page == 15 || page == 16
+	return page == 7 || page == 15 || page == 16 || page == ownerPage || page == prefsPage
 }
 
 // shellPageHasTools reports whether the right card shows the shared tools
@@ -112,7 +114,7 @@ func shellRailSection(page int) string {
 		return "memory"
 	case 14:
 		return "update"
-	case 7, 15, 16:
+	case 7, 15, 16, 19, 20:
 		return "settings"
 	}
 	return ""
@@ -261,6 +263,9 @@ type shellState struct {
 	// pendingTool is the page whose narrow tools/details sheet opens once the
 	// drawer has closed (so the sheet captures the page's focus to restore).
 	pendingTool int
+	// keepToolPage is the page whose newly opened narrow tool sheet must stay
+	// open across the page switch of a file locate action (#141); 0 means none.
+	keepToolPage int
 
 	prefsPath string
 	prefsMu   sync.Mutex
@@ -556,8 +561,15 @@ func shellView(a *App, next func()) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
 			// A page switch closes the narrow tools/details sheet and returns
-			// to the page's original layout.
+			// to the page's original layout, unless a #141 file locate just
+			// opened this page to show its tool sheet.
 			st.pendingTool = 0
+			if st.keepToolPage == page && st.toolViewOpen.Peek() {
+				st.keepToolPage = 0
+				st.drawerOpen.Set(false)
+				return
+			}
+			st.keepToolPage = 0
 			if st.toolViewOpen.Peek() {
 				st.toolViewOpen.Set(false)
 				st.drawerOpen.Set(false)
@@ -571,6 +583,7 @@ func shellView(a *App, next func()) {
 		if !narrow {
 			st.drawerOpen.Set(false)
 			st.pendingTool = 0
+			st.keepToolPage = 0
 			st.toolViewOpen.Set(false)
 		}
 	})
@@ -702,6 +715,8 @@ func drawMainCard(a *App, st *shellState, page int, next func(), th shellColors,
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 	)).Children(func() {
 		drawMainHeader(a, page, th, size)
+		// 共享连接横幅（#138）：断线或重连失败时显示在所有页面的主卡片顶部。
+		connectionBannerDynamic(a, th.light)
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
@@ -902,6 +917,8 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 			s.Background(p.Card), s.Overflow(s.Clip),
 		)).Children(func() {
 			drawMainHeader(a, page, th, size)
+			// 窄窗顶部同样显示共享连接横幅，断线限制与桌面一致。
+			connectionBannerDynamic(a, th.light)
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 				s.Direction(s.Vertical), s.Overflow(s.Clip),

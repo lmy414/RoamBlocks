@@ -582,22 +582,32 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 			})
 
 			shellRailButton(th, section == "settings", "设置", "settings", func() { a.GoTo(7) })
-			drawOwnerButton(th)
+			drawOwnerButton(a, th, page)
 		})
 	})
 }
 
 // drawOwnerButton is the 站长 entry: a 22px ink circle with an M in the
-// ground color, as .owner-av. The 站长 screen has no design in this phase, so
-// the entry is marked unavailable (dimmed, no press action) instead of
-// pretending to be a clickable control.
-func drawOwnerButton(th shellColors) {
+// ground color, as .owner-av. It opens the #137 owner page (about, workbench
+// preferences and local demo reset) and keeps the active wash while shown.
+func drawOwnerButton(a *App, th shellColors, page int) {
 	p := th.p
+	active := page == ownerPage
+	col := p.Muted
+	bg := s.Transparent
+	hoverBg := p.Hover()
+	if active {
+		col = p.Ink
+		bg = p.Active()
+		hoverBg = p.Active()
+	}
 	owner := ui.Row().Style(s.Of(
 		s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(s.Transparent), s.Opacity(0.55),
-	)).Label("站长（未开放）").Tooltip("站长（未开放）")
+		s.Background(bg), s.TextColor(col),
+		s.Cursor(s.CursorPointer), shellHoverMotion,
+		s.Hover(s.Background(hoverBg), s.TextColor(p.Ink)),
+	)).Label("站长").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(ownerPage) }).Tooltip("站长")
 	owner.Children(func() {
 		ui.Row().Style(s.Of(
 			s.Width(22), s.Height(22), s.Radius(kitRadiusPill), s.NoShrink(true),
@@ -758,16 +768,18 @@ type shellSettingsGroup struct {
 	items []shellSettingsItem
 }
 
-// shellSettingsGroups is the settings navigation of design screens 07/15/16.
-// The design has no standalone screens yet for 外观与快捷键 (target 0, marked
-// unavailable); the other rows without a screen of their own lead to the
-// closest existing design page (14 版本与更新, 15 用量与预算 under 模型与额度,
-// 12 Bot 与权限, 16 渠道与监听 under 服务器与登录) without highlighting twice.
+// shellSettingsGroups is the settings navigation of design screens 07/15/16
+// plus the #137 workbench preferences (20) and owner (19) pages. 外观与快捷键
+// and 站长菜单 now lead to their pages; the remaining rows without a screen of
+// their own lead to the closest existing design page (14 版本与更新, 15 用量与
+// 预算 under 模型与额度, 12 Bot 与权限, 16 渠道与监听 under 服务器与登录)
+// without highlighting twice.
 var shellSettingsGroups = []shellSettingsGroup{
 	{title: "通用", items: []shellSettingsItem{
-		{label: "外观与快捷键", icon: "sliders"},
+		{label: "外观与快捷键", icon: "sliders", page: prefsPage, target: prefsPage},
 		{label: "服务器与登录", icon: "terminal", page: 16, target: 16},
 		{label: "版本与更新", icon: "download", target: 14},
+		{label: "站长菜单", icon: "shield", page: ownerPage, target: ownerPage},
 	}},
 	{title: "模型与额度", items: []shellSettingsItem{
 		{label: "模型供应商", icon: "cpu", page: 15, target: 15},
