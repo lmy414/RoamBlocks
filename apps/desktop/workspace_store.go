@@ -28,6 +28,7 @@ package main
 // 原文件，直到显式 Reset 把原文件改名为 .bak 后再写入新的初始数据。
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,9 @@ const (
 // ErrWorkspaceReadOnly 表示存储正处于只读诊断状态（文件损坏、版本过新或
 // 扩展加载失败）。只有显式 Reset() 才能恢复写入。
 var ErrWorkspaceReadOnly = errors.New("workspace store: read-only")
+
+// renameWorkspaceFile 可在存储层测试里模拟改名失败；生产使用 os.Rename。
+var renameWorkspaceFile = os.Rename
 
 // WorkspaceExtension 是一段嵌入工作台文件的 JSON 扩展状态。
 type WorkspaceExtension struct {
@@ -455,17 +459,20 @@ func (s *WorkspaceStore) Flush() error {
 	}
 	s.mu.Lock()
 	s.stopTimerLocked()
-	s.pending = nil
-	s.dirty = false
 	if s.path == "" {
+		s.pending = nil
+		s.dirty = false
 		s.mu.Unlock()
 		return nil
 	}
 	if s.readOnly {
+		// 只读时不覆盖原文件，也保留尚未落盘的快照供修复后重试。
 		err := s.readOnlyErrorLocked()
 		s.mu.Unlock()
 		return err
 	}
+	s.pending = nil
+	s.dirty = false
 	path := s.path
 	s.mu.Unlock()
 
@@ -493,8 +500,11 @@ func (s *WorkspaceStore) Flush() error {
 	return nil
 }
 
-// Reset 安全重置工作台。扩展 Reset 全部成功后，才把已有文件（有效、损坏
-// 或版本过新）改名到唯一备份路径保留现场；任一步失败都返回错误，不伪装成功。
+// Reset 安全重置工作台。先快照已注册扩展、Demo 和未落盘的去抖修改，再重置
+// 扩展并把已有文件（有效、损坏或版本过新）改名到唯一备份路径保留现场。
+// 任一步失败都回滚已触发的扩展重置和 Demo，保留未落盘修改与原文件，并把
+// 存储标为只读，关窗不会用半重置状态覆盖原档；修复后可以再次调用 Reset。
+// 备份成功时若存在未落盘修改，备份写入重置前的最新状态而不是磁盘旧快照，
 // 随后恢复 Demo 初始数据并写入新的版本 1 初始文件。
 func (s *WorkspaceStore) Reset() error {
 	if s == nil {
@@ -503,24 +513,56 @@ func (s *WorkspaceStore) Reset() error {
 	s.mu.Lock()
 	s.resetting = true
 	s.stopTimerLocked()
+	prevPending := append([]byte(nil), s.pending...)
+	prevDirty := s.dirty
+	hasPending := prevDirty || len(prevPending) > 0
 	s.pending = nil
 	s.dirty = false
 	path := s.path
 	exts := s.extensionListLocked()
+	loadedExt := cloneRawMap(s.loadedExt)
+	loaded := s.loaded
+	version := s.version
+	prevBackup := s.backup
+	writes := s.writes
+	demo := s.demo
 	s.mu.Unlock()
 
-	finish := func(err error) error {
+	abort := func(err error, snap *workspaceResetSnapshot) error {
+		var restoreErrs []string
+		if snap != nil {
+			restoreErrs = s.restoreWorkspaceResetSnapshot(snap)
+		}
+		if len(restoreErrs) > 0 {
+			err = fmt.Errorf("%w (restore: %s)", err, strings.Join(restoreErrs, "; "))
+		}
 		s.mu.Lock()
 		s.resetting = false
-		if err != nil {
-			s.lastErr = err
-		}
+		s.readOnly = true
+		s.lastErr = err
+		s.loadedExt = cloneRawMap(loadedExt)
+		s.loaded = loaded
+		s.version = version
+		s.backup = prevBackup
+		s.writes = writes
+		s.pending = prevPending
+		s.dirty = prevDirty
 		s.mu.Unlock()
 		return err
 	}
 
-	// Reset extension modules first: if any fails, leave the file and Demo
-	// untouched and report the failure.
+	snap, err := captureWorkspaceResetSnapshot(demo, exts)
+	if err != nil {
+		return abort(fmt.Errorf("workspace: reset snapshot: %w", err), nil)
+	}
+	var preDoc []byte
+	if hasPending && path != "" {
+		preDoc, err = workspaceResetDocument(snap, loadedExt)
+		if err != nil {
+			return abort(fmt.Errorf("workspace: reset snapshot encode: %w", err), nil)
+		}
+	}
+
 	var resetErrs []string
 	for _, ext := range exts {
 		if err := callWorkspaceReset(ext); err != nil {
@@ -529,15 +571,60 @@ func (s *WorkspaceStore) Reset() error {
 	}
 	if len(resetErrs) > 0 {
 		err := fmt.Errorf("workspace: reset extensions: %s", strings.Join(resetErrs, "; "))
-		s.mu.Lock()
-		s.readOnly = true
-		s.mu.Unlock()
-		return finish(err)
+		return abort(err, snap)
 	}
 
 	backup, err := quarantineWorkspaceFile(path)
 	if err != nil {
-		return finish(fmt.Errorf("workspace: reset preserve existing file: %w", err))
+		return abort(fmt.Errorf("workspace: reset preserve existing file: %w", err), snap)
+	}
+	createdBackup := false
+
+	// Stage the fresh document without touching the in-memory Demo: if a
+	// write fails before commit, controls holding session pointers keep
+	// their original Demo intact. The original backup stays byte-for-byte
+	// until the new file is safely in place.
+	if path != "" {
+		var freshDemo *Demo
+		if s.demo != nil {
+			freshDemo = newDemo()
+		}
+		data, err := encodeWorkspaceDocument(freshDemo, exts, nil)
+		if err != nil {
+			if rbErr := rollbackQuarantinedFile(path, backup, createdBackup); rbErr != nil {
+				err = fmt.Errorf("%w; restore original: %v", err, rbErr)
+			}
+			return abort(fmt.Errorf("workspace: reset encode: %w", err), snap)
+		}
+		if err := writeWorkspaceFile(path, data); err != nil {
+			if rbErr := rollbackQuarantinedFile(path, backup, createdBackup); rbErr != nil {
+				err = fmt.Errorf("%w; restore original: %v", err, rbErr)
+			}
+			return abort(fmt.Errorf("workspace: reset write %s: %w", path, err), snap)
+		}
+	}
+
+	// Only after the fresh file exists, put the pending pre-reset snapshot
+	// into the backup. A failure here restores the exact original file (or
+	// removes the fresh file when there was none before).
+	if hasPending && path != "" {
+		if backup == "" {
+			bp, berr := nextWorkspaceBackupPath(path)
+			if berr != nil {
+				_ = os.Remove(path)
+				return abort(fmt.Errorf("workspace: reset backup path: %w", berr), snap)
+			}
+			backup = bp
+			createdBackup = true
+		}
+		if werr := writeWorkspaceFile(backup, preDoc); werr != nil {
+			_ = os.Remove(path)
+			rbErr := rollbackQuarantinedFile(path, backup, createdBackup)
+			if rbErr != nil {
+				werr = fmt.Errorf("%w; restore original: %v", werr, rbErr)
+			}
+			return abort(fmt.Errorf("workspace: reset write backup %s: %w", backup, werr), snap)
+		}
 	}
 
 	s.mu.Lock()
@@ -545,6 +632,10 @@ func (s *WorkspaceStore) Reset() error {
 	s.readOnly = false
 	s.loaded = false
 	s.version = 0
+	if path != "" {
+		s.version = WorkspaceVersion
+		s.writes++
+	}
 	s.lastErr = nil
 	s.backup = backup
 	s.mu.Unlock()
@@ -555,24 +646,160 @@ func (s *WorkspaceStore) Reset() error {
 		s.demo.Touch()
 	}
 
-	if path != "" {
-		data, err := s.encode()
+	s.mu.Lock()
+	s.resetting = false
+	s.mu.Unlock()
+	return nil
+}
+
+type workspaceResetSnapshot struct {
+	demo           *workspaceDemoRecord
+	updateFlowLive bool
+	exts           []workspaceExtSnapshot
+}
+
+type workspaceExtSnapshot struct {
+	ext WorkspaceExtension
+	has bool
+	raw json.RawMessage
+}
+
+func captureWorkspaceResetSnapshot(demo *Demo, exts []WorkspaceExtension) (*workspaceResetSnapshot, error) {
+	snap := &workspaceResetSnapshot{}
+	if demo != nil {
+		state, err := json.Marshal(demo)
 		if err != nil {
-			return finish(fmt.Errorf("workspace: reset encode: %w", err))
+			return nil, fmt.Errorf("demo: %w", err)
 		}
-		s.mu.Lock()
-		if err := writeWorkspaceFile(path, data); err != nil {
-			s.lastErr = fmt.Errorf("workspace: reset write %s: %w", path, err)
-			werr := s.lastErr
-			s.mu.Unlock()
-			return finish(werr)
+		snap.demo = &workspaceDemoRecord{
+			State:    state,
+			NextMsg:  demo.nextMsg,
+			Archived: append([]HistoryEntry(nil), demo.archived...),
 		}
-		s.writes++
-		s.version = WorkspaceVersion
-		s.lastErr = nil
-		s.mu.Unlock()
+		snap.updateFlowLive = demo.updateFlowLive
 	}
-	return finish(nil)
+	for _, ext := range exts {
+		val, err := callWorkspaceSave(ext)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ext.Key, err)
+		}
+		item := workspaceExtSnapshot{ext: ext}
+		if val != nil {
+			raw, err := json.Marshal(val)
+			if err != nil {
+				return nil, fmt.Errorf("%s: encode: %w", ext.Key, err)
+			}
+			item.raw = raw
+			item.has = true
+		}
+		snap.exts = append(snap.exts, item)
+	}
+	return snap, nil
+}
+
+func (s *WorkspaceStore) restoreWorkspaceResetSnapshot(snap *workspaceResetSnapshot) []string {
+	if snap == nil {
+		return nil
+	}
+	var errs []string
+	if snap.demo != nil && s.demo != nil {
+		if !workspaceDemoSnapshotUnchanged(s.demo, snap) {
+			fresh := &Demo{}
+			if err := json.Unmarshal(snap.demo.State, fresh); err != nil {
+				errs = append(errs, "demo: "+err.Error())
+			} else {
+				fresh.nextMsg = snap.demo.NextMsg
+				fresh.archived = append([]HistoryEntry(nil), snap.demo.Archived...)
+				fresh.updateFlowLive = snap.updateFlowLive
+				s.applyLoadedDemo(fresh)
+			}
+		}
+	}
+	for _, item := range snap.exts {
+		if err := restoreWorkspaceExtension(item); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", item.ext.Key, err))
+		}
+	}
+	return errs
+}
+
+func workspaceDemoSnapshotUnchanged(d *Demo, snap *workspaceResetSnapshot) bool {
+	if d == nil || snap == nil || snap.demo == nil {
+		return d == nil && (snap == nil || snap.demo == nil)
+	}
+	if d.nextMsg != snap.demo.NextMsg || d.updateFlowLive != snap.updateFlowLive {
+		return false
+	}
+	if len(d.archived) != len(snap.demo.Archived) {
+		return false
+	}
+	for i := range d.archived {
+		if d.archived[i] != snap.demo.Archived[i] {
+			return false
+		}
+	}
+	state, err := json.Marshal(d)
+	return err == nil && bytes.Equal(state, snap.demo.State)
+}
+
+func restoreWorkspaceExtension(item workspaceExtSnapshot) error {
+	if !item.has {
+		return nil
+	}
+	val, err := callWorkspaceSave(item.ext)
+	if err == nil {
+		raw, mErr := json.Marshal(val)
+		if val != nil && mErr == nil && bytes.Equal(raw, item.raw) {
+			return nil
+		}
+	}
+	return callWorkspaceLoad(item.ext, item.raw)
+}
+
+func workspaceResetDocument(snap *workspaceResetSnapshot, loadedExt map[string]json.RawMessage) ([]byte, error) {
+	if snap == nil || snap.demo == nil {
+		return nil, errors.New("no demo state")
+	}
+	rawBase := cloneRawMap(loadedExt)
+	for _, item := range snap.exts {
+		if !item.has {
+			delete(rawBase, item.ext.Key)
+			continue
+		}
+		rawBase[item.ext.Key] = append(json.RawMessage(nil), item.raw...)
+	}
+	doc := workspaceDocument{
+		Version: WorkspaceVersion,
+		Demo: &workspaceDemoRecord{
+			State:    json.RawMessage(append([]byte(nil), snap.demo.State...)),
+			NextMsg:  snap.demo.NextMsg,
+			Archived: append([]HistoryEntry(nil), snap.demo.Archived...),
+		},
+	}
+	if len(rawBase) > 0 {
+		doc.Extensions = rawBase
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func rollbackQuarantinedFile(path, backup string, created bool) error {
+	if backup == "" {
+		return nil
+	}
+	if created {
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := renameWorkspaceFile(backup, path); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *WorkspaceStore) extensionList() []WorkspaceExtension {
@@ -642,10 +869,16 @@ func (s *WorkspaceStore) encode() ([]byte, error) {
 	exts := s.extensionListLocked()
 	rawBase := cloneRawMap(s.loadedExt)
 	s.mu.Unlock()
+	return encodeWorkspaceDocument(demo, exts, rawBase)
+}
+
+func encodeWorkspaceDocument(demo *Demo, exts []WorkspaceExtension, rawBase map[string]json.RawMessage) ([]byte, error) {
 	if demo == nil {
 		return nil, errors.New("workspace: no demo state")
 	}
-
+	if rawBase == nil {
+		rawBase = map[string]json.RawMessage{}
+	}
 	state, err := json.Marshal(demo)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: encode demo: %w", err)
@@ -1067,7 +1300,7 @@ func quarantineWorkspaceFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Rename(path, backup); err != nil {
+	if err := renameWorkspaceFile(path, backup); err != nil {
 		return "", err
 	}
 	return backup, nil
@@ -1157,7 +1390,7 @@ func workspaceRestoredPage(a *App) int {
 		return 3
 	case SessionKindDev:
 		return 10
-	case SessionKindBot:
+	case SessionKindBot, SessionKindListener:
 		return 5
 	}
 	return defaultPage
@@ -1209,7 +1442,7 @@ func writeWorkspaceFile(path string, data []byte) error {
 		return err
 	}
 	_ = os.Chmod(tmpName, 0o600)
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameWorkspaceFile(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}

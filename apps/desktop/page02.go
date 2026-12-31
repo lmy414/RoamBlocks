@@ -100,21 +100,30 @@ func p02ProseInk(p Colors) s.Color {
 // drawP02Page draws the main card body of page 02 under the shell's 52px
 // header: context strip, scrolling conversation and the bottom dock.
 func drawP02Page(a *App) {
-	p := palette(false)
-	d := a.Demo()
-	coord := d.Session(SessionCoord)
-	placeholder := p02Placeholder
-	if coord != nil && coord.Placeholder != "" {
-		placeholder = coord.Placeholder
-	}
-	size := ui.Current().Size()
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
-		s.Background(p.Card),
-	)).Children(func() {
-		p02ContextStrip(a, p)
-		p02ChatScroll(a, p, coord, size)
-		p02Dock(a, p, placeholder)
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != SessionCoord {
+			drawDynamicSession(a, sess)
+			return
+		}
+		p := palette(false)
+		d := a.Demo()
+		coord := d.Session(SessionCoord)
+		placeholder := p02Placeholder
+		if coord != nil && coord.Placeholder != "" {
+			placeholder = coord.Placeholder
+		}
+		size := ui.Current().Size()
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical), s.MinHeight(0),
+			s.Background(p.Card),
+		)).Children(func() {
+			p02ContextStrip(a, p)
+			p02ChatScroll(a, p, coord, size)
+			p02Dock(a, p, placeholder)
+		})
 	})
 }
 
@@ -262,7 +271,7 @@ func p02ChatScroll(a *App, p Colors, coord *Session, size ui.Reader[ui.Size]) {
 			if coord != nil {
 				for _, m := range coord.Messages {
 					if m != nil && m.Origin == OriginSeed {
-						p02Message(p, m, size)
+						p02Message(a, p, coord, m, size)
 					}
 				}
 			}
@@ -273,7 +282,7 @@ func p02ChatScroll(a *App, p Colors, coord *Session, size ui.Reader[ui.Size]) {
 	})
 }
 
-func p02Message(p Colors, m *Message, size ui.Reader[ui.Size]) {
+func p02Message(a *App, p Colors, sess *Session, m *Message, size ui.Reader[ui.Size]) {
 	if m.FromUser {
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Justify(s.End))).Children(func() {
 			ui.Text(p02PlainText(m)).Selectable().Style(s.Of(
@@ -306,7 +315,7 @@ func p02Message(p Colors, m *Message, size ui.Reader[ui.Size]) {
 			}),
 		)).Children(func() {
 			for _, b := range m.Blocks {
-				p02Block(p, b)
+				p02Block(a, p, sess, b)
 			}
 		})
 	})
@@ -322,7 +331,7 @@ func p02PlainText(m *Message) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func p02Block(p Colors, b Block) {
+func p02Block(a *App, p Colors, sess *Session, b Block) {
 	switch b.Kind {
 	case BlockProse:
 		if b.Text == "" {
@@ -334,7 +343,7 @@ func p02Block(p Colors, b Block) {
 	case BlockToolRow:
 		p02ToolRow(p, b)
 	case BlockToolBlock:
-		p02ToolBlock(p, b)
+		p02ToolBlock(a, p, sess, b)
 	default:
 		if b.Text != "" {
 			ui.Text(b.Text).Selectable().Style(s.Of(
@@ -372,12 +381,12 @@ func p02ToolRow(p Colors, b Block) {
 	})
 }
 
-func p02ToolBlock(p Colors, b Block) {
+func p02ToolBlock(a *App, p Colors, sess *Session, b Block) {
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Radius(8), s.Background(p.Well),
 		s.BorderWidth(1), s.BorderColor(p.Line), s.Overflow(s.Clip),
 	)).Children(func() {
-		p02ToolBlockHead(p, b)
+		p02ToolBlockHead(a, p, sess, b)
 		switch {
 		case len(b.Diff) > 0:
 			ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(8, 0))).Children(func() {
@@ -394,7 +403,7 @@ func p02ToolBlock(p Colors, b Block) {
 	})
 }
 
-func p02ToolBlockHead(p Colors, b Block) {
+func p02ToolBlockHead(a *App, p Colors, sess *Session, b Block) {
 	light := p.IsLight()
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(34), s.NoShrink(true),
@@ -441,7 +450,32 @@ func p02ToolBlockHead(p Colors, b Block) {
 				icon("x", 13, kitToneText(light, kitToneErr))
 			}
 		})
+		if sess != nil {
+			if path := projectToolsPathFromText(b.Text); path != "" {
+				chatDiffButton(p, path, func() { a.LocateChatFile(sess.ID, path) })
+			}
+		}
 	})
+}
+
+// chatDiffButton 是聊天工具调用上的「查看 Diff」入口：在真实聊天界面点开
+// 对应项目文件与 Diff（#141），没有匹配路径的调用不显示。
+func chatDiffButton(p Colors, label string, onClick func()) ui.Element {
+	btn := ui.ButtonBase().Label("查看 Diff").Tooltip(label).OnClick(onClick)
+	btn.Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.NoShrink(true),
+		s.Height(22), s.Padding(0, 6), s.Radius(5),
+		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+		s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted),
+		s.Cursor(s.CursorPointer), p02HoverMotion,
+		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink)),
+	)).Children(func() {
+		ui.Text("查看 Diff").Style(
+			s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.TextColor(p.Muted), s.NoWrap(true),
+		)
+	})
+	return btn
 }
 
 func p02DiffLine(p Colors, dl DiffLine) {

@@ -63,44 +63,166 @@ var p10Wash = ui.Animate(&ui.Transition{
 // p10RetryReply 是「重试」追加的本地模拟回复正文：明确只是前端演示，不连接模型。
 const p10RetryReply = "本地模拟重试：仅追加演示回复，未连接真实模型，也不会改动真实会话或文件。"
 
-// p10State 是本页的本地交互状态，挂在 App.Local("p10.state") 上，每个 App 一份。
-//   - scope：右栏文件范围，0 = 变更，1 = 全部文件；
-//   - selected：用户选中的文件路径（当前范围不含它时回退到该范围第一个文件）；
-//   - expanded：已展开完整文件的路径，空串表示折叠。
+// p10State 是一个项目的文件面板交互状态（#141 按项目隔离），挂在
+// projectToolsStore 上并随 #130 工作台扩展保存。每个项目分别保留选中的
+// 范围、文件和展开状态。
 type p10State struct {
 	scope    *ui.Signal[int]
 	selected *ui.Signal[string]
 	expanded *ui.Signal[string]
+	extra    []string
+	onChange func()
 }
 
-func p10StateFor(a *App) *p10State {
-	st, ok := a.Local("p10.state", func() any {
-		return &p10State{
-			scope:    ui.NewSignal(0),
-			selected: ui.NewSignal(p10DefaultFile),
-			expanded: ui.NewSignal(""),
-		}
-	}).(*p10State)
-	if !ok || st == nil {
-		return &p10State{
-			scope:    ui.NewSignal(0),
-			selected: ui.NewSignal(p10DefaultFile),
-			expanded: ui.NewSignal(""),
-		}
+func newP10State(defaultSelected string, onChange func()) *p10State {
+	return &p10State{
+		scope:    ui.NewSignal(0),
+		selected: ui.NewSignal(defaultSelected),
+		expanded: ui.NewSignal(""),
+		onChange: onChange,
 	}
-	if st.scope == nil {
-		st.scope = ui.NewSignal(0)
+}
+
+func p10StateFromSnapshot(snap *p10FilesSnapshot, defaultSelected string, onChange func()) *p10State {
+	if snap == nil {
+		return newP10State(defaultSelected, onChange)
 	}
-	if st.selected == nil {
-		st.selected = ui.NewSignal(p10DefaultFile)
+	selected := strings.TrimSpace(snap.Selected)
+	if selected == "" {
+		selected = defaultSelected
 	}
-	if st.expanded == nil {
-		st.expanded = ui.NewSignal("")
+	st := &p10State{
+		scope:    ui.NewSignal(snap.Scope),
+		selected: ui.NewSignal(selected),
+		expanded: ui.NewSignal(strings.TrimSpace(snap.Expanded)),
+		extra:    append([]string(nil), snap.ExtraPaths...),
+		onChange: onChange,
 	}
 	if st.scope.Peek() != 0 && st.scope.Peek() != 1 {
 		st.scope.Set(0)
 	}
 	return st
+}
+
+// p10StateFor 返回当前会话所属项目的文件面板现场（#141）。
+func p10StateFor(a *App) *p10State {
+	if a == nil {
+		return newP10State(p10DefaultFile, nil)
+	}
+	return projectToolsStoreFor(a).filesFor(projectToolsProjectID(a))
+}
+
+func (st *p10State) touchStore() {
+	if st != nil && st.onChange != nil {
+		st.onChange()
+	}
+}
+
+func (st *p10State) setScope(v int) bool {
+	if st == nil || (v != 0 && v != 1) || st.scope.Peek() == v {
+		return false
+	}
+	st.scope.Set(v)
+	st.touchStore()
+	return true
+}
+
+func (st *p10State) selectedPath() string {
+	if st == nil || st.selected == nil {
+		return ""
+	}
+	return st.selected.Peek()
+}
+
+func (st *p10State) addExtraPath(path string) bool {
+	path = strings.TrimSpace(path)
+	if st == nil || path == "" {
+		return false
+	}
+	for _, p := range st.extra {
+		if p == path {
+			return false
+		}
+	}
+	if len(st.extra) >= 64 {
+		return false
+	}
+	st.extra = append(st.extra, path)
+	st.touchStore()
+	return true
+}
+
+func (st *p10State) selectAndCollapse(path string) bool {
+	if st == nil {
+		return false
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	changed := false
+	if st.selected == nil || st.selected.Peek() != path {
+		if st.selected == nil {
+			st.selected = ui.NewSignal(path)
+		} else {
+			st.selected.Set(path)
+		}
+		changed = true
+	}
+	if st.expanded != nil && st.expanded.Peek() != "" {
+		st.expanded.Set("")
+		changed = true
+	}
+	if changed {
+		st.touchStore()
+	}
+	return true
+}
+
+func (st *p10State) snapshot() *p10FilesSnapshot {
+	if st == nil {
+		return nil
+	}
+	return &p10FilesSnapshot{
+		Scope:      st.scope.Peek(),
+		Selected:   st.selected.Peek(),
+		Expanded:   st.expanded.Peek(),
+		ExtraPaths: append([]string(nil), st.extra...),
+	}
+}
+
+func (st *p10State) resetTo(defaultSelected string) {
+	if st == nil {
+		return
+	}
+	st.extra = nil
+	if st.scope == nil {
+		st.scope = ui.NewSignal(0)
+	} else {
+		st.scope.Set(0)
+	}
+	if st.selected == nil {
+		st.selected = ui.NewSignal(defaultSelected)
+	} else {
+		st.selected.Set(defaultSelected)
+	}
+	if st.expanded == nil {
+		st.expanded = ui.NewSignal("")
+	} else {
+		st.expanded.Set("")
+	}
+}
+
+func (st *p10State) queryState() ProjectFilesState {
+	if st == nil {
+		return ProjectFilesState{}
+	}
+	return ProjectFilesState{
+		Scope:      st.scope.Peek(),
+		Selected:   st.selected.Peek(),
+		Expanded:   st.expanded.Peek(),
+		ExtraPaths: append([]string(nil), st.extra...),
+	}
 }
 
 func init() {
@@ -115,19 +237,28 @@ func init() {
 // #63 的底部输入器。定稿种子消息由本页负责，本地新消息与模拟回复由 chatTurns
 // 画在会话末尾。
 func p10Draw(a *App) {
-	c := palette(false)
-	sess := a.Demo().Session(p10SessionID)
-	placeholder := "发消息，@ 或 /"
-	if sess != nil && sess.Placeholder != "" {
-		placeholder = sess.Placeholder
-	}
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		p10ContextStrip(a, c)
-		p10Chat(a, c, sess)
-		composer(a, placeholder)
+	ui.DynamicOn(func() string {
+		_ = a.DemoVersion().Get()
+		return workspaceCurrentSessionID(a)
+	}, func(sessionID string) {
+		if sess := dynamicSessionOf(a); sess != nil && sessionID != p10SessionID {
+			drawDynamicSession(a, sess)
+			return
+		}
+		c := palette(false)
+		sess := a.Demo().Session(p10SessionID)
+		placeholder := "发消息，@ 或 /"
+		if sess != nil && sess.Placeholder != "" {
+			placeholder = sess.Placeholder
+		}
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+			s.Background(c.Card), s.Font(kitFontSans),
+		).Children(func() {
+			p10ContextStrip(a, c)
+			p10Chat(a, c, sess)
+			composer(a, placeholder)
+		})
 	})
 }
 
@@ -137,17 +268,17 @@ func p10ContextStrip(a *App, c Colors) {
 	key := func() string {
 		a.DemoVersion().Get()
 		d := a.Demo()
+		projectID := projectToolsProjectID(a)
 		sess := d.Session(p10SessionID)
-		task := p10Task(d)
+		selected := p10StateFor(a).selectedPath()
+		task := p10TaskForProject(a, projectID, selected)
 		var b strings.Builder
 		if sess != nil {
 			fmt.Fprintf(&b, "%s|%s|", sess.TaskID, sess.TaskLink)
 		}
-		if task != nil {
-			fmt.Fprintf(&b, "%s|%d|", task.Worktree, len(task.Files))
-			for _, f := range task.Files {
-				fmt.Fprintf(&b, "%s:%d:%d;", f.Path, f.Add, f.Del)
-			}
+		fmt.Fprintf(&b, "p=%s|w=%s|", projectID, p10WorktreeForProject(a, projectID, task))
+		for _, f := range p10ChangedFilesFor(a, projectID) {
+			fmt.Fprintf(&b, "%s:%d:%d;", f.Path, f.Add, f.Del)
 		}
 		return b.String()
 	}
@@ -161,13 +292,18 @@ func p10ContextStrip(a *App, c Colors) {
 // 窄窗（<= 768px）下改成两行，第二行右对齐保留任务链接，避免文字互相重叠。
 func p10ContextStripBody(a *App, c Colors) {
 	d := a.Demo()
+	projectID := projectToolsProjectID(a)
 	sess := d.Session(p10SessionID)
-	task := p10Task(d)
-	worktree := p10Worktree(task)
-	count := 0
-	if task != nil {
-		count = len(task.Files)
+	if projectID != ContactBotID {
+		if cur := d.Session(projectToolsActiveSessionID(a)); cur != nil && projectToolsKeyForSession(d, cur.ID) == projectID {
+			sess = cur
+		} else if s := d.PrimarySession(projectID); s != nil {
+			sess = s
+		}
 	}
+	task := p10TaskForProject(a, projectID, p10StateFor(a).selectedPath())
+	worktree := p10WorktreeForProject(a, projectID, task)
+	count := len(p10ChangedFilesFor(a, projectID))
 	link := p10TaskLink(sess, task)
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= shellNarrowMax }
@@ -260,14 +396,17 @@ func p10TaskLinkButton(a *App, c Colors, link string) {
 // p10OpenTask 打开开发会话关联的任务（#12）并切到第 11 页任务详情。
 func p10OpenTask(a *App) {
 	d := a.Demo()
-	id := p10DefaultTaskID
-	if d != nil {
-		if sess := d.Session(p10SessionID); sess != nil && sess.TaskID != "" {
-			id = sess.TaskID
-		}
-		if id != "" {
-			d.OpenTask(id)
-		}
+	if d == nil {
+		a.GoTo(11)
+		return
+	}
+	projectID := projectToolsProjectID(a)
+	task := p10TaskForProject(a, projectID, p10StateFor(a).selectedPath())
+	if task == nil && projectID == ContactBotID {
+		task = d.Task(p10DefaultTaskID)
+	}
+	if task != nil {
+		d.OpenTask(task.ID)
 	}
 	a.GoTo(11)
 }
@@ -275,7 +414,7 @@ func p10OpenTask(a *App) {
 // p10OpenBrowser 把当前会话的右栏切换到内置浏览器工具（#127）：不切换主页
 // 面、会话、消息、滚动或草稿，也不加载任何网页。
 func p10OpenBrowser(a *App) {
-	workspaceSelectTool(a, PaneBrowser)
+	projectToolsSelectTool(a, PaneBrowser)
 }
 
 // p10Chat 画可滚动的会话区（.chat-scroll）：左右 28、上 20、下 12，内容列最大
