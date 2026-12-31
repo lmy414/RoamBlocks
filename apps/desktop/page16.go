@@ -7,12 +7,11 @@ package main
 // 主体：可用区域约 1140×832，内宽 720 居中，头距对齐 07 页（上 36、左右 40、
 // 下 160，标题区下内边距 18）。
 //
-// 运行节点、终端主机、外部渠道、诊断、连接测试、编辑与开关全部是本页的
-// 内存模拟状态：不连接任何服务、不发起网络请求、不读写文件，也不保存真实
-// 密码或凭据。
+// 运行节点、终端主机、外部渠道、诊断、连接/断开/重试、编辑、开关与模拟事件
+// 全部是本页与节点服务（nodes.go）的本地模拟状态：不连接任何服务、不发起网络
+// 请求、不建立真实 SSH/PTY，也不保存真实密码、凭据或终端输入。
 
 import (
-	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -21,178 +20,6 @@ import (
 
 func init() {
 	registerPage(16, "服务器、节点与渠道", p16Draw)
-}
-
-// p16Host 是一条本地模拟的独立终端主机（PTY）。
-type p16Host struct {
-	ID         string
-	Name       string
-	Desc       string
-	CanTest    bool   // 是否显示「测试连接」；本机默认主机没有远程连接可测
-	TestResult string // 最近一次本地模拟测试的结论
-}
-
-// p16SeedHosts 是定稿 16 页的两条终端主机，文案与顺序保持一致。
-func p16SeedHosts() []p16Host {
-	return []p16Host{
-		{
-			ID:      "prod-srv",
-			Name:    "prod-srv",
-			Desc:    "SSH 直连 · 密码仅输入 PTY，不落盘、不进模型上下文",
-			CanTest: true,
-		},
-		{
-			ID:   "local-pwsh",
-			Name: "local-pwsh",
-			Desc: "本机默认工作目录",
-		},
-	}
-}
-
-// p16State 是本页保存在 App.Local 里的本地模拟状态，切页后保留。
-type p16State struct {
-	hosts    []p16Host
-	nextHost int
-	version  *ui.Signal[int] // 主机列表、诊断与云端配置的刷新版本
-
-	// 本机运行节点的诊断结论（空串表示还没点过「诊断」）。
-	diag *ui.Signal[string]
-
-	// 云端常驻节点的本地示例配置。
-	cloudOpen  *ui.Signal[bool]
-	cloudDraft *ui.Signal[string]
-	cloudTried *ui.Signal[bool]
-	cloudAddr  string
-	cloudSaved bool
-
-	// 外部渠道与事件监听开关。
-	githubOn *ui.Signal[bool]
-	siteOn   *ui.Signal[bool]
-	notifyOn *ui.Signal[bool]
-
-	// 终端主机添加 / 编辑弹层。
-	edOpen  *ui.Signal[bool]
-	edIndex int // -1 表示添加，否则是 hosts 的下标
-	edName  *ui.Signal[string]
-	edDesc  *ui.Signal[string]
-	edTried *ui.Signal[bool]
-}
-
-func newP16State() *p16State {
-	return &p16State{
-		hosts:      p16SeedHosts(),
-		version:    ui.NewSignal(0),
-		diag:       ui.NewSignal(""),
-		cloudOpen:  ui.NewSignal(false),
-		cloudDraft: ui.NewSignal("cloud-node.demo.invalid"),
-		cloudTried: ui.NewSignal(false),
-		cloudAddr:  "cloud-node.demo.invalid",
-		githubOn:   ui.NewSignal(true),
-		siteOn:     ui.NewSignal(false),
-		notifyOn:   ui.NewSignal(true),
-		edOpen:     ui.NewSignal(false),
-		edIndex:    -1,
-		edName:     ui.NewSignal(""),
-		edDesc:     ui.NewSignal(""),
-		edTried:    ui.NewSignal(false),
-	}
-}
-
-func p16StateOf(a *App) *p16State {
-	if st, ok := a.Local("page16", func() any { return newP16State() }).(*p16State); ok && st != nil {
-		return st
-	}
-	return newP16State()
-}
-
-// p16Bump 递增版本，让主机列表、诊断和云端配置在界面里刷新。
-func (st *p16State) bump() {
-	st.version.Set(st.version.Peek() + 1)
-}
-
-// p16Diagnose 只写本地示例诊断结果，不做任何真实探活。
-func (st *p16State) diagnose() {
-	st.diag.Set("诊断通过 · 本地回环 127.0.0.1:4173 响应正常，桥接插件 v1 可用（本地模拟）")
-}
-
-// p16TestHost 只更新该主机的本地示例测试结论，不建立真实连接。
-func (st *p16State) testHost(i int) {
-	if i < 0 || i >= len(st.hosts) {
-		return
-	}
-	st.hosts[i].TestResult = "连接测试通过 · 本地模拟，未建立真实连接"
-	st.bump()
-}
-
-// p16OpenAdd 打开添加节点的空弹层。
-func (st *p16State) openAdd() {
-	st.edIndex = -1
-	st.edName.Set("")
-	st.edDesc.Set("")
-	st.edTried.Set(false)
-	st.edOpen.Set(true)
-}
-
-// p16OpenEdit 打开终端主机编辑弹层，预填该主机当前的名称与说明。
-func (st *p16State) openEdit(i int) {
-	if i < 0 || i >= len(st.hosts) {
-		return
-	}
-	h := st.hosts[i]
-	st.edIndex = i
-	st.edName.Set(h.Name)
-	st.edDesc.Set(h.Desc)
-	st.edTried.Set(false)
-	st.edOpen.Set(true)
-}
-
-// p16SubmitHost 校验并保存终端主机。只改本页内存状态。
-func (st *p16State) submitHost() {
-	st.edTried.Set(true)
-	name := strings.TrimSpace(st.edName.Peek())
-	if name == "" {
-		return
-	}
-	desc := strings.TrimSpace(st.edDesc.Peek())
-	if desc == "" {
-		desc = "SSH 直连 · 本地示例节点"
-	}
-	if st.edIndex >= 0 && st.edIndex < len(st.hosts) {
-		h := &st.hosts[st.edIndex]
-		h.Name = name
-		h.Desc = desc
-		h.TestResult = ""
-	} else {
-		st.nextHost++
-		st.hosts = append(st.hosts, p16Host{
-			ID:      fmt.Sprintf("host-%d", st.nextHost),
-			Name:    name,
-			Desc:    desc,
-			CanTest: true,
-		})
-	}
-	st.edOpen.Set(false)
-	st.bump()
-}
-
-// p16OpenCloud 打开云端常驻节点的本地示例配置弹层。
-func (st *p16State) openCloud() {
-	st.cloudDraft.Set(st.cloudAddr)
-	st.cloudTried.Set(false)
-	st.cloudOpen.Set(true)
-}
-
-// p16SubmitCloud 保存云端节点的示例地址；只改本地状态，不连接云端。
-func (st *p16State) submitCloud() {
-	st.cloudTried.Set(true)
-	addr := strings.TrimSpace(st.cloudDraft.Peek())
-	if addr == "" {
-		return
-	}
-	st.cloudAddr = addr
-	st.cloudSaved = true
-	st.cloudOpen.Set(false)
-	st.bump()
 }
 
 // p16CloudDesc 返回云端常驻节点的说明；保存过示例地址后追加本地状态。
@@ -277,6 +104,7 @@ func p16Draw(a *App) {
 			p16Nodes(st, c)
 			p16Hosts(st, c)
 			p16Channels(st, c)
+			p16Events(st, c)
 		})
 	})
 	p16HostDialog(st, c)
@@ -361,11 +189,28 @@ func p16Hosts(st *p16State, c Colors) {
 	})
 }
 
+func p16HostDot(h p16Host, c Colors) {
+	switch h.ConnState {
+	case NodeConnConnected:
+		kitBeacon(false, kitToneOK)
+	case NodeConnDisconnected:
+		kitDot(false, kitToneWarn)
+	default:
+		kitDot(false, kitToneNeutral)
+	}
+}
+
 func p16HostRow(st *p16State, i int, c Colors) {
 	h := st.hosts[i]
 	ui.Row().Style(p16RowStyle(c)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			p16RowHeading(c, func() { icon("terminal", 14, c.Ink) }, h.Name)
+			ui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
+			).Children(func() {
+				icon("terminal", 14, c.Ink)
+				p16Title(h.Name, c)
+				kitTag(false, nodeConnLabel(h.ConnState))
+			})
 			ui.Text(h.Desc).Style(p16DescStyle(c))
 			if h.TestResult != "" {
 				ui.Text(h.TestResult).Style(
@@ -385,6 +230,25 @@ func p16HostRow(st *p16State, i int, c Colors) {
 					ui.Text("测试连接")
 				})
 			}
+			if h.ConnState == NodeConnConnected {
+				kitButtonWith(false, kitBtnGhost, "断开 "+h.Name, func() {
+					st.disconnectHost(idx)
+				}, func() {
+					ui.Text("断开")
+				})
+			} else if h.ConnState == NodeConnDisconnected {
+				kitButtonWith(false, kitBtnGhost, "重试 "+h.Name, func() {
+					st.retryHost(idx)
+				}, func() {
+					ui.Text("重试")
+				})
+			} else {
+				kitButtonWith(false, kitBtnGhost, "连接 "+h.Name, func() {
+					st.connectHost(idx)
+				}, func() {
+					ui.Text("连接")
+				})
+			}
 			kitButtonWith(false, kitBtnSecondary, "编辑 "+h.Name, func() {
 				st.openEdit(idx)
 			}, func() {
@@ -398,22 +262,136 @@ func p16HostRow(st *p16State, i int, c Colors) {
 func p16Channels(st *p16State, c Colors) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		kitSectionTitle(false, "外部渠道与事件监听")
-		p16ChannelRow(c, "git-branch", "GitHub Issues / PR",
+		p16ChannelRow(st, c, "git-branch", "GitHub Issues / PR",
 			func() string { return p16GithubDesc(st.githubOn.Get()) }, st.githubOn, "GitHub 监听")
-		p16ChannelRow(c, "globe", "项目网站反馈入口",
+		p16ChannelRow(st, c, "globe", "项目网站反馈入口",
 			func() string { return p16SiteDesc(st.siteOn.Get()) }, st.siteOn, "网站反馈入口")
-		p16ChannelRow(c, "app-window", "桌面系统通知",
+		p16ChannelRow(st, c, "app-window", "桌面系统通知",
 			func() string { return p16NotifyDesc(st.notifyOn.Get()) }, st.notifyOn, "桌面系统通知")
 	})
 }
 
-func p16ChannelRow(c Colors, iconName, title string, desc func() string, on *ui.Signal[bool], label string) {
+func p16ChannelRow(st *p16State, c Colors, iconName, title string, desc func() string, on *ui.Signal[bool], label string) {
 	ui.Row().Style(p16RowStyle(c)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			p16RowHeading(c, func() { icon(iconName, 14, c.Ink) }, title)
 			ui.Text(desc).Style(p16DescStyle(c))
 		})
-		kitSwitch(false, on).Label(label)
+		kitSwitch(false, on).Label(label).OnChange(func() { st.changed() })
+	})
+}
+
+// p16Events 是「监听与模拟事件」分区：选择目标项目、暂停/恢复监听、触发
+// 或重放本地合成事件，并显示接收与派发结果（区分监听与执行状态）。
+func p16Events(st *p16State, c Colors) {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		kitSectionTitle(false, "监听与模拟事件")
+		ui.Dynamic(func() {
+			_ = st.version.Get()
+			var d *Demo
+			if st.app != nil {
+				_ = st.app.DemoVersion().Get()
+				d = st.app.Demo()
+			}
+			project := st.selectedEventProject()
+			name := "未选择项目"
+			statusText := "无项目 Bot"
+			tone := kitToneNeutral
+			if project != nil {
+				name = project.Name
+				if project.Profile != nil && project.Profile.Archived {
+					statusText = "已归档"
+					tone = kitToneErr
+				} else if project.Profile != nil && project.Profile.ListenerPaused {
+					statusText = "已暂停"
+					tone = kitToneWarn
+				} else if !st.app.Demo().ProjectCanEditSource(project.ID) {
+					statusText = "监听中 · 仅只读"
+					tone = kitToneWarn
+				} else {
+					statusText = "监听中"
+					tone = kitToneOK
+				}
+			}
+			// 目标项目与监听状态
+			ui.Row().Style(p16RowStyle(c)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
+					).Children(func() {
+						kitDot(false, tone)
+						p16Title("项目监听 · "+name, c)
+						kitTag(false, statusText)
+					})
+					ui.Text("模拟事件只派发给选中的项目 Bot；暂停不派单，同事件重放去重，已归档与只读项目不派单。").Style(p16DescStyle(c))
+				})
+				ui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+				).Children(func() {
+					kitButton(false, kitBtnGhost, "切换项目", func() { st.cycleEventProject() })
+					if project != nil && !project.Profile.Archived {
+						pauseLabel := "暂停监听"
+						if project.Profile.ListenerPaused {
+							pauseLabel = "恢复监听"
+						}
+						kitButton(false, kitBtnSecondary, pauseLabel, func() { st.toggleEventListenerPause() })
+					}
+				})
+			})
+			// 触发模拟事件
+			ui.Row().Style(p16RowStyle(c)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					p16RowHeading(c, func() { icon("activity", 14, c.Ink) }, "模拟渠道事件")
+					ui.Text("在当前渠道开关下生成本地合成事件；不访问 GitHub、网站或任何网络。").Style(p16DescStyle(c))
+				})
+				ui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+				).Children(func() {
+					kitButton(false, kitBtnGhost, "模拟 GitHub 事件", func() { st.simulateEvent(NodeEventGitHub) })
+					kitButton(false, kitBtnGhost, "模拟网站反馈", func() { st.simulateEvent(NodeEventSite) })
+					kitButton(false, kitBtnSecondary, "重放上一条", func() { st.replayLastEvent() })
+				})
+			})
+			if len(st.events) == 0 {
+				ui.Row().Style(p16RowStyle(c)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text("暂无模拟事件").Style(p16DescStyle(c))
+						ui.Text("开启渠道后点击「模拟 GitHub 事件」或「模拟网站反馈」查看接收与派发结果。").Style(p16DescStyle(c))
+					})
+				})
+				return
+			}
+			for _, ev := range st.events {
+				ev := ev
+				projName := ev.ProjectID
+				if d != nil {
+					if pc := d.Contact(ev.ProjectID); pc != nil && strings.TrimSpace(pc.Name) != "" {
+						projName = pc.Name
+					}
+				}
+				ui.Row().Style(p16RowStyle(c)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0),
+						).Children(func() {
+							kitDot(false, nodeEventStatusTone(ev.Status))
+							p16Title(ev.Title, c)
+							if ev.Replay {
+								kitTag(false, "重放")
+							}
+						})
+						line := nodeEventStatusLabel(ev.Status) + " · 目标 " + projName + " · " + ev.Key
+						if ev.TaskID != "" {
+							line += " · 任务 " + ev.TaskID
+						}
+						ui.Text(line).Style(p16DescStyle(c))
+						if ev.Reason != "" {
+							ui.Text(ev.Reason).Style(p16DescStyle(c))
+						}
+					})
+				})
+			}
+		})
 	})
 }
 

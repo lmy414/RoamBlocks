@@ -94,6 +94,7 @@ type p09Line []p09Span
 type p09Term struct {
 	id      string
 	label   string
+	hostID  string // 绑定的模拟主机（page16 节点配置）；本地新建终端为空
 	user    string
 	path    string
 	lines   []p09Line
@@ -127,11 +128,12 @@ func newP09StateWith(snap *p09TerminalSnapshot, onChange func()) *p09State {
 	terms := make([]*p09Term, 0, len(snap.Tabs))
 	for _, tab := range snap.Tabs {
 		term := &p09Term{
-			id:    tab.ID,
-			label: tab.Label,
-			user:  tab.User,
-			path:  tab.Path,
-			mode:  p09ModePrompt,
+			id:     tab.ID,
+			label:  tab.Label,
+			hostID: tab.HostID,
+			user:   tab.User,
+			path:   tab.Path,
+			mode:   p09ModePrompt,
 		}
 		if term.user == "" {
 			term.user = "demo@local"
@@ -141,6 +143,9 @@ func newP09StateWith(snap *p09TerminalSnapshot, onChange func()) *p09State {
 		}
 		if tab.ID == "term-prod" {
 			base := p09InitialTerm()
+			if term.hostID == "" {
+				term.hostID = base.hostID
+			}
 			term.user = base.user
 			term.path = base.path
 			term.mode = base.mode
@@ -181,7 +186,7 @@ func (st *p09State) snapshot() *p09TerminalSnapshot {
 			continue
 		}
 		out.Tabs = append(out.Tabs, p09TerminalTabSnapshot{
-			ID: t.id, Label: t.label, User: t.user, Path: t.path,
+			ID: t.id, Label: t.label, HostID: t.hostID, User: t.user, Path: t.path,
 		})
 	}
 	return out
@@ -213,7 +218,7 @@ func (st *p09State) queryState() ProjectTerminalState {
 			continue
 		}
 		out.Tabs = append(out.Tabs, ProjectTerminalTab{
-			ID: t.id, Label: t.label, User: t.user, Path: t.path, Active: i == st.active,
+			ID: t.id, Label: t.label, HostID: t.hostID, User: t.user, Path: t.path, Active: i == st.active,
 		})
 	}
 	return out
@@ -245,11 +250,12 @@ func (st *p09State) activeTerm() *p09Term {
 // cached status output and the fixed demo sudo password dots.
 func p09InitialTerm() *p09Term {
 	return &p09Term{
-		id:    "term-prod",
-		label: "prod-srv · zsh",
-		user:  "demo@local",
-		path:  "~/app",
-		mode:  p09ModePassword,
+		id:     "term-prod",
+		label:  "prod-srv · zsh",
+		hostID: "prod-srv",
+		user:   "demo@local",
+		path:   "~/app",
+		mode:   p09ModePassword,
 		lines: []p09Line{
 			{{Text: "demo@local ", Tone: p09ToneDim}, {Text: "~/app", Tone: p09ToneAcc}, {Text: " $ systemctl status pi-roam", Tone: p09TonePlain}},
 			{{Text: "● ", Tone: p09ToneOK}, {Text: "pi-roam.service", Tone: p09ToneHi}, {Text: " - Pi Roam Workbench", Tone: p09TonePlain}},
@@ -719,15 +725,18 @@ func p09DrawPanel(a *App) {
 func p09TermBody(a *App, st *p09State, p Colors, full bool) {
 	ui.Dynamic(func() {
 		st.rev.Get()
-		p09TermBar(st, p, full)
+		if sig := p09NodeVersion(a); sig != nil {
+			_ = sig.Get()
+		}
+		p09TermBar(a, st, p, full)
 	})
 	p09TermNotice(p)
 	blink := ui.Loop(1050*time.Millisecond, ui.Linear)
-	p09TermScreen(st, blink, full)
+	p09TermScreen(a, st, blink, full)
 	p09StatusBar(a, st, p, full)
 }
 
-func p09TermBar(st *p09State, p Colors, full bool) {
+func p09TermBar(a *App, st *p09State, p Colors, full bool) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(40), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
@@ -742,11 +751,26 @@ func p09TermBar(st *p09State, p Colors, full bool) {
 		)).Children(func() {
 			if len(st.terms) <= 1 {
 				t := st.terms[0]
-				kitBeacon(false, kitToneOK)
+				host, linked := p09TermHost(a, t)
+				if linked && host.ConnState != NodeConnConnected {
+					tone := kitToneNeutral
+					if host.ConnState == NodeConnDisconnected {
+						tone = kitToneWarn
+					}
+					kitDot(false, tone)
+				} else {
+					kitBeacon(false, kitToneOK)
+				}
 				ui.Text(t.label).Style(s.Of(
 					s.Font(kitFontSans), s.FontSize(12), s.FontWeight(s.Medium),
 					s.TextColor(p.Ink), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 				))
+				if linked {
+					ui.Text(nodeConnLabel(host.ConnState)).Style(s.Of(
+						s.Font(kitFontSans), s.FontSize(kitSizeCaption), s.NoShrink(true),
+						s.TextColor(p.Subtle), s.NoWrap(true),
+					))
+				}
 				return
 			}
 			for i, t := range st.terms {
@@ -770,7 +794,16 @@ func p09TermBar(st *p09State, p Colors, full bool) {
 				)).Role(ui.RoleTab).Label(t.label).Checked(active).Focusable().
 					OnClick(func() { p09SelectTerm(st, idx) })
 				chip.Children(func() {
-					kitBeacon(false, kitToneOK)
+					host, linked := p09TermHost(a, t)
+					if linked && host.ConnState != NodeConnConnected {
+						tone := kitToneNeutral
+						if host.ConnState == NodeConnDisconnected {
+							tone = kitToneWarn
+						}
+						kitDot(false, tone)
+					} else {
+						kitBeacon(false, kitToneOK)
+					}
 					ui.Text(t.label).Style(s.NoWrap(true), s.MaxLines(1))
 				})
 			}
@@ -822,7 +855,7 @@ func p09TermNotice(p Colors) {
 	})
 }
 
-func p09TermScreen(st *p09State, blink *ui.Animated, full bool) {
+func p09TermScreen(a *App, st *p09State, blink *ui.Animated, full bool) {
 	el := ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p09ScreenBG),
@@ -842,6 +875,9 @@ func p09TermScreen(st *p09State, blink *ui.Animated, full bool) {
 	el.Children(func() {
 		ui.Dynamic(func() {
 			st.rev.Get()
+			if sig := p09NodeVersion(a); sig != nil {
+				_ = sig.Get()
+			}
 			t := st.activeTerm()
 			if t == nil {
 				return
@@ -850,6 +886,9 @@ func p09TermScreen(st *p09State, blink *ui.Animated, full bool) {
 				p09LineRow(ln, false, blink)
 			}
 			p09LineRow(p09ActiveLine(t), true, blink)
+			if host, linked := p09TermHost(a, t); linked && host.ConnState != NodeConnConnected {
+				p09LineRow(p09Line{{Text: "本地演示：" + host.Name + " " + nodeConnLabel(host.ConnState) + "，未建立真实 SSH 或 PTY 连接。", Tone: p09ToneDim}}, false, blink)
+			}
 		})
 	})
 }
@@ -954,10 +993,20 @@ func p09StatusBar(a *App, st *p09State, p Colors, full bool) {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Padding(0, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Line),
 	)).Children(func() {
-		ui.Text("SSH · 127.0.0.1 · 24×80").Style(s.Of(
-			s.Font(kitFontSans), s.FontSize(kitSizeCaption),
-			s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
-		))
+		ui.Dynamic(func() {
+			st.rev.Get()
+			if sig := p09NodeVersion(a); sig != nil {
+				_ = sig.Get()
+			}
+			statusText := "SSH · 127.0.0.1 · 24×80"
+			if host, linked := p09TermHost(a, st.activeTerm()); linked && host.ConnState != NodeConnConnected {
+				statusText = "SSH · " + nodeConnLabel(host.ConnState) + " · 24×80（本地模拟）"
+			}
+			ui.Text(statusText).Style(s.Of(
+				s.Font(kitFontSans), s.FontSize(kitSizeCaption),
+				s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoWrap(true),
+			))
+		})
 		chip := ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(24), s.Padding(0, 4), s.Radius(5), s.NoShrink(true),
