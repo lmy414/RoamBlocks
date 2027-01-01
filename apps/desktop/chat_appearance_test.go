@@ -15,6 +15,7 @@ import (
 func TestChatMarkdownOptionsFollowAppearance(t *testing.T) {
 	a := appearanceTestApp(t)
 	st := appearanceFor(a)
+	st.SetTheme(appearanceThemeV12)
 	a.startAt(1)
 	tt := testerFor(t, a, 1440, 900)
 	tt.Frame()
