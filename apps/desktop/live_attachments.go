@@ -519,15 +519,12 @@ func livePaginatedHistoryPanelDraw(a *App) {
 					}
 					for _, sess := range filtered {
 						sess := sess
-						title := sess.Title
-						if title == "" {
-							title = sess.ID
-						}
+						title := liveSessionDisplayTitle(sess)
 						projID := ""
 						if sess.ProjectID != nil {
 							projID = *sess.ProjectID
 						}
-						active := sess.ID == snap.SessionID
+						active := sess.ID == snap.SessionID && projID == snap.ProjectID
 						bg := s.Transparent
 						if active {
 							bg = p.Active()
@@ -546,7 +543,7 @@ func livePaginatedHistoryPanelDraw(a *App) {
 								s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"),
 							)
 							ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true))).Children(func() {
-								ui.Text(sess.Role).Style(
+								ui.Text(liveRoleLabel(sess.Role)).Style(
 									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 								)
 								if sess.Role == "topic" && lc.HasMethod("session.edit") {

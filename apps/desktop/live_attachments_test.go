@@ -704,3 +704,71 @@ func TestLiveCapture226(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLive226And233RestartScopeAttachmentIsolation(t *testing.T) {
+	a := NewApp()
+	ft := newFakeLive226Transport()
+	ft.sessions = []liveSession{
+		{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
+	}
+	clientDir := t.TempDir()
+	lc := attachLiveClient(a, ft, clientDir)
+	lc.Refresh()
+	waitUntil226(t, "connected", func() bool { return lc.Snapshot().Status.Connected })
+
+	// 1. Main session draft text + attachment.
+	lc.UpdateDraftText("主聊草稿")
+	lc.UploadAttachment("main.txt", "text/plain", []byte("main-body"), nil)
+	waitUntil226(t, "main attachment uploaded", func() bool {
+		return len(lc.Snapshot().DraftAttachments) == 1
+	})
+	mainAttID := lc.Snapshot().DraftAttachments[0]
+
+	// 2. Switch to project session, set different draft text + attachment.
+	projID := "proj-233"
+	projSessID := "sess-233"
+	lc.OpenSession(projID, projSessID)
+	lc.UpdateDraftText("项目草稿")
+	lc.UploadAttachment("proj.txt", "text/plain", []byte("proj-body"), nil)
+	waitUntil226(t, "proj attachment uploaded", func() bool {
+		s := lc.Snapshot()
+		return s.ProjectID == projID && s.SessionID == projSessID && len(s.DraftAttachments) == 1
+	})
+	projAttID := lc.Snapshot().DraftAttachments[0]
+	if projAttID == mainAttID {
+		t.Fatalf("expected distinct attachment IDs, got %q", projAttID)
+	}
+
+	// 3. Switch back to top Mio ("", "main") and verify isolation before restart.
+	lc.OpenSession("", "main")
+	waitUntil226(t, "switched back to main", func() bool {
+		s := lc.Snapshot()
+		return s.ProjectID == "" && s.SessionID == "main" && s.DraftText == "主聊草稿" && len(s.DraftAttachments) == 1
+	})
+	if got := lc.Snapshot().DraftAttachments[0]; got != mainAttID {
+		t.Fatalf("expected main attachment %q, got %q", mainAttID, got)
+	}
+
+	// 4. Restart liveClient in same clientDir and verify main vs project drafts/attachments stay isolated.
+	_ = lc.Close()
+	a2 := NewApp()
+	lc2 := attachLiveClient(a2, ft, clientDir)
+	defer lc2.Close()
+	lc2.Refresh()
+	waitUntil226(t, "restored main after restart", func() bool {
+		s := lc2.Snapshot()
+		return s.Status.Connected && s.ProjectID == "" && s.SessionID == "main" && s.DraftText == "主聊草稿" && len(s.DraftAttachments) == 1
+	})
+	if got := lc2.Snapshot().DraftAttachments[0]; got != mainAttID {
+		t.Fatalf("after restart expected main attachment %q, got %q", mainAttID, got)
+	}
+
+	lc2.OpenSession(projID, projSessID)
+	waitUntil226(t, "restored project after restart", func() bool {
+		s := lc2.Snapshot()
+		return s.ProjectID == projID && s.SessionID == projSessID && s.DraftText == "项目草稿" && len(s.DraftAttachments) == 1
+	})
+	if got := lc2.Snapshot().DraftAttachments[0]; got != projAttID {
+		t.Fatalf("after restart expected proj attachment %q, got %q", projAttID, got)
+	}
+}

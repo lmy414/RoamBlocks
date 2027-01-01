@@ -72,12 +72,32 @@ func liveChatDraw(a *App) {
 	light := a.Page() == 1
 	p := palette(light)
 
+	snap0 := lc.Snapshot()
+	curScope0 := liveScopeKey(snap0.ProjectID, snap0.SessionID)
+	draftScope := a.Local("live.draft.scope", func() any {
+		s := curScope0
+		return &s
+	}).(*string)
 	draftSig := a.Local("live.draft.sig", func() any {
-		return ui.NewSignal(lc.Snapshot().DraftText)
+		return ui.NewSignal(snap0.DraftText)
 	}).(*ui.Signal[string])
+	if *draftScope != curScope0 || (!lc.isDraftDirty() && draftSig.Peek() != snap0.DraftText) {
+		*draftScope = curScope0
+		if draftSig.Peek() != snap0.DraftText {
+			draftSig.Set(snap0.DraftText)
+		}
+	}
 
 	ui.Watch(lc.Watch, func(_, _ uint64) {
 		snap := lc.Snapshot()
+		curScope := liveScopeKey(snap.ProjectID, snap.SessionID)
+		if *draftScope != curScope {
+			*draftScope = curScope
+			if draftSig.Peek() != snap.DraftText {
+				draftSig.Set(snap.DraftText)
+			}
+			return
+		}
 		if !lc.isDraftDirty() && draftSig.Peek() != snap.DraftText {
 			draftSig.Set(snap.DraftText)
 		}
