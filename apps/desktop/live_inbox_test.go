@@ -32,6 +32,17 @@ type fakeInboxTransport struct {
 	approvals     []liveServiceApproval
 	nextRev       int64
 	eventCh       chan json.RawMessage
+	listProjects  []string
+	taskReads     []inboxTaskRead
+	taskDenied    bool
+	holdInbox     *inboxRPCHold
+}
+
+type inboxTaskRead struct{ projectID, taskID string }
+
+type inboxRPCHold struct {
+	started chan struct{}
+	release chan struct{}
 }
 
 func newFakeInboxTransport() *fakeInboxTransport {
@@ -52,7 +63,21 @@ func (f *fakeInboxTransport) Contract(context.Context) (json.RawMessage, error) 
 	return json.RawMessage(`{"version":"v1"}`), nil
 }
 
-func (f *fakeInboxTransport) Call(_ context.Context, method, projectID string, params any, key string, out any) error {
+func (f *fakeInboxTransport) Call(ctx context.Context, method, projectID string, params any, key string, out any) error {
+	if method == "notification.inbox" {
+		f.mu.Lock()
+		hold := f.holdInbox
+		f.holdInbox = nil
+		f.mu.Unlock()
+		if hold != nil {
+			close(hold.started)
+			select {
+			case <-hold.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method)
@@ -95,6 +120,7 @@ func (f *fakeInboxTransport) Call(_ context.Context, method, projectID string, p
 		}
 		return encode(map[string]any{"items": items, "next": nil})
 	case "notification.list":
+		f.listProjects = append(f.listProjects, projectID)
 		unreadOnly, _ := p["unread"].(bool)
 		var items []liveServiceNotification
 		for _, n := range f.notifications {
@@ -220,6 +246,36 @@ func (f *fakeInboxTransport) Call(_ context.Context, method, projectID string, p
 			}
 		}
 		return &miosvc.Error{Code: "NOT_FOUND", Message: "approval not found"}
+	case "task.get":
+		id, _ := p["id"].(string)
+		f.taskReads = append(f.taskReads, inboxTaskRead{projectID, id})
+		if projectID != "proj-alpha" || id != "task-99" {
+			return &miosvc.Error{Code: "NOT_FOUND", Message: "没有该任务"}
+		}
+		if f.taskDenied {
+			return &miosvc.Error{Code: "FORBIDDEN", Message: "无权查看该任务"}
+		}
+		return encode(map[string]any{
+			"id":            id,
+			"projectId":     projectID,
+			"revision":      1,
+			"createdAt":     1735689500000,
+			"updatedAt":     1735689500000,
+			"title":         "修复登录竞态",
+			"text":          "定位并修复登录竞态条件",
+			"criteria":      "回归测试通过",
+			"originId":      "main",
+			"sessionId":     "exec-99",
+			"state":         "reviewReady",
+			"round":         1,
+			"paused":        false,
+			"write":         true,
+			"reason":        nil,
+			"source":        nil,
+			"deliveryState": "none",
+		})
+	case "task.steps", "task.progress", "delivery.list", "project.list":
+		return encode(map[string]any{"items": []any{}, "next": nil})
 	default:
 		return encode(map[string]any{})
 	}
@@ -245,34 +301,53 @@ func (f *fakeInboxTransport) Stream(ctx context.Context, _ string, _ string, _ a
 
 func (f *fakeInboxTransport) Close() error { return nil }
 
-func setupLiveInboxApp(t *testing.T, tr liveTransport, width, height float32) (*App, *liveClient, *ui.Tester) {
+type inboxTester struct {
+	*ui.Tester
+	posted <-chan struct{}
+}
+
+func setupLiveInboxApp(t *testing.T, tr liveTransport, width, height float32) (*App, *liveClient, *inboxTester) {
 	t.Helper()
 	appearanceResetActive()
 	t.Cleanup(appearanceResetActive)
 	a := NewApp()
 	lc := attachLiveClient(a, tr, t.TempDir())
-	t.Cleanup(func() { _ = lc.Close() })
 	a.GoTo(p14Page)
+	posted := make(chan struct{}, 1)
 	tt := ui.NewTester(func() {
-		lc.SetPostMain(ui.Current().Post)
+		post := ui.Current().Post
+		lc.SetPostMain(func(fn func()) {
+			post(fn) // 后台只入队，由测试线程在 Frame 中消费。
+			select {
+			case posted <- struct{}{}:
+			default:
+			}
+		})
 		a.View()
 	}, width, height)
-	t.Cleanup(tt.Close)
-	t.Cleanup(func() { lc.SetPostMain(nil) })
-	return a, lc, tt
+	tt.SetReduceMotion(true)
+	t.Cleanup(func() {
+		_ = lc.Close() // 先取消网络，不把迟到回调切换为后台直接执行。
+		tt.Close()
+	})
+	return a, lc, &inboxTester{tt, posted}
 }
 
-func waitInboxUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
+func waitInboxUntil(t *testing.T, tt *inboxTester, desc string, cond func() bool) {
 	t.Helper()
-	dl := time.Now().Add(3 * time.Second)
-	for time.Now().Before(dl) {
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
 		tt.Frame()
 		if cond() {
 			return
 		}
-		time.Sleep(15 * time.Millisecond)
+		select {
+		case <-tt.posted:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
+		}
 	}
-	t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
 }
 
 func TestLiveInboxNoDemoFallbackOnServiceError(t *testing.T) {
@@ -298,6 +373,14 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	tr := newFakeInboxTransport()
 	proj := "proj-alpha"
 	tr.notifications = []liveServiceNotification{
+		{
+			ID:       "n-global",
+			Revision: 1,
+			Kind:     "notice",
+			Target:   "global-notice",
+			Text:     "全局通知样例",
+			Read:     true,
+		},
 		{
 			ID:        "n-ap-1",
 			ProjectID: &proj,
@@ -390,47 +473,103 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 		t.Fatalf("expected focusApprovalID=ap-task-1, got %q", got)
 	}
 
-	// Re-open and locate task notification -> navigates to page 11.
-	if err := tt.Click("通知"); err != nil {
-		t.Fatalf("re-open notification center: %v", err)
+	// Deliberately browse another project: task.get must use the notification's project.
+	lc.OpenSession("proj-other", "main")
+	navigateTask := func() {
+		t.Helper()
+		tt.Frame()
+		if err := tt.Click("通知"); err != nil {
+			t.Fatalf("re-open notification center: %v", err)
+		}
+		if err := tt.Click("定位通知目标：n-task-1"); err != nil {
+			t.Fatalf("click locate n-task-1: %v", err)
+		}
 	}
-	tt.Frame()
-	if err := tt.Click("定位通知目标：n-task-1"); err != nil {
-		t.Fatalf("click locate n-task-1: %v", err)
+	assertTaskRead := func(count int) {
+		t.Helper()
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if len(tr.taskReads) != count || tr.taskReads[count-1] != (inboxTaskRead{"proj-alpha", "task-99"}) {
+			t.Fatalf("want %d reads of proj-alpha/task-99, got %+v", count, tr.taskReads)
+		}
 	}
-	tt.Frame()
-	if a.Page() != 11 {
-		t.Fatalf("expected locate task to go to page 11, got %d", a.Page())
+	waitTaskDetail := func() {
+		t.Helper()
+		waitInboxUntil(t, tt, "page 11 opened proj-alpha/task-99", func() bool {
+			snap := liveTasksFor(a).Snapshot()
+			return a.Page() == 11 && !snap.LoadingDetail && snap.Error == "" &&
+				snap.ActiveTask != nil && snap.ActiveTask.ID == "task-99" && snap.ActiveTask.ProjectID == "proj-alpha" &&
+				tt.HasText("修复登录竞态") && !tt.HasText("无权查看该任务")
+		})
 	}
-	// Verify project-scoped notification.list toggle when a project is active.
+	navigateTask()
+	waitTaskDetail()
+	assertTaskRead(1)
+
+	// Reopening the same notification after revocation must not show the old detail or assignment form.
+	tr.mu.Lock()
+	tr.taskDenied = true
+	tr.mu.Unlock()
+	navigateTask()
+	waitInboxUntil(t, tt, "page 11 shows the forbidden error", func() bool {
+		return a.Page() == 11 && tt.HasText("FORBIDDEN") && tt.HasText("无权查看该任务")
+	})
+	assertTaskRead(2)
+	if snap := liveTasksFor(a).Snapshot(); snap.ActiveTask != nil ||
+		tt.HasText("修复登录竞态") || tt.HasText("明确交办到项目") {
+		t.Fatalf("denied read must not keep task details or fall back to assignment; texts=%v", tt.Texts())
+	}
+	tr.mu.Lock()
+	tr.taskDenied = false
+	tr.mu.Unlock()
+	navigateTask()
+	waitTaskDetail()
+	assertTaskRead(3)
+
+	// Hold a global refresh in flight. The project read must finish before it is released.
+	waitInboxUntil(t, tt, "previous global inbox refresh complete", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.notifLoaded && !st.notifLoading
+	})
+	hold := &inboxRPCHold{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(hold.release)
+	tr.mu.Lock()
+	tr.holdInbox = hold
+	tr.mu.Unlock()
+	st.refreshNotifications(lc)
+	select {
+	case <-hold.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("global inbox refresh did not reach transport")
+	}
 	lc.OpenSession("proj-alpha", "main")
 	tt.Frame()
 	if err := tt.Click("通知"); err != nil {
 		t.Fatalf("open notification center for project scope: %v", err)
 	}
-	tt.Frame()
 	if err := tt.Click("切换通知范围：当前项目"); err != nil {
 		t.Fatalf("click switch to project scope: %v", err)
 	}
-	waitInboxUntil(t, tt, "project notification.list active", func() bool {
-		return tt.HasText("当前项目通知（notification.list · proj-alpha）")
+	waitInboxUntil(t, tt, "project notification.list call and rendered proj-alpha records", func() bool {
+		tr.mu.Lock()
+		listed := len(tr.listProjects) == 1 && tr.listProjects[0] == "proj-alpha"
+		tr.mu.Unlock()
+		return listed && tt.HasText("当前项目通知（notification.list · proj-alpha）") &&
+			tt.HasText("待审批：授权修复登录竞态") && !tt.HasText("全局通知样例")
 	})
-	tr.mu.Lock()
-	hasListCall := false
-	for _, c := range tr.calls {
-		if c == "notification.list" {
-			hasListCall = true
-			break
-		}
-	}
-	tr.mu.Unlock()
-	if !hasListCall {
-		t.Fatal("expected notification.list RPC call when switching to project scope")
-	}
+
+	lc.OpenSession("proj-other", "main")
+	waitInboxUntil(t, tt, "project notification.list reloaded for proj-other", func() bool {
+		tr.mu.Lock()
+		listed := len(tr.listProjects) == 2 && tr.listProjects[1] == "proj-other"
+		tr.mu.Unlock()
+		return listed && tt.HasText("当前项目通知（notification.list · proj-other）") &&
+			tt.HasText(notificationEmptyTitle) && !tt.HasText("待审批：授权修复登录竞态")
+	})
 	if err := tt.Click("关闭通知"); err != nil {
 		t.Fatalf("close notification center: %v", err)
 	}
-	tt.Frame()
 }
 
 func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {

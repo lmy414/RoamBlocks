@@ -75,6 +75,8 @@ type liveInboxState struct {
 	notifications   []liveServiceNotification
 	notifLoading    bool
 	notifLoaded     bool
+	notifGen        uint64
+	notifProjectID  string // 空表示全局收件箱，否则是当前结果或在途请求所属项目
 	notifError      string
 	notifFilter     string // "", "unread", "read"
 	notifScope      string // "", "project"
@@ -241,8 +243,12 @@ func (st *liveInboxState) ensureNotificationsLoaded(lc *liveClient) {
 	if st == nil || lc == nil {
 		return
 	}
+	projectID := lc.ProjectID()
 	st.mu.Lock()
-	need := !st.notifLoaded && !st.notifLoading
+	if st.notifScope != "project" {
+		projectID = ""
+	}
+	need := st.notifProjectID != projectID || (!st.notifLoaded && !st.notifLoading)
 	st.mu.Unlock()
 	if need {
 		st.refreshNotifications(lc)
@@ -309,32 +315,59 @@ func (st *liveInboxState) setNotifScope(lc *liveClient, scope string) {
 	}
 	st.notifScope = scope
 	st.mu.Unlock()
-	st.bump()
 	st.refreshNotifications(lc)
+	st.bump()
 }
 
 func (st *liveInboxState) refreshNotifications(lc *liveClient) {
 	if st == nil || lc == nil {
 		return
 	}
+	callProj := lc.ProjectID()
 	st.mu.Lock()
+	if st.notifScope != "project" {
+		callProj = ""
+	}
+	if st.notifProjectID != callProj {
+		// 切换范围不等待旧请求，也不在新范围下展示旧记录。
+		st.notifProjectID = callProj
+		st.notifLoaded = false
+		st.notifLoading = false
+		st.notifications = nil
+		st.notifError = ""
+	}
 	if st.notifLoading {
 		st.mu.Unlock()
 		return
 	}
+	st.notifGen++
+	gen := st.notifGen
 	st.notifLoading = true
-	scope := st.notifScope
-	projID := lc.ProjectID()
 	st.mu.Unlock()
 
 	method := "notification.inbox"
-	callProj := ""
-	if scope == "project" && projID != "" {
+	if callProj != "" {
 		method = "notification.list"
-		callProj = projID
 	}
 
 	var all []liveServiceNotification
+	finish := func(err error) {
+		st.mu.Lock()
+		if st.notifGen != gen {
+			st.mu.Unlock()
+			return
+		}
+		st.notifLoading = false
+		st.notifLoaded = true
+		st.notifError = liveErrorText(err)
+		if err == nil {
+			st.notifications = all
+		} else if code := miosvc.Code(err); code == "FORBIDDEN" || code == "UNAUTHENTICATED" || code == "NOT_FOUND" {
+			st.notifications = nil
+		}
+		st.mu.Unlock()
+		st.bump()
+	}
 	var fetchPage func(after *int64)
 	fetchPage = func(after *int64) {
 		params := map[string]any{"limit": 100}
@@ -342,26 +375,22 @@ func (st *liveInboxState) refreshNotifications(lc *liveClient) {
 			params["after"] = *after
 		}
 		lc.Call(method, callProj, params, "", func(raw json.RawMessage, err error) {
-			if err != nil {
-				st.mu.Lock()
-				st.notifLoading = false
-				st.notifLoaded = true
-				st.notifError = liveErrorText(err)
+			st.mu.Lock()
+			if st.notifGen != gen {
 				st.mu.Unlock()
-				st.bump()
+				return
+			}
+			st.mu.Unlock()
+			if err != nil {
+				finish(err)
 				return
 			}
 			var res struct {
 				Items []liveServiceNotification `json:"items"`
 				Next  *int64                    `json:"next"`
 			}
-			if uerr := json.Unmarshal(raw, &res); uerr != nil {
-				st.mu.Lock()
-				st.notifLoading = false
-				st.notifLoaded = true
-				st.notifError = uerr.Error()
-				st.mu.Unlock()
-				st.bump()
+			if err := json.Unmarshal(raw, &res); err != nil {
+				finish(err)
 				return
 			}
 			all = append(all, res.Items...)
@@ -381,13 +410,7 @@ func (st *liveInboxState) refreshNotifications(lc *liveClient) {
 				}
 				return all[i].ID < all[j].ID
 			})
-			st.mu.Lock()
-			st.notifLoading = false
-			st.notifLoaded = true
-			st.notifications = all
-			st.notifError = ""
-			st.mu.Unlock()
-			st.bump()
+			finish(nil)
 		})
 	}
 	fetchPage(nil)
@@ -642,10 +665,17 @@ func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *Notifica
 	if st == nil || a == nil {
 		return
 	}
+	projID := liveDeref(n.ProjectID)
+	if n.Kind == "task" && (projID == "" || n.Target == "") {
+		st.mu.Lock()
+		st.notifError = "通知缺少项目或任务编号，无法定位任务"
+		st.mu.Unlock()
+		st.bump()
+		return
+	}
 	if c != nil {
 		c.Close()
 	}
-	projID := liveDeref(n.ProjectID)
 	st.mu.Lock()
 	st.lastLocatedKind = n.Kind
 	st.lastLocatedTarget = n.Target
@@ -669,7 +699,10 @@ func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *Notifica
 		}
 		a.GoTo(p14Page)
 	case "task":
-		a.GoTo(11)
+		if ts := liveTasksFor(a); ts != nil {
+			ts.OpenTask(projID, n.Target)
+			a.GoTo(11)
+		}
 	case "watch", "signal", "node":
 		a.GoTo(16)
 	case "budget":
@@ -903,6 +936,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 		return
 	}
 	st.Watch()
+	_ = lc.Watch() // 当前项目切换时核对列表的作用域。
 	st.ensureNotificationsLoaded(lc)
 	st.ensurePage14Loaded(lc)
 
@@ -1039,6 +1073,9 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 						st.refreshNotifications(lc)
 					}, func() { ui.Text("重试") }).Style(s.Height(24), s.Padding(0, 8))
 				})
+				if len(notifs) == 0 {
+					return
+				}
 			}
 			if loading && len(notifs) == 0 {
 				ui.Text("正在从服务加载通知…").Style(s.Of(
