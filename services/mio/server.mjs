@@ -200,7 +200,8 @@ export async function start(options) {
 		await once(server, "listening");
 		// #191 引用 a3a98cf 的 gateway.mjs:108-125 与 projects.mjs:88-98。
 		// 目录校验、数据库初始化和监听成功后才允许工厂创建原生绑定。
-		if (options.runtimeFactory) service.runtime = options.runtimeFactory();
+		options.desktop?.blockedBrowserOrigins?.add(`http://127.0.0.1:${server.address().port}`);
+		if (options.runtimeFactory) service.runtime = options.runtimeFactory(service);
 		service.wake();
 	} catch (e) {
 		server.close();

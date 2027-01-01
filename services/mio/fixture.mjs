@@ -11,6 +11,7 @@ import { start } from "./server.mjs";
 const WebSocket = createRequire(import.meta.url)("ws");
 export async function fixture(t, options = {}) {
 	const record = (method) => {
+		if (options.evidenceOnly && !options.evidenceOnly.includes(method)) return;
 		if (method.startsWith("workspace.") && options.mockWorkspace) return;
 		if (process.env.MIO_API_EVIDENCE)
 			appendFileSync(process.env.MIO_API_EVIDENCE, `${JSON.stringify([method, t.name])}\n`);

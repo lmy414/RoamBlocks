@@ -84,3 +84,23 @@ test("终端订阅背压、撤权与立即终止", available, async (t) => {
 	await call("terminal.stop", { id: next.id });
 	assert.deepEqual(await call("terminal.list"), []);
 });
+
+test("桌面绑定目录无需静态项目编号即可开受限终端", available, async (t) => {
+	const { call, context, subscribe } = fixture(t, {
+		terminal: { executable: process.env.MIO_TERMINAL, desktopEnabled: true },
+	});
+	const [{ rootId }] = await call("roots");
+	const size = { rootId, cols: 80, rows: 24 };
+	await assert.rejects(call("terminal.open", size), { code: "UNAVAILABLE" });
+	const project = context("a", { desktopProject: true });
+	const { id } = await call("terminal.open", size, project);
+	let output = "";
+	const detach = await subscribe("terminal.output", { id, after: 0 }, async (event) => {
+		output += event.data ?? "";
+	}, project);
+	await waitFor(() => output.includes("mio>"));
+	await call("terminal.input", { id, text: "size\r" }, project);
+	await waitFor(() => output.includes("80x24"));
+	detach();
+	await call("terminal.stop", { id }, project);
+});
