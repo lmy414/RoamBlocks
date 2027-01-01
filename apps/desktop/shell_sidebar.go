@@ -579,45 +579,47 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		ui.Column().Style(s.Of(
 			s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4),
 		)).Children(func() {
-			// 版本更新: download icon with the 6px live dot at the corner.
-			updateCol := p.Muted
-			updateBg := s.Transparent
-			updateHoverBg := p.Hover()
-			if section == "update" {
-				updateCol = p.Ink
-				updateBg = p.Active()
-				updateHoverBg = p.Active()
-			}
 			release := desktopReleaseFor(a)
-			update := ui.Row().Style(s.Of(
-				s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(updateBg),
-				s.TextColor(updateCol), s.Cursor(s.CursorPointer), shellHoverMotion,
-				s.Hover(s.Background(updateHoverBg), s.TextColor(p.Ink)),
-			)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() {
-				if release != nil {
-					release.panel.Set(true)
-				} else {
-					a.GoTo(14)
+			if release != nil || liveFor(a) == nil {
+				// 版本更新: download icon with the 6px live dot at the corner.
+				updateCol := p.Muted
+				updateBg := s.Transparent
+				updateHoverBg := p.Hover()
+				if section == "update" {
+					updateCol = p.Ink
+					updateBg = p.Active()
+					updateHoverBg = p.Active()
 				}
-			}).Tooltip("版本更新")
-			update.Children(func() {
-				icon("download", 18, updateCol)
-				ui.Show(func() bool {
-					if release == nil {
-						return liveFor(a) == nil
+				update := ui.Row().Style(s.Of(
+					s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(updateBg),
+					s.TextColor(updateCol), s.Cursor(s.CursorPointer), shellHoverMotion,
+					s.Hover(s.Background(updateHoverBg), s.TextColor(p.Ink)),
+				)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() {
+					if release != nil {
+						release.panel.Set(true)
+					} else {
+						a.GoTo(14)
 					}
-					_ = release.rev.Get()
-					return release.latest != nil
-				}, func() {
-					ui.Box().Style(s.Of(
-						s.Position(s.Absolute), s.Right(6), s.Top(6),
-						s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
-						s.Background(kitLiveColor),
-					))
+				}).Tooltip("版本更新")
+				update.Children(func() {
+					icon("download", 18, updateCol)
+					ui.Show(func() bool {
+						if release == nil {
+							return liveFor(a) == nil
+						}
+						_ = release.rev.Get()
+						return release.latest != nil
+					}, func() {
+						ui.Box().Style(s.Of(
+							s.Position(s.Absolute), s.Right(6), s.Top(6),
+							s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
+							s.Background(kitLiveColor),
+						))
+					})
 				})
-			})
+			}
 
 			shellRailButton(th, section == "settings", "设置", "settings", func() { a.GoTo(7) })
 			if liveFor(a) == nil {

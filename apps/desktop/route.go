@@ -29,11 +29,12 @@ type pageDef struct {
 // draws. NewApp snapshots the package registry, so an App sees every page
 // registered before it was made.
 type routeTable struct {
-	pages      map[int]pageDef
-	panels     map[int]func(*App)
-	livePages  map[int]func(*App)
-	livePanels map[string]func(*App)
-	shell      func(*App, func())
+	pages              map[int]pageDef
+	panels             map[int]func(*App)
+	livePages          map[int]func(*App)
+	livePanels         map[string]func(*App)
+	desktopReleasePage func(*App)
+	shell              func(*App, func())
 }
 
 func newRouteTable() routeTable {
@@ -59,6 +60,7 @@ func (r routeTable) clone() routeTable {
 	for tab, draw := range r.livePanels {
 		out.livePanels[tab] = draw
 	}
+	out.desktopReleasePage = r.desktopReleasePage
 	out.shell = r.shell
 	return out
 }
@@ -161,6 +163,21 @@ func registerLivePanel(tab string, draw func(*App)) {
 		panic(fmt.Sprintf("desktop: live panel %q is already registered", key))
 	}
 	desktopRegistry.livePanels[key] = draw
+}
+
+// registerDesktopReleasePage registers the installation updater's page body.
+// Call once from init. Live page 14 uses it instead of the legacy service
+// version view. The shell, settings route and Demo remain unchanged.
+func registerDesktopReleasePage(draw func(*App)) {
+	if draw == nil {
+		panic("desktop: installation updater page draw is nil")
+	}
+	desktopRegistryMu.Lock()
+	defer desktopRegistryMu.Unlock()
+	if desktopRegistry.desktopReleasePage != nil {
+		panic("desktop: installation updater page is already registered")
+	}
+	desktopRegistry.desktopReleasePage = draw
 }
 
 // registerShell registers the optional app shell that wraps every page: shell
@@ -361,6 +378,9 @@ func (a *App) HasPanel() bool {
 func (a *App) DrawPanel() {
 	page := a.page.Peek()
 	if lc := liveFor(a); lc != nil {
+		if !shellPageHasTools(page) {
+			return
+		}
 		tab := livePanelKey(lc.ActivePanelTab())
 		if draw, ok := a.routes.livePanels[tab]; ok {
 			draw(a)
