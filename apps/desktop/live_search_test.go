@@ -229,7 +229,7 @@ func TestLiveSearchPaletteNoDemoDataAndEntries(t *testing.T) {
 			t.Fatalf("live palette leaked demo string %q", forbidden)
 		}
 	}
-	if !strings.Contains(texts, "Mio 主聊") || !strings.Contains(texts, "刷新服务状态与会话") {
+	if !strings.Contains(texts, "Mio 主聊") || !strings.Contains(texts, "刷新工作台") {
 		t.Fatalf("expected live quick entries in palette, got %q", texts)
 	}
 
@@ -249,9 +249,145 @@ func TestLiveSearchPaletteNoDemoDataAndEntries(t *testing.T) {
 	if a.Page() != 8 {
 		t.Fatalf("expected page 8, got %d", a.Page())
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "实时页面") {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "工作台") {
 		t.Fatalf("expected live page 8 content, got %q", tt.Texts())
 	}
+}
+
+func TestLiveSearchOpensRegisteredSettingsAndInboxLayers(t *testing.T) {
+	a := NewApp()
+	lc := attachLiveClient(a, newSearchTestTransport(), t.TempDir())
+	tt := newLiveTester(a, lc, 1440, 900)
+	defer func() { _ = lc.Close(); tt.Close() }()
+
+	a.openPalette()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	titleText := strings.Join(tt.Texts(), "\n")
+	for _, obsolete := range []string{"项目管理", "节点与监听", "服务端历史", "第 14 页", "RPC"} {
+		if strings.Contains(titleText, obsolete) {
+			t.Fatalf("空搜索仍显示旧文案 %q", obsolete)
+		}
+	}
+	if liveSearchPageAvailable(a, 16) != tt.HasText("节点与渠道") {
+		t.Fatal("节点与渠道的搜索入口与实时页面注册不一致")
+	}
+	for _, label := range []string{"Bot 与项目", "版本与更新", "外观与快捷键", "审批队列", "通知"} {
+		if !tt.HasText(label) {
+			t.Fatalf("缺少实际导航 %q", label)
+		}
+	}
+	if err := tt.Click("版本与更新"); err != nil {
+		t.Fatal(err)
+	}
+	if a.page.Peek() != p14Page || notificationCenterFor(a).IsOpen() {
+		t.Fatal("版本与更新未打开独立的设置页面")
+	}
+	a.GoTo(1)
+	a.openPalette()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	if err := tt.Click("审批队列"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	inbox := liveInboxStateFor(a, lc)
+	if a.page.Peek() != 1 || !notificationCenterFor(a).IsOpen() || !inbox.showApprovals.Peek() {
+		t.Fatal("审批命令没有在原页打开审批队列")
+	}
+	notificationCenterFor(a).Close()
+	a.openPalette()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	var notificationCommand liveSearchRow
+	for _, row := range liveQuickRows(a, lc) {
+		if row.key == "quick:notifications" {
+			notificationCommand = row
+		}
+	}
+	liveExecuteRow(a, lc, notificationCommand)
+	tt.Frame()
+	if a.page.Peek() != 1 || !notificationCenterFor(a).IsOpen() || inbox.showApprovals.Peek() {
+		t.Fatal("通知命令错误打开审批或设置页面")
+	}
+	notificationCenterFor(a).Close()
+	if !liveLocateHit(a, lc, liveSearchHit{Kind: "approval", ID: "approval-fixture", ProjectID: strPtr("project-fixture")}) ||
+		!inbox.showApprovals.Peek() || inbox.focusApprovalID.Peek() != "approval-fixture" || a.page.Peek() != 1 {
+		t.Fatal("审批命中未按编号打开已有浮层")
+	}
+	inbox.setNotifFilter("unread")
+	inbox.setNotifScope(lc, "project")
+	if !liveLocateHit(a, lc, liveSearchHit{Kind: "notification", ID: "notification-fixture"}) ||
+		inbox.showApprovals.Peek() || !notificationCenterFor(a).IsOpen() || a.page.Peek() != 1 {
+		t.Fatal("通知命中未切回通知浮层")
+	}
+	inbox.mu.Lock()
+	unfiltered := inbox.notifScope == "" && inbox.notifFilter == "all"
+	inbox.mu.Unlock()
+	if !unfiltered {
+		t.Fatal("全局通知命中仍受旧筛选限制")
+	}
+
+	notificationCenterFor(a).Close()
+	if err := shortcutStoreFor(a).SetBinding(shortcutActionOpenPalette, ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyK}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyK)
+	if a.palette.Peek() {
+		t.Fatal("修改绑定后旧 Ctrl+K 仍打开搜索")
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyK)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	if !a.palette.Peek() || !tt.Focused(p08SearchLabel) {
+		t.Fatal("自定义绑定没有打开并聚焦实时搜索")
+	}
+}
+
+func TestLiveSearchRejectsOldProjectSelectionAndHidesInternalTitles(t *testing.T) {
+	const internalID = "73716079-0e55-47e0-b6c4-3aa25bd9d179"
+	if got := liveSearchSessionTitle(liveSession{ID: internalID, Title: internalID, Role: "planner"}); got != "未命名会话" {
+		t.Fatalf("会话名称暴露内部编号：%q", got)
+	}
+	if got := liveSearchHitTitle(liveSearchHit{ID: internalID, Kind: "message"}); got != "无正文的消息" {
+		t.Fatalf("无正文消息提示不正确：%q", got)
+	}
+	if got := liveSearchHitTitle(liveSearchHit{Kind: "model", Label: "planner"}); got != "项目统筹" {
+		t.Fatalf("模型角色未使用产品文案：%q", got)
+	}
+
+	a := NewApp()
+	lc := attachLiveClient(a, newSearchTestTransport(), t.TempDir())
+	defer lc.Close()
+	drain := setupLiveTestPost(lc)
+	lc.OpenSession("project-a", "main-a")
+	project := liveSearchProjectNow(lc)
+	st := livePaletteStateFor(a)
+	st.query.Set("命中")
+	st.lastProjectID, st.lastProjectGen = project.id, project.gen
+	st.hits = []liveSearchHit{
+		{ID: internalID, Kind: "session", ProjectID: strPtr("project-b"), Label: internalID},
+		{ID: "node-id", Kind: "node", Label: "未接入节点"},
+	}
+	st.files = []liveFileHit{{RootID: "root-a", Path: "命中.md"}}
+	delete(a.routes.livePages, 16)
+	rows, _, _, _, _ := liveBuildSearchRows(a, lc, st)
+	if len(rows) != 2 || rows[0].label != "未命名会话" || !strings.Contains(rows[0].key, internalID) {
+		t.Fatalf("不应显示占位页或 UUID 标题，也不能丢失内部 ID：%+v", rows)
+	}
+	a.palette.Set(true)
+	lc.OpenSession("project-b", "main-b")
+	liveExecuteRow(a, lc, rows[0])
+	if !a.palette.Peek() || lc.SessionID() != "main-b" || st.notice.Peek() != "项目已切换，请重新选择。" {
+		t.Fatal("切换项目后仍可用旧结果跳会话，或没有重新选择提示")
+	}
+	lc.OpenSession("project-a", "other-a")
+	liveExecuteRow(a, lc, rows[1])
+	if lc.ActivePanelTab() == PaneFiles || !a.palette.Peek() {
+		t.Fatal("离开并返回原项目后仍可用旧文件结果打开文件")
+	}
+	drain()
 }
 
 func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
@@ -313,7 +449,7 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	tt.Frame()
 	liveSearchWaitUntil(t, fmt.Sprintf("empty result notice (q=%q texts=%v)", livePaletteStateFor(a).query.Peek(), tt.Texts()), func() bool {
 		tt.Frame()
-		return strings.Contains(strings.Join(tt.Texts(), "\n"), "没有匹配的服务端结果")
+		return strings.Contains(strings.Join(tt.Texts(), "\n"), "没有匹配的结果")
 	})
 
 	// 2. 分页搜索 + 文件命中
@@ -573,7 +709,8 @@ func TestLiveHistoryPanelPaginationAndSearch(t *testing.T) {
 	}
 }
 
-func TestLiveSearchRealNodeIntegration(t *testing.T) {
+func startLiveSearchNode(t *testing.T) (liveTransport, func(string, string, any, any), string) {
+	t.Helper()
 	cliPath := filepath.Join("..", "..", "services", "mio", "cli.mjs")
 	if _, err := os.Stat(cliPath); err != nil {
 		t.Skipf("real node service cli.mjs not present at %s: %v", cliPath, err)
@@ -593,7 +730,6 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projRoot, "README_SYNTH.md"), []byte("synthetic readme"), 0o644); err != nil {
 		t.Fatalf("write synth file: %v", err)
 	}
-	clientDir := t.TempDir()
 	cfg := filepath.Join(t.TempDir(), "fixture.json")
 	config, err := json.Marshal(map[string]any{"trustedRoots": []string{projRoot}, "workspace": true})
 	if err != nil {
@@ -604,7 +740,7 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	cmd := exec.CommandContext(ctx, "node", cliPath, dataDir, cfg)
 	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token)
@@ -615,10 +751,10 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start services/mio: %v", err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-	}()
+	})
 
 	port := 0
 	scanner := bufio.NewScanner(stdout)
@@ -656,6 +792,11 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 			t.Fatalf("%s: %v", method, err)
 		}
 	}
+	return client, rpc, projRoot
+}
+
+func TestLiveSearchRealNodeIntegration(t *testing.T) {
+	client, rpc, projRoot := startLiveSearchNode(t)
 	var proj liveFileProject
 	rpc("project.create", "", map[string]any{
 		"name": "合成检索项目", "botName": "合成检索工程", "roots": []string{projRoot},
@@ -681,7 +822,7 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	rpc("task.assign", proj.ID, map[string]any{"title": taskTitle, "text": "核对搜索跳转", "criteria": "显示对应详情", "write": false, "originId": mainID}, &task)
 
 	a := NewApp()
-	lc := attachLiveClient(a, client, clientDir)
+	lc := attachLiveClient(a, client, t.TempDir())
 	tt := newLiveTester(a, lc, 1440, 900)
 	defer func() { _ = lc.Close(); tt.Close() }()
 	lc.OpenSession(proj.ID, mainID)
@@ -787,7 +928,7 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	if a.palette.Peek() {
 		tt.KeyPress(0, ui.KeyEscape)
 	}
-	typeQuery("README_SYNTH", "[FORBIDDEN] FORBIDDEN: 缺少项目授权")
+	typeQuery("README_SYNTH", "没有访问权限。")
 	if tt.HasText("README_SYNTH.md") {
 		t.Fatal("撤权后搜索仍显示文件结果")
 	}
@@ -799,58 +940,28 @@ func TestLiveSearchCapture231(t *testing.T) {
 		t.Skip("MIO_CAPTURE_231 not set")
 	}
 
+	client, rpc, _ := startLiveSearchNode(t)
+	rpc("session.topic", "", map[string]any{"title": "每周整理"}, nil)
+	rpc("session.topic", "", map[string]any{"title": "读书笔记"}, nil)
+	var proj liveFileProject
+	rpc("project.create", "", map[string]any{"name": "示例项目", "botName": "资料整理", "permissions": []string{}}, &proj)
+
 	a := NewApp()
-	ft := newSearchTestTransport()
-	ft.sessionList = func(_ string, _ map[string]any) (any, error) {
-		return map[string]any{
-			"items": []liveSession{
-				{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
-				{ID: "sess_s3", ProjectID: strPtr("proj_demo"), Title: "服务端检索与定位", Role: "planner", Revision: 2},
-			},
-			"next": nil,
-		}, nil
-	}
-	ft.searchFn = func(_ string, _ map[string]any) (any, error) {
-		return map[string]any{
-			"items": []liveSearchHit{
-				{Kind: "session", ID: "sess_s3", ProjectID: strPtr("proj_demo"), Label: "服务端检索与定位会话", Revision: 2},
-				{Kind: "message", ID: "msg_s3", ProjectID: strPtr("proj_demo"), SessionID: strPtr("sess_s3"), Label: "已接入 services/mio search 与分页游标", Revision: 1},
-				{Kind: "task", ID: "task_231", ProjectID: strPtr("proj_demo"), SessionID: strPtr("sess_s3"), Label: "#231 全局搜索与历史定位", Revision: 1},
-			},
-			"next": nil,
-		}, nil
-	}
-	ft.searchFiles = func(_ string, _ map[string]any) (any, error) {
-		return map[string]any{
-			"items": []liveFileHit{
-				{RootID: "root_1", Path: "apps/desktop/live_search.go", Size: 14200},
-			},
-			"truncated": false,
-		}, nil
-	}
-
-	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
-	lc.OpenSession("proj_demo", "sess_s3")
-	lc.SetActivePanelTab(PaneHistory)
-
+	lc := attachLiveClient(a, client, t.TempDir())
 	tt := newLiveTester(a, lc, 1440, 900)
-	defer func() {
-		_ = lc.Close()
-		tt.Close()
-	}()
-
-	a.openPalette()
-	tt.Frame()
-	st := livePaletteStateFor(a)
-	st.query.Set("231")
-	liveRunSearch(lc, st, "231", "", 1, false)
-	liveSearchWaitUntil(t, "capture results ready", func() bool {
+	defer func() { _ = lc.Close(); tt.Close() }()
+	lc.Refresh()
+	liveSearchWaitUntil(t, "等候合成会话和命令契约", func() bool {
 		tt.Frame()
-		txt := strings.Join(tt.Texts(), "\n")
-		return strings.Contains(txt, "服务端检索与定位会话") && strings.Contains(txt, "live_search.go")
+		snap := lc.Snapshot()
+		return snap.Status.Connected && snap.Status.ContractLoaded && len(snap.Sessions) >= 3 && tt.HasText("资料整理")
 	})
+	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if !tt.Focused(p08SearchLabel) || livePaletteStateFor(a).query.Peek() != "" || !tt.HasText("审批队列") || !tt.HasText("版本与更新") || !tt.HasText("读书笔记") {
+		t.Fatalf("空搜索未加载真实快捷入口或合成会话：%q", tt.Texts())
+	}
 
 	img := tt.Image()
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
