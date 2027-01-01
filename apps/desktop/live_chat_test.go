@@ -390,8 +390,8 @@ func TestLiveUnwiredPageAndRenderScreenshot(t *testing.T) {
 		t.Fatalf("expected cmd:new-bot to route to page 12, got %d", a.Page())
 	}
 	shortcutRunCommand(a, "cmd:settings")
-	if a.Page() != 7 {
-		t.Fatalf("expected cmd:settings to route to page 7, got %d", a.Page())
+	if a.Page() != prefsPage {
+		t.Fatalf("expected cmd:settings to route to prefsPage, got %d", a.Page())
 	}
 
 	// Verify client appearance persistence under MIO_CLIENT_DIR in live mode.

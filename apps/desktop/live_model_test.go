@@ -666,8 +666,11 @@ func TestLiveModelPrivateScopeKeepsEmptyProjectAndMatchesSession(t *testing.T) {
 	a, lc := newLiveModelTestApp(t, rpc)
 	tt, cleanup := newLiveModelTester(a, lc, true, 1440, 900)
 	defer cleanup()
-	if err := tt.Click("设置"); err != nil || a.page.Peek() != 7 {
-		t.Fatalf("private chat settings entry: %v", err)
+	if err := tt.Click("设置"); err != nil || a.page.Peek() != prefsPage {
+		t.Fatalf("private chat settings entry: page=%d, err=%v", a.page.Peek(), err)
+	}
+	if err := tt.Click("角色与推理"); err != nil || a.page.Peek() != 7 {
+		t.Fatalf("role settings entry: page=%d, err=%v", a.page.Peek(), err)
 	}
 	st := liveModelStateOf(a, lc)
 	waitForModelLoaded(t, st, tt, func() bool {

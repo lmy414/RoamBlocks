@@ -19649,6 +19649,11 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "localCollection": {
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -19680,6 +19685,11 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "localCollectionAvailable": {
+            "enum": [
+              true
             ]
           }
         },
@@ -19782,6 +19792,11 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 9007199254740991
+                    },
+                    "localCollection": {
+                      "enum": [
+                        true
+                      ]
                     }
                   },
                   "required": [
@@ -19813,6 +19828,11 @@
                   {
                     "type": "null"
                   }
+                ]
+              },
+              "localCollectionAvailable": {
+                "enum": [
+                  true
                 ]
               }
             },
@@ -19867,6 +19887,11 @@
           },
           "reply": {
             "type": "boolean"
+          },
+          "localCollection": {
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -19963,6 +19988,11 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "localCollection": {
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -20070,6 +20100,11 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "localCollection": {
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -20145,6 +20180,11 @@
           },
           "reply": {
             "type": "boolean"
+          },
+          "localCollection": {
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -20243,6 +20283,11 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "localCollection": {
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -20350,6 +20395,11 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "localCollection": {
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
