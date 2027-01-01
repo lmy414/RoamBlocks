@@ -528,7 +528,11 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 			}
 		}
 		if err != nil {
+			st.detailGen++
 			st.activeTask = nil
+			st.activeSteps = nil
+			st.activeProgress = nil
+			st.activeDeliveries = nil
 			st.lastError = formatLiveError(err)
 		} else {
 			st.activeTask = &task
@@ -557,7 +561,7 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 
 	sessID := lc.SessionID()
 	if sessID != "" {
-		lc.Call("task.progress", "", map[string]any{"sessionId": sessID, "taskId": taskID}, "", func(raw json.RawMessage, err error) {
+		lc.Call("task.progress", lc.ProjectID(), map[string]any{"sessionId": sessID, "taskId": taskID}, "", func(raw json.RawMessage, err error) {
 			st.mu.Lock()
 			if gen != st.detailGen {
 				st.mu.Unlock()

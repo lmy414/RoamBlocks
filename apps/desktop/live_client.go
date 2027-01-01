@@ -171,6 +171,7 @@ type liveClient struct {
 	eventsStarted     bool
 	postMain          func(func())
 	projectID         string
+	projectGen        uint64
 	sessionID         string
 	activePanelTab    string
 	lastSeq           int64
@@ -624,6 +625,7 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	lc.projectID = projectID
 	lc.sessionID = sessionID
 	if prevProj != projectID {
+		lc.projectGen++
 		lc.sessions = nil
 		lc.sessNext = nil
 		lc.sessLoadingMore = false

@@ -93,10 +93,18 @@ func notificationToggle(a *App) {
 		return
 	}
 	c := notificationCenterFor(a)
-	if lc := liveFor(a); lc != nil && !c.IsOpen() {
+	if c.IsOpen() {
+		c.Close()
+		return
+	}
+	openNotifications(a)
+}
+
+func openNotifications(a *App) {
+	if lc := liveFor(a); lc != nil {
 		liveInboxStateFor(a, lc).showApprovals.Set(false)
 	}
-	c.ToggleOpen()
+	notificationCenterFor(a).Open()
 }
 
 // notificationBellButton 是顶栏的通知入口按钮，右上角显示未读角标。

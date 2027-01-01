@@ -686,5 +686,5 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draft *ui.Si
 }
 
 func liveHistoryPanelDraw(a *App) {
-	livePaginatedHistoryPanelDraw(a)
+	liveHistorySearchPanelDraw(a)
 }
