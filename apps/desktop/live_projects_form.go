@@ -228,9 +228,6 @@ func (f *liveProjectForm) projectChanges() (map[string]any, string) {
 	}
 	p := f.project
 	creating := p.ID == ""
-	if creating && f.root == "" {
-		return nil, "请选择项目目录"
-	}
 	changes := map[string]any{}
 	if creating || name != p.Name {
 		changes["name"] = name
@@ -244,7 +241,8 @@ func (f *liveProjectForm) projectChanges() (map[string]any, string) {
 	if creating || avatar != p12NormalizeAvatar(p.Avatar) {
 		changes["avatar"] = avatar
 	}
-	if f.rootEdit || creating {
+	// Only a picker receipt changes roots. A new project without one uses the service default.
+	if f.rootEdit {
 		roots := []string{f.root}
 		if len(p.Roots) > 1 {
 			roots = append(roots, p.Roots[1:]...)

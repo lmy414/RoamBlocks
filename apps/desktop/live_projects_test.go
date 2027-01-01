@@ -385,6 +385,33 @@ func newLiveProjectsScenario(t *testing.T, rpc *fakeProjectsTransport, w, h floa
 	return a, lc, tr
 }
 
+func TestLiveProjectsCreateWithoutDirectoryOpensMainChat(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	a, lc, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	liveProjectsClick(t, tr, "新建 Bot")
+	liveProjectsType(t, tr, "Bot 名称", "样例聊天 Bot")
+	liveProjectsType(t, tr, "项目名称", "样例聊天项目")
+	liveProjectsClick(t, tr, "创建 Bot")
+	liveProjectsClick(t, tr, "项目主聊")
+	waitCond(t, tr, liveProjectsWait, func() bool {
+		return a.Page() == 1 && lc.ProjectID() == "proj-1" && lc.SessionID() == "sess-proj-1-main"
+	}, "open the main chat of the project created without a directory")
+
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if len(rpc.projects) != 1 || len(rpc.projects[0].Roots) != 0 || len(rpc.writes) != 1 {
+		t.Fatal("expected exactly one project created without roots")
+	}
+	if _, sent := rpc.writes[0]["roots"]; sent {
+		t.Fatal("create without directory should leave roots to the service default")
+	}
+	for _, call := range rpc.calls {
+		if call == "project.pickRoot" {
+			t.Fatal("creating without directory should not open the picker")
+		}
+	}
+}
+
 func TestLiveProjectsCreateUsesPickerAndServerDefaults(t *testing.T) {
 	rpc := newFakeProjectsTransport()
 	_, _, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
@@ -392,8 +419,6 @@ func TestLiveProjectsCreateUsesPickerAndServerDefaults(t *testing.T) {
 	liveProjectsClick(t, tr, "新建 Bot")
 	liveProjectsType(t, tr, "Bot 名称", "样例工程 Bot")
 	liveProjectsType(t, tr, "项目名称", "样例工程")
-	liveProjectsClick(t, tr, "创建 Bot")
-	waitUntilText(t, tr, "请选择项目目录", liveProjectsWait)
 
 	root := filepath.Join(t.TempDir(), "sample")
 	rpc.mu.Lock()
@@ -425,6 +450,9 @@ func TestLiveProjectsCreateUsesPickerAndServerDefaults(t *testing.T) {
 	defer rpc.mu.Unlock()
 	if len(rpc.projects) != 1 || rpc.projects[0].Name != "样例工程" || rpc.projects[0].BotName != "样例工程 Bot" {
 		t.Fatalf("wrong created project: %+v", rpc.projects)
+	}
+	if roots := rpc.projects[0].Roots; len(roots) != 1 || roots[0] != root {
+		t.Fatal("the picker receipt was not retained after cancellation and retry")
 	}
 	if len(rpc.writes) != 2 || rpc.keys[0] != rpc.keys[1] {
 		t.Fatalf("unchanged retry did not reuse the write key: %d writes", len(rpc.writes))
