@@ -167,7 +167,7 @@ go mod verify
 | `shell.go`、`pane_resize_test.go`、`docs/右栏宽度调整.md` | 右侧工具栏分隔线拖动调宽（`280..720px`）与独立偏好保存 | #212 |
 | `live_projects.go`、`docs/实时项目与会话.md` | 项目与会话服务接线。正式选根和权限另见 [项目目录绑定](docs/项目目录绑定.md) | #213 |
 | `gen_icon.go`、`rsrc_windows_*.syso`、`docs/应用图标.md` | Windows 可执行文件、任务栏与窗口多尺寸 Mio 应用图标 | #214 |
-| `docs/第三阶段试用指南.md` | 第三阶段一键启动、`MIO_PORT`/`MIO_TOKEN`、`MIO_CONFIG` 与试用流程 | #236 |
+| `docs/第三阶段试用指南.md` | 正式安装与本机使用、候选验收及开发联调入口 | #236 |
 | `go.mod`、`go.sum`、`docs/` | 模块声明、同仓 MyGo 替换、页面与公共说明 | #57 至 #82 |
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
