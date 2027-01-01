@@ -2,7 +2,7 @@
 
 ## 开始前
 
-使用 Windows AMD64、Python 3.13、Go 1.27.3 和本机锁定的 Node 26.15.1。将锁定的 Node 所在目录放在 `PATH` 首位，保留同发行版的 `LICENSE`。Go 模块缓存须已具备所需版本。脚本不下载运行依赖。
+使用 Windows AMD64、Python 3.13、Go 1.27.3 和本机锁定的 Node 26.15.1。将锁定的 Node 所在目录放在 `PATH` 首位，保留同发行版的 `LICENSE`。Go 模块缓存须已具备 `go.mod` 和 `go.sum` 锁定的版本。脚本不下载运行依赖。
 
 在 GitHub 核对本次放行的完整 SHA、对应 PR 的审查和 CI。确认新版启动器、`cmd/mio-setup` 和本脚本都已合入。更新本仓库的 `origin/main`，从该 SHA 新建干净的 detached worktree。脚本核对工作树、`origin/main` 和本仓库 HTTPS 远端 `refs/heads/main`。它不能代替人工核对审查或 CI，也不会替你变更 Git 引用。
 
@@ -15,12 +15,16 @@
 在独立工作树执行。示例以 Git Bash 为入口，变量均在本机设置。`OUT` 是尚不存在的版本目录，其父目录须存在且与工作树、私钥目录分开。临时构建和结果使用同一磁盘，建议预留 2 GiB 空间并使用本机短路径。
 
 ```bash
-export GOWORK=off GOTOOLCHAIN=local GOPROXY=off CGO_ENABLED=0 GOMAXPROCS=2 GOFLAGS=-mod=readonly
+export GOMODCACHE="$(go env GOMODCACHE)"
+# 可选：复用已经存在的本机编译缓存。否则在临时构建目录新建缓存。
+# export GOCACHE="$(go env GOCACHE)"
 python -B scripts/mio-windows-release.py build \
   --commit "$REVIEWED_SHA" --version 1.0.0 --out "$OUT" \
   --notes-file "$NOTES_FILE" --key-file "$KEY_FILE" --public-key "$PUBLIC_KEY" \
   --npm-modules "$PINNED_NPM_MODULES" --browser "$MIO_BROWSER"
 ```
+
+缓存变量必须指向已存在、无重定向的本机绝对目录。构建子进程固定 `GOENV=off`、`GOPROXY=off`、`GOVCS=*:off` 和 `GOFLAGS=-mod=readonly`。除两个缓存路径外，不接受外部 Go 设置。模块缺失或校验失败时停止。
 
 构建下一版时只递增末位，例如改成 `--version 1.0.1`，并追加 `--previous "$CHANNEL/latest"`。每次使用新的 `OUT`。脚本会验签上一版，再检查版本号。
 
@@ -53,7 +57,9 @@ python -B scripts/mio-windows-release.py promote \
 - [构建脚本](../../../scripts/mio-windows-release.py)的 `SOURCES` 以主线 `99348fb` 的 `services/mio/configured.mjs`、`contract.mjs` 和 `workspace/cdp.mjs` 为服务入口，包含目录选择、任务路径及浏览器依赖。包内启动器分发托管脚本和全量受信桥接文件。安装器继续从同仓库的本地设置定位现有 Pi 包及模型文件，构建不读取也不打包它们。`MIO_TERMINAL` 不作输入，原生工具总是重编。
 - `build_go` 复用应用现有 [Mio 图标资源](应用图标.md)，禁用开发路径和自动 VCS 嵌入。安装器 GUI 桩和控制台 CLI 注入同一公钥标识 `MIO_RELEASE_ED25519_V1:<Base64>`。脚本只调用安装器自带的 `sign`、`build` 和 `verify`。源码提交明记在签名清单中。
 - `copy_runtime` 保留 Node、Chromium、`ws` 和 `diff` 的发行许可。`build_go` 随包收集 Mio、MyGo、着色器、Kubai Line 图标、Go 工具链及实际链接 Go 模块的许可和声明。浏览器只收运行白名单中的文件，不收 `debug.log` 或已有浏览器数据。
-- Windows 上运行 `python -B scripts/mio-windows-release.test.py`。覆盖 Git 来源拒绝、打包 ZIP 和内容、版本递增、摘要错误，以及提升失败时旧源保留。另用 `99348fb` 导出的服务和重编工具实测包内启动器 `--help`、契约 `--check`、仅 `127.0.0.1` 的托管 API、Headless Shell CDP 和 ZIP CRC。原生桌面与工具模块的 `go test -count=1 ./...`、`go vet ./...` 和 `go build` 通过。
+- Windows 上运行 `python -B scripts/mio-windows-release.test.py`。覆盖 Git 来源拒绝、Go 离线缓存和环境隔离、打包 ZIP 和内容、版本递增、摘要错误，以及提升失败时旧源保留。另用 `99348fb` 导出的服务和重编工具实测包内启动器 `--help`、契约 `--check`、仅 `127.0.0.1` 的托管 API、Headless Shell CDP 和 ZIP CRC。原生桌面与工具模块的 `go test -count=1 ./...`、`go vet ./...` 和 `go build` 通过。
+
+补测使用已合入的 `d57a1f5`。用 `go env GOMODCACHE` 取得模块缓存后，离线模块校验、桌面和原生工具编译均通过。新启动器运行到本机工作现场 API。Pi 不可用和桌面子进程用合成夹具模拟。
 
 本单不改界面，不操作正式桌面，不用正式签名私钥，不生成或提升正式稳定源。本单未跑正式安装器的签名、组包和更新切换联测。真实 Pi 模型继承、安装和更新切换由集成验收验证。回退代码时只回退本单提交，保留已验证版本的更新源、安装状态和业务数据。
 

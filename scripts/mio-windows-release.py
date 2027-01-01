@@ -279,9 +279,31 @@ def pe(path, *, subsystem=None, resource=False):
             require(any(f.read(40)[:8] == b".rsrc\0\0\0" for _ in range(count)), "桌面程序缺少 Windows 图标资源")
 
 
+def go_cache(name):
+    value = os.environ.get(name)
+    require(value and Path(value).is_absolute(), f"{name} 必须是已存在的本机缓存目录绝对路径")
+    try:
+        return plain(Path(value), directory=True)
+    except (OSError, ReleaseError) as error:
+        raise ReleaseError(f"{name} 须为已存在且无重定向的本机缓存目录") from error
+
+
+def go_build_env(scratch):
+    # Preserve only explicitly selected caches. GOENV, GOPATH, GOFLAGS and all
+    # other inherited Go settings stay out of the release build.
+    modules = go_cache("GOMODCACHE")
+    if "GOCACHE" in os.environ:
+        build_cache = go_cache("GOCACHE")
+    else:
+        build_cache = scratch / "go-cache"
+        build_cache.mkdir(exist_ok=True)
+    return dict(child_env(), GOWORK="off", GOTOOLCHAIN="local", GOOS="windows", GOARCH="amd64", CGO_ENABLED="0",
+                GOPROXY="off", GOSUMDB="off", GOVCS="*:off", GOMAXPROCS="2", GOFLAGS="-mod=readonly", GOENV="off",
+                GOTMPDIR=str(scratch), GOMODCACHE=str(modules), GOCACHE=str(build_cache))
+
+
 def build_go(source, scratch, payload, public):
-    env = dict(child_env(), GOWORK="off", GOTOOLCHAIN="local", GOOS="windows", GOARCH="amd64", CGO_ENABLED="0",
-               GOPROXY="off", GOSUMDB="off", GOMAXPROCS="2", GOFLAGS="-mod=readonly", GOENV="off", GOTMPDIR=str(scratch))
+    env = go_build_env(scratch)
     require(run(["go", "env", "GOVERSION"], source, "读取 Go 版本", env=env).strip() == GO_VERSION.encode(), "Go 版本不符")
     desktop = "apps/desktop"
     native = f"{SERVICE}/workspace/native"

@@ -85,6 +85,40 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             mio.archive_payload(payload, first)
 
+    def test_go_build_env_uses_only_checked_cache_overrides(self):
+        modules, artifacts = self.root / "modules", self.root / "artifacts"
+        modules.mkdir()
+        artifacts.mkdir()
+        untrusted = {
+            "GOPATH": "ignored", "GOENV": "ignored", "GOFLAGS": "-mod=vendor", "GOPROXY": "ignored",
+            "GOSUMDB": "ignored", "GOTOOLCHAIN": "auto", "GOWORK": "ignored", "GOEXPERIMENT": "ignored",
+        }
+        with patch.dict(mio.os.environ, dict(untrusted, GOMODCACHE=str(modules), GOCACHE=str(artifacts)), clear=True):
+            env = mio.go_build_env(self.root)
+            self.assertEqual(env["GOMODCACHE"], str(modules))
+            self.assertEqual(env["GOCACHE"], str(artifacts))
+            self.assertEqual({key: env[key] for key in ("GOENV", "GOFLAGS", "GOPROXY", "GOSUMDB", "GOVCS", "GOTOOLCHAIN", "GOWORK")},
+                             {"GOENV": "off", "GOFLAGS": "-mod=readonly", "GOPROXY": "off", "GOSUMDB": "off",
+                              "GOVCS": "*:off", "GOTOOLCHAIN": "local", "GOWORK": "off"})
+            self.assertNotIn("GOPATH", env)
+            self.assertNotIn("GOEXPERIMENT", env)
+        with patch.dict(mio.os.environ, {"GOMODCACHE": str(modules)}, clear=True):
+            expected = self.root / "go-cache"
+            self.assertEqual(mio.go_build_env(self.root)["GOCACHE"], str(expected))
+            self.assertTrue(expected.is_dir())
+
+    def test_go_build_env_rejects_invalid_cache_directories(self):
+        regular = self.root / "file"
+        regular.touch()
+        for invalid in (None, "modules", str(self.root / "missing"), str(regular)):
+            supplied = {"GOMODCACHE": invalid} if invalid is not None else {}
+            with self.subTest(cache=invalid), patch.dict(mio.os.environ, supplied, clear=True):
+                with self.assertRaisesRegex(mio.ReleaseError, "GOMODCACHE"):
+                    mio.go_build_env(self.root)
+        with patch.dict(mio.os.environ, {"GOMODCACHE": str(self.root), "GOCACHE": str(regular)}, clear=True):
+            with self.assertRaisesRegex(mio.ReleaseError, "GOCACHE"):
+                mio.go_build_env(self.root)
+
     def test_increment(self):
         mio.check_next("1.0.0", None)
         mio.check_next("1.0.2", "1.0.1")
