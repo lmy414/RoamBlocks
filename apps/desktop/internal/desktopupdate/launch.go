@@ -96,8 +96,10 @@ func (m *Manager) env(id string) []string {
 		env = append(env, item)
 	}
 	data := filepath.Join(filepath.Dir(filepath.Dir(m.root)), "Mio")
+	// Match the ordinary Pi-managed launcher. The trial service-data archive
+	// may contain queued messages and must never be reopened by live Pi.
 	return append(env, InstallRootEnv+"="+m.root, StartIDEnv+"="+id,
-		"MIO_DATA_DIR="+filepath.Join(data, "service-data"), "MIO_CLIENT_DIR="+filepath.Join(data, "client"),
+		"MIO_DATA_DIR="+filepath.Join(data, "service-pi-v1"), "MIO_CLIENT_DIR="+filepath.Join(data, "client"),
 		"MIO_PI_ROOT="+m.rec.Paths.PiRoot, "MIO_PI_MODELS="+m.rec.Paths.PiModels)
 }
 
