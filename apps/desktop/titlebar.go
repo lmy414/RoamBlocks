@@ -36,8 +36,6 @@ type titlebarKey struct {
 	rev        uint64
 	page       int
 	systemDark bool
-	maximized  bool
-	active     bool
 }
 
 func titlebarMaximizedSignal(a *App) *ui.Signal[bool] {
@@ -99,8 +97,6 @@ func drawWindowTitleBar(a *App, actions *windowTitleBarActions) {
 			rev:        rev,
 			page:       a.Page(),
 			systemDark: dark,
-			maximized:  maxSig.Get(),
-			active:     winActive.Get(),
 		}
 	}, func(key titlebarKey) {
 		appearanceSetActive(st)
@@ -108,10 +104,6 @@ func drawWindowTitleBar(a *App, actions *windowTitleBarActions) {
 			st.setSystemLight(!key.systemDark)
 		}
 		light, p := titlebarPalette(a)
-		fg := p.Ink
-		if !key.active {
-			fg = p.Muted
-		}
 
 		onMinimize := func() {
 			if actions != nil && actions.minimize != nil {
@@ -141,6 +133,13 @@ func drawWindowTitleBar(a *App, actions *windowTitleBarActions) {
 			}
 		}
 
+		fgColor := func() s.Color {
+			if !winActive.Get() {
+				return p.Muted
+			}
+			return p.Ink
+		}
+
 		ui.Row().DragWindow().Style(s.Of(
 			s.Width(s.Fill),
 			s.Height(desktopTitleBarHeight),
@@ -162,43 +161,63 @@ func drawWindowTitleBar(a *App, actions *windowTitleBarActions) {
 					s.Font(kitFontSans),
 					s.FontSize(kitFont(kitSizeCaption)),
 					s.FontWeight(s.Medium),
-					s.TextColor(fg),
 					s.NoWrap(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(fgColor()) }),
 				)
 			})
 
 			ui.Spacer()
 
-			titlebarCaptionButton("最小化", "minus", 14, fg, p.Hover(), onMinimize)
-			maxIcon, maxLabel := "square", "最大化"
-			if key.maximized {
-				maxIcon, maxLabel = "copy", "还原"
+			titlebarCaptionButton("最小化", p.Hover(), p.Active(), onMinimize, func() {
+				ui.Dynamic(func() { icon("minus", 14, fgColor()) })
+			})
+			maxLabel := func() string {
+				if maxSig.Get() {
+					return "还原"
+				}
+				return "最大化"
 			}
-			titlebarCaptionButton(maxLabel, maxIcon, 12, fg, p.Hover(), onToggleMax).MaximizeButton()
+			titlebarCaptionButton(maxLabel, p.Hover(), p.Active(), onToggleMax, func() {
+				ui.Dynamic(func() {
+					name := "square"
+					if maxSig.Get() {
+						name = "copy"
+					}
+					icon(name, 12, fgColor())
+				})
+			}).MaximizeButton()
 
 			closeHover := s.Hex("#C42B1C")
+			closePressed := s.Hex("#B02518")
 			if light {
 				closeHover = s.RGBA(232, 17, 35, 0.16)
+				closePressed = s.RGBA(232, 17, 35, 0.24)
 			}
-			titlebarCaptionButton("关闭", "x", 14, fg, closeHover, onClose)
+			titlebarCaptionButton("关闭", closeHover, closePressed, onClose, func() {
+				ui.Dynamic(func() { icon("x", 14, fgColor()) })
+			})
 		})
 	}, func(x, y titlebarKey) bool { return x == y })
 }
 
-func titlebarCaptionButton(label, iconName string, iconSize float32, fg, hoverBg s.Color, onClick func()) ui.Element {
-	btn := ui.Row().Style(s.Of(
+func titlebarCaptionButton[V ui.StringValue](label V, hoverBg, pressedBg s.Color, onClick func(), children func()) ui.Element {
+	btn := ui.Button("").Style(s.Of(
 		s.Width(titlebarButtonWidth),
 		s.Height(desktopTitleBarHeight),
+		s.Padding(0),
+		s.Radius(0),
 		s.NoShrink(true),
 		s.Direction(s.Horizontal),
 		s.Align(s.Center),
 		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.BorderColor(s.Transparent),
 		s.Cursor(s.CursorPointer),
 		shellHoverMotion,
 		s.Hover(s.Background(hoverBg)),
-	)).Label(label).Role(ui.RoleButton).Focusable().OnClick(onClick)
-	btn.Children(func() {
-		icon(iconName, iconSize, fg)
-	})
+		s.Pressed(s.Background(pressedBg)),
+	)).Label(label).OnClick(onClick)
+	btn.Children(children)
 	return btn
 }

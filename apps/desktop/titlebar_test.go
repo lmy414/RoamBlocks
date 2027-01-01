@@ -89,7 +89,21 @@ func TestTitleBarControlsAndDrag(t *testing.T) {
 		t.Errorf("expected TitleBarDoubleClicks > 0 after double-clicking titlebar")
 	}
 
-	// 点击三枚实用按钮并验证最大化/还原状态切换。
+	// 点击三枚实用按钮并验证最大化/还原状态切换，且节点 ID 在焦点与状态变化时保持稳定（供 UIA Invoke 复用句柄）。
+	origMaxID := maxInfo.ID
+	origMinID := minInfo.ID
+	origCloseID := closeInfo.ID
+	tt.SetFocused(false)
+	tt.Frame()
+	if info, ok := tt.AccessNamed("最大化"); !ok || info.ID != origMaxID {
+		t.Errorf("maximize ID changed when window unfocused: got=%d want=%d ok=%v", info.ID, origMaxID, ok)
+	}
+	tt.SetFocused(true)
+	tt.Frame()
+	if info, ok := tt.AccessNamed("最大化"); !ok || info.ID != origMaxID {
+		t.Errorf("maximize ID changed when window refocused: got=%d want=%d ok=%v", info.ID, origMaxID, ok)
+	}
+
 	tt.Click("最小化")
 	if minCalls != 1 {
 		t.Errorf("minCalls = %d, want 1", minCalls)
@@ -99,12 +113,30 @@ func TestTitleBarControlsAndDrag(t *testing.T) {
 		t.Errorf("maxCalls = %d maximized = %v, want 1 / true", maxCalls, maxSig.Peek())
 	}
 	tt.Frame()
-	if _, ok := tt.AccessNamed("还原"); !ok {
-		t.Errorf("expected 还原 label after maximize")
+	restoreInfo, ok := tt.AccessNamed("还原")
+	if !ok {
+		t.Fatalf("expected 还原 label after maximize")
+	}
+	if restoreInfo.ID != origMaxID {
+		t.Errorf("maximize/restore ID changed across toggle: got=%d want=%d", restoreInfo.ID, origMaxID)
+	}
+	if info, ok := tt.AccessNamed("最小化"); !ok || info.ID != origMinID {
+		t.Errorf("minimize ID changed: got=%d want=%d ok=%v", info.ID, origMinID, ok)
+	}
+	if info, ok := tt.AccessNamed("关闭"); !ok || info.ID != origCloseID {
+		t.Errorf("close ID changed: got=%d want=%d ok=%v", info.ID, origCloseID, ok)
 	}
 	tt.Click("还原")
 	if maxCalls != 2 || maxSig.Peek() {
 		t.Errorf("maxCalls = %d maximized = %v, want 2 / false", maxCalls, maxSig.Peek())
+	}
+	tt.Frame()
+	if err := tt.Focus("最大化"); err != nil {
+		t.Fatalf("focus maximize button: %v", err)
+	}
+	tt.Key(0, ui.KeySpace)
+	if maxCalls != 3 || !maxSig.Peek() {
+		t.Errorf("space key on maximize button: maxCalls=%d maximized=%v, want 3 / true", maxCalls, maxSig.Peek())
 	}
 	tt.Click("关闭")
 	if closeCalls != 1 {
