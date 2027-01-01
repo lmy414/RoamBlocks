@@ -246,6 +246,26 @@ func (f *fakeLive226Transport) Call(_ context.Context, method, project string, p
 				visible = append(visible, m)
 			}
 		}
+		if newest, _ := p["newest"].(bool); newest {
+			end := len(visible)
+			if anchor, _ := p["anchorId"].(string); anchor != "" {
+				end = slices.IndexFunc(visible, func(m liveMessage) bool { return m.ID == anchor }) + 1
+				if end == 0 {
+					return &miosvc.Error{Code: "NOT_FOUND", Message: "missing anchor"}
+				}
+			} else if after > 0 {
+				end = min(end, after-1)
+			}
+			start := max(0, end-limit)
+			var next *int64
+			if start > 0 {
+				cursor := int64(start + 1)
+				next = &cursor
+			}
+			page := slices.Clone(visible[start:end])
+			slices.Reverse(page)
+			return encodeOut(map[string]any{"items": page, "next": next})
+		}
 		if after >= len(visible) {
 			return encodeOut(map[string]any{"items": []liveMessage{}, "next": nil})
 		}
