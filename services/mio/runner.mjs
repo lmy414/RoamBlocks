@@ -21,7 +21,15 @@ import {
 	validate,
 } from "./schema.mjs";
 import { encode } from "./store.mjs";
-import { finishTask, head, manualDesktopTask, move, notify, progressFor, requireTaskFileRoot } from "./tasks.mjs";
+import {
+	finishTask,
+	head,
+	manualDesktopTask,
+	move,
+	notify,
+	progressFor,
+	requireTaskFileRoot,
+} from "./tasks.mjs";
 
 const binding = obj(
 	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
@@ -427,7 +435,11 @@ export class Runner {
 		if (saved) {
 			// A path-bound task can read the original outcome after the owner
 			// resumes on the same physical root. This recovery never resubmits it.
-			check(taskFileRoot || saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
+			check(
+				taskFileRoot || saved.grantVersion === (project?.grantVersion ?? 0),
+				"原请求授权已变化",
+				"FORBIDDEN",
+			);
 			job.nativeSessionId = session.nativeSessionId;
 			job.history = [];
 			job.memories = [];

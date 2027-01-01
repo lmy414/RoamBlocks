@@ -99,11 +99,7 @@ export function desktopRoots(store, pickRoot, protectedItems) {
 		const saved = get.get(id, path);
 		if (!saved) return undefined;
 		const info = inspect(path);
-		check(
-			info.path === path && saved.identity === info.identity,
-			"目录身份已变化，请重新选择",
-			"FORBIDDEN",
-		);
+		check(info.path === path && saved.identity === info.identity, "目录身份已变化，请重新选择", "FORBIDDEN");
 		return info;
 	};
 	return {

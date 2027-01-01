@@ -204,7 +204,8 @@ test("桌面手工交办和独立审查不启用循环，写入只给明确文�
 });
 
 test("逐文件交办绑定授权版本和物理根，目录重绑不接续历史写入", async (t) => {
-	let choice, online = true;
+	let choice,
+		online = true;
 	const jobs = [];
 	const runtime = {
 		status: () => ({ available: online }),
@@ -246,9 +247,19 @@ test("逐文件交办绑定授权版本和物理根，目录重绑不接续历�
 	let proj = await call("project.create", { ...names(1), roots: [root] });
 	const id = proj.id;
 	const assign = (expectedGrantVersion, key = randomUUID(), error) =>
-		call("task.assign", { ...brief, write: true, paths: ["sample.md"], expectedGrantVersion }, id, key, error);
+		call(
+			"task.assign",
+			{ ...brief, write: true, paths: ["sample.md"], expectedGrantVersion },
+			id,
+			key,
+			error,
+		);
 	const get = (task) => read("task.get", { id: task.id }, id);
-	const state = (task, value) => until(() => get(task), (item) => item.state === value);
+	const state = (task, value) =>
+		until(
+			() => get(task),
+			(item) => item.state === value,
+		);
 	const act = (method, task, params = {}, error) =>
 		call(`task.${method}`, { id: task.id, revision: task.revision, ...params }, id, randomUUID(), error);
 	const bind = async (path) => {
@@ -290,7 +301,10 @@ test("逐文件交办绑定授权版本和物理根，目录重绑不接续历�
 	assert.deepEqual((await get(closed)).paths, ready.paths);
 	online = true;
 	await restart();
-	await until(() => get(queued), (item) => item.reason?.includes("重新选择文件"));
+	await until(
+		() => get(queued),
+		(item) => item.reason?.includes("重新选择文件"),
+	);
 	assert.equal(jobs.length, n);
 	const newTask = await state(await assign(proj.grantVersion), "reviewReady");
 	assert.deepEqual(jobs.at(-1).grant.roots, [other]);
