@@ -1,0 +1,77 @@
+:global(body) {
+  font-family: var(--tone-font-sans);
+  background: var(--tone-bg);
+  color: var(--tone-ink);
+}
+.page {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: 44px minmax(0, 1fr);
+  height: 100dvh;
+  overflow: clip;
+  font: 14px/1.5 var(--tone-font-sans);
+}
+.canvas {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--tone-bg-stage) 96%, var(--tone-ink));
+}
+:global(.dark) .canvas { background: var(--tone-bg); }
+.bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px;
+  user-select: none;
+}
+.bar strong { margin-right: auto; font-size: 15px; letter-spacing: -.02em; font-weight: 600; }
+.bar button svg { width: 18px; height: 18px; }
+.bar button[aria-expanded="false"] { color: var(--tone-ink-muted); }
+.bar button[aria-expanded="true"] { color: var(--tone-ink); }
+.panes {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+.bar, .surface {
+  min-inline-size: 0;
+  overflow: clip;
+  border-radius: var(--tone-radius-lg);
+  background: var(--tone-bg-surface);
+  box-shadow: var(--tone-shadow-sm), 0 0 0 1px var(--tone-grid-line);
+}
+.surface {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.surface[inert] { opacity: 0; }
+.divider { cursor: col-resize; touch-action: none; display: grid; place-items: center; }
+.divider::after {
+  content: '';
+  height: 44px;
+  width: 3px;
+  border-radius: var(--tone-radius-pill);
+  background: var(--tone-ink-muted);
+  opacity: 0;
+}
+.divider:is(:hover, :focus-visible, :active)::after { opacity: .55; }
+.panes[data-dragging="true"] { user-select: none; cursor: col-resize; }
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-tone-motion="instant"])) .panes[data-dragging="false"] {
+    transition: grid-template-columns 190ms var(--tone-ease-out);
+  }
+  :global(html:not([data-tone-motion="instant"])) .surface,
+  :global(html:not([data-tone-motion="instant"])) .divider::after {
+    transition: opacity 125ms var(--tone-ease-out);
+  }
+}
+@media (max-width: 589px) {
+  .bar, .surface { border-radius: 12px; }
+}
+@media (pointer: coarse) {
+  .bar button { min-height: 44px; min-width: 44px; }
+}
