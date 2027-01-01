@@ -15,7 +15,7 @@ Windows amd64 安装包供当前用户使用，不需要管理员权限。安装
 | `%LOCALAPPDATA%/Mio/client/` | 客户端数据。不随应用版本切换，卸载也不会删除。 |
 | `.local/mio-windows-releases/latest/` | 首次安装记录的本机稳定源，只读取 `latest.json` 和 `update.zip`。 |
 
-从仓库的 `.local/mio-windows-releases/<版本>/installer/` 打开安装包。安装器向上找 `.local`，从相邻的 `roam/node_modules/@earendil-works/pi-roam` 和 `pi-roam/models.json` 取得路径。安装记录不保存任何模型配置内容。之后由引导器把这两个路径通过 `MIO_PI_ROOT` 和 `MIO_PI_MODELS` 传给当前版本。
+仅在获准首装时使用[已签发的安装包](../../../docs/工程资产清单.md#版本与安装来源)。安装器向上找 `.local`，从相邻的 `roam/node_modules/@earendil-works/pi-roam` 和 `pi-roam/models.json` 取得路径。安装记录不保存任何模型配置内容。之后由引导器把这两个路径通过 `MIO_PI_ROOT` 和 `MIO_PI_MODELS` 传给当前版本。
 
 稳定入口固定传递 `MIO_DATA_DIR`，与普通托管入口一致。旧试用版的排队消息留在原档，不会交给正式 Pi 模型。首次安装也不会预建或打开业务档案。
 
@@ -71,6 +71,6 @@ go -C apps/desktop build ./...
 MIO_TEST_LARGE_WINDOWS_PACKAGE=1 go -C apps/desktop test -count=1 -run TestLargeWindowsPackage ./internal/desktopupdate
 ```
 
-Windows 已实测签名与篡改拦截、并发准备、正常切换、未就绪与超时回退、上一版手动回退、卸载保留业务数据、临时目录 Shell Link，以及超过 160 MiB 的 ZIP 和约 450 MiB 的解压内容。合成安装确认图在隔离系统桌面截取，选择“否”后正常退出。合成排队消息在安装、启动、升级和回退后保持原样。模拟启动验证升级和回退仍使用同一份新档。临时快捷方式回归覆盖大小写、分隔符、扩展路径、8.3 名称、硬链接、环境变量、错误目标、参数和广告标志。未写真实注册表、桌面、开始菜单或用户设置。正式签名发布、真实模型冷启和正常关闭的跨单联测仍须验证。
+Windows 已实测签名与篡改拦截、并发准备、正常切换、未就绪与超时回退、上一版手动回退、卸载保留业务数据、临时目录 Shell Link，以及超过 160 MiB 的 ZIP 和约 450 MiB 的解压内容。合成安装确认图在隔离系统桌面截取，选择“否”后正常退出。合成排队消息在安装、启动、升级和回退后保持原样。模拟启动验证升级和回退仍使用同一份新档。临时快捷方式回归覆盖大小写、分隔符、扩展路径、8.3 名称、硬链接、环境变量、错误目标、参数和广告标志。未写真实注册表、桌面、开始菜单或用户设置。以上为 #257 的预检范围。正式签发与首装状态见[工程资产清单](../../../docs/工程资产清单.md#版本与安装来源)。站长产品验收另计。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

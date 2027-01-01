@@ -38,10 +38,10 @@
 - `go test -count=1 ./...`：整包通过。
 - `go build -ldflags=-H=windowsgui ./...`：通过。
 - 隔离联调：在独立临时目录启动验收树 `services/mio/cli.mjs`（随机 `MIO_TOKEN`），实测 `Contract`、`service.status`、错误令牌 `UNAUTHENTICATED`、`message.send` 幂等重放与 `CONFLICT`，以及 `Events` 实时订阅首条业务事件（`session.created`），临时目录已清理。
-- 未测项：尚未接入桌面 GUI 页面与真实 `/v1/stream` 终端/浏览器进程（待后续接线单完成）；未在真实 Windows 桌面窗口运行启动器环境注入流程。
+- #208 联调未覆盖桌面 GUI 或真实工具进程。后续接线分别见[实时主聊](实时主聊接入.md)、[受限终端](受限终端接入.md)和[实时浏览器](实时浏览器接入.md)。
 
 ## 回退
 
-- 本单仅新增 `apps/desktop/internal/miosvc/` 与本说明文档，未修改现有 `apps/desktop/*.go` 页面或 `go.mod`/`go.sum`；回退只需删除 `apps/desktop/internal/miosvc/` 与本文件，不影响现有 Demo 与 `-page`/`-capture` 流程。
+- #208 引入传输包，第三阶段真实模式已经依赖它。不要按早期独立模块回退删除该包。正式程序的切版按[更新和回退](Windows安装与版本切换.md#更新和回退)处理。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
