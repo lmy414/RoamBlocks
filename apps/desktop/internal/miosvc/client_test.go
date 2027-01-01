@@ -406,3 +406,54 @@ func TestReadEnvAndFromEnv(t *testing.T) {
 		t.Fatalf("expected error for invalid MIO_PORT")
 	}
 }
+
+func TestPickRootWaitsBeyondOrdinaryHeadersAndStillCancels(t *testing.T) {
+	var release = make(chan struct{})
+	started := make(chan string, 4)
+	_, port := startLocalTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			return
+		}
+		started <- req.Method
+		select {
+		case <-release:
+			io.WriteString(w, `{"result":{"path":null}}`)
+		case <-r.Context().Done():
+		}
+	}))
+	c, err := New(port, strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.http.Transport.(*http.Transport).ResponseHeaderTimeout = 25 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() { done <- c.Call(context.Background(), methodPickRoot, "", nil, "", nil) }()
+	select {
+	case got := <-started:
+		if got != methodPickRoot {
+			t.Fatalf("request method = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("picker request never arrived")
+	}
+	if err := c.Call(context.Background(), "project.list", "", nil, "", nil); err == nil || !strings.Contains(err.Error(), "timeout awaiting response headers") {
+		t.Fatalf("ordinary header timeout = %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("picker stopped waiting before user response: %v", err)
+	default:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := c.Call(ctx, methodPickRoot, "", nil, "", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("picker missed caller deadline: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("picker could not read delayed response: %v", err)
+	}
+}

@@ -21,7 +21,7 @@ import {
 	validate,
 } from "./schema.mjs";
 import { encode } from "./store.mjs";
-import { finishTask, head, move, notify, progressFor } from "./tasks.mjs";
+import { finishTask, head, manualDesktopTask, move, notify, progressFor } from "./tasks.mjs";
 
 const binding = obj(
 	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
@@ -75,6 +75,7 @@ function build(service, kind, item, session, project, model) {
 				)
 			: [],
 		write: kind === "execute" && item.write,
+		...(task && item.paths ? { paths: item.paths } : {}),
 	};
 	const job = {
 		kind,
@@ -399,8 +400,9 @@ export class Runner {
 			);
 			check(
 				kind === "review"
-					? project.loops.improvement && project.permissions.includes("review")
-					: project.loops.development,
+					? (project.loops.improvement || manualDesktopTask(service, item)) &&
+							project.permissions.includes("review")
+					: project.loops.development || manualDesktopTask(service, item),
 				"对应循环未启用",
 				"FORBIDDEN",
 			);
@@ -426,7 +428,12 @@ export class Runner {
 			job.history = [];
 			job.memories = [];
 			job.text = "";
-			job.grant = { roots: project ? rootsFor(service, project.id) : [], permissions: [], write: false };
+			job.grant = {
+				roots: project && job.taskId ? rootsFor(service, project.id) : [],
+				permissions: [],
+				write: false,
+				...(job.taskId && item.paths ? { paths: item.paths } : {}),
+			};
 		}
 		job.attachments = recover ? [] : files(store, item);
 		if (!recover && type === "message") {
