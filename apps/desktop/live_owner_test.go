@@ -219,10 +219,18 @@ func TestLiveOwnerNavigationAndBackToSession(t *testing.T) {
 	for _, target := range []struct {
 		label string
 		page  int
-	}{{"模型设置", 7}, {"用量与预算", 15}, {"外观与快捷键", prefsPage}} {
+		body  string
+	}{
+		{"模型设置", 7, "从 Pi 选择模型，查看会话继承来源。"},
+		{"用量与预算", 15, "查看 Pi 模型、项目用量与预算。"},
+		{"外观与快捷键", prefsPage, ""},
+	} {
 		navClick(t, tt, target.label)
 		if a.Page() != target.page {
 			t.Fatalf("after %s page = %d, want %d", target.label, a.Page(), target.page)
+		}
+		if target.body != "" && !tt.HasText(target.body) {
+			t.Fatalf("%s 未打开实时设置正文", target.label)
 		}
 		if target.page == 15 && !shellStateFor(a).liveBudgetSelected.Peek() {
 			t.Fatal("预算入口未选中预算设置")
