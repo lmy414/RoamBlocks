@@ -13,6 +13,12 @@ import (
 )
 
 func registerTestSentinelPanels(a *App) {
+	a.routes.livePanels[PaneHistory] = func(app *App) {
+		lc := liveFor(app)
+		ui.Text("SENTINEL_HISTORY_"+lc.ProjectID()+"_"+lc.SessionID()).Style(
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+		)
+	}
 	a.routes.livePanels[PaneFiles] = func(app *App) {
 		lc := liveFor(app)
 		ui.Text("SENTINEL_FILES_"+lc.ProjectID()+"_"+lc.SessionID()).Style(
@@ -31,6 +37,9 @@ func registerTestSentinelPanels(a *App) {
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 		)
 	}
+	// Delete PaneBrowser from this test App's independent routes copy so the
+	// unwired-panel assertion stays self-contained even when #225 is wired.
+	delete(a.routes.livePanels, PaneBrowser)
 }
 
 func assertTabChecked(t *testing.T, tt *ui.Tester, label string, want bool) {
@@ -97,8 +106,8 @@ func TestLiveRightPanelSyncWideWindowAndProjectSwitch(t *testing.T) {
 	tt.Frame()
 
 	assertTabChecked(t, tt, "历史", true)
-	if _, ok := tt.Find("刷新"); !ok {
-		t.Fatalf("expected initial live history panel body")
+	if _, ok := tt.Find("SENTINEL_HISTORY_proj-alpha_sess-a1"); !ok {
+		t.Fatalf("expected initial live history sentinel panel body")
 	}
 
 	// Click 文件 tab via a.View() and assert both tab Checked and panel body update.
@@ -109,7 +118,7 @@ func TestLiveRightPanelSyncWideWindowAndProjectSwitch(t *testing.T) {
 	if _, ok := tt.Find("SENTINEL_FILES_proj-alpha_sess-a1"); !ok {
 		t.Fatalf("expected files panel body for projA sessA1")
 	}
-	if _, ok := tt.Find("刷新"); ok {
+	if _, ok := tt.Find("SENTINEL_HISTORY_proj-alpha_sess-a1"); ok {
 		t.Fatalf("stale history panel body still rendered after switching to 文件")
 	}
 
@@ -164,8 +173,8 @@ func TestLiveRightPanelSyncWideWindowAndProjectSwitch(t *testing.T) {
 	}
 	assertTabChecked(t, tt, "历史", true)
 	assertTabChecked(t, tt, "看板", false)
-	if _, ok := tt.Find("刷新"); !ok {
-		t.Fatalf("expected history panel body after project switch")
+	if _, ok := tt.Find("SENTINEL_HISTORY_proj-beta_sess-b1"); !ok {
+		t.Fatalf("expected history sentinel panel body after project switch")
 	}
 	if _, ok := tt.Find("SENTINEL_BOARD_proj-alpha_sess-a2"); ok {
 		t.Fatalf("previous project tool body remained after project switch")
@@ -214,8 +223,8 @@ func TestLiveRightPanelSyncNarrowWindow(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if _, ok := tt.Find("服务端会话"); !ok {
-		t.Fatalf("expected narrow tool sheet history body")
+	if _, ok := tt.Find("SENTINEL_HISTORY_proj-narrow-a_sess-na"); !ok {
+		t.Fatalf("expected narrow tool sheet history sentinel body")
 	}
 
 	// Click 文件 inside narrow tool sheet -> both tab and body must update.
@@ -225,7 +234,7 @@ func TestLiveRightPanelSyncNarrowWindow(t *testing.T) {
 	if _, ok := tt.Find("SENTINEL_FILES_proj-narrow-a_sess-na"); !ok {
 		t.Fatalf("expected narrow sheet files body")
 	}
-	if _, ok := tt.Find("服务端会话"); ok {
+	if _, ok := tt.Find("SENTINEL_HISTORY_proj-narrow-a_sess-na"); ok {
 		t.Fatalf("stale history body remained in narrow tool sheet")
 	}
 
