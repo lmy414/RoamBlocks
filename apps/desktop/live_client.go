@@ -176,6 +176,7 @@ type liveClient struct {
 	lastSeq           int64
 	contract          json.RawMessage
 	contractHasMap    bool
+	contractNewest    bool
 	contractMethods   map[string]bool
 	status            liveServiceStatus
 	sessions          []liveSession
@@ -183,10 +184,16 @@ type liveClient struct {
 	sessLoadingMore   bool
 	messages          []liveMessage
 	msgNext           *int64
+	msgNewest         bool
+	msgBaseline       int64
+	msgLoaded         bool
+	msgPageError      string
 	msgLoadingMore    bool
 	hiddenByScope     map[string][]liveMessage
 	lastHiddenID      string
 	progressByJob     map[string]string
+	progressRead      uint64
+	progressApplied   map[string]uint64
 	draftText         string
 	draftAttachments  []string
 	draftRevision     int64
@@ -282,6 +289,7 @@ func attachLiveClient(a *App, rpc liveTransport, clientDir string) *liveClient {
 		contractMethods:   map[string]bool{},
 		hiddenByScope:     map[string][]liveMessage{},
 		progressByJob:     map[string]string{},
+		progressApplied:   map[string]uint64{},
 		pendingDrafts:     map[string]string{},
 		pendingDraftAtts:  map[string][]string{},
 		attachmentsByID:   map[string]liveAttachmentFile{},
@@ -623,11 +631,16 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	}
 	lc.messages = nil
 	lc.msgNext = nil
+	lc.msgNewest = false
+	lc.msgLoaded = false
+	lc.msgBaseline = 0
+	lc.msgPageError = ""
 	lc.msgLoadingMore = false
 	lc.lastHiddenID = ""
 	lc.attachmentError = ""
 	lc.attachmentNotice = ""
 	lc.progressByJob = map[string]string{}
+	lc.progressApplied = map[string]uint64{}
 	scope := liveScopeKey(projectID, sessionID)
 	if pending, ok := lc.pendingDrafts[scope]; ok {
 		lc.draftText = pending
@@ -652,6 +665,7 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	lc.sendError = ""
 	lc.loadGen++
 	gen := lc.loadGen
+	newest := lc.contractNewest
 	lc.mu.Unlock()
 
 	if prevDirty && prevSess != "" && lc.rpc != nil && (prevProj != projectID || prevSess != sessionID) {
@@ -662,13 +676,17 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	if prevProj != projectID && lc.panelTabSig != nil {
 		lc.panelTabSig.Set(PaneHistory)
 	}
+	if loc, ok := lc.app.locals["live.chat.location"].(*ui.Signal[liveChatLocation]); ok {
+		loc.Set(liveChatLocation{Seq: loc.Peek().Seq + 1})
+	}
+
 	if lc.scopeSig != nil {
 		lc.scopeSig.Set(liveScopeKey(projectID, sessionID))
 	}
 	lc.bumpUI()
 
 	if lc.rpc != nil {
-		go lc.loadConversationAsync(gen, projectID, sessionID)
+		go lc.loadConversationAsync(gen, projectID, sessionID, newest, 0)
 	}
 }
 
@@ -726,6 +744,7 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 		return
 	}
 	hasMap, methodsMap := parseContractMethods(contractRaw)
+	newest := liveHistoryAccepts(contractRaw, "newest")
 	var stRes struct {
 		Available   bool                        `json:"available"`
 		Reason      string                      `json:"reason"`
@@ -752,6 +771,7 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 		}
 		lc.contract = contractRaw
 		lc.contractHasMap = hasMap
+		lc.contractNewest = newest
 		if methodsMap != nil {
 			lc.contractMethods = methodsMap
 		} else {
@@ -775,25 +795,30 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 		lc.bumpUI()
 	})
 
-	lc.loadConversationAsync(gen, projID, sessID)
+	lc.loadConversationAsync(gen, projID, sessID, newest, stRes.Cursor)
 }
 
-func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
+func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string, newest bool, baseline int64) {
 	var sessRes struct {
 		Items []liveSession `json:"items"`
 		Next  *int64        `json:"next"`
 	}
 	sessErr := lc.rpc.Call(lc.ctx, "session.list", projID, map[string]any{"limit": liveSessionPageSize}, "", &sessRes)
 
-	params := map[string]any{
-		"sessionId": sessID,
-		"limit":     liveMessagePageSize,
+	lc.mu.Lock()
+	if lc.closed || lc.loadGen != gen {
+		lc.mu.Unlock()
+		return
 	}
-	var msgRes struct {
-		Items []liveMessage `json:"items"`
-		Next  *int64        `json:"next"`
+	if newest && !lc.msgLoaded {
+		lc.msgBaseline = baseline
 	}
-	msgErr := lc.rpc.Call(lc.ctx, "message.list", projID, params, "", &msgRes)
+	prior := make(map[string]int64, len(lc.messages))
+	for _, m := range lc.messages {
+		prior[m.ID] = m.Revision
+	}
+	lc.mu.Unlock()
+	page, msgErr := lc.readMessagePage(projID, sessID, newest, nil, "")
 
 	var draftRes json.RawMessage
 	draftErr := lc.rpc.Call(lc.ctx, "draft.get", projID, map[string]any{
@@ -819,13 +844,14 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 			lc.sessions = sessRes.Items
 			lc.sessNext = sessRes.Next
 		}
+		lc.msgLoadingMore = false
 		if msgErr != nil {
-			lc.status.LastError = formatLiveError(msgErr)
+			lc.msgPageError = "暂时无法读取消息"
 		} else {
-			lc.messages = sortMessages(msgRes.Items)
-			lc.msgNext = msgRes.Next
+			lc.msgPageError = ""
+			lc.mergeLatestMessagesLocked(page, newest, prior)
 			for _, m := range lc.messages {
-				if m.State == "running" && m.JobID != nil && *m.JobID != "" {
+				if liveMessageKeepsProgress(m) {
 					jobID := *m.JobID
 					go lc.fetchJobProgress(projID, sessID, jobID)
 				}
@@ -847,10 +873,26 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 	})
 }
 
+func liveMessageKeepsProgress(m liveMessage) bool {
+	return m.Role == "owner" && m.JobID != nil && *m.JobID != "" &&
+		(m.State == "running" || m.State == "uncertain" || m.State == "stopped")
+}
+
 func (lc *liveClient) fetchJobProgress(projID, sessID, jobID string) {
 	if lc == nil || lc.rpc == nil || jobID == "" {
 		return
 	}
+	lc.mu.Lock()
+	if lc.projectID != projID || lc.sessionID != sessID || !slices.ContainsFunc(lc.messages, func(m liveMessage) bool {
+		return liveMessageKeepsProgress(m) && *m.JobID == jobID
+	}) {
+		lc.mu.Unlock()
+		return
+	}
+	gen := lc.loadGen
+	lc.progressRead++
+	read := lc.progressRead
+	lc.mu.Unlock()
 	var res struct {
 		Text string `json:"text"`
 	}
@@ -859,10 +901,14 @@ func (lc *liveClient) fetchJobProgress(projID, sessID, jobID string) {
 	}
 	lc.dispatchUI(func() {
 		lc.mu.Lock()
-		if lc.closed || lc.projectID != projID || lc.sessionID != sessID {
+		if lc.closed || lc.loadGen != gen || lc.projectID != projID || lc.sessionID != sessID ||
+			lc.progressApplied[jobID] >= read || !slices.ContainsFunc(lc.messages, func(m liveMessage) bool {
+			return liveMessageKeepsProgress(m) && *m.JobID == jobID
+		}) {
 			lc.mu.Unlock()
 			return
 		}
+		lc.progressApplied[jobID] = read
 		lc.progressByJob[jobID] = res.Text
 		lc.mu.Unlock()
 		lc.bumpUI()
@@ -959,14 +1005,15 @@ func (lc *liveClient) syncMissedEvents() {
 			lc.bumpUI()
 		})
 	}
-	for {
+	// The UI queue can apply events later than these calls return. Advance
+	// the local read cursor from the wire, and let WS finish the replay.
+	lc.mu.Lock()
+	after := lc.lastSeq
+	lc.mu.Unlock()
+	for range 4 {
 		if lc.ctx.Err() != nil {
 			return
 		}
-		lc.mu.Lock()
-		after := lc.lastSeq
-		lc.mu.Unlock()
-
 		var res struct {
 			Items []json.RawMessage `json:"items"`
 		}
@@ -976,16 +1023,18 @@ func (lc *liveClient) syncMissedEvents() {
 		}, "", &res); err != nil {
 			return
 		}
-		if len(res.Items) == 0 {
-			return
-		}
 		for _, item := range res.Items {
-			lc.handleEventRaw(item)
+			var ev liveEventEnvelope
+			if json.Unmarshal(item, &ev) == nil && ev.Seq > after {
+				after = ev.Seq
+				lc.handleEventRaw(item)
+			}
 		}
 		if len(res.Items) < 100 {
 			return
 		}
 	}
+
 }
 
 func (lc *liveClient) handleEventRaw(raw json.RawMessage) {
@@ -1041,7 +1090,15 @@ func (lc *liveClient) applyEventLockedSide(ev liveEventEnvelope, activeProj, act
 			Revision int64  `json:"revision"`
 		}
 		if json.Unmarshal(ev.Data, &ref) == nil && ref.ID != "" && evProj == activeProj {
-			go lc.fetchMessage(activeProj, activeSess, ref.ID)
+			lc.mu.Lock()
+			known := slices.ContainsFunc(lc.messages, func(m liveMessage) bool { return m.ID == ref.ID })
+			// A new-tail page already covers old records. Do not insert
+			// disjoint old rows as event replay catches up after startup.
+			replay := ev.Seq > 0 && ev.Seq <= lc.msgBaseline
+			lc.mu.Unlock()
+			if known || !replay {
+				go lc.fetchMessage(activeProj, activeSess, ref.ID)
+			}
 		}
 	case "job.progress":
 		var p struct {
@@ -1085,13 +1142,20 @@ func (lc *liveClient) fetchMessage(projID, sessID, msgID string) {
 			lc.mu.Unlock()
 			return
 		}
-		lc.upsertMessageLocked(msg)
-		if msg.JobID != nil && *msg.JobID != "" && msg.State != "running" {
-			delete(lc.progressByJob, *msg.JobID)
+		if lc.msgNewest && lc.msgNext != nil && len(lc.messages) > 0 && msg.CreatedAt < lc.messages[0].CreatedAt &&
+			!slices.ContainsFunc(lc.messages, func(m liveMessage) bool { return m.ID == msg.ID }) {
+			lc.mu.Unlock()
+			return
 		}
-		if msg.State == "running" && msg.JobID != nil && *msg.JobID != "" {
-			jobID := *msg.JobID
-			go lc.fetchJobProgress(projID, sessID, jobID)
+		if !lc.upsertMessageLocked(msg) {
+			lc.mu.Unlock()
+			return
+		}
+		if liveMessageKeepsProgress(msg) {
+			go lc.fetchJobProgress(projID, sessID, *msg.JobID)
+		} else if msg.JobID != nil && (msg.Role == "assistant" || msg.State == "failed") {
+			delete(lc.progressByJob, *msg.JobID)
+			delete(lc.progressApplied, *msg.JobID)
 		}
 		atts := slices.Clone(msg.Attachments)
 		lc.mu.Unlock()
@@ -1594,9 +1658,6 @@ func (lc *liveClient) StopMessage(msgID string, revision int64) {
 		var msg liveMessage
 		if json.Unmarshal(raw, &msg) == nil && msg.ID != "" && isCurrent {
 			lc.upsertMessageLocked(msg)
-			if msg.JobID != nil {
-				delete(lc.progressByJob, *msg.JobID)
-			}
 		}
 		lc.mu.Unlock()
 		lc.bumpUI()
@@ -1641,6 +1702,9 @@ type liveSnapshot struct {
 	Messages          []liveMessage
 	HasMoreMessages   bool
 	MsgLoadingMore    bool
+	MessagesLoaded    bool
+	MsgNewest         bool
+	MsgPageError      string
 	HiddenMessages    []liveMessage
 	LastHiddenID      string
 	ProgressByJob     map[string]string
@@ -1701,6 +1765,9 @@ func (lc *liveClient) Snapshot() liveSnapshot {
 		Messages:          msgs,
 		HasMoreMessages:   lc.msgNext != nil,
 		MsgLoadingMore:    lc.msgLoadingMore,
+		MessagesLoaded:    lc.msgLoaded,
+		MsgNewest:         lc.msgNewest,
+		MsgPageError:      lc.msgPageError,
 		HiddenMessages:    hidden,
 		LastHiddenID:      lc.lastHiddenID,
 		ProgressByJob:     prog,
@@ -1721,17 +1788,19 @@ func (lc *liveClient) Snapshot() liveSnapshot {
 	}
 }
 
-func (lc *liveClient) upsertMessageLocked(msg liveMessage) {
+func (lc *liveClient) upsertMessageLocked(msg liveMessage) bool {
 	for i := range lc.messages {
 		if lc.messages[i].ID == msg.ID {
-			if msg.Revision >= lc.messages[i].Revision {
-				lc.messages[i] = msg
+			if msg.Revision < lc.messages[i].Revision {
+				return false
 			}
-			return
+			lc.messages[i] = msg
+			return true
 		}
 	}
 	lc.messages = append(lc.messages, msg)
 	lc.messages = sortMessages(lc.messages)
+	return true
 }
 
 func sortMessages(items []liveMessage) []liveMessage {
@@ -1741,10 +1810,7 @@ func sortMessages(items []liveMessage) []liveMessage {
 	out := make([]liveMessage, len(items))
 	copy(out, items)
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].CreatedAt != out[j].CreatedAt {
-			return out[i].CreatedAt < out[j].CreatedAt
-		}
-		return out[i].ID < out[j].ID
+		return out[i].CreatedAt < out[j].CreatedAt
 	})
 	return out
 }
@@ -2416,59 +2482,6 @@ func (lc *liveClient) RestoreMessageToDraft(m liveMessage) {
 	}
 	lc.savePersistedState()
 	lc.bumpUI()
-}
-
-// LoadMoreMessages fetches the next page of messages for the active session.
-func (lc *liveClient) LoadMoreMessages() {
-	if lc == nil || lc.rpc == nil {
-		return
-	}
-	lc.mu.Lock()
-	if lc.closed || lc.msgLoadingMore || lc.msgNext == nil {
-		lc.mu.Unlock()
-		return
-	}
-	projID := lc.projectID
-	sessID := lc.sessionID
-	after := *lc.msgNext
-	lc.msgLoadingMore = true
-	lc.mu.Unlock()
-	lc.bumpUI()
-
-	lc.Call("message.list", projID, map[string]any{
-		"sessionId": sessID,
-		"limit":     liveMessagePageSize,
-		"after":     after,
-	}, "", func(raw json.RawMessage, err error) {
-		var res struct {
-			Items []liveMessage `json:"items"`
-			Next  *int64        `json:"next"`
-		}
-		if err == nil {
-			err = json.Unmarshal(raw, &res)
-		}
-		lc.mu.Lock()
-		lc.msgLoadingMore = false
-		if lc.closed || lc.projectID != projID || lc.sessionID != sessID {
-			lc.mu.Unlock()
-			return
-		}
-		var attIDs []string
-		if err != nil {
-			lc.status.LastError = formatLiveError(err)
-		} else {
-			for _, m := range res.Items {
-				lc.upsertMessageLocked(m)
-				attIDs = append(attIDs, m.Attachments...)
-			}
-			lc.msgNext = res.Next
-		}
-		lc.mu.Unlock()
-		for _, id := range attIDs {
-			lc.EnsureAttachmentMetadata(sessID, id)
-		}
-		lc.bumpUI()
-	})
 }
 
 // LoadMoreSessions fetches the next page of sessions via session.list.

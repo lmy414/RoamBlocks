@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ type fakeTerminalTransport struct {
 	rootsByProj map[string][]liveTermRoot
 	terminals   map[string]*liveTermInfo
 	inputs      []string
+	opens       [][2]int
 	resizes     [][2]int
 	streamErr   error
 	streamCh    chan json.RawMessage
@@ -127,6 +129,7 @@ func (f *fakeTerminalTransport) Call(_ context.Context, method, projectID string
 		cols := int(p["cols"].(float64))
 		rows := int(p["rows"].(float64))
 		rootID, _ := p["rootId"].(string)
+		f.opens = append(f.opens, [2]int{cols, rows})
 		info := &liveTermInfo{
 			ID:     "term-1",
 			RootID: rootID,
@@ -352,6 +355,140 @@ func TestLiveTerminalProjectSwitchPermissionAndRevocation(t *testing.T) {
 		defer st.mu.Unlock()
 		return st.revokedNotice != ""
 	}, "revocation notice set")
+}
+
+func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
+	rpc := newFakeTerminalTransport()
+	a := NewApp()
+	lc := attachLiveClient(a, rpc, t.TempDir())
+	defer lc.Close()
+	drain := setupLiveTestPost(lc)
+	lc.Refresh()
+	lc.SetActivePanelTab(PaneTerminal)
+	st := liveTerminalStateFor(a, lc)
+	defer st.Close()
+	st.selectProject("proj-a")
+	wait := func(cond func() bool, msg string) {
+		t.Helper()
+		switchWaitCondDrain(t, 2*time.Second, drain, cond, msg)
+	}
+	wait(func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.selectedRootID == "root-a" && lc.Snapshot().Status.Connected
+	}, "terminal root ready and test service connected")
+
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	shellAdvance(t, tt)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		shellAdvance(t, tt)
+	}
+	viewport := func() (ui.Rect, [2]int) {
+		r := shellMustFind(t, tt, "受限终端输出")
+		return r, [2]int{
+			int(math.Floor(float64((r.W - 28) / 7.2))),
+			int(math.Floor(float64(r.H-32) / p09LineHeight)),
+		}
+	}
+	paneResizeDrag(t, tt, -510)
+	r, wantOpen := viewport()
+	if !paneResizeNear(r.W, 838) || wantOpen[0] <= 80 {
+		t.Fatalf("expected expanded viewport before opening: rect=%+v cells=%v", r, wantOpen)
+	}
+	click("打开终端")
+	wait(func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.activeID == "term-1"
+	}, "terminal opened")
+	rpc.mu.Lock()
+	gotOpen := append([][2]int(nil), rpc.opens...)
+	rpc.mu.Unlock()
+	if len(gotOpen) != 1 || gotOpen[0] != wantOpen {
+		t.Fatalf("open sizes = %v, want [%v]", gotOpen, wantOpen)
+	}
+
+	assertResize := func(want [2]int) {
+		t.Helper()
+		wait(func() bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			sess := st.activeSessionLocked()
+			return sess != nil && [2]int{sess.info.Cols, sess.info.Rows} == want
+		}, fmt.Sprintf("resize to %v", want))
+	}
+	paneResizeDrag(t, tt, -540)
+	r, wantDrag := viewport()
+	if !paneResizeNear(r.W, (1440-52-16)*0.8) || wantDrag[0] <= wantOpen[0] {
+		t.Fatalf("expected viewport at 80%%: rect=%+v cells=%v", r, wantDrag)
+	}
+	assertResize(wantDrag)
+	rpc.mu.Lock()
+	gotResize := append([][2]int(nil), rpc.resizes...)
+	rpc.mu.Unlock()
+	if len(gotResize) != 1 || gotResize[0] != wantDrag {
+		t.Fatalf("drag sizes = %v, want [%v]", gotResize, wantDrag)
+	}
+
+	// Width changes in both directions. Going back to the already applied
+	// width before the debounce ends must not send the transient size.
+	paneResizeDrag(t, tt, 60)
+	paneResizeDrag(t, tt, -60)
+	time.Sleep(liveTermResizeDelay + 25*time.Millisecond)
+	drain()
+	rpc.mu.Lock()
+	countResize := len(rpc.resizes)
+	rpc.mu.Unlock()
+	if countResize != 1 {
+		t.Fatalf("return drag sent a stale intermediate size: %d resize calls", countResize)
+	}
+
+	click("全宽打开")
+	full, wantFull := viewport()
+	if full.W <= r.W {
+		t.Fatalf("full terminal width %.1f <= docked width %.1f", full.W, r.W)
+	}
+	assertResize(wantFull)
+	tt.Key(0, ui.KeyEscape)
+	shellAdvance(t, tt)
+	assertResize(wantDrag)
+
+	drain()
+	rpc.streamCh <- json.RawMessage(`{"type":"output","id":"term-1","seq":1,"data":"mio> preview\r\nTerminal resize preview\r\n"}`)
+	wait(func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.activeSessionLocked().lastSeq == 1
+	}, "synthetic terminal output")
+	if out := os.Getenv("MIO_CAPTURE_252"); out != "" {
+		shellAdvance(t, tt)
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, tt.Image()); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tt.Resize(390, 796)
+	shellAdvance(t, tt)
+	click("打开导航菜单")
+	click("本页工具 · 终端")
+	narrow, wantNarrow := viewport()
+	if !paneResizeNear(narrow.W, 390*0.84) || !paneResizeNear(a.EffectivePaneWidth(390), narrow.W) {
+		t.Fatalf("narrow terminal viewport = %+v", narrow)
+	}
+	assertResize(wantNarrow)
 }
 
 func TestLiveTerminalUIRenderAndCapture224(t *testing.T) {
