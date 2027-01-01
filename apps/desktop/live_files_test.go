@@ -267,6 +267,7 @@ func TestLiveFilesPanelReadWriteConflictAndRevoke(t *testing.T) {
 	lc := attachLiveClient(a, ft, t.TempDir())
 	lc.SetPostMain(func(fn func()) { callbacks <- fn })
 	defer lc.Close()
+	lc.OpenSession("proj-1", "main")
 	lc.Refresh()
 	lc.SetActivePanelTab(PaneFiles)
 
@@ -389,11 +390,11 @@ func TestLiveFilesPanelReadWriteConflictAndRevoke(t *testing.T) {
 	waitUI("project paused blocks file access", func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		return !st.canRead && st.permError != ""
+		return !st.canRead && st.blocked == filesPaused
 	})
 	tt.Frame()
-	if !tt.HasText("无权限") {
-		t.Fatalf("expected 无权限 status when project is paused")
+	if !tt.HasText("项目已暂停") {
+		t.Fatalf("expected 项目已暂停 status when project is paused")
 	}
 }
 
@@ -723,6 +724,7 @@ func TestLiveFilesOldConfirmationAndLateWrite(t *testing.T) {
 			defer lc.Close()
 			posts := make(chan func(), 32)
 			lc.SetPostMain(func(fn func()) { posts <- fn })
+			lc.OpenSession("proj-1", "main")
 			lc.SetActivePanelTab(PaneFiles)
 			tt := ui.NewTester(a.View, 1440, 900)
 			defer tt.Close()
@@ -887,7 +889,7 @@ func TestLiveFilesLocatedReadRevokedWhilePending(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("late file response missing")
 	}
-	if st.selectedPath != "" || st.editText.Peek() != "" || len(st.entries) != 0 || tt.HasText("package main") || !tt.HasText("无权限") {
+	if st.selectedPath != "" || st.editText.Peek() != "" || len(st.entries) != 0 || tt.HasText("package main") || !tt.HasText("当前项目无权访问文件") {
 		t.Fatal("delayed read restored revoked content")
 	}
 }
@@ -929,5 +931,199 @@ func TestLiveFilesLocalTransferDoesNotBypassRootsOrOverwrite(t *testing.T) {
 	entries, err := os.ReadDir(external)
 	if err != nil || len(entries) != 2 {
 		t.Fatal("partial or temporary export remained")
+	}
+}
+
+// Exercise the real desktop-managed service and its picker contract, with a
+// deterministic picker adapter so no native system dialog touches the desktop.
+func TestLiveFilesOptionalFolderRecoveryWithNode(t *testing.T) {
+	if !hasNodeWSDependency() {
+		t.Skip("locked ws dependency unavailable")
+	}
+	dataDir := t.TempDir()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(parent, "示例项目目录")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(folder, "notes.txt"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("隔离样例原文")
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		t.Fatal(err)
+	}
+	token := hex.EncodeToString(random[:])
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "--eval", `
+import { join } from "node:path";
+import { start } from "../../services/mio/server.mjs";
+import * as workspace from "../../services/mio/workspace/index.mjs";
+const [data, folder] = process.argv.slice(1);
+const server = await start({ file: join(data, "mio.sqlite"), token: process.env.MIO_TOKEN,
+  trustedRoots: [], workspace, desktop: { pickRoot: () => folder } });
+console.log(server.port);
+`, dataDir, folder)
+	// Use an isolated application-data location for the service fixture. The
+	// test temp parent may itself live under the real profile's LocalAppData.
+	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token, "LOCALAPPDATA="+t.TempDir())
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	portCh := make(chan int, 1)
+	go func() {
+		defer close(portCh)
+		scanner := bufio.NewScanner(stdout)
+		if scanner.Scan() {
+			port, _ := strconv.Atoi(strings.TrimSpace(scanner.Text()))
+			portCh <- port
+		}
+	}()
+	var port int
+	select {
+	case port = <-portCh:
+	case <-ctx.Done():
+		t.Fatal("isolated desktop service did not start")
+	}
+	rpc, err := miosvc.New(port, token)
+	if err != nil {
+		t.Fatalf("isolated service unavailable: %v", err)
+	}
+	a := NewApp()
+	lc := attachLiveClient(a, rpc, t.TempDir())
+	tr, closeUI := newLiveProjectsTester(a, lc, 1440, 900)
+	defer closeUI()
+	lc.Refresh()
+	waitCond(t, tr, liveProjectsWait, func() bool { return lc.Snapshot().Status.Connected }, "local connection")
+	clickToolTab(t, tr, "文件")
+	waitUntilText(t, tr, "还没有项目", liveProjectsWait)
+	liveProjectsClick(t, tr, "打开 Bot 与项目")
+	liveProjectsClick(t, tr, "新建 Bot")
+	liveProjectsType(t, tr, "Bot 名称", "文件样例 Bot")
+	liveProjectsType(t, tr, "项目名称", "文件样例项目")
+	liveProjectsClick(t, tr, "创建 Bot")
+	liveProjectsClick(t, tr, "项目主聊")
+	waitCond(t, tr, liveProjectsWait, func() bool { return a.Page() == 1 && lc.ProjectID() != "" }, "new project chat")
+	projectID := lc.ProjectID()
+	clickToolTab(t, tr, "文件")
+	waitUntilText(t, tr, "尚未选择项目目录", liveProjectsWait)
+	for _, forbidden := range []string{"+文件", "+目录", "上传", "workspace.files", "服务配置", "HTTP"} {
+		if tr.HasText(forbidden) {
+			t.Fatalf("folder-less project exposed %q", forbidden)
+		}
+	}
+	if shot := os.Getenv("MIO_CAPTURE_227_EMPTY"); shot != "" {
+		f, err := os.Create(shot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encodeErr := png.Encode(f, tr.Image())
+		closeErr := f.Close()
+		if err := errors.Join(encodeErr, closeErr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	liveProjectsClick(t, tr, "编辑项目目录")
+	liveProjectsClick(t, tr, "选择目录")
+	waitUntilText(t, tr, "示例项目目录", liveProjectsWait)
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "项目 Bots", liveProjectsWait)
+	a.Back()
+	waitUntilText(t, tr, "notes.txt", liveProjectsWait)
+	liveProjectsClick(t, tr, "notes.txt")
+	waitUntilText(t, tr, "隔离样例原文", liveProjectsWait)
+	waitUntilText(t, tr, "可读写", liveProjectsWait)
+
+	// Desktop acquires the write grant only after the picker receipt was saved.
+	liveProjectsClick(t, tr, "编辑")
+	liveProjectsType(t, tr, "候选文本", "隔离样例改文")
+	liveProjectsClick(t, tr, "保存")
+	liveProjectsClick(t, tr, "确认保存")
+	waitUntilText(t, tr, "已保存 notes.txt", liveProjectsWait)
+
+	var proj liveFileProject
+	if err := rpc.Call(ctx, "project.get", projectID, struct{}{}, "", &proj); err != nil {
+		t.Fatal(err)
+	}
+	if err := rpc.Call(ctx, "project.state", projectID, map[string]any{"revision": proj.Revision, "state": "paused"}, miosvc.NewKey(), &proj); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilText(t, tr, "项目已暂停", liveProjectsWait)
+	if tr.HasText("notes.txt") || tr.HasText("编辑项目目录") {
+		t.Fatal("paused scope exposed the previous content or folder setup instead of resume")
+	}
+	liveProjectsClick(t, tr, "打开 Bot 与项目")
+	liveProjectsClick(t, tr, "恢复项目")
+	waitUntilText(t, tr, "暂停项目", liveProjectsWait)
+	a.Back()
+	waitUntilText(t, tr, "notes.txt", liveProjectsWait)
+
+	// Replacing the selected directory invalidates its authorization; the UI
+	// reuses the normal picker to renew the actual identity of the folder.
+	if err := os.Rename(folder, filepath.Join(parent, "旧样例目录")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seed("重新选中目录的样例")
+	liveProjectsClick(t, tr, "刷新")
+	waitUntilText(t, tr, "项目目录已不可用", liveProjectsWait)
+	if tr.HasText("notes.txt") || tr.HasText("上传") {
+		t.Fatal("unavailable directory retained file controls")
+	}
+	liveProjectsClick(t, tr, "编辑项目目录")
+	liveProjectsClick(t, tr, "更换目录")
+	waitCond(t, tr, liveProjectsWait, func() bool {
+		st := liveProjectsStateOf(a, lc)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.form != nil && st.form.rootEdit
+	}, "new picker receipt")
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "项目 Bots", liveProjectsWait)
+	a.Back()
+	liveProjectsClick(t, tr, "notes.txt")
+	waitUntilText(t, tr, "重新选中目录的样例", liveProjectsWait)
+}
+
+func TestLiveFilesChooseProjectAndNoAccess(t *testing.T) {
+	ft := newFakeLiveFilesTransport()
+	ft.permissions = nil
+	a := NewApp()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	tr, closeUI := newLiveProjectsTester(a, lc, 1440, 900)
+	defer closeUI()
+	clickToolTab(t, tr, "文件")
+	waitUntilText(t, tr, "请选择项目", liveProjectsWait)
+	if tr.HasText("README.md") || tr.HasText("上传") {
+		t.Fatal("unselected project exposed file actions")
+	}
+	liveProjectsClick(t, tr, "项目 · RoamBlocks")
+	waitUntilText(t, tr, "当前项目无权访问文件", liveProjectsWait)
+	waitUntilText(t, tr, "请切换到有文件访问权限的项目。", liveProjectsWait)
+	if tr.HasText("README.md") || tr.HasText("编辑项目目录") {
+		t.Fatal("missing read permission offered a misleading folder fix")
+	}
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	for _, method := range ft.calls {
+		if strings.HasPrefix(method, "workspace.") {
+			t.Fatalf("unauthorized project issued %s", method)
+		}
 	}
 }

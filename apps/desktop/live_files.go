@@ -70,6 +70,20 @@ func (p liveFileProject) hasPerm(capName string) bool {
 	return false
 }
 
+type liveFilesBlock uint8
+
+const (
+	filesNotBlocked liveFilesBlock = iota
+	filesNoProject
+	filesNoFolder
+	filesPaused
+	filesArchived
+	filesNoAccess
+	filesFolderUnavailable
+	filesCheckFailed
+	filesDisconnected
+)
+
 type liveFilesState struct {
 	lc *liveClient
 
@@ -89,11 +103,10 @@ type liveFilesState struct {
 	boundProjID                      string
 	projectID                        string
 	projectName                      string
-	projectState                     string
 	canRead                          bool
 	canWrite                         bool
 	permLoaded                       bool
-	permError                        string
+	blocked                          liveFilesBlock
 	projects                         []liveFileProject
 
 	roots       []liveFileRoot
@@ -196,11 +209,11 @@ func (st *liveFilesState) canActLocked(write bool) bool {
 
 func (st *liveFilesState) resetProjectLocked(projectID string) {
 	st.authGen++
-	st.projectID, st.projectName, st.projectState = projectID, "", ""
+	st.projectID, st.projectName = projectID, ""
 	st.grantVersion = 0
 	st.roots, st.rootID, st.relPath, st.locatedPath = nil, "", "", ""
 	st.permLoaded, st.canRead, st.canWrite = false, false, false
-	st.permError, st.statusMsg = "", ""
+	st.blocked, st.statusMsg = filesNotBlocked, ""
 	st.clearContentLocked()
 }
 
@@ -306,7 +319,7 @@ func (st *liveFilesState) reloadProjectAndRoots() {
 	st.mu.Lock()
 	st.authGen++
 	gen := st.authGen
-	st.permLoaded, st.permError = false, ""
+	st.permLoaded, st.blocked = false, filesNotBlocked
 	st.mu.Unlock()
 	st.bump()
 	st.listProjects(func() bool {
@@ -316,43 +329,28 @@ func (st *liveFilesState) reloadProjectAndRoots() {
 	}, func(projects []liveFileProject, err error) {
 		st.mu.Lock()
 		st.projects = projects
-		for _, p := range projects {
-			if p.State == "active" && p.hasPerm("workspace.files.read") {
-				st.projectID = p.ID
-				break
-			}
-		}
-		if st.projectID == "" && len(projects) > 0 {
-			st.projectID = projects[0].ID
-		}
-		target := st.projectID
-		if target == "" {
-			st.permLoaded = true
-			st.permError = "当前会话未绑定项目，且暂无可用项目。"
-			if err != nil {
-				st.permError = err.Error()
-			}
+		st.permLoaded = true
+		st.blocked = filesNoProject
+		if err != nil {
+			st.blocked = filesCheckFailed
 		}
 		st.mu.Unlock()
 		st.bump()
-		if target != "" {
-			st.loadProjectMetaAndRoots(target)
-		}
 	})
 }
 
-func (st *liveFilesState) denyLocked(msg string) {
+func (st *liveFilesState) denyLocked(issue liveFilesBlock) {
 	st.authGen++
 	st.permLoaded, st.canRead, st.canWrite = true, false, false
-	st.permError = msg
+	st.blocked = issue
 	st.statusMsg = ""
 	st.roots, st.rootID, st.relPath, st.locatedPath = nil, "", "", ""
 	st.clearContentLocked()
 }
 
-func (st *liveFilesState) deny(msg string) {
+func (st *liveFilesState) deny(issue liveFilesBlock) {
 	st.mu.Lock()
-	st.denyLocked(msg)
+	st.denyLocked(issue)
 	st.mu.Unlock()
 	st.resetEditor()
 	st.bump()
@@ -366,7 +364,7 @@ func (st *liveFilesState) loadProjectMetaAndRoots(projID string) {
 	}
 	st.authGen++
 	gen := st.authGen
-	st.permLoaded, st.permError = false, ""
+	st.permLoaded, st.blocked = false, filesNotBlocked
 	st.dirGen++
 	st.fileGen++
 	st.listLoading, st.fileLoading, st.diffLoading = false, false, false
@@ -385,11 +383,26 @@ func (st *liveFilesState) loadProjectMetaAndRoots(projID string) {
 		}
 		var proj liveFileProject
 		if err != nil || json.Unmarshal(raw, &proj) != nil || proj.ID != projID {
-			st.deny("无法核对项目文件权限，请刷新后重试。")
+			st.deny(filesCheckFailed)
 			return
 		}
-		if proj.State != "active" || !proj.hasPerm("workspace.files.read") {
-			st.deny("项目已停用或未授予文件读取权限。")
+		st.mu.Lock()
+		st.projectName = proj.Name
+		st.mu.Unlock()
+		switch proj.State {
+		case "paused":
+			st.deny(filesPaused)
+			return
+		case "archived":
+			st.deny(filesArchived)
+			return
+		case "active":
+		default:
+			st.deny(filesCheckFailed)
+			return
+		}
+		if !proj.hasPerm("workspace.files.read") {
+			st.deny(filesNoAccess)
 			return
 		}
 		st.loadRoots(proj, gen)
@@ -405,14 +418,25 @@ func (st *liveFilesState) loadRoots(proj liveFileProject, gen uint64) {
 			return
 		}
 		var roots []liveFileRoot
+		if miosvc.Code(err) == "FORBIDDEN" {
+			st.deny(filesFolderUnavailable)
+			return
+		}
 		if err != nil || json.Unmarshal(raw, &roots) != nil {
-			st.deny("未能读取授权根目录，请核对本机授权或刷新。")
+			st.deny(filesCheckFailed)
+			return
+		}
+		if len(roots) == 0 {
+			if len(proj.Roots) == 0 {
+				st.deny(filesNoFolder)
+			} else {
+				st.deny(filesFolderUnavailable)
+			}
 			return
 		}
 		st.mu.Lock()
 		st.permLoaded, st.canRead = true, true
 		st.canWrite = proj.hasPerm("workspace.files.write")
-		st.projectName, st.projectState = proj.Name, proj.State
 		st.roots = roots
 		keepRoot := false
 		for _, r := range roots {
@@ -844,9 +868,11 @@ func liveFilesWriteError(err error) string {
 
 func (st *liveFilesState) handleRPCError(err error) {
 	switch miosvc.Code(err) {
-	case "FORBIDDEN", "UNAUTHENTICATED", "CANCELLED":
-		// Fail closed. A FORBIDDEN from roots/list must not cause an RPC loop.
-		st.deny(liveFilesError(err))
+	case "FORBIDDEN", "CANCELLED":
+		// Fail closed. Do not retry the rejected operation or start an RPC loop.
+		st.deny(filesNoAccess)
+	case "UNAUTHENTICATED":
+		st.deny(filesDisconnected)
 	default:
 		st.bump()
 	}
@@ -1344,7 +1370,11 @@ func (st *liveFilesState) handleEvent(raw json.RawMessage) {
 	st.mu.Lock()
 	proj, root, dir := st.projectID, st.rootID, st.relPath
 	st.mu.Unlock()
-	if ev.Type == "project.changed" {
+	if ev.Type == "project.changed" || ev.Type == "project.created" {
+		if proj == "" && st.lc.ProjectID() == "" {
+			st.reloadProjectAndRoots()
+			return
+		}
 		var ref struct {
 			ID string `json:"id"`
 		}
@@ -1467,7 +1497,7 @@ func liveFilesPanelDraw(a *App) {
 		if connected {
 			st.reloadProjectAndRoots()
 		} else {
-			st.deny("与本机服务断开，文件访问已暂停。")
+			st.deny(filesDisconnected)
 		}
 	})
 
@@ -1486,7 +1516,7 @@ func liveFilesPanelBody(a *App, st *liveFilesState, c Colors, light bool) {
 	projID := st.projectID
 	projects := append([]liveFileProject(nil), st.projects...)
 	permLoaded := st.permLoaded
-	permError := st.permError
+	blocked := st.blocked
 	canRead := st.canRead
 	canWrite := st.permLoaded && st.canWrite
 	roots := append([]liveFileRoot(nil), st.roots...)
@@ -1526,22 +1556,11 @@ func liveFilesPanelBody(a *App, st *liveFilesState, c Colors, light bool) {
 		liveFilesTopBar(st, c, light, projID, projName, projects, roots, rootID, relPath, canRead, canWrite)
 
 		if !permLoaded {
-			liveFilesNoticeBox(c, "正在核对项目文件权限…", "")
-			liveFilesStatusBar(c, light, "权限校验中", statusMsg)
+			liveFilesNoticeBox(c, "正在加载项目文件…", "")
 			return
 		}
-		if !canRead || permError != "" {
-			msg := permError
-			if msg == "" {
-				msg = "当前项目未授予文件访问权限。"
-			}
-			liveFilesNoticeBox(c, msg, "请在项目设置中授予 workspace.files.read 权限或激活项目。")
-			liveFilesStatusBar(c, light, "无权限", statusMsg)
-			return
-		}
-		if len(roots) == 0 {
-			liveFilesNoticeBox(c, "当前项目暂无已授权的根目录。", "请在服务配置中为项目添加可信根目录。")
-			liveFilesStatusBar(c, light, "无根目录", statusMsg)
+		if blocked != filesNotBlocked {
+			liveFilesBlocked(a, c, light, blocked, projID, len(projects) > 0)
 			return
 		}
 
@@ -1605,10 +1624,10 @@ func liveFilesTopBar(st *liveFilesState, c Colors, light bool, projID, projName 
 			})
 		})
 
-		if len(roots) > 1 || (st.lc.ProjectID() == "" && len(projects) > 1) {
+		if len(roots) > 1 || (st.lc.ProjectID() == "" && len(projects) > 0) {
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(74), s.MinHeight(0)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(2, p10PanelPadH)).Children(func() {
-					if st.lc.ProjectID() == "" && len(projects) > 1 {
+					if st.lc.ProjectID() == "" {
 						for _, proj := range projects {
 							liveFilesChoice(light, "项目 · "+proj.Name, proj.ID == projID, func() { st.selectProject(proj.ID) })
 						}
@@ -1957,7 +1976,50 @@ func liveFilesDetailSection(
 	})
 }
 
-func liveFilesNoticeBox(c Colors, title, sub string) {
+// Use the same project entry as the sidebar, without making authorization changes here.
+func liveFilesBlocked(a *App, c Colors, light bool, issue liveFilesBlock, projectID string, hasProjects bool) {
+	title, hint := "无法加载项目文件", "请刷新后再试。"
+	label, open := "", func() { a.GoTo(12) }
+	switch issue {
+	case filesNoProject:
+		title, hint = "请选择项目", "选择上方的项目，或打开有文件访问权限的项目会话。"
+		if !hasProjects {
+			title, hint = "还没有项目", "可在设置的「Bot 与项目」中新建 Bot。需要使用文件时再选择目录。"
+			label = "打开 Bot 与项目"
+		}
+	case filesNoFolder, filesFolderUnavailable:
+		title, hint = "尚未选择项目目录", "在设置的「Bot 与项目」中选择目录并保存，即可在这里打开文件。"
+		if issue == filesFolderUnavailable {
+			title, hint = "项目目录已不可用", "请重新选择目录并保存，或切换到有文件访问权限的项目。"
+		}
+		label = "编辑项目目录"
+		open = func() { shellOpenLiveProject(a, projectID) }
+	case filesPaused, filesArchived:
+		title, hint = "项目已暂停", "请先恢复项目，或切换到有文件访问权限的项目。"
+		if issue == filesArchived {
+			title = "项目已归档"
+		}
+		label = "打开 Bot 与项目"
+		open = func() {
+			if projectID != "" {
+				liveProjectsStateOf(a, liveFor(a)).selectProject(projectID)
+			}
+			a.GoTo(12)
+		}
+	case filesNoAccess:
+		title, hint = "当前项目无权访问文件", "请切换到有文件访问权限的项目。"
+		label = "打开 Bot 与项目"
+	case filesDisconnected:
+		title, hint = "连接已断开", "重新连接后可继续浏览文件。"
+	}
+	liveFilesNoticeBox(c, title, hint, func() {
+		if label != "" {
+			kitButton(light, kitBtnSecondary, label, open).Style(s.MinHeight(36))
+		}
+	})
+}
+
+func liveFilesNoticeBox(c Colors, title, sub string, actions ...func()) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
@@ -1968,8 +2030,11 @@ func liveFilesNoticeBox(c Colors, title, sub string) {
 		)
 		if sub != "" {
 			ui.Text(sub).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
+				s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 			)
+		}
+		for _, action := range actions {
+			action()
 		}
 	})
 }
@@ -1983,7 +2048,7 @@ func liveFilesStatusBar(c Colors, light bool, permLabel, statusMsg string) {
 	).Children(func() {
 		msg := statusMsg
 		if msg == "" {
-			msg = "由本机 Mio 服务受控访问"
+			msg = "项目文件"
 		}
 		ui.Text(msg).Style(
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
