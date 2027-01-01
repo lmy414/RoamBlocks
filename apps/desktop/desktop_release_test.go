@@ -365,6 +365,8 @@ func TestDesktopReleaseConfirmRequiresWindowAndBusinessHandshake(t *testing.T) {
 
 func TestDesktopReleasePageAndRollback(t *testing.T) {
 	a, _, st, m, _, tr, drain, closed := releaseTestWindow(t, 1180, 760)
+	appearanceFor(a).SetTheme(appearanceThemeDark)
+	tr.Frame()
 	st.status.Previous = &desktopupdate.Release{Version: "0.9.0", Commit: strings.Repeat("c", 40)}
 	st.latest = m.release
 	st.notice = "更新已准备好。"
@@ -483,5 +485,31 @@ func TestDesktopReleaseWithLoopbackService(t *testing.T) {
 	}
 	if reason := desktopReleaseServiceBlock(ctx, rpc); reason != "" {
 		t.Fatalf("停止后未解除重启限制：%s", reason)
+	}
+}
+
+func TestDesktopReleasePlansAndBudgetGuard(t *testing.T) {
+	a, lc, _, _, _, _, _, _ := releaseTestWindow(t, 960, 600)
+	plans := &liveMemoryPlanStore{planModalOpen: ui.NewSignal(false), proposeOpen: ui.NewSignal(false)}
+	model := &liveModelState{}
+	a.locals[liveMemoryPlansLocalKey] = plans
+	a.locals[liveModelLocalKey] = model
+	plans.planModalOpen.Set(true)
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "计划编辑") {
+		t.Fatalf("未保护计划草稿：%s", got)
+	}
+	plans.planModalOpen.Set(false)
+	plans.memEditActive = true
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "记忆编辑") {
+		t.Fatalf("未保护记忆草稿：%s", got)
+	}
+	plans.memEditActive = false
+	model.budgetDirty = true
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "预算修改") {
+		t.Fatalf("未保护预算草稿：%s", got)
+	}
+	model.budgetDirty = false
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("保存后仍禁止重启：%s", got)
 	}
 }
