@@ -108,3 +108,40 @@ test("Chromium 实时连续帧、鼠标、键盘、中文输入法、滚动、�
 	await service.revoke("a");
 	assert.deepEqual(await call("browser.list"), []);
 });
+
+test("桌面确认只允许明确的本机来源，拒绝服务端口和其他项目来源", async (t) => {
+	const forbidden = ["http://127.0.0.1:1234", "http://127.0.0.1:1235"];
+	const otherProject = "http://127.0.0.1:1236";
+	const { call, context } = fixture(t, {
+		blockedBrowserOrigins: new Set(forbidden),
+		browser: { executable: process.execPath, origins: { b: [otherProject] } },
+	});
+	const open = (url, confirmOrigin, desktopProject = true) =>
+		call("browser.open", { url, width: 640, height: 400, ...(confirmOrigin ? { confirmOrigin } : {}) }, context("a", { desktopProject }));
+	await assert.rejects(open("http://127.0.0.1:1237"), { code: "UNAVAILABLE" });
+	await assert.rejects(open("http://127.0.0.1:1237", true, false), { code: "UNAVAILABLE" });
+	for (const origin of [...forbidden, otherProject, "https://127.0.0.1:1237", "http://localhost:1237", "http://127.0.0.1", "http://example.invalid:1237"])
+		await assert.rejects(open(origin, true), { code: "FORBIDDEN" });
+});
+
+test("桌面确认后的真实 Chromium 标签只使用本次批准的来源", available, async (t) => {
+	let visited = 0;
+	let denied = 0;
+	const other = await site(t, (_, res) => { denied++; res.end("bad"); });
+	const origin = await site(t, (_, res) => {
+		visited++;
+		res.setHeader("content-type", "text/html; charset=utf-8");
+		res.end(`<img src="${other}/image"><p>本机测试</p>`);
+	});
+	const { call, context } = fixture(t, {
+		blockedBrowserOrigins: new Set(), browser: { executable: process.env.MIO_BROWSER },
+	});
+	const project = context("a", { desktopProject: true });
+	const open = { url: origin, width: 640, height: 400, confirmOrigin: true };
+	const tab = await call("browser.open", open, project);
+	assert.ok(visited > 0);
+	await assert.rejects(call("browser.open", open, context("b", { desktopProject: true })), { code: "FORBIDDEN" });
+	await assert.rejects(call("browser.navigate", { id: tab.id, action: "goto", url: other }, project), { code: "FORBIDDEN" });
+	await call("browser.close", { id: tab.id }, project);
+	assert.equal(denied, 0);
+});

@@ -51,7 +51,9 @@ func startIsolatedMioNodeFor219(t *testing.T) (port int, token string, cleanup f
 	if _, err := exec.LookPath(nodeBin); err != nil {
 		t.Skipf("node not found in PATH: %v", err)
 	}
-	if err := exec.Command(nodeBin, "-e", "require.resolve('ws')").Run(); err != nil {
+	probe := exec.Command(nodeBin, "-e", "require.resolve('ws')")
+	probe.Dir = filepath.Dir(cliPath)
+	if err := probe.Run(); err != nil {
 		t.Skipf("ws module not resolvable via NODE_PATH or local node_modules: %v", err)
 	}
 
@@ -63,7 +65,7 @@ func startIsolatedMioNodeFor219(t *testing.T) (port int, token string, cleanup f
 	dataDir := t.TempDir()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, nodeBin, cliPath, "--dir", dataDir, "--port", "0")
+	cmd := exec.CommandContext(ctx, nodeBin, cliPath, dataDir)
 	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -78,21 +80,24 @@ func startIsolatedMioNodeFor219(t *testing.T) (port int, token string, cleanup f
 
 	portCh := make(chan int, 1)
 	go func() {
+		defer close(portCh)
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
-			line := sc.Text()
-			var info struct {
-				Port int `json:"port"`
-			}
-			if json.Unmarshal([]byte(line), &info) == nil && info.Port > 0 {
-				portCh <- info.Port
-				return
+			if value, ok := strings.CutPrefix(sc.Text(), "Mio 127.0.0.1:"); ok {
+				if p, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && p > 0 && p <= 65535 {
+					portCh <- p
+					return
+				}
 			}
 		}
 	}()
 
 	select {
 	case port = <-portCh:
+		if port == 0 {
+			cancel()
+			t.Fatalf("Mio CLI exited before announcing a port: %v", cmd.Wait())
+		}
 	case <-time.After(10 * time.Second):
 		cancel()
 		_ = cmd.Wait()
@@ -149,11 +154,10 @@ func TestLiveMemoryAndPlanWithRealNodeService(t *testing.T) {
 
 	// Create a second session for share authorization testing.
 	var sess2 liveSession
-	if err := client.Call(context.Background(), "session.create", "", map[string]any{
+	if err := client.Call(context.Background(), "session.topic", "", map[string]any{
 		"title": "专项整理",
-		"role":  "private",
 	}, miosvc.NewKey(), &sess2); err != nil {
-		t.Fatalf("session.create: %v", err)
+		t.Fatalf("session.topic: %v", err)
 	}
 
 	st := liveMemoryPlanStoreFor(a)
@@ -274,67 +278,93 @@ func TestLiveMemoryAndPlanWithRealNodeService(t *testing.T) {
 		return true
 	}, "memory forgotten")
 
-	// 6. Plan lifecycle: create -> edit -> once -> pause -> resume -> cancel -> runs.
+	// Create and edit a recurring plan, then change only its next occurrence.
 	st.openPlanCreateModal()
 	st.planFormText.Set("每日构建巡检")
 	st.planFormAt.Set(time.Now().Add(2 * time.Hour).Format("2006-01-02 15:04"))
 	st.planFormInterval.Set("60")
 	st.planFormActionIdx.Set(0)
-	st.planFormSessionID = sess2.ID
+	st.planFormSessionID.Set(sess2.ID)
 	st.submitPlanModal()
 
 	var pl livePlanRecord
-	waitUntil219(t, 5*time.Second, func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		for _, p := range st.plans {
-			if p.Text == "每日构建巡检" {
-				pl = p
-				return true
+	waitPlan := func(desc string, match func(livePlanRecord) bool) {
+		waitUntil219(t, 5*time.Second, func() bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			for _, p := range st.plans {
+				if (pl.ID == "" || p.ID == pl.ID) && match(p) {
+					pl = p
+					return true
+				}
 			}
-		}
-		return false
-	}, "plan created")
+			return false
+		}, desc)
+	}
+	waitPlan("plan created", func(p livePlanRecord) bool {
+		return p.Text == "每日构建巡检" && p.SessionID == sess2.ID
+	})
+	st.openPlanEditModal(pl, "edit")
+	st.planFormText.Set("每日复核")
+	st.planFormInterval.Set("120")
+	st.submitPlanModal()
+	waitPlan("plan edited", func(p livePlanRecord) bool {
+		return p.Text == "每日复核" && p.IntervalMs != nil && *p.IntervalMs == 120*60_000 && p.SessionID == sess2.ID
+	})
 
 	st.openPlanEditModal(pl, "once")
 	st.planFormAt.Set(time.Now().Add(30 * time.Minute).Format("2006-01-02 15:04"))
 	st.submitPlanModal()
-	waitUntil219(t, 5*time.Second, func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		for _, p := range st.plans {
-			if p.ID == pl.ID && p.Override != nil {
-				pl = p
-				return true
-			}
-		}
-		return false
-	}, "plan once override")
+	waitPlan("plan once override", func(p livePlanRecord) bool {
+		return p.Override != nil && p.IntervalMs != nil && *p.IntervalMs == 120*60_000
+	})
+	for _, state := range []string{"paused", "active", "cancelled"} {
+		st.setPlanState(pl.ID, pl.Revision, state)
+		waitPlan("plan "+state, func(p livePlanRecord) bool { return p.State == state })
+	}
 
-	st.setPlanState(pl.ID, pl.Revision, "paused")
-	waitUntil219(t, 5*time.Second, func() bool {
+	// Use the API's millisecond timestamp so the service timer can fire in this test.
+	// The client must show the real run and its exact destination, without simulating it.
+	var reminder livePlanRecord
+	const result = "请核对清单"
+	if err := client.Call(context.Background(), "plan.create", "", map[string]any{
+		"sessionId": sess2.ID, "text": result, "at": time.Now().Add(1500 * time.Millisecond).UnixMilli(),
+		"action": "reminder", "intervalMs": nil,
+	}, miosvc.NewKey(), &reminder); err != nil {
+		t.Fatalf("create due reminder: %v", err)
+	}
+	st.loadPlans()
+	pl = reminder
+	waitPlan("reminder listed", func(p livePlanRecord) bool { return p.ID == reminder.ID })
+	st.selectPlan(reminder.ID)
+	var serverRuns livePagedList[livePlanRunRecord]
+	waitUntil219(t, 6*time.Second, func() bool {
+		return client.Call(context.Background(), "plan.runs", "", map[string]any{"id": reminder.ID}, "", &serverRuns) == nil && len(serverRuns.Items) != 0
+	}, "server timer run")
+	st.loadPlanRuns(reminder.ID)
+	var run livePlanRunRecord
+	waitUntil219(t, 6*time.Second, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		for _, p := range st.plans {
-			if p.ID == pl.ID && p.State == "paused" {
-				pl = p
+		for _, r := range st.planRuns {
+			if r.PlanID == reminder.ID && r.State == "completed" && r.SessionID == sess2.ID && r.Result != nil && *r.Result == result {
+				run = r
 				return true
 			}
 		}
 		return false
-	}, "plan paused")
-
-	st.setPlanState(pl.ID, pl.Revision, "cancelled")
-	waitUntil219(t, 5*time.Second, func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		for _, p := range st.plans {
-			if p.ID == pl.ID && p.State == "cancelled" {
-				return true
-			}
-		}
-		return false
-	}, "plan cancelled")
+	}, "reminder run delivered in real service")
+	var returned liveMessage
+	if err := client.Call(context.Background(), "message.get", "", map[string]any{
+		"sessionId": sess2.ID, "id": run.MessageID,
+	}, "", &returned); err != nil || returned.SessionID != sess2.ID || returned.Text != result {
+		t.Fatalf("expected reminder in the authorized session, err = %v", err)
+	}
+	if err := client.Call(context.Background(), "message.get", "", map[string]any{
+		"sessionId": "main", "id": run.MessageID,
+	}, "", nil); miosvc.Code(err) != "NOT_FOUND" {
+		t.Fatalf("reminder must not be accessible in the wrong session, got %v", err)
+	}
 
 	// Unsubscribe on Close.
 	st.Close()
@@ -375,7 +405,7 @@ func (f *fake219Transport) Events(ctx context.Context, _ int64, onEvent func(jso
 	}
 }
 
-var _ = (*fake219Transport)(nil)
+var _ liveTransport = (*fake219Transport)(nil)
 
 func (f *fake219Transport) Stream(ctx context.Context, _ string, _ string, _ any, _ func(json.RawMessage) error) error {
 	<-ctx.Done()
@@ -406,13 +436,13 @@ func (f *fake219Transport) Call(_ context.Context, method, _ string, params any,
 	case "service.status":
 		return encode(map[string]any{"available": true, "workspace": true, "cursor": 1})
 	case "project.list":
-		return encode(map[string]any{"items": []liveProjectRecord{{ID: "proj_demo", Title: "RoamBlocks 工程", State: "active"}}, "next": nil})
+		return encode(map[string]any{"items": []liveProjectRecord{{ID: "proj_demo", Name: "样例项目", State: "active"}}, "next": nil})
 	case "session.list":
 		return encode(map[string]any{"items": f.sessions, "next": nil})
 	case "message.list":
-		return encode(map[string]any{"items": []liveMessage{{ID: "msg_1", SessionID: "main", Role: "owner", Text: "请把构建前检查记入长期记忆", Revision: 1}}, "next": nil})
+		return encode(map[string]any{"items": []liveMessage{{ID: "msg_1", SessionID: "main", Role: "owner", Text: "以后写周报时，先列需要确认的事项。", Revision: 1}}, "next": nil})
 	case "message.get":
-		return encode(liveMessage{ID: "msg_1", SessionID: "main", Role: "owner", Text: "请把构建前检查记入长期记忆", Revision: 1})
+		return encode(liveMessage{ID: "msg_1", SessionID: "main", Role: "owner", Text: "以后写周报时，先列需要确认的事项。", Revision: 1})
 	case "draft.get":
 		return encode(liveDraft{ID: "d1", SessionID: "main", Revision: 1, Text: ""})
 	case "memory.list":
@@ -632,7 +662,7 @@ func TestLiveMemoryAndPlanBehavioralFlow(t *testing.T) {
 	st.planFormText.Set("巡检构建")
 	st.planFormAt.Set(time.Now().Add(2 * time.Hour).Format("2006-01-02 15:04"))
 	st.planFormInterval.Set("60")
-	st.planFormSessionID = "sess_coord"
+	st.planFormSessionID.Set("sess_coord")
 	st.submitPlanModal()
 
 	var pl livePlanRecord
@@ -674,84 +704,128 @@ func TestLiveMemoryAndPlanBehavioralFlow(t *testing.T) {
 }
 
 func TestLiveMessageActionAndPlanGetStaleGuard(t *testing.T) {
-	ft := &fake219Transport{
-		sessions: []liveSession{
-			{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
-		},
-		plans: []livePlanRecord{
-			{ID: "plan_a", Text: "计划 A", At: time.Now().Add(time.Hour).UnixMilli(), Action: "reminder", SessionID: "main", State: "active", Revision: 1},
-			{ID: "plan_b", Text: "计划 B", At: time.Now().Add(2 * time.Hour).UnixMilli(), Action: "reminder", SessionID: "main", State: "active", Revision: 3},
-		},
-		eventCh: make(chan json.RawMessage, 8),
-	}
+	ft := &fake219Transport{sessions: []liveSession{{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1}}}
 	a := NewApp()
 	lc := attachLiveClient(a, ft, t.TempDir())
 	defer lc.Close()
-
-	// Seed a real message in liveClient and verify chat row renders "提出记忆候选" and clicking opens Page 13 dialog without deadlock.
-	lc.mu.Lock()
+	// The record is private even if a different project is now active.
+	lc.projectID = "old_project"
 	lc.messages = []liveMessage{
 		{ID: "msg_chat_9", SessionID: "main", Role: "owner", Text: "发布前务必核对版本与来源", State: "completed", Revision: 1},
 	}
-	lc.mu.Unlock()
-
+	// Queue callbacks so asynchronous renders only run on the Tester thread.
+	post := make(chan func(), 64)
+	lc.SetPostMain(func(fn func()) { post <- fn })
 	a.GoTo(1)
-	chatTester := ui.NewTester(a.View, 1280, 800)
-	if _, ok := chatTester.Find("提出记忆候选"); !ok {
-		chatTester.Close()
-		t.Fatalf("expected live chat message row to render 提出记忆候选 action")
-	}
-	chatTester.Click("提出记忆候选")
-	if a.Page() != 13 {
-		chatTester.Close()
-		t.Fatalf("expected clicking 提出记忆候选 to navigate to page 13, got %d", a.Page())
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	if err := tt.Click("提出记忆候选"); err != nil {
+		t.Fatal(err)
 	}
 	st := liveMemoryPlanStoreFor(a)
-	if !st.proposeOpen.Peek() || st.proposeMsgID != "msg_chat_9" || st.proposeText.Peek() != "发布前务必核对版本与来源" {
-		chatTester.Close()
-		t.Fatalf("expected propose dialog open with message source and text, got open=%v id=%q text=%q", st.proposeOpen.Peek(), st.proposeMsgID, st.proposeText.Peek())
+	if a.Page() != 13 || !st.proposeOpen.Peek() || st.scope() != "" || !st.proposeFixed || st.proposeSessionID != "main" || st.proposeMsgID != "msg_chat_9" || st.proposeText.Peek() != "发布前务必核对版本与来源" {
+		t.Fatal("the candidate dialog must retain the original message, session and scope")
 	}
-	st.proposeOpen.Set(false)
-	st.Close()
-	_ = lc.Close()
-	chatTester.Close()
+	if err := tt.Click("保存候选"); err != nil {
+		t.Fatal(err)
+	}
+	waitPosted219(t, post, func() bool {
+		return len(st.memories) == 1 && !st.proposeOpen.Peek()
+	})
+	if m := st.memories[0]; m.State != "candidate" || m.Source == nil || *m.Source != "msg_chat_9" || m.SessionID != "main" {
+		t.Fatal("the saved candidate must remain pending with the original source")
+	}
+	tt.Frame()
+	if err := tt.Click("确认纳入"); err != nil {
+		t.Fatal(err)
+	}
+	waitPosted219(t, post, func() bool { return st.memories[0].State == "active" })
+}
 
-	// Verify plan.get updates latest record and stale planSelectGen guards late responses on a fresh App without a closed Tester.
-	a2 := NewApp()
-	lc2 := attachLiveClient(a2, ft, t.TempDir())
-	defer lc2.Close()
-	st2 := liveMemoryPlanStoreFor(a2)
-	st2.ensureLoaded()
-	waitUntil219(t, 2*time.Second, func() bool {
-		st2.mu.Lock()
-		defer st2.mu.Unlock()
-		return len(st2.plans) == 2
-	}, "plans loaded")
-
-	ft.mu.Lock()
-	ft.plans[1].Text = "计划 B（服务端最新）"
-	ft.plans[1].Revision = 4
-	ft.mu.Unlock()
-
-	st2.selectPlan("plan_b")
-	waitUntil219(t, 2*time.Second, func() bool {
-		st2.mu.Lock()
-		defer st2.mu.Unlock()
-		for _, p := range st2.plans {
-			if p.ID == "plan_b" && p.Revision == 4 && p.Text == "计划 B（服务端最新）" {
-				return true
-			}
+func waitPosted219(t *testing.T, post <-chan func(), ready func() bool) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for !ready() {
+		select {
+		case fn := <-post:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for the service callback")
 		}
-		return false
-	}, "plan.get refreshed selected plan")
+	}
+}
 
-	// Rapidly switch to plan_a and verify selectedPlanID stays plan_a.
-	st2.selectPlan("plan_a")
-	st2.mu.Lock()
-	sel := st2.selectedPlanID
-	st2.mu.Unlock()
-	if sel != "plan_a" {
-		t.Fatalf("expected selectedPlanID=plan_a, got %q", sel)
+// Hold both requests for A until B's detail and run have landed. This exercises
+// reply order, not just the synchronous assignment of the current plan ID.
+type delayedPlan219Transport struct {
+	*fake219Transport
+	entered, resume chan struct{}
+}
+
+func (f *delayedPlan219Transport) Call(ctx context.Context, method, project string, params any, key string, out any) error {
+	if method == "plan.get" || method == "plan.runs" {
+		id := params.(map[string]any)["id"].(string)
+		if id == "plan_a" {
+			f.entered <- struct{}{}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-f.resume:
+			}
+			if method == "plan.get" {
+				*out.(*json.RawMessage) = json.RawMessage(`{"id":"plan_a","revision":9,"text":"迟到的计划"}`)
+			} else {
+				*out.(*json.RawMessage) = json.RawMessage(`{"items":[{"planId":"plan_a","id":"late_a"}],"next":null}`)
+			}
+			return nil
+		}
+	}
+	return f.fake219Transport.Call(ctx, method, project, params, key, out)
+}
+
+func TestLivePlanLateRepliesDoNotCrossSelection(t *testing.T) {
+	ft := &delayedPlan219Transport{fake219Transport: &fake219Transport{
+		plans: []livePlanRecord{{ID: "plan_b", Text: "计划 B 的服务端新版", Revision: 4}},
+		runs:  []livePlanRunRecord{{ID: "run_b", PlanID: "plan_b"}},
+	}, entered: make(chan struct{}, 2), resume: make(chan struct{})}
+	a := NewApp()
+	lc := attachLiveClient(a, ft, "")
+	defer lc.Close()
+	post := make(chan func(), 4)
+	lc.SetPostMain(func(fn func()) { post <- fn })
+	st := liveMemoryPlanStoreFor(a)
+	defer st.Close()
+	st.plans = []livePlanRecord{{ID: "plan_a", Text: "计划 A", Revision: 1}, {ID: "plan_b", Text: "计划 B", Revision: 3}}
+	st.selectPlan("plan_a")
+	for range 2 {
+		select {
+		case <-ft.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("request A did not start")
+		}
+	}
+	st.selectPlan("plan_b")
+	waitPosted219(t, post, func() bool {
+		return st.plans[1].Revision == 4 && len(st.planRuns) == 1
+	})
+	close(ft.resume)
+	applied := 0
+	deadline := time.After(5 * time.Second)
+	for applied < 2 {
+		select {
+		case fn := <-post:
+			fn()
+			applied++
+		case <-deadline:
+			t.Fatal("delayed replies did not reach UI")
+		}
+	}
+	if st.selectedPlanID != "plan_b" || st.plans[0].Revision != 1 || st.plans[1].Revision != 4 || len(st.planRuns) != 1 || st.planRuns[0].ID != "run_b" {
+		t.Fatal("a delayed detail or run replaced the selection")
+	}
+	st.setScope("project_b")
+	if len(st.plans) != 0 || len(st.planRuns) != 0 || len(st.memories) != 0 || len(st.sessions) != 0 {
+		t.Fatal("changing scope retained data from the previous scope")
 	}
 }
 
@@ -759,18 +833,18 @@ func TestLiveMemoryAndPlansRenderAndCapture(t *testing.T) {
 	srcID := "msg_1"
 	iv := int64(3600000)
 	nextAt := time.Date(2027, 1, 2, 9, 0, 0, 0, time.Local).UnixMilli()
-	resText := "已把构建巡检结果回传至 RoamBlocks 统筹会话"
+	resText := "已整理本周讨论记录"
 	ft := &fake219Transport{
 		sessions: []liveSession{
 			{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
 			{ID: "sess_coord", Title: "工程统筹", Role: "coordinator", Revision: 1},
 		},
 		memories: []liveMemoryRecord{
-			{ID: "mem_1", Title: "构建前静态检查", Text: "每次提交前执行 gofmt、go vet 与 guard.mjs staged", SessionID: "main", Source: &srcID, Pinned: true, State: "active", Revision: 2, Shares: []string{"sess_coord"}},
-			{ID: "mem_2", Title: "记忆候选：回传格式", Text: "计划执行完成后需附带会话编号与结果摘要", SessionID: "main", Source: &srcID, State: "candidate", Revision: 1},
+			{ID: "mem_1", Title: "周报偏好", Text: "周报先列需要确认的事项，再写本周进展。", SessionID: "main", Source: &srcID, Pinned: true, State: "active", Revision: 2, Shares: []string{"sess_coord"}},
+			{ID: "mem_2", Title: "会议纪要", Text: "纪要只保留结论和下一步。", SessionID: "main", Source: &srcID, State: "candidate", Revision: 1},
 		},
 		plans: []livePlanRecord{
-			{ID: "plan_1", Text: "每日构建与门禁巡检", At: nextAt, IntervalMs: &iv, Action: "agent", SessionID: "sess_coord", State: "active", NextAt: &nextAt, Revision: 1},
+			{ID: "plan_1", Text: "每日工作回顾", At: nextAt, IntervalMs: &iv, Action: "agent", SessionID: "sess_coord", State: "active", NextAt: &nextAt, Revision: 1},
 		},
 		runs: []livePlanRunRecord{
 			{ID: "run_1", PlanID: "plan_1", SessionID: "sess_coord", ScheduledAt: nextAt - iv, MessageID: "msg_run_1", Action: "agent", State: "completed", Result: &resText},
@@ -778,65 +852,68 @@ func TestLiveMemoryAndPlansRenderAndCapture(t *testing.T) {
 	}
 
 	a := NewApp()
+	appearanceFor(a).SetTheme(appearanceThemeDark)
 	lc := attachLiveClient(a, ft, t.TempDir())
 	defer lc.Close()
+	post := make(chan func(), 64)
+	lc.SetPostMain(func(fn func()) { post <- fn })
 	st := liveMemoryPlanStoreFor(a)
-	st.ensureLoaded()
-	waitUntil219(t, 2*time.Second, func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return len(st.memories) == 2 && len(st.plans) == 1
-	}, "fake transport loaded")
+	defer st.Close()
 
-	// Render Page 13 (1440x900)
-	a.GoTo(13)
-	t13 := ui.NewTester(a.View, 1440, 900)
-	for _, want := range []string{"记忆中心", "构建前静态检查", "前往来源会话"} {
-		if _, ok := t13.Find(want); !ok {
-			t13.Close()
-			t.Fatalf("expected live page 13 to render %q", want)
+	click := func(tt *ui.Tester, label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
 		}
 	}
-	t13.Close()
-
-	// Render Page 6 (1440x900)
-	a.GoTo(6)
-	t6 := ui.NewTester(a.View, 1440, 900)
-	for _, want := range []string{"定时计划", "每日构建与门禁巡检", "打开指定回传会话"} {
-		if _, ok := t6.Find(want); !ok {
-			t6.Close()
-			t.Fatalf("expected live page 6 to render %q", want)
+	expect := func(tt *ui.Tester, labels ...string) {
+		t.Helper()
+		tt.Frame()
+		for _, label := range labels {
+			if _, ok := tt.Find(label); !ok {
+				t.Fatalf("missing %q on page %d", label, a.Page())
+			}
 		}
 	}
-	t6.Close()
+	func() {
+		tt := ui.NewTester(a.View, 1440, 900)
+		defer tt.Close()
+		click(tt, "记忆")
+		waitPosted219(t, post, func() bool {
+			return len(st.memories) == 2 && len(st.sessions) == 2 && len(st.projects) == 1 && st.memSourceMsg != nil && len(st.memHistory) > 0
+		})
+		expect(tt, "记忆中心", "周报偏好", "打开来源会话")
+		if out := os.Getenv("MIO_CAPTURE_219"); out != "" {
+			f, err := os.Create(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, tt.Image()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		click(tt, "记忆和计划范围")
+		click(tt, "样例项目")
+		if st.scope() != "proj_demo" || len(st.memories) != 0 {
+			t.Fatal("switching project should clear the previous scope immediately")
+		}
+		click(tt, "记忆和计划范围")
+		click(tt, "私人工作台")
+		waitPosted219(t, post, func() bool { return len(st.memories) == 2 })
+		click(tt, "定时")
+		waitPosted219(t, post, func() bool { return len(st.planRuns) == 1 && !st.planDetailLoading })
+		expect(tt, "定时计划", "每日工作回顾", "打开回传会话", "最近执行")
+	}()
 
-	// Narrow 390x480 check on Page 13 & Page 6
-	a.GoTo(13)
-	tNarrow := ui.NewTester(a.View, 390, 480)
-	if _, ok := tNarrow.Find("记忆中心"); !ok {
-		tNarrow.Close()
-		t.Fatalf("expected narrow live page 13 to render")
+	tt := ui.NewTester(a.View, 390, 480)
+	defer tt.Close()
+	click(tt, "记忆")
+	expect(tt, "记忆中心")
+	click(tt, "定时")
+	expect(tt, "定时计划")
+	click(tt, "新建计划")
+	if r, ok := tt.Find("保存"); !ok || r.Y+r.H > 480 {
+		t.Fatal("the narrow plan dialog must keep its Save button visible")
 	}
-	tNarrow.Close()
-
-	// Capture screenshot when requested or to docs/images/desktop/issue-219.png
-	if out := os.Getenv("MIO_CAPTURE_219"); out != "" {
-		a.GoTo(13)
-		tCap := ui.NewTester(a.View, 1440, 900)
-		img := tCap.Image()
-		tCap.Close()
-		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-			t.Fatalf("mkdir capture dir: %v", err)
-		}
-		f, err := os.Create(out)
-		if err != nil {
-			t.Fatalf("create capture file: %v", err)
-		}
-		defer f.Close()
-		if err := png.Encode(f, img); err != nil {
-			t.Fatalf("png.Encode: %v", err)
-		}
-	}
-	_ = strconv.Itoa(0)
-	_ = fmt.Sprint("")
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,22 +16,16 @@ import (
 func init() {
 	registerLivePage(13, liveMemoryPageDraw)
 	registerLivePage(6, livePlansPageDraw)
-	registerLiveMessageAction(func(a *App, lc *liveClient, light bool, p Colors, m liveMessage) {
-		if m.Hidden || strings.TrimSpace(m.Text) == "" {
+	registerLiveMessageAction(func(a *App, _ *liveClient, _ bool, p Colors, m liveMessage) {
+		if m.Hidden || m.ID == "" || m.SessionID == "" || strings.TrimSpace(m.Text) == "" {
 			return
 		}
 		liveInlineAction(p, "提出记忆候选", func() {
 			projID := ""
 			if m.ProjectID != nil {
 				projID = *m.ProjectID
-			} else if lc != nil {
-				projID = lc.ProjectID()
 			}
-			sessID := m.SessionID
-			if sessID == "" && lc != nil {
-				sessID = lc.SessionID()
-			}
-			liveMemoryProposeFromMessage(a, projID, sessID, m.ID, m.Text)
+			liveMemoryProposeFromMessage(a, projID, m.SessionID, m.ID, m.Text)
 			a.GoTo(13)
 		})
 	})
@@ -99,7 +94,7 @@ type livePlanRunRecord struct {
 
 type liveProjectRecord struct {
 	ID    string `json:"id"`
-	Title string `json:"title"`
+	Name  string `json:"name"`
 	State string `json:"state"`
 }
 
@@ -110,34 +105,38 @@ type livePagedList[T any] struct {
 
 // liveMemoryPlanStore holds real-service state for Page 13 (memory.*) and Page 6 (plan.*).
 type liveMemoryPlanStore struct {
-	app *App
-	lc  *liveClient
+	lc *liveClient
 
-	mu             sync.Mutex
-	closed         bool
-	initialized    bool
-	unsub          func()
-	scopeProjectID string
-	projects       []liveProjectRecord
-	sessions       []liveSession
+	mu                                         sync.Mutex
+	closed                                     bool
+	initialized                                bool
+	unsub                                      func()
+	scopeProjectID                             string
+	scopeGen                                   uint64
+	sessionRequest, memoryRequest, planRequest uint64
+	projects                                   []liveProjectRecord
+	sessions                                   []liveSession
 
 	// Memory state
-	memories          []liveMemoryRecord
-	memLoading        bool
-	memErr            string
-	memNotice         string
-	memFilterIdx      *ui.Signal[int]
-	memSearchSig      *ui.Signal[string]
-	selectedMemID     string
-	memHistory        []liveMemoryHistoryRecord
-	memHistoryLoading bool
-	memHistoryErr     string
-	memSourceMsg      *liveMessage
-	memSourceErr      string
-	memEditTitle      *ui.Signal[string]
-	memEditText       *ui.Signal[string]
-	memForgetArmedID  string
-	memMergeTargetID  string
+	memories                                          []liveMemoryRecord
+	memLoading                                        bool
+	memErr                                            string
+	memNotice                                         string
+	memFilterIdx                                      *ui.Signal[int]
+	memSearchSig                                      *ui.Signal[string]
+	selectedMemID                                     string
+	memSelectGen, memHistoryRequest, memSourceRequest uint64
+	memHistory                                        []liveMemoryHistoryRecord
+	memHistoryLoading                                 bool
+	memHistoryErr                                     string
+	memSourceMsg                                      *liveMessage
+	memSourceErr                                      string
+	memEditTitle                                      *ui.Signal[string]
+	memEditActive                                     bool
+	memEditRevision                                   int64
+	memEditText                                       *ui.Signal[string]
+	memForgetArmedID                                  string
+	memMergeTargetID                                  string
 
 	// Propose memory from real message modal
 	proposeOpen      *ui.Signal[bool]
@@ -149,18 +148,23 @@ type liveMemoryPlanStore struct {
 	proposeConfirm   *ui.Signal[bool]
 	proposeErr       string
 	proposeBusy      bool
+	proposeGen       uint64
+	proposeFixed     bool
 
 	// Plan state
-	plans           []livePlanRecord
-	planLoading     bool
-	planErr         string
-	planNotice      string
-	selectedPlanID  string
-	planSelectGen   uint64
-	planRuns        []livePlanRunRecord
-	planRunsLoading bool
-	planRunsErr     string
-	planCancelArmID string
+	plans                              []livePlanRecord
+	planLoading                        bool
+	planErr                            string
+	planNotice                         string
+	selectedPlanID                     string
+	planSelectGen                      uint64
+	planDetailRequest, planRunsRequest uint64
+	planDetailLoading                  bool
+	planDetailErr                      string
+	planRuns                           []livePlanRunRecord
+	planRunsLoading                    bool
+	planRunsErr                        string
+	planCancelArmID                    string
 
 	// Create/Edit/Once plan modal
 	planModalOpen     *ui.Signal[bool]
@@ -171,7 +175,8 @@ type liveMemoryPlanStore struct {
 	planFormAt        *ui.Signal[string]
 	planFormInterval  *ui.Signal[string]
 	planFormActionIdx *ui.Signal[int] // 0 reminder, 1 agent
-	planFormSessionID string
+	planFormSessionID *ui.Signal[string]
+	planFormGen       uint64
 	planFormErr       string
 	planFormBusy      bool
 
@@ -188,7 +193,6 @@ func liveMemoryPlanStoreFor(a *App) *liveMemoryPlanStore {
 	}
 	v := a.Local(liveMemoryPlansLocalKey, func() any {
 		st := &liveMemoryPlanStore{
-			app:               a,
 			lc:                lc,
 			scopeProjectID:    lc.ProjectID(),
 			memFilterIdx:      ui.NewSignal(0),
@@ -204,6 +208,7 @@ func liveMemoryPlanStoreFor(a *App) *liveMemoryPlanStore {
 			planFormAt:        ui.NewSignal(""),
 			planFormInterval:  ui.NewSignal(""),
 			planFormActionIdx: ui.NewSignal(0),
+			planFormSessionID: ui.NewSignal(""),
 			rev:               ui.NewSignal(uint64(0)),
 		}
 		st.unsub = lc.SubscribeEvents(st.handleEvent)
@@ -281,7 +286,20 @@ func (st *liveMemoryPlanStore) setScope(projectID string) {
 		return
 	}
 	st.scopeProjectID = projectID
+	st.scopeGen++
+	st.sessions = nil
+	st.memories = nil
+	st.plans = nil
+	st.memErr, st.memNotice = "", ""
+	st.planErr, st.planNotice = "", ""
+	st.memSourceErr, st.memHistoryErr = "", ""
+	st.planDetailErr, st.planRunsErr = "", ""
+	st.planDetailLoading, st.planRunsLoading = false, false
+	st.proposeGen++
+	st.planFormGen++
+	st.proposeMessages = nil
 	st.selectedMemID = ""
+	st.memEditActive = false
 	st.memHistory = nil
 	st.memSourceMsg = nil
 	st.memForgetArmedID = ""
@@ -291,6 +309,8 @@ func (st *liveMemoryPlanStore) setScope(projectID string) {
 	st.planRuns = nil
 	st.planCancelArmID = ""
 	st.mu.Unlock()
+	st.proposeOpen.Set(false)
+	st.planModalOpen.Set(false)
 	st.bump()
 	st.loadSessions()
 	st.loadMemories()
@@ -315,8 +335,6 @@ func (st *liveMemoryPlanStore) handleEvent(raw json.RawMessage) {
 	st.mu.Lock()
 	closed := st.closed
 	curProj := st.scopeProjectID
-	selMem := st.selectedMemID
-	selPlan := st.selectedPlanID
 	st.mu.Unlock()
 	if closed {
 		return
@@ -331,6 +349,27 @@ func (st *liveMemoryPlanStore) handleEvent(raw json.RawMessage) {
 	switch {
 	case ev.Type == "session.created" || ev.Type == "session.changed":
 		st.loadSessions()
+	case ev.Type == "message.changed":
+		var ref struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(ev.Data, &ref) != nil || ref.ID == "" {
+			return
+		}
+		st.mu.Lock()
+		var current liveMemoryRecord
+		for _, m := range st.memories {
+			if m.ID == st.selectedMemID && m.Source != nil && *m.Source == ref.ID {
+				current = m
+				st.memSourceMsg = nil
+				break
+			}
+		}
+		st.mu.Unlock()
+		if current.ID != "" {
+			st.bump()
+			st.loadSourceMessage(curProj, current.ID, current.SessionID, ref.ID)
+		}
 	case ev.Type == "memory.forgotten":
 		var payload struct {
 			ID string `json:"id"`
@@ -344,8 +383,10 @@ func (st *liveMemoryPlanStore) handleEvent(raw json.RawMessage) {
 				}
 			}
 			st.memories = filtered
+			st.memoryRequest++ // an in-flight list may still contain the forgotten record
 			if st.selectedMemID == payload.ID {
 				st.selectedMemID = ""
+				st.memEditActive = false
 				st.memHistory = nil
 				st.memSourceMsg = nil
 			}
@@ -354,20 +395,12 @@ func (st *liveMemoryPlanStore) handleEvent(raw json.RawMessage) {
 			}
 			st.mu.Unlock()
 			st.bump()
-		} else {
-			st.loadMemories()
 		}
+		st.loadMemories()
 	case strings.HasPrefix(ev.Type, "memory.") || strings.HasPrefix(ev.Type, "memoryHistory."):
 		st.loadMemories()
-		if selMem != "" {
-			st.loadMemoryHistory(selMem)
-		}
 	case strings.HasPrefix(ev.Type, "plan.") || strings.HasPrefix(ev.Type, "planRun."):
 		st.loadPlans()
-		if selPlan != "" {
-			st.loadPlanDetail(selPlan)
-			st.loadPlanRuns(selPlan)
-		}
 	}
 }
 
@@ -387,7 +420,11 @@ func (st *liveMemoryPlanStore) loadProjects() {
 }
 
 func (st *liveMemoryPlanStore) loadSessions() {
-	proj := st.scope()
+	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.sessionRequest++
+	req := st.sessionRequest
+	st.mu.Unlock()
 	st.lc.Call("session.list", proj, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
 		if err != nil {
 			return
@@ -395,7 +432,7 @@ func (st *liveMemoryPlanStore) loadSessions() {
 		var res livePagedList[liveSession]
 		if json.Unmarshal(raw, &res) == nil {
 			st.mu.Lock()
-			if st.scopeProjectID == proj {
+			if !st.closed && st.scopeGen == scope && st.sessionRequest == req {
 				st.sessions = res.Items
 			}
 			st.mu.Unlock()
@@ -405,8 +442,10 @@ func (st *liveMemoryPlanStore) loadSessions() {
 }
 
 func (st *liveMemoryPlanStore) loadMemories() {
-	proj := st.scope()
 	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.memoryRequest++
+	req := st.memoryRequest
 	st.memLoading = true
 	st.memErr = ""
 	st.mu.Unlock()
@@ -414,7 +453,7 @@ func (st *liveMemoryPlanStore) loadMemories() {
 
 	st.lc.Call("memory.list", proj, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj {
+		if st.closed || st.scopeGen != scope || st.memoryRequest != req {
 			st.mu.Unlock()
 			return
 		}
@@ -432,6 +471,13 @@ func (st *liveMemoryPlanStore) loadMemories() {
 			st.bump()
 			return
 		}
+		var previous liveMemoryRecord
+		for _, item := range st.memories {
+			if item.ID == st.selectedMemID {
+				previous = item
+				break
+			}
+		}
 		st.memories = res.Items
 		var sel *liveMemoryRecord
 		for i := range st.memories {
@@ -447,17 +493,26 @@ func (st *liveMemoryPlanStore) loadMemories() {
 			st.selectedMemID = ""
 		}
 		selID := st.selectedMemID
-		var selTitle, selText, srcID string
+		if selID != previous.ID {
+			st.memSelectGen++
+			st.memEditActive = false
+			st.memHistory, st.memSourceMsg = nil, nil
+			st.memHistoryErr, st.memSourceErr = "", ""
+			st.memForgetArmedID, st.memMergeTargetID = "", ""
+		} else if sel != nil && sel.Revision != previous.Revision {
+			st.memForgetArmedID, st.memMergeTargetID = "", ""
+		}
+		var selTitle, selText, srcID, srcSession string
 		hasSel := sel != nil
 		if hasSel {
 			selTitle = sel.Title
 			selText = sel.Text
 			if sel.Source != nil {
-				srcID = *sel.Source
+				srcID, srcSession = *sel.Source, sel.SessionID
 			}
 		}
 		st.mu.Unlock()
-		if hasSel {
+		if hasSel && (selID != previous.ID || (st.memEditTitle.Peek() == previous.Title && st.memEditText.Peek() == previous.Text)) {
 			st.memEditTitle.Set(selTitle)
 			st.memEditText.Set(selText)
 		}
@@ -466,7 +521,7 @@ func (st *liveMemoryPlanStore) loadMemories() {
 			st.loadMemoryHistory(selID)
 		}
 		if srcID != "" {
-			st.loadSourceMessage(proj, srcID)
+			st.loadSourceMessage(proj, selID, srcSession, srcID)
 		}
 	})
 }
@@ -474,6 +529,10 @@ func (st *liveMemoryPlanStore) loadMemories() {
 func (st *liveMemoryPlanStore) selectMemory(m liveMemoryRecord) {
 	st.mu.Lock()
 	st.selectedMemID = m.ID
+	st.memEditActive = false
+	st.memSelectGen++
+	st.memHistory = nil
+	st.memHistoryErr = ""
 	st.memForgetArmedID = ""
 	st.memMergeTargetID = ""
 	st.memSourceMsg = nil
@@ -489,13 +548,28 @@ func (st *liveMemoryPlanStore) selectMemory(m liveMemoryRecord) {
 	st.bump()
 	st.loadMemoryHistory(m.ID)
 	if srcID != "" {
-		st.loadSourceMessage(proj, srcID)
+		st.loadSourceMessage(proj, m.ID, m.SessionID, srcID)
 	}
 }
 
-func (st *liveMemoryPlanStore) loadMemoryHistory(memID string) {
-	proj := st.scope()
+func (st *liveMemoryPlanStore) setMemoryEdit(m liveMemoryRecord, edit bool) {
 	st.mu.Lock()
+	st.memEditActive, st.memEditRevision = edit, m.Revision
+	st.mu.Unlock()
+	st.memEditTitle.Set(m.Title)
+	st.memEditText.Set(m.Text)
+	st.bump()
+}
+
+func (st *liveMemoryPlanStore) loadMemoryHistory(memID string) {
+	st.mu.Lock()
+	if st.selectedMemID != memID {
+		st.mu.Unlock()
+		return
+	}
+	proj, scope, gen := st.scopeProjectID, st.scopeGen, st.memSelectGen
+	st.memHistoryRequest++
+	req := st.memHistoryRequest
 	st.memHistoryLoading = true
 	st.memHistoryErr = ""
 	st.mu.Unlock()
@@ -503,7 +577,7 @@ func (st *liveMemoryPlanStore) loadMemoryHistory(memID string) {
 
 	st.lc.Call("memory.history", proj, map[string]any{"id": memID, "limit": 100}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj || st.selectedMemID != memID {
+		if st.closed || st.scopeGen != scope || st.memSelectGen != gen || st.memHistoryRequest != req || st.selectedMemID != memID {
 			st.mu.Unlock()
 			return
 		}
@@ -523,10 +597,19 @@ func (st *liveMemoryPlanStore) loadMemoryHistory(memID string) {
 	})
 }
 
-func (st *liveMemoryPlanStore) loadSourceMessage(proj, msgID string) {
-	st.lc.Call("message.get", proj, map[string]any{"id": msgID}, "", func(raw json.RawMessage, err error) {
+func (st *liveMemoryPlanStore) loadSourceMessage(proj, memID, sessionID, msgID string) {
+	st.mu.Lock()
+	if st.scopeProjectID != proj || st.selectedMemID != memID {
+		st.mu.Unlock()
+		return
+	}
+	scope, gen := st.scopeGen, st.memSelectGen
+	st.memSourceRequest++
+	req := st.memSourceRequest
+	st.mu.Unlock()
+	st.lc.Call("message.get", proj, map[string]any{"id": msgID, "sessionId": sessionID}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj {
+		if st.closed || st.scopeGen != scope || st.memSelectGen != gen || st.memSourceRequest != req || st.selectedMemID != memID {
 			st.mu.Unlock()
 			return
 		}
@@ -538,9 +621,12 @@ func (st *liveMemoryPlanStore) loadSourceMessage(proj, msgID string) {
 			return
 		}
 		var msg liveMessage
-		if json.Unmarshal(raw, &msg) == nil && msg.ID != "" {
+		if json.Unmarshal(raw, &msg) == nil && msg.ID == msgID && msg.SessionID == sessionID && liveRecordProject(msg.ProjectID) == proj && !msg.Hidden {
 			st.memSourceMsg = &msg
 			st.memSourceErr = ""
+		} else {
+			st.memSourceMsg = nil
+			st.memSourceErr = "来源消息不可用"
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -548,7 +634,9 @@ func (st *liveMemoryPlanStore) loadSourceMessage(proj, msgID string) {
 }
 
 func (st *liveMemoryPlanStore) changeMemory(id string, rev int64, patch map[string]any, notice string) {
-	proj := st.scope()
+	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.mu.Unlock()
 	params := map[string]any{
 		"id":       id,
 		"revision": rev,
@@ -558,6 +646,10 @@ func (st *liveMemoryPlanStore) changeMemory(id string, rev int64, patch map[stri
 	}
 	st.lc.Call("memory.change", proj, params, st.lc.NewKey(), func(raw json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.scopeGen != scope {
+			st.mu.Unlock()
+			return
+		}
 		if err != nil {
 			st.memErr = formatLiveError(err)
 			st.mu.Unlock()
@@ -566,6 +658,9 @@ func (st *liveMemoryPlanStore) changeMemory(id string, rev int64, patch map[stri
 		}
 		st.memErr = ""
 		st.memNotice = notice
+		if _, hasText := patch["text"]; hasText && st.selectedMemID == id && st.memEditRevision == rev {
+			st.memEditActive = false
+		}
 		st.mu.Unlock()
 		st.loadMemories()
 		st.loadMemoryHistory(id)
@@ -573,7 +668,9 @@ func (st *liveMemoryPlanStore) changeMemory(id string, rev int64, patch map[stri
 }
 
 func (st *liveMemoryPlanStore) mergeMemory(m, other liveMemoryRecord) {
-	proj := st.scope()
+	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.mu.Unlock()
 	mergedTitle := strings.TrimSpace(m.Title)
 	mergedText := strings.TrimSpace(m.Text)
 	if otherText := strings.TrimSpace(other.Text); otherText != "" && otherText != mergedText {
@@ -590,6 +687,10 @@ func (st *liveMemoryPlanStore) mergeMemory(m, other liveMemoryRecord) {
 		"text":  mergedText,
 	}, st.lc.NewKey(), func(raw json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.scopeGen != scope {
+			st.mu.Unlock()
+			return
+		}
 		if err != nil {
 			st.memErr = formatLiveError(err)
 			st.mu.Unlock()
@@ -606,12 +707,18 @@ func (st *liveMemoryPlanStore) mergeMemory(m, other liveMemoryRecord) {
 }
 
 func (st *liveMemoryPlanStore) forgetMemory(id string, rev int64) {
-	proj := st.scope()
+	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.mu.Unlock()
 	st.lc.Call("memory.forget", proj, map[string]any{
 		"id":       id,
 		"revision": rev,
 	}, st.lc.NewKey(), func(_ json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.scopeGen != scope {
+			st.mu.Unlock()
+			return
+		}
 		if err != nil {
 			st.memErr = formatLiveError(err)
 			st.memForgetArmedID = ""
@@ -638,36 +745,33 @@ func liveMemoryProposeFromMessage(a *App, projectID, sessionID, messageID, defau
 		st.setScope(projectID)
 	}
 	st.mu.Lock()
-	if sessionID == "" {
-		if len(st.sessions) > 0 {
-			sessionID = st.sessions[0].ID
-		} else {
-			sessionID = liveDefaultSession
-		}
-	}
+	st.proposeGen++
+	st.proposeFixed = messageID != ""
+	st.proposeMessages = nil
 	st.proposeSessionID = sessionID
 	st.proposeMsgID = messageID
 	st.proposeErr = ""
 	st.proposeBusy = false
 	trimmed := strings.TrimSpace(defaultText)
-	title := trimmed
-	if len([]rune(title)) > 24 {
-		title = string([]rune(title)[:24])
-	}
+	title := liveTextPreview(trimmed, 24)
 	st.mu.Unlock()
 	st.proposeTitle.Set(title)
 	st.proposeText.Set(trimmed)
 	st.proposeConfirm.Set(false)
 	st.proposeOpen.Set(true)
 	st.bump()
-	st.loadProposeMessages(sessionID)
+	if messageID == "" {
+		st.loadProposeMessages(sessionID)
+	}
 }
 
 func (st *liveMemoryPlanStore) loadProposeMessages(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	proj := st.scope()
+	st.mu.Lock()
+	proj, gen := st.scopeProjectID, st.proposeGen
+	st.mu.Unlock()
 	st.lc.Call("message.list", proj, map[string]any{"sessionId": sessionID, "limit": 50}, "", func(raw json.RawMessage, err error) {
 		if err != nil {
 			return
@@ -681,7 +785,7 @@ func (st *liveMemoryPlanStore) loadProposeMessages(sessionID string) {
 				}
 			}
 			st.mu.Lock()
-			if st.proposeSessionID == sessionID {
+			if !st.closed && st.proposeGen == gen && st.scopeProjectID == proj && st.proposeSessionID == sessionID {
 				st.proposeMessages = visible
 			}
 			st.mu.Unlock()
@@ -707,6 +811,12 @@ func (st *liveMemoryPlanStore) submitPropose() {
 		st.bump()
 		return
 	}
+	if st.proposeFixed && msgID == "" {
+		st.proposeErr = "请选择来源消息"
+		st.mu.Unlock()
+		st.bump()
+		return
+	}
 	if title == "" || text == "" {
 		st.proposeErr = "标题和记忆内容不能为空"
 		st.mu.Unlock()
@@ -715,10 +825,9 @@ func (st *liveMemoryPlanStore) submitPropose() {
 	}
 	st.proposeBusy = true
 	st.proposeErr = ""
-	proj := st.scopeProjectID
+	proj, gen := st.scopeProjectID, st.proposeGen
 	st.mu.Unlock()
 	st.bump()
-
 	var source any
 	if msgID != "" {
 		source = msgID
@@ -731,6 +840,10 @@ func (st *liveMemoryPlanStore) submitPropose() {
 		"confirm":   confirm,
 	}, st.lc.NewKey(), func(raw json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.proposeGen != gen {
+			st.mu.Unlock()
+			return
+		}
 		st.proposeBusy = false
 		if err != nil {
 			st.proposeErr = formatLiveError(err)
@@ -741,11 +854,12 @@ func (st *liveMemoryPlanStore) submitPropose() {
 		var created liveMemoryRecord
 		if json.Unmarshal(raw, &created) == nil && created.ID != "" {
 			st.selectedMemID = created.ID
+			st.memEditActive = false
 		}
 		if confirm {
 			st.memNotice = "已直接录入并确认记忆"
 		} else {
-			st.memNotice = "已从消息提出记忆候选"
+			st.memNotice = "已保存记忆候选"
 		}
 		st.mu.Unlock()
 		st.proposeOpen.Set(false)
@@ -755,8 +869,10 @@ func (st *liveMemoryPlanStore) submitPropose() {
 }
 
 func (st *liveMemoryPlanStore) loadPlans() {
-	proj := st.scope()
 	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.planRequest++
+	req := st.planRequest
 	st.planLoading = true
 	st.planErr = ""
 	st.mu.Unlock()
@@ -764,7 +880,7 @@ func (st *liveMemoryPlanStore) loadPlans() {
 
 	st.lc.Call("plan.list", proj, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj {
+		if st.closed || st.scopeGen != scope || st.planRequest != req {
 			st.mu.Unlock()
 			return
 		}
@@ -782,6 +898,17 @@ func (st *liveMemoryPlanStore) loadPlans() {
 			st.bump()
 			return
 		}
+		last := make(map[string]livePlanRecord, len(st.plans))
+		for _, p := range st.plans {
+			last[p.ID] = p
+		}
+		for i, p := range res.Items {
+			if prev := last[p.ID]; prev.Revision > p.Revision {
+				res.Items[i] = prev
+			} else if prev.ID == p.ID && prev.Revision != p.Revision && st.planCancelArmID == p.ID {
+				st.planCancelArmID = ""
+			}
+		}
 		st.plans = res.Items
 		found := false
 		for _, p := range st.plans {
@@ -797,6 +924,7 @@ func (st *liveMemoryPlanStore) loadPlans() {
 				st.selectedPlanID = ""
 			}
 			st.planSelectGen++
+			st.planRuns = nil
 		}
 		selID := st.selectedPlanID
 		st.mu.Unlock()
@@ -813,6 +941,8 @@ func (st *liveMemoryPlanStore) selectPlan(planID string) {
 	st.selectedPlanID = planID
 	st.planSelectGen++
 	st.planRuns = nil
+	st.planDetailLoading = true
+	st.planDetailErr = ""
 	st.planCancelArmID = ""
 	st.mu.Unlock()
 	st.bump()
@@ -821,37 +951,41 @@ func (st *liveMemoryPlanStore) selectPlan(planID string) {
 }
 
 func (st *liveMemoryPlanStore) loadPlanDetail(planID string) {
-	if planID == "" {
+	st.mu.Lock()
+	if planID == "" || st.selectedPlanID != planID {
+		st.mu.Unlock()
 		return
 	}
-	st.mu.Lock()
-	proj := st.scopeProjectID
-	gen := st.planSelectGen
+	proj, gen := st.scopeProjectID, st.planSelectGen
+	st.planDetailRequest++
+	req := st.planDetailRequest
+	st.planDetailLoading, st.planDetailErr = true, ""
 	st.mu.Unlock()
+	st.bump()
 
 	st.lc.Call("plan.get", proj, map[string]any{"id": planID}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
-			return
-		}
 		var latest livePlanRecord
-		if json.Unmarshal(raw, &latest) != nil || latest.ID == "" {
-			return
-		}
 		st.mu.Lock()
-		if st.scopeProjectID != proj || st.selectedPlanID != planID || st.planSelectGen != gen {
+		if st.closed || st.selectedPlanID != planID || st.planSelectGen != gen || st.planDetailRequest != req {
 			st.mu.Unlock()
 			return
 		}
-		replaced := false
-		for i := range st.plans {
-			if st.plans[i].ID == latest.ID {
-				st.plans[i] = latest
-				replaced = true
-				break
+		st.planDetailLoading = false
+		switch {
+		case err != nil:
+			st.planDetailErr = formatLiveError(err)
+		case json.Unmarshal(raw, &latest) != nil || latest.ID != planID || liveRecordProject(latest.ProjectID) != proj:
+			st.planDetailErr = "无法核对计划"
+		default:
+			for i := range st.plans {
+				if st.plans[i].ID == planID && st.plans[i].Revision <= latest.Revision {
+					if st.plans[i].Revision != latest.Revision && st.planCancelArmID == planID {
+						st.planCancelArmID = ""
+					}
+					st.plans[i] = latest
+					break
+				}
 			}
-		}
-		if !replaced {
-			st.plans = append([]livePlanRecord{latest}, st.plans...)
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -860,8 +994,13 @@ func (st *liveMemoryPlanStore) loadPlanDetail(planID string) {
 
 func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
 	st.mu.Lock()
-	proj := st.scopeProjectID
-	gen := st.planSelectGen
+	if planID == "" || st.selectedPlanID != planID {
+		st.mu.Unlock()
+		return
+	}
+	proj, gen := st.scopeProjectID, st.planSelectGen
+	st.planRunsRequest++
+	req := st.planRunsRequest
 	st.planRunsLoading = true
 	st.planRunsErr = ""
 	st.mu.Unlock()
@@ -869,7 +1008,7 @@ func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
 
 	st.lc.Call("plan.runs", proj, map[string]any{"id": planID, "limit": 100}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj || st.selectedPlanID != planID || st.planSelectGen != gen {
+		if st.closed || st.selectedPlanID != planID || st.planSelectGen != gen || st.planRunsRequest != req {
 			st.mu.Unlock()
 			return
 		}
@@ -882,7 +1021,12 @@ func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
 		}
 		var res livePagedList[livePlanRunRecord]
 		if json.Unmarshal(raw, &res) == nil {
-			st.planRuns = res.Items
+			st.planRuns = nil
+			for _, run := range res.Items {
+				if run.PlanID == planID && liveRecordProject(run.ProjectID) == proj {
+					st.planRuns = append(st.planRuns, run)
+				}
+			}
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -894,19 +1038,11 @@ func (st *liveMemoryPlanStore) openPlanCreateModal() {
 	st.planModalMode = "create"
 	st.planEditID = ""
 	st.planEditRev = 0
-	st.planFormSessionID = ""
-	for _, sess := range st.sessions {
-		if !sess.Archived {
-			st.planFormSessionID = sess.ID
-			break
-		}
-	}
-	if st.planFormSessionID == "" && st.scopeProjectID == "" {
-		st.planFormSessionID = liveDefaultSession
-	}
+	st.planFormGen++
 	st.planFormErr = ""
 	st.planFormBusy = false
 	st.mu.Unlock()
+	st.planFormSessionID.Set("")
 	st.planFormText.Set("")
 	st.planFormAt.Set(time.Now().Add(10 * time.Minute).Format("2006-01-02 15:04"))
 	st.planFormInterval.Set("")
@@ -930,16 +1066,17 @@ func (st *liveMemoryPlanStore) openPlanEditModal(p livePlanRecord, mode string) 
 	}
 	intervalStr := ""
 	if p.IntervalMs != nil && *p.IntervalMs > 0 {
-		intervalStr = strconv.FormatInt(*p.IntervalMs/60000, 10)
+		intervalStr = livePlanIntervalMinutes(*p.IntervalMs)
 	}
 	actionIdx := 0
 	if p.Action == "agent" {
 		actionIdx = 1
 	}
-	st.planFormSessionID = p.SessionID
+	st.planFormGen++
 	st.planFormErr = ""
 	st.planFormBusy = false
 	st.mu.Unlock()
+	st.planFormSessionID.Set(p.SessionID)
 	st.planFormText.Set(p.Text)
 	st.planFormAt.Set(time.UnixMilli(targetAt).Local().Format("2006-01-02 15:04"))
 	st.planFormInterval.Set(intervalStr)
@@ -951,7 +1088,7 @@ func (st *liveMemoryPlanStore) openPlanEditModal(p livePlanRecord, mode string) 
 func parseLivePlanTime(raw string) (int64, error) {
 	t, err := time.ParseInLocation("2006-01-02 15:04", strings.TrimSpace(raw), time.Local)
 	if err != nil {
-		return 0, fmt.Errorf("时间格式须为 YYYY-MM-DD HH:MM")
+		return 0, fmt.Errorf("请输入日期和时间，例如 2027-01-01 09:00")
 	}
 	ms := t.UnixMilli()
 	if ms <= time.Now().UnixMilli() {
@@ -965,11 +1102,11 @@ func parseLivePlanInterval(raw string) (*int64, error) {
 	if s == "" || s == "0" {
 		return nil, nil
 	}
-	mins, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || mins < 1 || mins > 525600 {
-		return nil, fmt.Errorf("间隔分钟数须在 1 至 525600 之间，留空为一次性")
+	mins, err := strconv.ParseFloat(s, 64)
+	if err != nil || !(mins >= 1 && mins <= 525600) {
+		return nil, fmt.Errorf("重复间隔须在 1 分钟至 365 天之间")
 	}
-	ms := mins * 60000
+	ms := int64(math.Round(mins * 60000))
 	return &ms, nil
 }
 
@@ -982,8 +1119,8 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 	mode := st.planModalMode
 	id := st.planEditID
 	rev := st.planEditRev
-	proj := st.scopeProjectID
-	sessID := st.planFormSessionID
+	proj, gen := st.scopeProjectID, st.planFormGen
+	sessID := st.planFormSessionID.Peek()
 	text := strings.TrimSpace(st.planFormText.Peek())
 	atRaw := st.planFormAt.Peek()
 	intRaw := st.planFormInterval.Peek()
@@ -1022,7 +1159,7 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 		method = "plan.edit"
 		params = map[string]any{"id": id, "revision": rev, "text": text, "at": atMs, "intervalMs": iv, "action": action}
 	default:
-		if sessID == "" {
+		if !liveSessionAvailable(st.sessions, sessID) {
 			st.planFormErr = "请选择回传会话"
 			st.mu.Unlock()
 			st.bump()
@@ -1052,6 +1189,10 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 
 	st.lc.Call(method, proj, params, st.lc.NewKey(), func(raw json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.planFormGen != gen {
+			st.mu.Unlock()
+			return
+		}
 		st.planFormBusy = false
 		if err != nil {
 			st.planFormErr = formatLiveError(err)
@@ -1063,6 +1204,8 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 		if json.Unmarshal(raw, &saved) == nil && saved.ID != "" {
 			st.selectedPlanID = saved.ID
 			st.planSelectGen++
+			st.planRuns = nil
+			st.planDetailLoading = true
 		}
 		st.planNotice = "计划已保存"
 		st.mu.Unlock()
@@ -1073,13 +1216,19 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 }
 
 func (st *liveMemoryPlanStore) setPlanState(id string, rev int64, nextState string) {
-	proj := st.scope()
+	st.mu.Lock()
+	proj, scope := st.scopeProjectID, st.scopeGen
+	st.mu.Unlock()
 	st.lc.Call("plan.state", proj, map[string]any{
 		"id":       id,
 		"revision": rev,
 		"state":    nextState,
 	}, st.lc.NewKey(), func(_ json.RawMessage, err error) {
 		st.mu.Lock()
+		if st.closed || st.scopeGen != scope {
+			st.mu.Unlock()
+			return
+		}
 		if err != nil {
 			st.planErr = formatLiveError(err)
 			st.planCancelArmID = ""
@@ -1099,43 +1248,31 @@ func (st *liveMemoryPlanStore) setPlanState(id string, rev int64, nextState stri
 
 func liveScopeBar(st *liveMemoryPlanStore, p Colors) {
 	st.mu.Lock()
-	curProj := st.scopeProjectID
+	current := st.scopeProjectID
 	projects := append([]liveProjectRecord(nil), st.projects...)
 	st.mu.Unlock()
 
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true),
-	)).Children(func() {
-		kitMuted(false, "作用域：")
-		liveScopeChip(p, "私人工作台", curProj == "", func() { st.setScope("") })
-		for _, proj := range projects {
-			proj := proj
-			if proj.State != "" && proj.State != "active" {
-				continue
-			}
-			label := proj.Title
-			if label == "" {
-				label = proj.ID
-			}
-			liveScopeChip(p, label, curProj == proj.ID, func() { st.setScope(proj.ID) })
+	const personal = "@personal" // Not a valid service project ID.
+	options := []p06SessionOption{{ID: personal, Label: "私人工作台"}}
+	for _, project := range projects {
+		if project.ID == "" || project.Name == "" {
+			continue
 		}
-	})
-}
-
-func liveScopeChip(p Colors, label string, active bool, onClick func()) {
-	bg := s.Transparent
-	fg := p.Muted
-	bd := p.Line
-	if active {
-		bg = p.Hover()
-		fg = p.Ink
-		bd = p.Strong
+		options = append(options, p06SessionOption{ID: project.ID, Label: project.Name})
 	}
-	ui.Button(label).Style(s.Of(
-		s.Padding(4, 10), s.Radius(kitRadiusInner),
-		s.Background(bg), s.TextColor(fg), s.BorderWidth(1), s.BorderColor(bd),
-		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.Cursor(s.CursorPointer),
-	)).OnClick(onClick)
+	if current == "" {
+		current = personal
+	}
+	value := ui.NewSignal(current)
+	ui.Watch(value.Get, func(projectID, _ string) {
+		if projectID == personal {
+			projectID = ""
+		}
+		st.setScope(projectID)
+	})
+	ui.Box().Style(s.Width(s.Fill), s.MaxWidth(240)).Children(func() {
+		p06SessionSelect(value, "记忆和计划范围", options, p)
+	})
 }
 
 func liveMemoryPageDraw(a *App) {
@@ -1181,23 +1318,6 @@ func liveMemoryPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 		filterIdx = 0
 	}
 	wantState := filterStates[filterIdx]
-	q := strings.ToLower(strings.TrimSpace(st.memSearchSig.Get()))
-
-	var filtered []liveMemoryRecord
-	var selected *liveMemoryRecord
-	for i := range mems {
-		m := mems[i]
-		if m.ID == selID {
-			selected = &mems[i]
-		}
-		if wantState != "" && m.State != wantState {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(m.Title+"\n"+m.Text), q) {
-			continue
-		}
-		filtered = append(filtered, m)
-	}
 
 	// Header
 	ui.Column().Style(s.Of(
@@ -1214,7 +1334,11 @@ func liveMemoryPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 				kitButton(false, kitBtnGhost, "刷新", func() { st.refreshAll() })
 				kitButton(false, kitBtnPrimary, "从消息提出候选", func() {
-					liveMemoryProposeFromMessage(a, proj, st.lc.SessionID(), "", "")
+					session := ""
+					if st.lc.ProjectID() == proj && liveSessionAvailable(sessions, st.lc.SessionID()) {
+						session = st.lc.SessionID()
+					}
+					liveMemoryProposeFromMessage(a, proj, session, "", "")
 				})
 			})
 		})
@@ -1222,11 +1346,11 @@ func liveMemoryPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Wrap(true))).Children(func() {
 			kitSegmented(false, []string{"全部", "待确认", "已确认", "已归档", "已拒绝"}, st.memFilterIdx)
 			ui.Box().Style(s.Width(220)).Children(func() {
-				kitSearchInput(false, st.memSearchSig, "搜索记忆标题或正文...")
+				kitSearchInput(false, st.memSearchSig, "搜索记忆")
 			})
 		})
 		if loading {
-			kitStatus(false, kitToneLive, "正在同步服务记忆...")
+			kitStatus(false, kitToneLive, "正在载入记忆")
 		}
 		if errMsg != "" {
 			kitStatus(false, kitToneErr, errMsg)
@@ -1235,88 +1359,107 @@ func liveMemoryPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 		}
 	})
 
-	narrow := ui.Current().Size().Get().Width <= liveMemPageNarrowMax
-	if narrow {
-		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16, 20))).Children(func() {
-			ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(16))).Children(func() {
-				liveMemoryListPane(st, p, filtered, selID)
+	ui.Dynamic(func() {
+		q := strings.ToLower(strings.TrimSpace(st.memSearchSig.Get()))
+
+		var filtered []liveMemoryRecord
+		var selected *liveMemoryRecord
+		for i := range mems {
+			m := mems[i]
+			if m.ID == selID {
+				selected = &mems[i]
+			}
+			if wantState != "" && m.State != wantState {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(m.Title+"\n"+m.Text), q) {
+				continue
+			}
+			filtered = append(filtered, m)
+		}
+
+		narrow := ui.Current().Size().Get().Width <= liveMemPageNarrowMax
+		if narrow {
+			ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16, 20))).Children(func() {
+				ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(16))).Children(func() {
+					liveMemoryListPane(st, p, filtered, sessions, selID)
+					if selected != nil {
+						liveMemoryDetailPane(a, st, p, *selected, mems, sessions, history, histErr, srcMsg, srcErr, forgetArm, mergeTarget)
+					}
+				})
+			})
+			return
+		}
+
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Horizontal))).Children(func() {
+			ui.ScrollView().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(16, 24))).Children(func() {
+				liveMemoryListPane(st, p, filtered, sessions, selID)
+			})
+			ui.ScrollView().Style(s.Of(
+				s.Width(360), s.Height(s.Fill), s.Padding(16, 18),
+				s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+			)).Children(func() {
 				if selected != nil {
 					liveMemoryDetailPane(a, st, p, *selected, mems, sessions, history, histErr, srcMsg, srcErr, forgetArm, mergeTarget)
+				} else {
+					kitMuted(false, "未选择记忆")
 				}
 			})
-		})
-		return
-	}
-
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Horizontal))).Children(func() {
-		ui.ScrollView().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(16, 24))).Children(func() {
-			liveMemoryListPane(st, p, filtered, selID)
-		})
-		ui.ScrollView().Style(s.Of(
-			s.Width(360), s.Height(s.Fill), s.Padding(16, 18),
-			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-		)).Children(func() {
-			if selected != nil {
-				liveMemoryDetailPane(a, st, p, *selected, mems, sessions, history, histErr, srcMsg, srcErr, forgetArm, mergeTarget)
-			} else {
-				kitMuted(false, "选择一条记忆查看详情、版本与来源")
-			}
 		})
 	})
 }
 
-func liveMemoryListPane(st *liveMemoryPlanStore, p Colors, items []liveMemoryRecord, selID string) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(4))).Children(func() {
+func liveMemoryListPane(st *liveMemoryPlanStore, p Colors, items []liveMemoryRecord, sessions []liveSession, selID string) {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p13DocWidth), s.AlignSelf(s.Center), s.Gap(4)).Children(func() {
 		if len(items) == 0 {
-			kitMuted(false, "当前筛选条件下没有记忆记录。")
+			kitMuted(false, "没有符合条件的记忆")
 			return
 		}
-		for _, m := range items {
-			m := m
-			selected := m.ID == selID
-			bg := s.Transparent
-			if selected {
-				bg = p.Hover()
-			}
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Padding(12, 12), s.Radius(8), s.Gap(6),
-				s.Background(bg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() {
-				st.selectMemory(m)
-			}).Children(func() {
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).Children(func() {
-					kitHeading(false, m.Title)
-					ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-						if m.Pinned {
+		for _, candidateGroup := range []bool{true, false} {
+			headingDrawn := false
+			for _, item := range items {
+				if (item.State == "candidate") != candidateGroup {
+					continue
+				}
+				if !headingDrawn {
+					label := "已处理记忆"
+					if candidateGroup {
+						label = "候选待确认"
+					}
+					kitSectionTitle(false, label)
+					headingDrawn = true
+				}
+				attrs := liveRecordRowStyle(p, item.ID == selID, 14)
+				ui.ButtonBase().Label("选择记忆：" + item.Title).Style(attrs...).OnClick(func() {
+					st.selectMemory(item)
+				}).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+						ui.Text(item.Title).Style(p13Type(kitSizeBody, s.Medium, p.Ink))
+						kitStatus(false, liveMemStateTone(item.State), liveMemStateLabel(item.State))
+						if item.Pinned {
 							kitTag(false, "置顶")
 						}
-						if len(m.Shares) > 0 {
-							kitTag(false, fmt.Sprintf("共享 %d", len(m.Shares)))
-						}
-						if m.Source != nil && *m.Source != "" {
-							kitTag(false, "有来源")
-						}
-						kitStatus(false, liveMemStateTone(m.State), liveMemStateLabel(m.State))
 					})
+					kitMuted(false, item.Text).Style(s.MaxLines(2))
+					kitSub(false, liveSessionLabel(sessions, item.SessionID))
 				})
-				kitMuted(false, m.Text)
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).Children(func() {
-					kitMuted(false, fmt.Sprintf("会话 %s · v%d", m.SessionID, m.Revision))
-					if m.State == "candidate" {
-						ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(6))).Children(func() {
-							kitButton(false, kitBtnGhost, "拒绝", func() {
-								st.changeMemory(m.ID, m.Revision, map[string]any{"state": "rejected"}, "已拒绝候选记忆")
-							})
-							kitButton(false, kitBtnPrimary, "确认纳入", func() {
-								st.changeMemory(m.ID, m.Revision, map[string]any{"state": "active"}, "已确认纳入记忆")
-							})
-						})
-					}
-				})
-			})
+			}
 		}
 	})
+}
+
+// The native v12 06/13 rows use a divider and a wash for the current row.
+func liveRecordRowStyle(p Colors, selected bool, padding float32) []s.Attr {
+	bg := s.Transparent
+	if selected {
+		bg = p.Veil(0.03)
+	}
+	return []s.Attr{
+		s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(4),
+		s.Padding(padding, 8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		s.Background(bg), s.Cursor(s.CursorPointer), kitButtonMotion,
+		s.Hover(s.Background(p.Hover())), s.Focused(s.Background(p.Active())),
+	}
 }
 
 func liveMemoryDetailPane(
@@ -1339,20 +1482,34 @@ func liveMemoryDetailPane(
 			kitMuted(false, fmt.Sprintf("v%d · %s", m.Revision, liveMemStateLabel(m.State)))
 		})
 
+		st.mu.Lock()
+		editing, editRev := st.memEditActive, st.memEditRevision
+		st.mu.Unlock()
+		if editing {
+			kitInput(false, st.memEditTitle, "记忆标题").Label("记忆标题")
+			kitTextArea(false, st.memEditText, "记忆内容", 96).Label("记忆内容")
+			if editRev != m.Revision {
+				kitMuted(false, "记忆已更新。取消编辑后可查看最新版。")
+			}
+		} else {
+			kitLabel(false, m.Title)
+			kitBody(false, m.Text)
+		}
 		if m.State != "rejected" {
-			kitLabel(false, "标题")
-			kitInput(false, st.memEditTitle, "记忆标题")
-			kitLabel(false, "内容")
-			kitTextArea(false, st.memEditText, "记忆正文", 96)
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(8), s.Wrap(true))).Children(func() {
-				kitButton(false, kitBtnPrimary, "保存修正", func() {
-					st.changeMemory(m.ID, m.Revision, map[string]any{
-						"title": strings.TrimSpace(st.memEditTitle.Peek()),
-						"text":  strings.TrimSpace(st.memEditText.Peek()),
-					}, "已保存记忆修正")
-				})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+				if editing {
+					kitButton(false, kitBtnPrimary, "保存修正", func() {
+						st.changeMemory(m.ID, editRev, map[string]any{
+							"title": strings.TrimSpace(st.memEditTitle.Peek()), "text": strings.TrimSpace(st.memEditText.Peek()),
+						}, "已保存记忆修正")
+					}).Disabled(editRev != m.Revision)
+					kitButton(false, kitBtnGhost, "取消修改", func() {
+						st.setMemoryEdit(m, false)
+					})
+					return
+				}
 				if m.State == "candidate" {
-					kitButton(false, kitBtnSecondary, "确认纳入", func() {
+					kitButton(false, kitBtnPrimary, "确认纳入", func() {
 						st.changeMemory(m.ID, m.Revision, map[string]any{"state": "active"}, "已确认纳入记忆")
 					})
 					kitButton(false, kitBtnGhost, "拒绝候选", func() {
@@ -1363,34 +1520,37 @@ func liveMemoryDetailPane(
 					if m.Pinned {
 						pinLabel = "取消置顶"
 					}
-					kitButton(false, kitBtnSecondary, pinLabel, func() {
+					kitButton(false, kitBtnGhost, pinLabel, func() {
 						st.changeMemory(m.ID, m.Revision, map[string]any{"pinned": !m.Pinned}, "已更新置顶状态")
 					})
-					kitButton(false, kitBtnGhost, "归档", func() {
-						st.changeMemory(m.ID, m.Revision, map[string]any{"state": "archived", "shares": []string{}}, "已归档记忆")
+					kitButton(false, kitBtnGhost, "撤回记忆", func() {
+						st.changeMemory(m.ID, m.Revision, map[string]any{"state": "archived", "shares": []string{}}, "已撤回记忆")
+					})
+				} else if m.State == "archived" {
+					kitButton(false, kitBtnSecondary, "重新纳入", func() {
+						st.changeMemory(m.ID, m.Revision, map[string]any{"state": "active"}, "已重新纳入记忆")
 					})
 				}
+				kitButton(false, kitBtnGhost, "修改", func() { st.setMemoryEdit(m, true) })
 			})
-		} else {
-			kitMuted(false, "已拒绝的候选不可再修改，仅可查看来源或遗忘删除。")
 		}
 
 		// Source message & jump back
 		kitSectionTitle(false, "来源信息")
 		ui.Column().Style(s.Of(kitWellStyle(false), s.Padding(10, 12), s.Gap(6))).Children(func() {
-			kitMuted(false, "归属会话："+m.SessionID)
+			kitLabel(false, liveSessionLabel(sessions, m.SessionID))
 			if m.Source != nil && *m.Source != "" {
-				kitMuted(false, "来源消息编号："+*m.Source)
 				if srcMsg != nil {
-					kitBody(false, fmt.Sprintf("[%s] %s", srcMsg.Role, srcMsg.Text))
+					kitBody(false, srcMsg.Text).Style(s.MaxLines(4))
 				} else if srcErr != "" {
-					kitMuted(false, "来源消息读取失败："+srcErr)
+					kitMuted(false, "来源消息不可用")
+					kitButton(false, kitBtnGhost, "重试", func() { st.loadSourceMessage(liveRecordProject(m.ProjectID), m.ID, m.SessionID, *m.Source) })
 				}
 			} else {
-				kitMuted(false, "无指定来源消息（直接录入）")
+				kitMuted(false, "没有来源消息")
 			}
-			kitButton(false, kitBtnSecondary, "前往来源会话", func() {
-				st.lc.OpenSession(st.scope(), m.SessionID)
+			kitButton(false, kitBtnSecondary, "打开来源会话", func() {
+				st.lc.OpenSession(liveRecordProject(m.ProjectID), m.SessionID)
 				a.GoTo(1)
 			})
 		})
@@ -1406,19 +1566,16 @@ func liveMemoryDetailPane(
 					}
 				}
 				if len(targets) == 0 {
-					kitMuted(false, "当前作用域没有其他可共享的活跃会话。")
+					kitMuted(false, "没有其他可共享会话")
 				} else {
 					for _, sess := range targets {
 						sess := sess
 						shared := liveContainsStr(m.Shares, sess.ID)
-						label := sess.Title
-						if label == "" {
-							label = sess.ID
-						}
+						label := liveSessionLabel(sessions, sess.ID)
 						if shared {
-							label = "✓ 已授权 · " + label
+							label = "撤销授权：" + label
 						} else {
-							label = "+ 授权给 " + label
+							label = "授权给：" + label
 						}
 						kitButton(false, kitBtnGhost, label, func() {
 							nextShares := liveToggleStr(m.Shares, sess.ID)
@@ -1482,8 +1639,9 @@ func liveMemoryDetailPane(
 		}
 
 		// Delete protection
-		kitSectionTitle(false, "删除保护")
+		kitSectionTitle(false, "遗忘记忆")
 		if forgetArm == m.ID {
+			kitMuted(false, "遗忘后无法恢复正文和历史版本。")
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(8))).Children(func() {
 				kitButton(false, kitBtnDanger, "确认永久遗忘", func() {
 					st.forgetMemory(m.ID, m.Revision)
@@ -1507,103 +1665,87 @@ func liveMemoryDetailPane(
 }
 
 func liveMemoryProposeDialog(st *liveMemoryPlanStore, p Colors) {
-	ui.Dialog(st.proposeOpen, func(panel ui.Element) {
-		panel.Label("从真实消息提出记忆候选").Style(
-			s.Width(s.Fill), s.MaxWidth(480), s.Direction(s.Vertical),
-			s.Padding(18), s.Gap(10), s.Radius(16),
-			s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Strong),
-			s.Font(kitFontSans),
-		).Children(func() {
-			kitTitle(false, "从真实消息提出记忆候选")
-			ui.Dynamic(func() {
-				_ = st.rev.Get()
+	liveRecordsDialog(st.proposeOpen, p, func() string { return "提出记忆候选" }, func() {
+		st.mu.Lock()
+		sessions := append([]liveSession(nil), st.sessions...)
+		sessID, fixed := st.proposeSessionID, st.proposeFixed
+		msgs := append([]liveMessage(nil), st.proposeMessages...)
+		msgID := st.proposeMsgID
+		busy := st.proposeBusy
+		st.mu.Unlock()
+		if fixed {
+			kitSub(false, "来源 · "+liveSessionLabel(sessions, sessID))
+		} else {
+			kitLabel(false, "来源会话")
+			choice := ui.NewSignal(sessID)
+			ui.Watch(choice.Get, func(id, _ string) {
 				st.mu.Lock()
-				sessions := append([]liveSession(nil), st.sessions...)
-				sessID := st.proposeSessionID
-				msgs := append([]liveMessage(nil), st.proposeMessages...)
-				msgID := st.proposeMsgID
-				errText := st.proposeErr
-				busy := st.proposeBusy
+				if st.proposeBusy || id == st.proposeSessionID {
+					st.mu.Unlock()
+					return
+				}
+				st.proposeGen++
+				st.proposeSessionID, st.proposeMsgID = id, ""
+				st.proposeMessages = nil
 				st.mu.Unlock()
-
-				kitLabel(false, "1. 选择来源会话")
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true))).Children(func() {
-					for _, sess := range sessions {
-						sess := sess
-						if sess.Archived {
+				st.proposeTitle.Set("")
+				st.proposeText.Set("")
+				st.bump()
+				st.loadProposeMessages(id)
+			})
+			p06SessionSelect(choice, "来源会话", append([]p06SessionOption{{ID: "", Label: "选择来源会话"}}, liveSessionOptions(sessions)...), p)
+			if sessID != "" {
+				kitLabel(false, "关联消息（可选）")
+				message := ui.NewSignal(msgID)
+				options := []p06SessionOption{{ID: "", Label: "不关联消息"}}
+				for i := len(msgs) - 1; i >= 0; i-- {
+					m := msgs[i]
+					options = append(options, p06SessionOption{ID: m.ID, Label: liveTextPreview(m.Text, 52)})
+				}
+				ui.Watch(message.Get, func(id, _ string) {
+					if id == "" {
+						st.mu.Lock()
+						if !st.proposeBusy && st.proposeSessionID == sessID {
+							st.proposeMsgID = ""
+						}
+						st.mu.Unlock()
+						return
+					}
+					for _, m := range msgs {
+						if m.ID != id {
 							continue
 						}
-						label := sess.Title
-						if label == "" {
-							label = sess.ID
-						}
-						liveScopeChip(p, label, sess.ID == sessID, func() {
-							st.mu.Lock()
-							st.proposeSessionID = sess.ID
-							st.proposeMsgID = ""
+						st.mu.Lock()
+						if st.proposeBusy || st.proposeSessionID != sessID || st.proposeMsgID == id {
 							st.mu.Unlock()
-							st.bump()
-							st.loadProposeMessages(sess.ID)
-						})
+							return
+						}
+						st.proposeMsgID = id
+						st.mu.Unlock()
+						st.proposeTitle.Set(liveTextPreview(m.Text, 24))
+						st.proposeText.Set(m.Text)
+						st.bump()
+						return
 					}
 				})
-
-				kitLabel(false, "2. 选择真实消息（可选）")
-				if len(msgs) == 0 {
-					kitMuted(false, "该会话暂无可用消息，可直接录入或切换会话。")
+				if len(msgs) != 0 {
+					p06SessionSelect(message, "来源消息", options, p)
 				} else {
-					ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.MaxHeight(120))).Children(func() {
-						ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
-							for _, msg := range msgs {
-								msg := msg
-								preview := strings.TrimSpace(msg.Text)
-								if len([]rune(preview)) > 48 {
-									preview = string([]rune(preview)[:48]) + "…"
-								}
-								liveScopeChip(p, fmt.Sprintf("[%s] %s", msg.Role, preview), msg.ID == msgID, func() {
-									st.mu.Lock()
-									st.proposeMsgID = msg.ID
-									st.mu.Unlock()
-									if strings.TrimSpace(st.proposeText.Peek()) == "" {
-										st.proposeText.Set(msg.Text)
-									}
-									if strings.TrimSpace(st.proposeTitle.Peek()) == "" {
-										t := strings.TrimSpace(msg.Text)
-										if len([]rune(t)) > 20 {
-											t = string([]rune(t)[:20])
-										}
-										st.proposeTitle.Set(t)
-									}
-									st.bump()
-								})
-							}
-						})
-					})
+					kitSub(false, "暂无可选消息")
 				}
-
-				kitLabel(false, "3. 候选标题与内容")
-				kitInput(false, st.proposeTitle, "记忆标题")
-				kitTextArea(false, st.proposeText, "记忆正文（不含密钥或口令）", 84)
-
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))).Children(func() {
-					kitLabel(false, "立即确认纳入（不经待确认）")
-					kitSwitch(false, st.proposeConfirm)
-				})
-
-				if errText != "" {
-					kitStatus(false, kitToneErr, errText)
-				}
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8))).Children(func() {
-					kitButton(false, kitBtnGhost, "取消", func() { st.proposeOpen.Set(false) })
-					label := "提交候选"
-					if busy {
-						label = "提交中..."
-					}
-					kitButton(false, kitBtnPrimary, label, func() { st.submitPropose() })
-				})
-			})
+			}
+		}
+		kitInput(false, st.proposeTitle, "记忆标题").Label("记忆标题")
+		kitTextArea(false, st.proposeText, "记忆内容", 84).Label("记忆内容")
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			kitLabel(false, "同时纳入记忆")
+			kitSwitch(false, st.proposeConfirm).Label("同时纳入记忆").Disabled(busy)
 		})
-	})
+	}, func() (string, bool) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.proposeErr, st.proposeBusy
+	}, st.rev, "保存候选", st.submitPropose)
 }
 
 func livePlansPageDraw(a *App) {
@@ -1637,6 +1779,7 @@ func livePlansPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 	runsLoading := st.planRunsLoading
 	runsErr := st.planRunsErr
 	cancelArm := st.planCancelArmID
+	detailLoading, detailErr := st.planDetailLoading, st.planDetailErr
 	sessions := append([]liveSession(nil), st.sessions...)
 	st.mu.Unlock()
 
@@ -1666,7 +1809,7 @@ func livePlansPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 		})
 		liveScopeBar(st, p)
 		if loading {
-			kitStatus(false, kitToneLive, "正在同步定时计划...")
+			kitStatus(false, kitToneLive, "正在载入计划")
 		}
 		if errMsg != "" {
 			kitStatus(false, kitToneErr, errMsg)
@@ -1679,9 +1822,9 @@ func livePlansPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 	if narrow {
 		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16, 20))).Children(func() {
 			ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(16))).Children(func() {
-				livePlansListPane(st, p, plans, selID, cancelArm, sessions)
+				livePlansListPane(st, p, plans, selID, sessions)
 				if selected != nil {
-					livePlanRunsPane(a, st, *selected, runs, runsLoading, runsErr)
+					livePlanRunsPane(a, st, p, *selected, sessions, runs, runsLoading, runsErr, detailLoading, detailErr, cancelArm)
 				}
 			})
 		})
@@ -1690,213 +1833,193 @@ func livePlansPageBody(a *App, st *liveMemoryPlanStore, p Colors) {
 
 	ui.Row().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Horizontal))).Children(func() {
 		ui.ScrollView().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(16, 24))).Children(func() {
-			livePlansListPane(st, p, plans, selID, cancelArm, sessions)
+			livePlansListPane(st, p, plans, selID, sessions)
 		})
 		ui.ScrollView().Style(s.Of(
 			s.Width(360), s.Height(s.Fill), s.Padding(16, 18),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
 		)).Children(func() {
 			if selected != nil {
-				livePlanRunsPane(a, st, *selected, runs, runsLoading, runsErr)
+				livePlanRunsPane(a, st, p, *selected, sessions, runs, runsLoading, runsErr, detailLoading, detailErr, cancelArm)
 			} else {
-				kitMuted(false, "选择一项计划查看执行记录与回传会话")
+				kitMuted(false, "未选择计划")
 			}
 		})
 	})
 }
 
-func livePlansListPane(st *liveMemoryPlanStore, p Colors, plans []livePlanRecord, selID, cancelArm string, sessions []liveSession) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(6))).Children(func() {
+func livePlansListPane(st *liveMemoryPlanStore, p Colors, plans []livePlanRecord, selID string, sessions []liveSession) {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p13DocWidth), s.AlignSelf(s.Center)).Children(func() {
 		if len(plans) == 0 {
-			kitMuted(false, "当前作用域暂无定时计划，点击「新建计划」创建。")
+			kitMuted(false, "暂无定时计划")
 			return
 		}
-		for _, pl := range plans {
-			pl := pl
-			bg := s.Transparent
-			if pl.ID == selID {
-				bg = p.Hover()
-			}
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Padding(12, 12), s.Radius(8), s.Gap(6),
-				s.Background(bg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() {
-				st.selectPlan(pl.ID)
+		for _, plan := range plans {
+			ui.ButtonBase().Label("选择计划：" + plan.Text).Style(liveRecordRowStyle(p, plan.ID == selID, 15)...).OnClick(func() {
+				st.selectPlan(plan.ID)
 			}).Children(func() {
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).Children(func() {
-					kitHeading(false, pl.Text)
-					ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-						if pl.Action == "agent" {
-							kitTag(false, "交办会话")
-						} else {
-							kitTag(false, "系统提醒")
-						}
-						if pl.IntervalMs != nil && *pl.IntervalMs > 0 {
-							kitTag(false, fmt.Sprintf("每 %d 分钟", *pl.IntervalMs/60000))
-						} else {
-							kitTag(false, "一次性")
-						}
-						kitStatus(false, livePlanStateTone(pl.State), livePlanStateLabel(pl.State))
-					})
+				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					ui.Text(plan.Text).Style(p13Type(kitSizeBody, s.Medium, p.Ink), s.MaxLines(2))
+					kitStatus(false, livePlanStateTone(plan.State), livePlanStateLabel(plan.State))
 				})
-
-				sessName := liveSessionLabel(sessions, pl.SessionID)
-				nextStr := "无待执行"
-				if pl.Override != nil {
-					nextStr = "调期：" + liveFormatMillis(*pl.Override)
-				} else if pl.NextAt != nil {
-					nextStr = "下次：" + liveFormatMillis(*pl.NextAt)
+				frequency := "一次性"
+				if plan.IntervalMs != nil {
+					frequency = "每 " + livePlanIntervalMinutes(*plan.IntervalMs) + " 分钟"
 				}
-				kitMuted(false, fmt.Sprintf("回传会话：%s · %s · v%d", sessName, nextStr, pl.Revision))
-
-				if pl.State == "active" || pl.State == "paused" {
-					ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true))).Children(func() {
-						kitButton(false, kitBtnGhost, "编辑", func() { st.openPlanEditModal(pl, "edit") })
-						kitButton(false, kitBtnGhost, "仅调下次", func() { st.openPlanEditModal(pl, "once") })
-						if pl.State == "active" {
-							kitButton(false, kitBtnSecondary, "暂停", func() { st.setPlanState(pl.ID, pl.Revision, "paused") })
-						} else {
-							kitButton(false, kitBtnSecondary, "恢复", func() { st.setPlanState(pl.ID, pl.Revision, "active") })
-						}
-						if cancelArm == pl.ID {
-							kitButton(false, kitBtnDanger, "确认取消计划", func() { st.setPlanState(pl.ID, pl.Revision, "cancelled") })
-							kitButton(false, kitBtnGhost, "保留", func() {
-								st.mu.Lock()
-								st.planCancelArmID = ""
-								st.mu.Unlock()
-								st.bump()
-							})
-						} else {
-							kitButton(false, kitBtnGhost, "取消计划", func() {
-								st.mu.Lock()
-								st.planCancelArmID = pl.ID
-								st.mu.Unlock()
-								st.bump()
-							})
-						}
-					})
-				}
+				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					kitSub(false, frequency)
+					kitSub(false, liveSessionLabel(sessions, plan.SessionID))
+					if plan.Override != nil {
+						kitSub(false, "下次改为 "+liveFormatMillis(*plan.Override))
+					} else if plan.NextAt != nil {
+						kitSub(false, "下次 "+liveFormatMillis(*plan.NextAt))
+					}
+				})
 			})
 		}
 	})
 }
 
-func livePlanRunsPane(a *App, st *liveMemoryPlanStore, pl livePlanRecord, runs []livePlanRunRecord, loading bool, errMsg string) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10))).Children(func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))).Children(func() {
-			kitHeading(false, "执行与回传记录")
-			kitCount(false, fmt.Sprintf("%d 次", len(runs)))
-		})
-		kitMuted(false, "计划："+pl.Text)
-		kitButton(false, kitBtnSecondary, "打开指定回传会话", func() {
-			st.lc.OpenSession(st.scope(), pl.SessionID)
+func livePlanRunsPane(a *App, st *liveMemoryPlanStore, p Colors, pl livePlanRecord, sessions []liveSession, runs []livePlanRunRecord, loading bool, errMsg string, detailLoading bool, detailErr, cancelArm string) {
+	ui.Column().Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(10)).Children(func() {
+		kitHeading(false, pl.Text)
+		action := "系统提醒"
+		if pl.Action == "agent" {
+			action = "交办会话"
+		}
+		kitSub(false, action+" · "+liveSessionLabel(sessions, pl.SessionID))
+		kitButton(false, kitBtnSecondary, "打开回传会话", func() {
+			st.lc.OpenSession(liveRecordProject(pl.ProjectID), pl.SessionID)
 			a.GoTo(1)
 		})
-		if loading {
-			kitStatus(false, kitToneLive, "正在加载执行记录...")
-		}
-		if errMsg != "" {
-			kitStatus(false, kitToneErr, errMsg)
-		}
-		if len(runs) == 0 && !loading {
-			kitMuted(false, "暂无执行记录")
-			return
-		}
-		for _, r := range runs {
-			r := r
-			ui.Column().Style(s.Of(kitWellStyle(false), s.Padding(10, 12), s.Gap(6))).Children(func() {
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))).Children(func() {
-					kitStatus(false, liveRunStateTone(r.State), liveRunStateLabel(r.State))
-					kitMuted(false, liveFormatMillis(r.ScheduledAt))
-				})
-				if r.Result != nil && *r.Result != "" {
-					kitBody(false, *r.Result)
+		if detailLoading {
+			kitMuted(false, "正在载入计划")
+		} else if detailErr != "" {
+			kitStatus(false, kitToneErr, detailErr)
+			kitButton(false, kitBtnGhost, "重新读取计划", func() { st.loadPlanDetail(pl.ID) })
+		} else if pl.State == "active" || pl.State == "paused" {
+			if cancelArm == pl.ID {
+				kitMuted(false, "取消后不再执行。已有记录会保留。")
+			}
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				kitButton(false, kitBtnSecondary, "编辑", func() { st.openPlanEditModal(pl, "edit") })
+				kitButton(false, kitBtnGhost, "仅调下次", func() { st.openPlanEditModal(pl, "once") })
+				if pl.State == "active" {
+					kitButton(false, kitBtnGhost, "暂停", func() { st.setPlanState(pl.ID, pl.Revision, "paused") })
+				} else {
+					kitButton(false, kitBtnGhost, "恢复", func() { st.setPlanState(pl.ID, pl.Revision, "active") })
 				}
-				kitMuted(false, fmt.Sprintf("回传会话：%s · 消息 %s", r.SessionID, r.MessageID))
-				kitButton(false, kitBtnGhost, "查看回传会话", func() {
-					st.lc.OpenSession(st.scope(), r.SessionID)
-					a.GoTo(1)
+				if cancelArm == pl.ID {
+					kitButton(false, kitBtnDanger, "确认取消计划", func() { st.setPlanState(pl.ID, pl.Revision, "cancelled") })
+					kitButton(false, kitBtnGhost, "保留", func() {
+						st.mu.Lock()
+						st.planCancelArmID = ""
+						st.mu.Unlock()
+						st.bump()
+					})
+				} else {
+					kitButton(false, kitBtnGhost, "取消计划", func() {
+						st.mu.Lock()
+						st.planCancelArmID = pl.ID
+						st.mu.Unlock()
+						st.bump()
+					})
+				}
+			})
+		}
+		kitSectionTitle(false, "最近执行")
+		switch {
+		case loading:
+			kitMuted(false, "正在载入执行记录")
+		case errMsg != "":
+			kitStatus(false, kitToneErr, errMsg)
+		case len(runs) == 0:
+			kitMuted(false, "暂无执行记录")
+		}
+		for i := len(runs) - 1; i >= 0; i-- {
+			run := runs[i]
+			ui.Column().Style(s.Width(s.Fill), s.Padding(11, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+					kitStatus(false, liveRunStateTone(run.State), liveRunStateLabel(run.State))
+					kitSub(false, liveFormatMillis(run.ScheduledAt)).Style(s.FontFeatures("tnum"))
 				})
+				if run.Result != nil && *run.Result != "" {
+					kitBody(false, *run.Result)
+				}
+				if run.SessionID != "" && run.MessageID != "" {
+					kitButton(false, kitBtnGhost, "查看回传 · "+liveSessionLabel(sessions, run.SessionID), func() {
+						st.lc.OpenSession(liveRecordProject(run.ProjectID), run.SessionID)
+						a.GoTo(1)
+					})
+				}
 			})
 		}
 	})
 }
 
 func livePlanModalDialog(st *liveMemoryPlanStore, p Colors) {
-	ui.Dialog(st.planModalOpen, func(panel ui.Element) {
-		panel.Label("计划设置").Style(
-			s.Width(s.Fill), s.MaxWidth(460), s.Direction(s.Vertical),
-			s.Padding(18), s.Gap(10), s.Radius(16),
-			s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Strong),
-			s.Font(kitFontSans),
+	liveRecordsDialog(st.planModalOpen, p, func() string {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		switch st.planModalMode {
+		case "edit":
+			return "编辑计划"
+		case "once":
+			return "仅调整下次"
+		default:
+			return "新建计划"
+		}
+	}, func() {
+		st.mu.Lock()
+		mode := st.planModalMode
+		sessions := append([]liveSession(nil), st.sessions...)
+		st.mu.Unlock()
+		if mode != "once" {
+			kitInput(false, st.planFormText, "计划内容").Label("计划内容")
+		}
+		kitLabel(false, "执行时间")
+		kitInput(false, st.planFormAt, "年-月-日 时:分").Label("执行时间")
+		if mode == "once" {
+			return
+		}
+		kitInput(false, st.planFormInterval, "重复间隔（分钟；留空仅执行一次）").Label("重复间隔（分钟）")
+		kitSegmented(false, []string{"系统提醒", "交办会话"}, st.planFormActionIdx)
+		if mode == "create" {
+			kitLabel(false, "回传会话")
+			p06SessionSelect(st.planFormSessionID, "回传会话", liveSessionOptions(sessions), p)
+		} else {
+			kitSub(false, "回传至 "+liveSessionLabel(sessions, st.planFormSessionID.Peek()))
+		}
+	}, func() (string, bool) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.planFormErr, st.planFormBusy
+	}, st.rev, "保存", st.submitPlanModal)
+}
+
+func liveRecordsDialog(open *ui.Signal[bool], p Colors, title func() string, body func(), status func() (string, bool), rev *ui.Signal[uint64], saveLabel string, save func()) {
+	ui.Dialog(open, func(panel ui.Element) {
+		panel.Label(title()).Style(
+			s.Width(s.Fill), s.MaxWidth(420), s.Direction(s.Vertical), s.Padding(18), s.Gap(10),
+			s.Radius(16), s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Strong),
+			s.MaxHeight(func() float32 { return max(0, ui.Current().Size().Get().Height-p06DialogMargin) }),
 		).Children(func() {
+			kitTitle(false, title())
+			p06DialogScroll(144, title(), func() {
+				ui.Dynamic(func() {
+					_ = rev.Get()
+					body()
+				})
+			})
 			ui.Dynamic(func() {
-				_ = st.rev.Get()
-				st.mu.Lock()
-				mode := st.planModalMode
-				sessions := append([]liveSession(nil), st.sessions...)
-				sessID := st.planFormSessionID
-				errText := st.planFormErr
-				busy := st.planFormBusy
-				st.mu.Unlock()
-
-				title := "新建定时计划"
-				if mode == "edit" {
-					title = "编辑定时计划"
-				} else if mode == "once" {
-					title = "仅调整下一次执行"
-				}
-				kitTitle(false, title)
-
-				if mode != "once" {
-					kitLabel(false, "计划内容")
-					kitInput(false, st.planFormText, "例如：汇总今日构建状态")
-					kitLabel(false, "执行方式")
-					kitSegmented(false, []string{"系统提醒", "交办会话"}, st.planFormActionIdx)
-				}
-				kitLabel(false, "执行时间（YYYY-MM-DD HH:MM）")
-				kitInput(false, st.planFormAt, "2027-01-01 09:00")
-				if mode != "once" {
-					kitLabel(false, "重复间隔（分钟，留空为一次性）")
-					kitInput(false, st.planFormInterval, "例如：60")
-				}
-				if mode == "create" {
-					kitLabel(false, "授权回传会话")
-					ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true))).Children(func() {
-						var activeCount int
-						for _, sess := range sessions {
-							sess := sess
-							if sess.Archived {
-								continue
-							}
-							activeCount++
-							label := sess.Title
-							if label == "" {
-								label = sess.ID
-							}
-							liveScopeChip(p, label, sess.ID == sessID, func() {
-								st.mu.Lock()
-								st.planFormSessionID = sess.ID
-								st.mu.Unlock()
-								st.bump()
-							})
-						}
-						if activeCount == 0 {
-							kitMuted(false, "当前作用域无已授权的活跃会话")
-						}
-					})
-				}
+				_ = rev.Get()
+				errText, busy := status()
 				if errText != "" {
 					kitStatus(false, kitToneErr, errText)
 				}
-				ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8))).Children(func() {
-					kitButton(false, kitBtnGhost, "取消", func() { st.planModalOpen.Set(false) })
-					btnLabel := "保存"
-					if busy {
-						btnLabel = "提交中..."
-					}
-					kitButton(false, kitBtnPrimary, btnLabel, func() { st.submitPlanModal() })
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+					kitButton(false, kitBtnGhost, "取消", func() { open.Set(false) })
+					kitButton(false, kitBtnPrimary, saveLabel, save).Disabled(busy)
 				})
 			})
 		})
@@ -1998,13 +2121,56 @@ func liveFormatMillis(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04")
 }
 
+func liveRecordProject(projectID *string) string {
+	if projectID != nil {
+		return *projectID
+	}
+	return ""
+}
+
 func liveSessionLabel(sessions []liveSession, id string) string {
-	for _, s := range sessions {
-		if s.ID == id && s.Title != "" {
-			return s.Title
+	for _, session := range sessions {
+		if session.ID == id && session.Title != "" {
+			return session.Title
 		}
 	}
-	return id
+	return "会话"
+}
+
+func liveSessionAvailable(sessions []liveSession, id string) bool {
+	for _, session := range sessions {
+		if id != "" && session.ID == id && !session.Archived {
+			return true
+		}
+	}
+	return false
+}
+
+func liveSessionOptions(sessions []liveSession) []p06SessionOption {
+	var options []p06SessionOption
+	for _, session := range sessions {
+		if session.Archived || session.ID == "" {
+			continue
+		}
+		label := liveSessionLabel(sessions, session.ID)
+		if role := liveRoleLabel(session.Role); role != "" && role != label {
+			label += " · " + role
+		}
+		options = append(options, p06SessionOption{ID: session.ID, Label: label})
+	}
+	return options
+}
+
+func liveTextPreview(text string, maxRunes int) string {
+	chars := []rune(strings.Join(strings.Fields(text), " "))
+	if len(chars) > maxRunes {
+		return string(chars[:maxRunes]) + "…"
+	}
+	return string(chars)
+}
+
+func livePlanIntervalMinutes(ms int64) string {
+	return strconv.FormatFloat(float64(ms)/60000, 'f', -1, 64)
 }
 
 func liveContainsStr(items []string, target string) bool {

@@ -198,3 +198,44 @@ test("完整启动工厂复用工作现场和回执配置，拒绝重叠与未�
 	assert.equal((await rpc("service.status")).workspace, true);
 	assert.equal((await rpc("release.status")).current, "v1");
 });
+
+test("桌面托管默认开启工作现场，运行时和额外保护目录只取启动器输入", async (t) => {
+	const { startConfigured } = await import("./configured.mjs");
+	const base = mkdtempSync(join(tmpdir(), "mio-configured-desktop-"));
+	const data = join(base, "service");
+	const root = join(base, "project");
+	const config = join(base, "setup.json");
+	mkdirSync(data);
+	mkdirSync(root);
+	const previous = process.env.MIO_TOKEN;
+	const token = randomBytes(32).toString("hex");
+	process.env.MIO_TOKEN = token;
+	let service;
+	t.after(async () => {
+		await service?.close();
+		if (previous === undefined) delete process.env.MIO_TOKEN;
+		else process.env.MIO_TOKEN = previous;
+		rmSync(base, { recursive: true, force: true });
+	});
+	await assert.rejects(startConfigured(data, undefined, { runtime: {} }), { code: "FORBIDDEN" });
+	writeFileSync(config, JSON.stringify({ trustedRoots: [root] }));
+	const options = { desktopManaged: true, runtime: { dir: join(base, "not-created-yet") } };
+	await assert.rejects(
+		startConfigured(data, config, { ...options, protectedPaths: [join(root, "still-absent")] }),
+		{
+			code: "FORBIDDEN",
+		},
+	);
+	service = await startConfigured(data, config, options);
+	const rpc = async (method) => {
+		const response = await fetch(`http://127.0.0.1:${service.port}/v1/rpc`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ method, params: {} }),
+		});
+		return response.json();
+	};
+	assert.equal((await rpc("service.status")).result.workspace, true);
+	assert.equal((await rpc("service.status")).result.available, false);
+	assert.equal((await rpc("project.pickRoot")).error.code, "UNAVAILABLE");
+});

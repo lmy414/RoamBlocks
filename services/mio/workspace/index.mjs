@@ -7,10 +7,10 @@ import { createTerminals } from "./terminal.mjs";
 
 export { contract };
 
-export function createWorkspace({ roots, emit, terminal, browser }) {
+export function createWorkspace({ roots, emit, terminal, browser, blockedBrowserOrigins }) {
 	const files = createFiles();
 	const terminals = createTerminals(terminal, roots);
-	const browsers = createBrowsers(browser);
+	const browsers = createBrowsers(browser, blockedBrowserOrigins);
 	let closed = false;
 	function authorize(method, params, context, table) {
 		if (closed) fail("UNAVAILABLE");

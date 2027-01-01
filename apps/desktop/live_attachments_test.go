@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,7 +85,7 @@ func (f *fakeLive226Transport) Contract(context.Context) (json.RawMessage, error
 	return f.contractJSON, nil
 }
 
-func (f *fakeLive226Transport) Call(_ context.Context, method, _ string, params any, key string, out any) error {
+func (f *fakeLive226Transport) Call(_ context.Context, method, project string, params any, key string, out any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method)
@@ -183,6 +185,9 @@ func (f *fakeLive226Transport) Call(_ context.Context, method, _ string, params 
 			Name:      name,
 			Mime:      mime,
 			Size:      int64(len(raw)),
+		}
+		if project != "" {
+			file.ProjectID = &project
 		}
 		f.attachments[id] = struct {
 			file liveAttachmentFile
@@ -505,6 +510,32 @@ func TestLivePaginatedHistoryAndMissingCapabilities(t *testing.T) {
 	}
 }
 
+// Record the actual wire payload and lose the first successful response after
+// Node commits it. Recovery must exercise the service's idempotency store.
+type live226LostSendReply struct {
+	liveTransport
+	sends chan live226WireSend
+	lost  bool
+}
+
+type live226WireSend struct {
+	project, key, params string
+}
+
+func (f *live226LostSendReply) Call(ctx context.Context, method, project string, params any, key string, out any) error {
+	err := f.liveTransport.Call(ctx, method, project, params, key, out)
+	if method != "message.send" {
+		return err
+	}
+	b, _ := json.Marshal(params)
+	f.sends <- live226WireSend{project, key, string(b)}
+	if err == nil && !f.lost {
+		f.lost = true
+		return errors.New("synthetic lost response after commit")
+	}
+	return err
+}
+
 func TestLive226WithRealNodeService(t *testing.T) {
 	cliPath := filepath.Join("..", "..", "services", "mio", "cli.mjs")
 	if _, err := os.Stat(cliPath); err != nil {
@@ -565,7 +596,8 @@ func TestLive226WithRealNodeService(t *testing.T) {
 		t.Fatalf("miosvc.New: %v", err)
 	}
 	a := NewApp()
-	lc := attachLiveClient(a, client, clientDir)
+	transport := &live226LostSendReply{liveTransport: client, sends: make(chan live226WireSend, 4)}
+	lc := attachLiveClient(a, transport, clientDir)
 	defer lc.Close()
 	lc.Refresh()
 
@@ -574,22 +606,81 @@ func TestLive226WithRealNodeService(t *testing.T) {
 		return s.Status.Connected && s.Status.ContractLoaded && s.Status.Attachments != nil
 	})
 
-	// Upload attachment, send message with attachment, retrieve & verify bytes, stop & hide & restore.
-	var att liveAttachmentFile
-	var upErr error
-	lc.UploadAttachment("real-note.txt", "text/plain", []byte("合成附件内容"), func(f liveAttachmentFile, e error) {
-		att = f
-		upErr = e
+	upload := func(name, content string) liveAttachmentFile {
+		t.Helper()
+		reply := make(chan liveAttachmentFile, 1)
+		lc.UploadAttachment(name, "text/plain", []byte(content), func(f liveAttachmentFile, _ error) { reply <- f })
+		select {
+		case file := <-reply:
+			if file.ID == "" {
+				t.Fatal("upload failed")
+			}
+			return file
+		case <-ctx.Done():
+			t.Fatal("attachment upload timed out")
+			return liveAttachmentFile{}
+		}
+	}
+	att := upload("original.txt", "合成附件内容")
+	originalText := "  sample message  "
+	lc.UpdateDraftText(originalText)
+	lc.SendMessage(originalText)
+	waitUntil226(t, "original response lost", func() bool {
+		s := lc.Snapshot()
+		return s.PendingSend != nil && !s.SendInFlight && s.SendError != ""
 	})
-	waitUntil226(t, "real node attachment uploaded", func() bool {
-		return upErr == nil && att.ID != "" && len(lc.Snapshot().DraftAttachments) == 1
+	first := <-transport.sends
+	waitUntil226(t, "consumed server draft version read", func() bool {
+		lc.mu.Lock()
+		defer lc.mu.Unlock()
+		return lc.pendingSend != nil && lc.draftRevision > lc.pendingSend.DraftRevision
 	})
 
-	lc.SendMessage("带附件的真实服务消息")
-	waitUntil226(t, "real node message queued", func() bool {
-		s := lc.Snapshot()
-		return len(s.Messages) == 1 && len(s.Messages[0].Attachments) == 1
+	// Reuse the same visible text while switching attachments. Persist the new
+	// draft so replays that rebase the version or rewrite the draft are caught.
+	lc.RemoveDraftAttachment(att.ID)
+	newAtt := upload("replacement.txt", "second sample")
+	lc.UpdateDraftText(originalText)
+	readDraft := func() liveDraft {
+		t.Helper()
+		var draft liveDraft
+		if err := client.Call(ctx, "draft.get", "", map[string]string{"sessionId": "main"}, "", &draft); err != nil {
+			t.Fatal(err)
+		}
+		return draft
+	}
+	waitUntil226(t, "replacement draft saved", func() bool {
+		draft := readDraft()
+		return draft.Text == originalText && slices.Equal(draft.Attachments, []string{newAtt.ID})
 	})
+	replacementRev := readDraft().Revision
+	lc.SendMessage(originalText)
+	if s := lc.Snapshot(); s.SendInFlight || s.PendingSend == nil || s.PendingSend.Key != first.key || !strings.Contains(s.SendError, "请先重试原发送") {
+		t.Fatal("a normal send with altered attachments did not protect the original request")
+	}
+	lc.RetryPendingSend()
+	waitUntil226(t, "original replay reconciled", func() bool {
+		s := lc.Snapshot()
+		return len(s.Messages) == 1 && s.PendingSend == nil && !s.SendInFlight && s.SendError == ""
+	})
+	if replay := <-transport.sends; replay != first {
+		t.Fatal("retry did not replay the original scoped request and key")
+	}
+	var ledger struct {
+		Items []liveMessage `json:"items"`
+	}
+	if err := client.Call(ctx, "message.list", "", map[string]string{"sessionId": "main"}, "", &ledger); err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger.Items) != 1 || ledger.Items[0].Text != originalText || !slices.Equal(ledger.Items[0].Attachments, []string{att.ID}) {
+		t.Fatal("service history does not contain exactly the original message")
+	}
+	if draft := readDraft(); draft.Revision != replacementRev || draft.Text != originalText || !slices.Equal(draft.Attachments, []string{newAtt.ID}) {
+		t.Fatal("retry modified the replacement server draft")
+	}
+	if s := lc.Snapshot(); s.DraftText != originalText || !slices.Equal(s.DraftAttachments, []string{newAtt.ID}) {
+		t.Fatal("retry modified the replacement local draft")
+	}
 
 	// Fetch bytes via attachment.get.
 	var gotBytes []byte
@@ -609,6 +700,13 @@ func TestLive226WithRealNodeService(t *testing.T) {
 		return lc.Snapshot().Messages[0].State == "stopped"
 	})
 	m = lc.Snapshot().Messages[0]
+	lc.RestoreMessageToDraft(m)
+	if s := lc.Snapshot(); !strings.Contains(s.SendError, "当前草稿已有内容") || !slices.Equal(s.DraftAttachments, []string{newAtt.ID}) {
+		t.Fatal("restore did not protect the replacement draft")
+	}
+	if draft := readDraft(); draft.Revision != replacementRev || !slices.Equal(draft.Attachments, []string{newAtt.ID}) {
+		t.Fatal("restore overwrote the service draft")
+	}
 	lc.HideMessage(m.ID, m.Revision, true)
 	waitUntil226(t, "real node message hidden", func() bool {
 		return len(lc.Snapshot().HiddenMessages) == 1
@@ -682,8 +780,10 @@ func TestLiveCapture226(t *testing.T) {
 	lc.lastHiddenID = "m3"
 	lc.mu.Unlock()
 
+	drain := setupLiveTestPost(lc)
 	lc.Refresh()
 	waitUntil226(t, "capture state ready", func() bool {
+		drain()
 		s := lc.Snapshot()
 		return s.Status.Connected && len(s.Messages) == 2 && len(s.DraftAttachments) == 1
 	})
@@ -770,5 +870,137 @@ func TestLive226And233RestartScopeAttachmentIsolation(t *testing.T) {
 	})
 	if got := lc2.Snapshot().DraftAttachments[0]; got != projAttID {
 		t.Fatalf("after restart expected proj attachment %q, got %q", projAttID, got)
+	}
+}
+
+func TestLiveRapidSendWithLeadingTrailingSpacesAndDraftFlushRace(t *testing.T) {
+	a := NewApp()
+	ft := newFakeLive226Transport()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+	lc.Refresh()
+	waitUntil226(t, "connected", func() bool { return lc.Snapshot().Status.Connected })
+
+	// Upload an attachment, then immediately update draft with leading/trailing spaces
+	// and fire SendMessage while racing syncMissedEvents/flushSpecificDraft.
+	lc.UploadAttachment("race.txt", "text/plain", []byte("race"), nil)
+	waitUntil226(t, "attachment uploaded", func() bool { return len(lc.Snapshot().DraftAttachments) == 1 })
+
+	rapidText := "  第一条秒发消息  "
+	lc.UpdateDraftText(rapidText)
+	lc.SendMessage(rapidText)
+	// Simulate concurrent syncMissedEvents / flushSpecificDraft trying to flush during SendMessage.
+	lc.flushSpecificDraft("", "main", rapidText, lc.Snapshot().DraftAttachments, 0)
+	lc.flushDraft("", "main")
+
+	waitUntil226(t, "rapid send queued without conflict", func() bool {
+		s := lc.Snapshot()
+		return len(s.Messages) == 1 && !s.SendInFlight
+	})
+	snap := lc.Snapshot()
+	if snap.SendError != "" {
+		t.Fatalf("unexpected sendError: %s", snap.SendError)
+	}
+	if snap.Messages[0].Text != rapidText {
+		t.Fatalf("expected exact text %q, got %q", rapidText, snap.Messages[0].Text)
+	}
+	if len(snap.Messages[0].Attachments) != 1 {
+		t.Fatalf("expected 1 attachment on sent message, got %v", snap.Messages[0].Attachments)
+	}
+}
+
+func TestLiveRestoreDraftProtectsTextAndAttachmentOnlyInput(t *testing.T) {
+	a := NewApp()
+	ft := newFakeLive226Transport()
+	old := liveMessage{ID: "m1", Revision: 2, SessionID: "main", Role: "owner", Text: "sample to restore", State: "stopped", Attachments: []string{"original"}}
+	ft.attachments["original"] = struct {
+		file liveAttachmentFile
+		data string
+	}{liveAttachmentFile{ID: "original", SessionID: "main", Name: "original.txt", Mime: "text/plain", Size: 6}, "c2FtcGxl"}
+	ft.messages = []liveMessage{old}
+	ft.drafts["main"] = liveDraft{ID: "main", Revision: 8, Text: "sample draft"}
+	lc := attachLiveClient(a, ft, t.TempDir())
+	tt := ui.NewTester(func() {
+		lc.SetPostMain(ui.Current().Post)
+		a.View()
+	}, 1440, 900)
+	defer func() { _ = lc.Close(); tt.Close() }()
+	waitUI := func(desc string, cond func() bool) {
+		t.Helper()
+		waitUntil226(t, desc, func() bool { tt.Frame(); return cond() })
+	}
+	clickRestore := func() {
+		t.Helper()
+		if err := tt.Click("恢复到草稿"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	readDraft := func() liveDraft {
+		ft.mu.Lock()
+		defer ft.mu.Unlock()
+		return ft.drafts["main"]
+	}
+	lc.Refresh()
+	waitUI("saved draft and original attachment", func() bool {
+		s := lc.Snapshot()
+		return s.DraftText == "sample draft" && s.AttachmentsByID["original"].Name == "original.txt"
+	})
+	clickRestore()
+	if s := lc.Snapshot(); s.DraftText != "sample draft" || !strings.Contains(s.SendError, "当前草稿已有内容") || readDraft().Revision != 8 {
+		t.Fatal("restore mutated a nonempty text draft")
+	}
+	if out := os.Getenv("MIO_CAPTURE_226_RESTORE"); out != "" {
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = png.Encode(f, tt.Image())
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("capture: %v %v", err, closeErr)
+		}
+	}
+
+	lc.UpdateDraftText("")
+	lc.UploadAttachment("current.txt", "text/plain", []byte("sample"), nil)
+	waitUI("saved attachment-only draft", func() bool { return len(readDraft().Attachments) == 1 })
+	before := readDraft()
+	clickRestore()
+	if s := lc.Snapshot(); s.DraftText != "" || !slices.Equal(s.DraftAttachments, before.Attachments) || readDraft().Revision != before.Revision {
+		t.Fatal("restore mutated an attachment-only draft")
+	}
+
+	lc.RemoveDraftAttachment(before.Attachments[0])
+	waitUI("empty saved draft", func() bool { return len(readDraft().Attachments) == 0 })
+	clickRestore()
+	waitUI("restored draft persisted", func() bool {
+		d := readDraft()
+		return d.Text == old.Text && slices.Equal(d.Attachments, old.Attachments)
+	})
+	field := a.locals["live.draft.sig"].(*ui.Signal[string])
+	if field.Peek() != old.Text {
+		t.Fatal("restored draft not shown in the native input")
+	}
+}
+
+func TestLiveUploadRejectsFileChosenForPreviousSession(t *testing.T) {
+	ft := newFakeLive226Transport()
+	lc := attachLiveClient(NewApp(), ft, t.TempDir())
+	defer lc.Close()
+	lc.Refresh()
+	waitUntil226(t, "client ready", func() bool { return lc.Snapshot().Status.ContractLoaded })
+	oldScope := liveScopeKey(lc.ProjectID(), lc.SessionID())
+	lc.OpenSession("project-b", "topic-b")
+	lc.UpdateDraftText("sample in new conversation")
+	lc.uploadAttachment(oldScope, "old.txt", "text/plain", []byte("sample"), nil)
+	s := lc.Snapshot()
+	if s.DraftText != "sample in new conversation" || len(s.DraftAttachments) != 0 || !strings.Contains(s.AttachmentError, "会话已切换") {
+		t.Fatal("file picker result changed the new conversation's draft")
+	}
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if slices.Contains(ft.calls, "attachment.put") {
+		t.Fatal("stale picker result reached attachment.put")
 	}
 }
