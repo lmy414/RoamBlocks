@@ -20,6 +20,7 @@ import {
 	revision,
 	str,
 } from "./schema.mjs";
+import { fingerprint } from "./store.mjs";
 import { taskPaths } from "./task-paths.mjs";
 
 const state = enumeration(
@@ -178,8 +179,39 @@ export function move(store, t, patch, text, sessionId = t.sessionId) {
 export function notify(store, projectId, kind, target, text) {
 	return store.add("notification", projectId, { kind, target, text, read: false });
 }
+const taskGrantChanged = "原写入授权无法确认，请新建交办并重新选择文件。";
+function taskFileRoot(service, projectId) {
+	try {
+		const roots = rootsFor(service, projectId);
+		if (roots.length === 1) {
+			const granted = service.desktop?.valid(projectId, roots[0]);
+			if (granted) return { path: granted.path, key: fingerprint([granted.path, granted.identity]) };
+		}
+	} catch {}
+	return check(false, taskGrantChanged, "FORBIDDEN");
+}
+
+export function requireTaskFileRoot(service, task) {
+	if (!task.write || (!task.paths && !service.dynamicRuntime(task.projectId))) return;
+	const binding = service.store.taskFileGrant(task.id);
+	check(binding && service.dynamicRuntime(task.projectId), taskGrantChanged, "FORBIDDEN");
+	const root = taskFileRoot(service, task.projectId);
+	check(binding.root === root.key, taskGrantChanged, "FORBIDDEN");
+	return root.path;
+}
+
 export function assign(ctx, p, source = null) {
-	const { store, project: projectInfo, projectId } = ctx;
+	const { store, projectId } = ctx;
+	const projectInfo = store.get("project", projectId, null);
+	const dynamic = ctx.service.dynamicRuntime(projectId);
+	if (p.expectedGrantVersion !== undefined) {
+		check(p.write && dynamic, "授权版本仅用于逐文件写入交办");
+		check(
+			projectInfo.grantVersion === p.expectedGrantVersion,
+			"目录授权已变更，请重新选择文件。",
+			"CONFLICT",
+		);
+	}
 	check(projectInfo.state === "active", "项目已暂停", "FORBIDDEN");
 	check(
 		projectInfo.permissions.includes("execute") && (!p.write || projectInfo.permissions.includes("write")),
@@ -187,12 +219,12 @@ export function assign(ctx, p, source = null) {
 		"FORBIDDEN",
 	);
 	check(!p.write || projectInfo.roots.length, "写入任务需要授权目录", "FORBIDDEN");
-	const dynamic = ctx.service.dynamicRuntime(projectId);
+	let binding;
 	if (p.paths !== undefined || (p.write && dynamic)) {
 		check(dynamic && source === null, "此项目使用既有运行时文件策略", "FORBIDDEN");
-		const roots = rootsFor(ctx.service, projectId);
-		check(roots.length === 1, "逐单文件授权需要单一项目目录", "FORBIDDEN");
-		taskPaths(roots[0], p.paths);
+		const root = taskFileRoot(ctx.service, projectId);
+		taskPaths(root.path, p.paths);
+		if (p.write) binding = root.key;
 	}
 	const origin = store.get("session", p.originId);
 	check(
@@ -229,7 +261,7 @@ export function assign(ctx, p, source = null) {
 			text: clean(p.text),
 			criteria: clean(p.criteria),
 			write: p.write,
-			...(p.paths ? { paths: [...p.paths] } : {}),
+			...(!binding && p.paths ? { paths: [...p.paths] } : {}),
 			originId: p.originId,
 			originMessageId,
 			botId: projectInfo.botId,
@@ -253,6 +285,10 @@ export function assign(ctx, p, source = null) {
 		},
 		taskId,
 	);
+	if (binding) {
+		store.bindTaskFiles(taskId, p.paths, binding);
+		result.paths = [...p.paths];
+	}
 	const record = store.add("step", projectId, {
 		taskId,
 		sessionId: session.id,
@@ -271,7 +307,7 @@ export function assign(ctx, p, source = null) {
 register(
 	"task.assign",
 	"明确交办，建立唯一任务和执行会话",
-	obj({ ...brief, originId: id, originMessageId: id, paths: pathsSchema }, [
+	obj({ ...brief, originId: id, originMessageId: id, paths: pathsSchema, expectedGrantVersion: int(1) }, [
 		"title",
 		"text",
 		"criteria",
@@ -375,6 +411,7 @@ register(
 	task,
 	(ctx) => {
 		const t = current(ctx, ["closed"]);
+		requireTaskFileRoot(ctx.service, t);
 		check(ctx.params.text.trim(), "缺少重开理由");
 		const next = move(
 			ctx.store,
@@ -445,6 +482,7 @@ register(
 			"缺少执行授权",
 			"FORBIDDEN",
 		);
+		requireTaskFileRoot(ctx.service, t);
 		const result = move(
 			ctx.store,
 			t,
@@ -469,7 +507,7 @@ register(
 			"独立审查未授权",
 			"FORBIDDEN",
 		);
-		const result = queueReview(ctx.store, t, ctx.project);
+		const result = queueReview(ctx.service, t, ctx.project);
 		ctx.afterCommit(() => ctx.service.wake());
 		return result;
 	},
@@ -483,7 +521,7 @@ register(
 	(ctx) => {
 		const t = current(ctx, ["rework", "acceptance", "hold"]);
 		check(ctx.params.text.trim(), "请填写返工理由");
-		const result = queueRework(ctx.store, t, ctx.project, ctx.params.text);
+		const result = queueRework(ctx.service, t, ctx.project, ctx.params.text);
 		ctx.afterCommit(() => ctx.service.wake());
 		return result;
 	},
@@ -509,13 +547,14 @@ register(
 	},
 	projectChange,
 );
-function queueReview(store, t, project) {
+function queueReview(service, t, project) {
+	requireTaskFileRoot(service, t);
 	return move(
-		store,
+		service.store,
 		t,
 		{
 			state: "reviewQueued",
-			reviewSessionId: storeReview(store, t),
+			reviewSessionId: storeReview(service.store, t),
 			jobId: randomUUID(),
 			reason: null,
 			grantVersion: project.grantVersion,
@@ -523,9 +562,10 @@ function queueReview(store, t, project) {
 		"提交独立审查",
 	);
 }
-function queueRework(store, t, project, text) {
+function queueRework(service, t, project, text) {
+	requireTaskFileRoot(service, t);
 	return move(
-		store,
+		service.store,
 		t,
 		{
 			round: t.round + 1,
@@ -547,7 +587,9 @@ function queueRework(store, t, project, text) {
 export function manualDesktopTask(service, task) {
 	return task.source === null && service.desktop?.owns(task.projectId);
 }
-export function finishTask(store, t, job, reply) {
+export function finishTask(service, t, job, reply) {
+	const { store } = service;
+	requireTaskFileRoot(service, t);
 	const session = store.get("session", job.sessionId, job.projectId);
 	const text = clean(reply.text);
 	let patch;
@@ -588,9 +630,9 @@ export function finishTask(store, t, job, reply) {
 		project.permissions.includes("review");
 	const result = move(store, t, patch, text, session.id);
 	prepareReviewed(store, project, result);
-	if (automatic && result.state === "reviewReady") queueReview(store, result, project);
+	if (automatic && result.state === "reviewReady") queueReview(service, result, project);
 	if (automatic && result.state === "rework") {
-		if (t.round <= project.maxReworks) queueRework(store, result, project, text);
+		if (t.round <= project.maxReworks) queueRework(service, result, project, text);
 		else move(store, result, { reason: "达到自动返工上限，请站长决定" }, "已达到自动返工上限");
 	}
 	append(store, session, "assistant", text, { jobId: job.id, taskId: t.id });

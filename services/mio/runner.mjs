@@ -21,7 +21,15 @@ import {
 	validate,
 } from "./schema.mjs";
 import { encode } from "./store.mjs";
-import { finishTask, head, manualDesktopTask, move, notify, progressFor } from "./tasks.mjs";
+import {
+	finishTask,
+	head,
+	manualDesktopTask,
+	move,
+	notify,
+	progressFor,
+	requireTaskFileRoot,
+} from "./tasks.mjs";
 
 const binding = obj(
 	{ type: enumeration("bound"), nativeSessionId: str(200), branch: str(300), tree: str(2048) },
@@ -391,7 +399,9 @@ export class Runner {
 				? store.get("session", item.sessionId, item.projectId)
 				: roleSession(store, item, kind);
 		if (session.archived || [...this.running.values()].some((r) => r.job.sessionId === session.id)) return;
+		let taskFileRoot;
 		if (type === "task") {
+			taskFileRoot = requireTaskFileRoot(service, item);
 			check(item.grantVersion === project.grantVersion, "项目授权变化，需确认恢复", "FORBIDDEN");
 			check(
 				project.permissions.includes("execute") && (!item.write || project.permissions.includes("write")),
@@ -423,7 +433,13 @@ export class Runner {
 		}
 		const job = saved ?? build(service, kind, item, session, project, model);
 		if (saved) {
-			check(saved.grantVersion === (project?.grantVersion ?? 0), "原请求授权已变化", "FORBIDDEN");
+			// A path-bound task can read the original outcome after the owner
+			// resumes on the same physical root. This recovery never resubmits it.
+			check(
+				taskFileRoot || saved.grantVersion === (project?.grantVersion ?? 0),
+				"原请求授权已变化",
+				"FORBIDDEN",
+			);
 			job.nativeSessionId = session.nativeSessionId;
 			job.history = [];
 			job.memories = [];
@@ -499,7 +515,7 @@ export class Runner {
 				const session = store.get("session", job.sessionId, job.projectId);
 				check(run.bound && session.nativeSessionId === job.nativeSessionId, "缺少原生会话绑定");
 				if (type === "task") {
-					finishTask(store, current, job, reply);
+					finishTask(service, current, job, reply);
 					if (job.kind === "review") {
 						const rows = store.db
 							.prepare("SELECT call_id FROM usage_calls WHERE call_id LIKE ? ORDER BY rowid DESC LIMIT 1")
