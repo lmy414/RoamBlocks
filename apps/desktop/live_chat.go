@@ -72,12 +72,32 @@ func liveChatDraw(a *App) {
 	light := a.Page() == 1
 	p := palette(light)
 
+	snap0 := lc.Snapshot()
+	curScope0 := liveScopeKey(snap0.ProjectID, snap0.SessionID)
+	draftScope := a.Local("live.draft.scope", func() any {
+		s := curScope0
+		return &s
+	}).(*string)
 	draftSig := a.Local("live.draft.sig", func() any {
-		return ui.NewSignal(lc.Snapshot().DraftText)
+		return ui.NewSignal(snap0.DraftText)
 	}).(*ui.Signal[string])
+	if *draftScope != curScope0 || (!lc.isDraftDirty() && draftSig.Peek() != snap0.DraftText) {
+		*draftScope = curScope0
+		if draftSig.Peek() != snap0.DraftText {
+			draftSig.Set(snap0.DraftText)
+		}
+	}
 
 	ui.Watch(lc.Watch, func(_, _ uint64) {
 		snap := lc.Snapshot()
+		curScope := liveScopeKey(snap.ProjectID, snap.SessionID)
+		if *draftScope != curScope {
+			*draftScope = curScope
+			if draftSig.Peek() != snap.DraftText {
+				draftSig.Set(snap.DraftText)
+			}
+			return
+		}
 		if !lc.isDraftDirty() && draftSig.Peek() != snap.DraftText {
 			draftSig.Set(snap.DraftText)
 		}
@@ -101,19 +121,56 @@ func liveChatDraw(a *App) {
 				s.Width(s.Fill), s.MaxWidth(p01ChatWidth), s.AlignSelf(s.Center),
 				s.Direction(s.Vertical), s.Gap(16),
 			)).Children(func() {
-				ui.Dynamic(func() {
+				ui.Show(func() bool {
+					_ = lc.Watch()
+					for _, m := range lc.Snapshot().Messages {
+						if !m.Hidden {
+							return false
+						}
+					}
+					return true
+				}, func() {
+					ui.Dynamic(func() {
+						_ = lc.Watch()
+						liveChatEmptyState(p, lc.Snapshot())
+					})
+				})
+				ui.For(func() []liveMessage {
 					_ = lc.Watch()
 					snap := lc.Snapshot()
-					if len(snap.Messages) == 0 {
-						liveChatEmptyState(p, snap)
-						return
-					}
+					out := make([]liveMessage, 0, len(snap.Messages))
 					for _, m := range snap.Messages {
-						if m.Hidden {
-							continue
+						if !m.Hidden {
+							out = append(out, m)
 						}
-						liveChatMessageRow(a, lc, light, p, m, snap.ProgressByJob)
 					}
+					return out
+				}, func(m liveMessage) string {
+					return m.ID
+				}, func(m liveMessage) {
+					msgID := m.ID
+					ui.DynamicOn(func() string {
+						_ = lc.Watch()
+						snap := lc.Snapshot()
+						for _, cur := range snap.Messages {
+							if cur.ID == msgID {
+								prog := ""
+								if cur.State == "running" && cur.JobID != nil {
+									prog = snap.ProgressByJob[*cur.JobID]
+								}
+								return fmt.Sprintf("%d:%s:%d", cur.Revision, cur.State, len(prog))
+							}
+						}
+						return ""
+					}, func(string) {
+						snap := lc.Snapshot()
+						for _, cur := range snap.Messages {
+							if cur.ID == msgID {
+								liveChatMessageRow(a, lc, light, p, cur, snap.ProgressByJob)
+								return
+							}
+						}
+					})
 				})
 			})
 		})
@@ -423,35 +480,41 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draftSig *ui
 						s.Cursor(s.CursorPointer),
 					)).Label("交办").OnClick(func() { a.GoTo(11) })
 
-					ui.Dynamic(func() {
+					ui.Text(func() string {
 						_ = lc.Watch()
 						snap := lc.Snapshot()
-						hint := "仅数据排队"
-						if snap.Status.Available {
-							hint = "运行时就绪"
-						}
 						if !snap.Status.Connected {
-							hint = "未连接"
+							return "未连接"
 						}
-						ui.Text(hint).Style(
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
-							s.NoWrap(true),
-						)
-					})
+						if snap.Status.Available {
+							return "运行时就绪"
+						}
+						return "仅数据排队"
+					}).Style(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+						s.NoWrap(true),
+					)
 				})
 
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() string {
 					_ = lc.Watch()
 					snap := lc.Snapshot()
-					var runningMsg *liveMessage
 					for i := len(snap.Messages) - 1; i >= 0; i-- {
 						if snap.Messages[i].State == "running" {
-							runningMsg = &snap.Messages[i]
-							break
+							return fmt.Sprintf("%s:%d", snap.Messages[i].ID, snap.Messages[i].Revision)
 						}
 					}
-					if runningMsg != nil {
-						rm := *runningMsg
+					return ""
+				}, func(runningKey string) {
+					if runningKey != "" {
+						snap := lc.Snapshot()
+						var rm liveMessage
+						for i := len(snap.Messages) - 1; i >= 0; i-- {
+							if snap.Messages[i].State == "running" {
+								rm = snap.Messages[i]
+								break
+							}
+						}
 						ui.Button("停止").Style(s.Of(
 							s.Height(28), s.Padding(0, 14), s.Radius(kitRadiusInner),
 							s.Background(kitToneColor(light, kitToneErr)), s.TextColor(p.OnAccent()),
@@ -462,19 +525,28 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draftSig *ui
 						})
 						return
 					}
-					canSend := !snap.SendInFlight && strings.TrimSpace(draftSig.Get()) != ""
-					bg := p.Ink
-					fg := p.OnAccent()
-					if !canSend {
-						bg = p.Card
-						fg = p.Subtle
+					canSend := func() bool {
+						_ = lc.Watch()
+						snap := lc.Snapshot()
+						return !snap.SendInFlight && strings.TrimSpace(draftSig.Get()) != ""
 					}
 					ui.Button("发送").Style(s.Of(
 						s.Height(28), s.Padding(0, 14), s.Radius(kitRadiusInner),
-						s.Background(bg), s.TextColor(fg),
+						s.Background(func() s.Color {
+							if canSend() {
+								return p.Ink
+							}
+							return p.Card
+						}),
+						s.TextColor(func() s.Color {
+							if canSend() {
+								return p.OnAccent()
+							}
+							return p.Subtle
+						}),
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
 						s.Cursor(s.CursorPointer),
-					)).Label("发送").Disabled(!canSend).OnClick(func() {
+					)).Label("发送").Disabled(func() bool { return !canSend() }).OnClick(func() {
 						lc.SendMessage(draftSig.Peek())
 					})
 				})
@@ -538,18 +610,15 @@ func liveHistoryPanelDraw(a *App) {
 							continue
 						}
 						sess := sess
-						title := sess.Title
-						if title == "" {
-							title = sess.ID
-						}
-						active := sess.ID == snap.SessionID
-						bg := s.Transparent
-						if active {
-							bg = p.Active()
-						}
+						title := liveSessionDisplayTitle(sess)
 						projID := ""
 						if sess.ProjectID != nil {
 							projID = *sess.ProjectID
+						}
+						active := sess.ID == snap.SessionID && projID == snap.ProjectID
+						bg := s.Transparent
+						if active {
+							bg = p.Active()
 						}
 						ui.Row().Style(s.Of(
 							s.Width(s.Fill), s.Padding(8, 10), s.Radius(kitRadiusInner),
@@ -564,7 +633,7 @@ func liveHistoryPanelDraw(a *App) {
 								s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 								s.TextColor(p.Ink), s.MaxLines(1),
 							)
-							ui.Text(sess.Role).Style(
+							ui.Text(liveRoleLabel(sess.Role)).Style(
 								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 							)
 						})
