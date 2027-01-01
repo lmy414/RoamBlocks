@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,32 +56,53 @@ func liveUploadLocalFileAsync(lc *liveClient) {
 		lc.bumpUI()
 		return
 	}
+	snap := lc.Snapshot()
+	scope := liveScopeKey(snap.ProjectID, snap.SessionID)
+	limit := int64(4 << 20) // Mio v1 storage limit, also bounds client memory.
+	if caps := snap.Status.Attachments; caps != nil && caps.Storage != nil && caps.Storage.MaxFileBytes > 0 {
+		limit = min(limit, caps.Storage.MaxFileBytes)
+	}
+	fail := func(message string) {
+		lc.dispatchUI(func() {
+			lc.mu.Lock()
+			if liveScopeKey(lc.projectID, lc.sessionID) == scope {
+				lc.attachmentError = message
+			}
+			lc.mu.Unlock()
+			lc.bumpUI()
+		})
+	}
 	go func() {
 		paths, err := livePickAttachmentFiles()
 		if err != nil {
-			lc.dispatchUI(func() {
-				lc.mu.Lock()
-				lc.attachmentError = "选择文件失败：" + err.Error()
-				lc.mu.Unlock()
-				lc.bumpUI()
-			})
+			fail("无法选择附件")
 			return
 		}
 		if len(paths) == 0 {
 			return
 		}
 		p := paths[0]
-		raw, rErr := os.ReadFile(p)
-		if rErr != nil {
-			lc.dispatchUI(func() {
-				lc.mu.Lock()
-				lc.attachmentError = "读取文件失败：" + rErr.Error()
-				lc.mu.Unlock()
-				lc.bumpUI()
-			})
+		file, err := os.Open(p)
+		if err != nil {
+			fail("无法打开所选附件")
 			return
 		}
-		lc.UploadAttachment(filepath.Base(p), "", raw, nil)
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			fail("请选择普通文件作为附件")
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if err != nil {
+			fail("无法读取所选附件")
+			return
+		}
+		if int64(len(raw)) > limit {
+			fail("附件超过存储上限：" + formatAttachmentBytes(limit))
+			return
+		}
+		lc.dispatchUI(func() { lc.uploadAttachment(scope, filepath.Base(p), "", raw, nil) })
 	}()
 }
 
@@ -88,44 +110,40 @@ func liveDownloadAttachmentAsync(lc *liveClient, sessionID, attID string) {
 	if lc == nil || attID == "" {
 		return
 	}
+	snap := lc.Snapshot()
+	scope := liveScopeKey(snap.ProjectID, snap.SessionID)
+	feedback := func(notice, failure string) {
+		lc.dispatchUI(func() {
+			lc.mu.Lock()
+			if liveScopeKey(lc.projectID, lc.sessionID) == scope {
+				lc.attachmentNotice, lc.attachmentError = notice, failure
+			}
+			lc.mu.Unlock()
+			lc.bumpUI()
+		})
+	}
 	lc.FetchAttachmentBytes(sessionID, attID, func(file liveAttachmentFile, data []byte, err error) {
 		if err != nil {
 			return
 		}
 		name := strings.TrimSpace(file.Name)
-		if name == "" {
-			name = attID + ".bin"
+		if name == "" || strings.ContainsAny(name, `/\:`) || name == "." || name == ".." {
+			name = "attachment.bin"
 		}
 		go func() {
 			dest, saveErr := liveSaveAttachmentPath(name)
 			if saveErr != nil {
-				lc.dispatchUI(func() {
-					lc.mu.Lock()
-					lc.attachmentError = "保存对话失败：" + saveErr.Error()
-					lc.mu.Unlock()
-					lc.bumpUI()
-				})
+				feedback("", "无法打开附件保存对话框")
 				return
 			}
 			if strings.TrimSpace(dest) == "" {
 				return
 			}
-			if wErr := os.WriteFile(dest, data, 0o644); wErr != nil {
-				lc.dispatchUI(func() {
-					lc.mu.Lock()
-					lc.attachmentError = "写入文件失败：" + wErr.Error()
-					lc.mu.Unlock()
-					lc.bumpUI()
-				})
+			if wErr := os.WriteFile(dest, data, 0o600); wErr != nil {
+				feedback("", "无法写入所选保存位置")
 				return
 			}
-			lc.dispatchUI(func() {
-				lc.mu.Lock()
-				lc.attachmentNotice = "已下载 " + name
-				lc.attachmentError = ""
-				lc.mu.Unlock()
-				lc.bumpUI()
-			})
+			feedback("已下载 "+name, "")
 		}()
 	})
 }

@@ -165,6 +165,7 @@ type liveClient struct {
 	cancel context.CancelFunc
 
 	draftSaveMu       sync.Mutex
+	stateSaveMu       sync.Mutex
 	mu                sync.Mutex
 	closed            bool
 	eventsStarted     bool
@@ -189,6 +190,8 @@ type liveClient struct {
 	draftText         string
 	draftAttachments  []string
 	draftRevision     int64
+	draftLoaded       bool
+	draftEditGen      uint64
 	draftDirty        bool
 	draftSaving       bool
 	draftTimer        *time.Timer
@@ -205,6 +208,7 @@ type liveClient struct {
 	attachmentError   string
 	uploadInFlight    bool
 	sendInFlight      bool
+	sendingScope      string
 	sendError         string
 	pendingSend       *livePendingSend
 	subscribers       map[uint64]func(json.RawMessage)
@@ -214,6 +218,13 @@ type liveClient struct {
 	rev         *ui.Signal[uint64]
 	panelTabSig *ui.Signal[string]
 	scopeSig    *ui.Signal[string]
+}
+
+func liveProjectValue(project *string) string {
+	if project == nil {
+		return ""
+	}
+	return *project
 }
 
 func liveScopeKey(projectID, sessionID string) string {
@@ -482,6 +493,7 @@ func (lc *liveClient) Close() error {
 		lc.draftTimer = nil
 	}
 	dirty := lc.draftDirty
+	sendInFlight := lc.sendInFlight
 	projID := lc.projectID
 	sessID := lc.sessionID
 	text := lc.draftText
@@ -497,14 +509,14 @@ func (lc *liveClient) Close() error {
 	}
 	lc.mu.Unlock()
 
-	if dirty && lc.rpc != nil {
+	if dirty && !sendInFlight && lc.rpc != nil {
 		flushCtx, flushCancel := context.WithTimeout(lc.ctx, 800*time.Millisecond)
 		var saved liveDraft
 		if err := lc.saveDraftSync(flushCtx, projID, sessID, text, atts, rev, &saved); err == nil {
 			lc.mu.Lock()
 			if lc.projectID == projID && lc.sessionID == sessID && lc.draftText == text && slices.Equal(lc.draftAttachments, atts) {
 				lc.draftDirty = false
-				lc.draftRevision = saved.Revision
+				lc.draftRevision = max(lc.draftRevision, saved.Revision)
 			}
 			delete(lc.pendingDrafts, liveScopeKey(projID, sessID))
 			delete(lc.pendingDraftAtts, liveScopeKey(projID, sessID))
@@ -623,6 +635,8 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 		lc.draftDirty = false
 	}
 	lc.draftRevision = 0
+	lc.draftLoaded = false
+	lc.draftEditGen++
 	lc.draftConflict = ""
 	lc.draftConflictText = ""
 	lc.draftConflictAtts = nil
@@ -651,27 +665,31 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 }
 
 func (lc *liveClient) flushSpecificDraft(projID, sessID, text string, atts []string, rev int64) {
+	scope := liveScopeKey(projID, sessID)
+	lc.draftSaveMu.Lock()
 	lc.mu.Lock()
-	if lc.closed || (lc.sendInFlight && lc.projectID == projID && lc.sessionID == sessID) {
+	pendingText, pending := lc.pendingDrafts[scope]
+	if lc.closed || lc.sendingScope == scope || !pending || pendingText != text || !slices.Equal(lc.pendingDraftAtts[scope], atts) {
 		lc.mu.Unlock()
+		lc.draftSaveMu.Unlock()
 		return
 	}
 	lc.mu.Unlock()
 
 	var saved liveDraft
-	if err := lc.saveDraftSync(lc.ctx, projID, sessID, text, atts, rev, &saved); err == nil {
+	err := lc.saveDraftSyncLocked(lc.ctx, projID, sessID, text, atts, rev, &saved)
+	lc.draftSaveMu.Unlock()
+	if err == nil {
 		lc.dispatchUI(func() {
 			lc.mu.Lock()
 			scope := liveScopeKey(projID, sessID)
-			if cur, ok := lc.pendingDrafts[scope]; ok && cur == text {
+			if cur, ok := lc.pendingDrafts[scope]; ok && cur == text && slices.Equal(lc.pendingDraftAtts[scope], atts) {
 				delete(lc.pendingDrafts, scope)
-			}
-			if curAtts, ok := lc.pendingDraftAtts[scope]; ok && slices.Equal(curAtts, atts) {
 				delete(lc.pendingDraftAtts, scope)
 			}
 			if lc.projectID == projID && lc.sessionID == sessID && lc.draftText == text && slices.Equal(lc.draftAttachments, atts) {
 				lc.draftDirty = false
-				lc.draftRevision = saved.Revision
+				lc.draftRevision = max(lc.draftRevision, saved.Revision)
 			}
 			lc.mu.Unlock()
 			lc.savePersistedState()
@@ -806,29 +824,11 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 				attIDsToFetch = append(attIDsToFetch, m.Attachments...)
 			}
 		}
-		if parsedDraft != nil {
-			if parsedDraft.Revision > lc.draftRevision {
-				lc.draftRevision = parsedDraft.Revision
-			}
-		} else if draftErr == nil && !lc.draftDirty && len(lc.draftAttachments) == 0 && lc.draftText == "" {
-			lc.draftRevision = 0
+		if draftErr == nil && (parsedDraft != nil || string(draftRes) == "null") {
+			lc.applyDraftReadLocked(parsedDraft)
 		}
-		scope := liveScopeKey(projID, sessID)
-		pendingText, hasPendingText := lc.pendingDrafts[scope]
-		pendingAtts, hasPendingAtts := lc.pendingDraftAtts[scope]
-		if hasPendingText || hasPendingAtts {
-			lc.draftText = pendingText
-			lc.draftAttachments = slices.Clone(pendingAtts)
-			lc.draftDirty = true
+		if lc.draftDirty && !lc.sendInFlight && lc.draftConflict == "" {
 			go lc.flushSpecificDraft(projID, sessID, lc.draftText, slices.Clone(lc.draftAttachments), lc.draftRevision)
-		} else if !lc.draftDirty {
-			if parsedDraft != nil {
-				lc.draftText = parsedDraft.Text
-				lc.draftAttachments = slices.Clone(parsedDraft.Attachments)
-			} else if draftErr == nil {
-				lc.draftText = ""
-				lc.draftAttachments = nil
-			}
 		}
 		attIDsToFetch = append(attIDsToFetch, lc.draftAttachments...)
 		lc.mu.Unlock()
@@ -1089,41 +1089,49 @@ func (lc *liveClient) fetchMessage(projID, sessID, msgID string) {
 }
 
 func (lc *liveClient) fetchDraft(projID, sessID string) {
+	lc.mu.Lock()
+	gen := lc.loadGen
+	lc.mu.Unlock()
 	var raw json.RawMessage
 	if err := lc.rpc.Call(lc.ctx, "draft.get", projID, map[string]any{
 		"sessionId": sessID,
 	}, "", &raw); err != nil {
 		return
 	}
-	var d liveDraft
-	hasDraft := len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &d) == nil
+	var d *liveDraft
+	if json.Unmarshal(raw, &d) != nil {
+		return
+	}
 	lc.dispatchUI(func() {
 		lc.mu.Lock()
-		if lc.closed || lc.projectID != projID || lc.sessionID != sessID {
+		if lc.closed || lc.loadGen != gen || lc.projectID != projID || lc.sessionID != sessID {
 			lc.mu.Unlock()
 			return
 		}
-		var atts []string
-		if hasDraft {
-			if d.Revision >= lc.draftRevision {
-				lc.draftRevision = d.Revision
-				if !lc.draftDirty {
-					lc.draftText = d.Text
-					lc.draftAttachments = slices.Clone(d.Attachments)
-					atts = slices.Clone(d.Attachments)
-				}
-			}
-		} else if !lc.draftDirty {
-			lc.draftText = ""
-			lc.draftAttachments = nil
-			lc.draftRevision = 0
-		}
+		lc.applyDraftReadLocked(d)
+		atts := slices.Clone(lc.draftAttachments)
 		lc.mu.Unlock()
 		for _, id := range atts {
 			lc.EnsureAttachmentMetadata(sessID, id)
 		}
 		lc.bumpUI()
 	})
+}
+
+func (lc *liveClient) applyDraftReadLocked(d *liveDraft) {
+	if lc.sendInFlight || (d != nil && d.Revision < lc.draftRevision) {
+		return
+	}
+	lc.draftLoaded = true
+	if d == nil {
+		return // Late null cannot clear an already loaded or consumed version.
+	}
+	if lc.draftDirty {
+		return // A remote revision is not permission to overwrite its contents.
+	}
+	lc.draftRevision = d.Revision
+	lc.draftText = d.Text
+	lc.draftAttachments = slices.Clone(d.Attachments)
 }
 
 func (lc *liveClient) fetchSessions(projID string) {
@@ -1210,7 +1218,7 @@ func (lc *liveClient) saveDraftSyncLocked(ctx context.Context, projID, sessID, t
 	if err == nil {
 		lc.mu.Lock()
 		if !lc.closed && lc.projectID == projID && lc.sessionID == sessID && saved.Revision > lc.draftRevision {
-			lc.draftRevision = saved.Revision
+			lc.draftRevision = max(lc.draftRevision, saved.Revision)
 		}
 		lc.mu.Unlock()
 		if out != nil {
@@ -1286,33 +1294,43 @@ func (lc *liveClient) UpdateDraftText(text string) {
 		return
 	}
 	lc.draftText = text
+	lc.markDraftEditedLocked()
+	lc.mu.Unlock()
+	lc.bumpUI()
+}
+
+func (lc *liveClient) markDraftEditedLocked() {
 	lc.draftDirty = true
+	lc.draftEditGen++
 	scope := liveScopeKey(lc.projectID, lc.sessionID)
-	lc.pendingDrafts[scope] = text
+	lc.pendingDrafts[scope] = lc.draftText
 	if len(lc.draftAttachments) > 0 {
 		lc.pendingDraftAtts[scope] = slices.Clone(lc.draftAttachments)
 	} else {
 		delete(lc.pendingDraftAtts, scope)
 	}
+	lc.scheduleDraftSaveLocked()
+}
+
+func (lc *liveClient) scheduleDraftSaveLocked() {
 	if lc.draftTimer != nil {
 		lc.draftTimer.Stop()
 	}
-	projID := lc.projectID
-	sessID := lc.sessionID
+	projID, sessID := lc.projectID, lc.sessionID
 	lc.draftTimer = time.AfterFunc(liveDraftDebounce, func() {
 		lc.flushDraft(projID, sessID)
 	})
-	lc.mu.Unlock()
-	lc.bumpUI()
 }
 
 func (lc *liveClient) flushDraft(projID, sessID string) {
 	if lc == nil || lc.rpc == nil {
 		return
 	}
+	lc.draftSaveMu.Lock()
 	lc.mu.Lock()
 	if lc.closed || !lc.draftDirty || lc.sendInFlight || lc.projectID != projID || lc.sessionID != sessID {
 		lc.mu.Unlock()
+		lc.draftSaveMu.Unlock()
 		return
 	}
 	text := lc.draftText
@@ -1322,7 +1340,9 @@ func (lc *liveClient) flushDraft(projID, sessID string) {
 	lc.mu.Unlock()
 
 	var saved liveDraft
-	err := lc.saveDraftSync(lc.ctx, projID, sessID, text, atts, rev, &saved)
+	err := lc.saveDraftSyncLocked(lc.ctx, projID, sessID, text, atts, rev, &saved)
+
+	lc.draftSaveMu.Unlock()
 
 	lc.dispatchUI(func() {
 		lc.mu.Lock()
@@ -1332,7 +1352,7 @@ func (lc *liveClient) flushDraft(projID, sessID string) {
 			return
 		}
 		if err == nil {
-			lc.draftRevision = saved.Revision
+			lc.draftRevision = max(lc.draftRevision, saved.Revision)
 			lc.draftConflict = ""
 			lc.draftConflictText = ""
 			lc.draftConflictAtts = nil
@@ -1350,11 +1370,13 @@ func (lc *liveClient) flushDraft(projID, sessID string) {
 	})
 }
 
-// SendMessage explicitly submits rawText. Before message.send with draftRevision,
-// it serially ensures draft.save has committed the exact rawText & attachments
-// so services/mio's draft-match check always passes. Retries after unknown/network
-// errors reuse the exact same Idempotency-Key.
+// SendMessage snapshots the current input. A pending send is never replaced
+// by a different payload, even when the active conversation has changed.
 func (lc *liveClient) SendMessage(rawText string) {
+	lc.sendMessage(rawText, false)
+}
+
+func (lc *liveClient) sendMessage(rawText string, retry bool) {
 	if lc == nil || lc.rpc == nil {
 		return
 	}
@@ -1363,162 +1385,157 @@ func (lc *liveClient) SendMessage(rawText string) {
 		lc.mu.Unlock()
 		return
 	}
-	atts := slices.Clone(lc.draftAttachments)
-	if strings.TrimSpace(rawText) == "" && len(atts) == 0 {
-		lc.mu.Unlock()
-		return
-	}
-	if !lc.status.Connected {
-		lc.sendError = "缺少服务能力：未连接本机服务，已保留当前输入与附件"
+	fail := func(message string) {
+		lc.sendError = message
 		lc.mu.Unlock()
 		lc.bumpUI()
+	}
+	projID, sessID := lc.projectID, lc.sessionID
+	pending := lc.pendingSend
+	if retry && (pending == nil || pending.ProjectID != projID || pending.SessionID != sessID) {
+		lc.mu.Unlock()
 		return
 	}
 	if !lc.hasMethodLocked("message.send") {
-		lc.sendError = "缺少服务能力：当前服务未提供 message.send，已保留当前输入与附件"
-		lc.mu.Unlock()
-		lc.bumpUI()
+		fail("当前服务无法发送，已保留草稿与附件")
 		return
 	}
-	if err := lc.validateRuntimeAttachmentsLocked(atts); err != nil {
-		lc.sendError = err.Error()
-		lc.mu.Unlock()
-		lc.bumpUI()
-		return
+
+	var request livePendingSend
+	if pending != nil {
+		if pending.ProjectID != projID || pending.SessionID != sessID {
+			fail("另一会话的发送结果未知。请切回该会话重试原发送，当前草稿未改动")
+			return
+		}
+		if !retry && (pending.Text != rawText || !slices.Equal(pending.Attachments, lc.draftAttachments)) {
+			fail("上一条发送结果未知。请先重试原发送，当前草稿未改动")
+			return
+		}
+		// The service checks the original key and complete payload before
+		// touching a draft. Do not save, rebase or validate against new input.
+		request = *pending
+		retry = true
+	} else {
+		atts := slices.Clone(lc.draftAttachments)
+		if strings.TrimSpace(rawText) == "" && len(atts) == 0 {
+			lc.mu.Unlock()
+			return
+		}
+		if err := lc.validateRuntimeAttachmentsLocked(atts); err != nil {
+			fail(err.Error())
+			return
+		}
+		request = livePendingSend{Key: lc.NewKey(), ProjectID: projID, SessionID: sessID,
+			Text: rawText, Attachments: atts, DraftRevision: lc.draftRevision}
 	}
 	if lc.draftTimer != nil {
 		lc.draftTimer.Stop()
 		lc.draftTimer = nil
 	}
-	projID := lc.projectID
-	sessID := lc.sessionID
-	rev := lc.draftRevision
-	dirty := lc.draftDirty || lc.draftText != rawText || rev == 0
-
-	var key string
-	reusePending := lc.pendingSend != nil &&
-		lc.pendingSend.ProjectID == projID &&
-		lc.pendingSend.SessionID == sessID &&
-		lc.pendingSend.Text == rawText &&
-		slices.Equal(lc.pendingSend.Attachments, atts)
-	if reusePending {
-		key = lc.pendingSend.Key
-		rev = lc.pendingSend.DraftRevision
-		dirty = false
-	} else {
-		key = lc.NewKey()
-	}
-
+	editGen := lc.draftEditGen
+	clearOnSuccess := !retry || (!lc.draftDirty && lc.draftRevision == request.DraftRevision)
 	lc.sendInFlight = true
+	lc.sendingScope = liveScopeKey(projID, sessID)
 	lc.sendError = ""
 	lc.mu.Unlock()
 	lc.bumpUI()
 
-	go func() {
-		lc.draftSaveMu.Lock()
-		if dirty {
+	go lc.submitLiveSend(request, retry, clearOnSuccess, editGen)
+}
+
+func (lc *liveClient) submitLiveSend(request livePendingSend, retry, clearOnSuccess bool, editGen uint64) {
+	project, session := request.ProjectID, request.SessionID
+	lc.draftSaveMu.Lock()
+	if !retry {
+		lc.mu.Lock()
+		current := lc.projectID == project && lc.sessionID == session
+		save := !current || lc.draftDirty || lc.draftRevision == 0 || lc.draftText != request.Text ||
+			!slices.Equal(lc.draftAttachments, request.Attachments)
+		if !save {
+			request.DraftRevision = lc.draftRevision
+		}
+		lc.mu.Unlock()
+		if save {
 			var saved liveDraft
-			if err := lc.saveDraftSyncLocked(lc.ctx, projID, sessID, rawText, atts, rev, &saved); err != nil {
+			if err := lc.saveDraftSyncLocked(lc.ctx, project, session, request.Text, request.Attachments, request.DraftRevision, &saved); err != nil {
 				lc.draftSaveMu.Unlock()
-				lc.dispatchUI(func() {
-					lc.mu.Lock()
-					lc.sendInFlight = false
-					if !lc.closed && lc.projectID == projID && lc.sessionID == sessID {
-						lc.sendError = formatLiveError(err)
-					}
-					lc.mu.Unlock()
-					lc.bumpUI()
-				})
+				lc.finishLiveSend(request, liveMessage{}, err, false, editGen)
 				return
 			}
-			rev = saved.Revision
-			lc.mu.Lock()
-			if !lc.closed && lc.projectID == projID && lc.sessionID == sessID {
-				lc.draftRevision = saved.Revision
-				if lc.draftText == rawText && slices.Equal(lc.draftAttachments, atts) {
+			request.DraftRevision = saved.Revision
+		}
+		lc.mu.Lock()
+		if lc.projectID == project && lc.sessionID == session && lc.draftEditGen == editGen &&
+			lc.draftText == request.Text && slices.Equal(lc.draftAttachments, request.Attachments) {
+			lc.draftDirty = false
+			scope := liveScopeKey(project, session)
+			delete(lc.pendingDrafts, scope)
+			delete(lc.pendingDraftAtts, scope)
+		}
+		lc.pendingSend = &request
+		lc.mu.Unlock()
+		lc.savePersistedState()
+	}
+
+	atts := request.Attachments
+	if atts == nil {
+		atts = []string{}
+	}
+	var msg liveMessage
+	err := lc.rpc.Call(lc.ctx, "message.send", project, map[string]any{
+		"sessionId": session, "text": request.Text, "attachments": atts,
+		"draftRevision": request.DraftRevision,
+	}, request.Key, &msg)
+	// Publish the consumed version before another local write can start.
+	if err == nil && msg.DraftRevision != nil {
+		lc.mu.Lock()
+		if lc.projectID == project && lc.sessionID == session {
+			lc.draftRevision = max(lc.draftRevision, *msg.DraftRevision)
+		}
+		lc.mu.Unlock()
+	}
+	lc.draftSaveMu.Unlock()
+	lc.finishLiveSend(request, msg, err, clearOnSuccess, editGen)
+}
+
+func (lc *liveClient) finishLiveSend(request livePendingSend, msg liveMessage, err error, clearOnSuccess bool, editGen uint64) {
+	lc.dispatchUI(func() {
+		lc.mu.Lock()
+		lc.sendInFlight = false
+		lc.sendingScope = ""
+		current := lc.projectID == request.ProjectID && lc.sessionID == request.SessionID
+		keyMatches := lc.pendingSend != nil && lc.pendingSend.Key == request.Key
+		code := miosvc.Code(err)
+		if keyMatches && (err == nil || isExplicitRejection(code)) {
+			lc.pendingSend = nil
+		}
+		if current {
+			if err == nil {
+				lc.sendError = ""
+				lc.upsertMessageLocked(msg)
+				if clearOnSuccess && lc.draftEditGen == editGen && lc.draftText == request.Text &&
+					slices.Equal(lc.draftAttachments, request.Attachments) {
+					lc.draftText = ""
+					lc.draftAttachments = nil
 					lc.draftDirty = false
-					scope := liveScopeKey(projID, sessID)
+					scope := liveScopeKey(request.ProjectID, request.SessionID)
 					delete(lc.pendingDrafts, scope)
 					delete(lc.pendingDraftAtts, scope)
 				}
-			}
-			lc.mu.Unlock()
-		}
-
-		lc.dispatchUI(func() {
-			lc.mu.Lock()
-			if !lc.closed && lc.projectID == projID && lc.sessionID == sessID {
-				lc.pendingSend = &livePendingSend{
-					Key:           key,
-					ProjectID:     projID,
-					SessionID:     sessID,
-					Text:          rawText,
-					Attachments:   slices.Clone(atts),
-					DraftRevision: rev,
-				}
-			}
-			lc.mu.Unlock()
-			lc.savePersistedState()
-		})
-
-		sendAtts := atts
-		if sendAtts == nil {
-			sendAtts = []string{}
-		}
-		var msg liveMessage
-		err := lc.rpc.Call(lc.ctx, "message.send", projID, map[string]any{
-			"sessionId":     sessID,
-			"text":          rawText,
-			"attachments":   sendAtts,
-			"draftRevision": rev,
-		}, key, &msg)
-		lc.draftSaveMu.Unlock()
-
-		lc.dispatchUI(func() {
-			lc.mu.Lock()
-			lc.sendInFlight = false
-			if lc.closed {
-				lc.mu.Unlock()
-				return
-			}
-			isCurrent := lc.projectID == projID && lc.sessionID == sessID
-			if err == nil {
-				if lc.pendingSend != nil && lc.pendingSend.Key == key {
-					lc.pendingSend = nil
-				}
-				if isCurrent {
-					lc.sendError = ""
-					lc.upsertMessageLocked(msg)
-					if lc.draftText == rawText && slices.Equal(lc.draftAttachments, atts) {
-						lc.draftText = ""
-						lc.draftAttachments = nil
-						lc.draftDirty = false
-						scope := liveScopeKey(projID, sessID)
-						delete(lc.pendingDrafts, scope)
-						delete(lc.pendingDraftAtts, scope)
-					}
-					go lc.fetchDraft(projID, sessID)
-				}
 			} else {
-				code := miosvc.Code(err)
-				if isExplicitRejection(code) && lc.pendingSend != nil && lc.pendingSend.Key == key {
-					// Explicit server rejection (e.g. CONFLICT/INVALID_ARGUMENT/LIMIT):
-					// clear pending idempotency key so user can adjust and resend,
-					// preserve draft text & attachments, and resync draft revision.
-					lc.pendingSend = nil
-					if isCurrent && code == "CONFLICT" {
-						go lc.fetchDraft(projID, sessID)
-					}
-				}
-				if isCurrent {
-					lc.sendError = formatLiveError(err)
-				}
+				lc.sendError = formatLiveError(err)
 			}
-			lc.mu.Unlock()
-			lc.savePersistedState()
-			lc.bumpUI()
-		})
-	}()
+			if keyMatches || code == "CONFLICT" {
+				go lc.fetchDraft(request.ProjectID, request.SessionID)
+			}
+		}
+		if lc.draftDirty && lc.draftConflict == "" {
+			lc.scheduleDraftSaveLocked()
+		}
+		lc.mu.Unlock()
+		lc.savePersistedState()
+		lc.bumpUI()
+	})
 }
 
 func isExplicitRejection(code string) bool {
@@ -1530,20 +1547,9 @@ func isExplicitRejection(code string) bool {
 	}
 }
 
-// RetryPendingSend retries the last unknown/failed send for the active session
-// using the preserved Idempotency-Key.
+// RetryPendingSend replays the pending request for this conversation as-is.
 func (lc *liveClient) RetryPendingSend() {
-	if lc == nil {
-		return
-	}
-	lc.mu.Lock()
-	pending := lc.pendingSend
-	sameScope := pending != nil && pending.ProjectID == lc.projectID && pending.SessionID == lc.sessionID
-	lc.mu.Unlock()
-	if !sameScope {
-		return
-	}
-	lc.SendMessage(pending.Text)
+	lc.sendMessage("", true)
 }
 
 // StopMessage cancels a queued message or asks the runtime to stop a running one.
@@ -1782,6 +1788,8 @@ func (lc *liveClient) savePersistedState() {
 	if path == "" {
 		return
 	}
+	lc.stateSaveMu.Lock()
+	defer lc.stateSaveMu.Unlock()
 	lc.mu.Lock()
 	draftsCopy := make(map[string]string, len(lc.pendingDrafts))
 	for k, v := range lc.pendingDrafts {
@@ -1990,6 +1998,10 @@ func (lc *liveClient) validateRuntimeAttachmentsLocked(atts []string) error {
 // UploadAttachment uploads raw bytes to attachment.put for the active session,
 // attaches the resulting file ID to the draft, and saves the draft version.
 func (lc *liveClient) UploadAttachment(name, mime string, raw []byte, done func(liveAttachmentFile, error)) {
+	lc.uploadAttachment("", name, mime, raw, done)
+}
+
+func (lc *liveClient) uploadAttachment(expectedScope, name, mime string, raw []byte, done func(liveAttachmentFile, error)) {
 	if lc == nil || lc.rpc == nil {
 		err := errors.New("缺少服务能力：客户端未初始化")
 		if done != nil {
@@ -2006,6 +2018,16 @@ func (lc *liveClient) UploadAttachment(name, mime string, raw []byte, done func(
 	lc.mu.Lock()
 	if lc.closed {
 		lc.mu.Unlock()
+		return
+	}
+	if expectedScope != "" && expectedScope != liveScopeKey(lc.projectID, lc.sessionID) {
+		err := errors.New("会话已切换，未上传附件。请在原会话重新选择文件")
+		lc.attachmentError = err.Error()
+		lc.mu.Unlock()
+		lc.bumpUI()
+		if done != nil {
+			done(liveAttachmentFile{}, err)
+		}
 		return
 	}
 	if !lc.status.Connected {
@@ -2072,8 +2094,19 @@ func (lc *liveClient) UploadAttachment(name, mime string, raw []byte, done func(
 			lc.mu.Unlock()
 			return
 		}
+		isCurrent := lc.projectID == projID && lc.sessionID == sessID
+		if err == nil && (file.ID == "" || file.SessionID != sessID || liveProjectValue(file.ProjectID) != projID) {
+			err = errors.New("服务返回的附件不属于原会话")
+		}
+		if !isCurrent && err == nil {
+			err = errors.New("上传期间切换了会话，附件未加入草稿。请回到原会话重选文件")
+		}
 		if err != nil {
-			lc.attachmentError = "上传失败：" + formatLiveError(err)
+			if isCurrent {
+				lc.attachmentError = "上传失败：" + formatLiveError(err)
+			} else {
+				lc.attachmentError = "会话已切换，附件未加入草稿。请回到原会话重选文件"
+			}
 			lc.mu.Unlock()
 			lc.bumpUI()
 			if done != nil {
@@ -2083,20 +2116,13 @@ func (lc *liveClient) UploadAttachment(name, mime string, raw []byte, done func(
 		}
 		lc.attachmentsByID[file.ID] = file
 		delete(lc.attachmentErrors, file.ID)
-		isCurrent := lc.projectID == projID && lc.sessionID == sessID
-		if isCurrent {
-			if !slices.Contains(lc.draftAttachments, file.ID) {
-				lc.draftAttachments = append(lc.draftAttachments, file.ID)
-			}
-			lc.draftDirty = true
-			scope := liveScopeKey(projID, sessID)
-			lc.pendingDraftAtts[scope] = slices.Clone(lc.draftAttachments)
-			lc.attachmentNotice = "已附加 " + file.Name
+		if !slices.Contains(lc.draftAttachments, file.ID) {
+			lc.draftAttachments = append(lc.draftAttachments, file.ID)
 		}
+		lc.markDraftEditedLocked()
+		lc.attachmentNotice = "已附加 " + file.Name
 		lc.mu.Unlock()
-		if isCurrent {
-			go lc.flushDraft(projID, sessID)
-		}
+		go lc.flushDraft(projID, sessID)
 		lc.savePersistedState()
 		lc.bumpUI()
 		if done != nil {
@@ -2129,21 +2155,7 @@ func (lc *liveClient) RemoveDraftAttachment(attID string) {
 		return
 	}
 	lc.draftAttachments = next
-	lc.draftDirty = true
-	scope := liveScopeKey(lc.projectID, lc.sessionID)
-	if len(next) > 0 {
-		lc.pendingDraftAtts[scope] = slices.Clone(next)
-	} else {
-		delete(lc.pendingDraftAtts, scope)
-	}
-	if lc.draftTimer != nil {
-		lc.draftTimer.Stop()
-	}
-	projID := lc.projectID
-	sessID := lc.sessionID
-	lc.draftTimer = time.AfterFunc(liveDraftDebounce, func() {
-		lc.flushDraft(projID, sessID)
-	})
+	lc.markDraftEditedLocked()
 	lc.mu.Unlock()
 	lc.savePersistedState()
 	lc.bumpUI()
@@ -2225,48 +2237,52 @@ func (lc *liveClient) FetchAttachmentBytes(sessID, attID string, done func(liveA
 	if sessID == "" {
 		sessID = lc.sessionID
 	}
+	if sessID != lc.sessionID {
+		lc.mu.Unlock()
+		if done != nil {
+			done(liveAttachmentFile{}, nil, errors.New("会话已切换，未读取附件"))
+		}
+		return
+	}
 	lc.mu.Unlock()
 
 	lc.Call("attachment.get", projID, map[string]any{
 		"sessionId": sessID,
 		"id":        attID,
 	}, "", func(raw json.RawMessage, err error) {
+		var res struct {
+			File liveAttachmentFile `json:"file"`
+			Data string             `json:"data"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &res)
+		}
+		if err == nil && (res.File.ID != attID || res.File.SessionID != sessID || liveProjectValue(res.File.ProjectID) != projID) {
+			err = errors.New("附件不属于原会话")
+		}
+		var bytes []byte
+		if err == nil {
+			bytes, err = base64.StdEncoding.DecodeString(res.Data)
+		}
+		lc.mu.Lock()
+		current := lc.projectID == projID && lc.sessionID == sessID
+		if !current {
+			err = errors.New("会话已切换，未下载附件")
+		} else if err != nil {
+			lc.attachmentError = "下载失败：" + formatLiveError(err)
+			lc.attachmentErrors[attID] = formatLiveError(err)
+		} else {
+			lc.attachmentsByID[res.File.ID] = res.File
+			delete(lc.attachmentErrors, res.File.ID)
+		}
+		lc.mu.Unlock()
 		if err != nil {
-			lc.mu.Lock()
-			if !lc.closed {
-				lc.attachmentError = "下载失败：" + formatLiveError(err)
-				lc.attachmentErrors[attID] = formatLiveError(err)
-			}
-			lc.mu.Unlock()
 			lc.bumpUI()
 			if done != nil {
 				done(liveAttachmentFile{}, nil, err)
 			}
 			return
 		}
-		var res struct {
-			File liveAttachmentFile `json:"file"`
-			Data string             `json:"data"`
-		}
-		if err := json.Unmarshal(raw, &res); err != nil {
-			if done != nil {
-				done(liveAttachmentFile{}, nil, err)
-			}
-			return
-		}
-		bytes, decErr := base64.StdEncoding.DecodeString(res.Data)
-		if decErr != nil {
-			if done != nil {
-				done(res.File, nil, decErr)
-			}
-			return
-		}
-		lc.mu.Lock()
-		if !lc.closed && res.File.ID != "" {
-			lc.attachmentsByID[res.File.ID] = res.File
-			delete(lc.attachmentErrors, res.File.ID)
-		}
-		lc.mu.Unlock()
 		lc.bumpUI()
 		if done != nil {
 			done(res.File, bytes, nil)
@@ -2358,28 +2374,28 @@ func (lc *liveClient) RestoreMessageToDraft(m liveMessage) {
 		return
 	}
 	lc.mu.Lock()
-	if lc.closed {
+	if lc.closed || m.SessionID != lc.sessionID || liveProjectValue(m.ProjectID) != lc.projectID {
 		lc.mu.Unlock()
 		return
 	}
+	var blocked string
+	switch {
+	case lc.draftText != "" || len(lc.draftAttachments) > 0:
+		blocked = "未恢复旧消息：当前草稿已有内容。请先保留或清空现有草稿，再恢复"
+	case !lc.draftLoaded || lc.sendInFlight || lc.uploadInFlight || lc.draftConflict != "":
+		blocked = "暂不能恢复旧消息：请等当前草稿同步或操作结束后再试"
+	}
+	if blocked != "" {
+		lc.sendError = blocked
+		lc.mu.Unlock()
+		lc.bumpUI()
+		return
+	}
+	lc.sendError = ""
 	lc.draftText = m.Text
 	lc.draftAttachments = slices.Clone(m.Attachments)
-	lc.draftDirty = true
-	scope := liveScopeKey(lc.projectID, lc.sessionID)
-	lc.pendingDrafts[scope] = m.Text
-	if len(lc.draftAttachments) > 0 {
-		lc.pendingDraftAtts[scope] = slices.Clone(lc.draftAttachments)
-	} else {
-		delete(lc.pendingDraftAtts, scope)
-	}
-	if lc.draftTimer != nil {
-		lc.draftTimer.Stop()
-	}
-	projID := lc.projectID
+	lc.markDraftEditedLocked()
 	sessID := lc.sessionID
-	lc.draftTimer = time.AfterFunc(liveDraftDebounce, func() {
-		lc.flushDraft(projID, sessID)
-	})
 	lc.mu.Unlock()
 	for _, id := range m.Attachments {
 		lc.EnsureAttachmentMetadata(sessID, id)
