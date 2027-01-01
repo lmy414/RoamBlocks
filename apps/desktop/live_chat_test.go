@@ -172,6 +172,15 @@ func (f *fakeLiveTransport) Call(_ context.Context, method, _ string, params any
 			f.messages[id] = m
 		}
 		return encodeOut(map[string]any{"requested": f.recoverResp})
+	case "message.stop":
+		id, _ := p["id"].(string)
+		if m, ok := f.messages[id]; ok {
+			m.State = "stopped"
+			m.Revision++
+			f.messages[id] = m
+			return encodeOut(m)
+		}
+		return encodeOut(nil)
 	case "events.read":
 		return encodeOut(map[string]any{"items": f.events})
 	}
@@ -317,14 +326,12 @@ func TestLiveUnwiredPageAndRenderScreenshot(t *testing.T) {
 
 	lc := attachLiveClient(a, ft, t.TempDir())
 	defer lc.Close()
+	drain := setupLiveTestPost(lc)
 	lc.Refresh()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(lc.Snapshot().Messages) == 3 && lc.Snapshot().Status.ContractLoaded {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
+		snap := lc.Snapshot()
+		return len(snap.Messages) == 3 && snap.Status.ContractLoaded
+	}, "live chat ready for rendering")
 
 	// Verify composer bottom row ("交办" and "发送") is never clipped at
 	// 1440x900, 390x480, and 125% scale.
@@ -600,23 +607,34 @@ func TestLiveSendButtonSurvivesMidPressDraftFlush(t *testing.T) {
 	defer appearanceFor(a).SetZoomPercent(100)
 	ft := newFakeLiveTransport()
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
-	lc.SetPostMain(func(fn func()) { fn() })
 
-	lc.Refresh()
-	dl := time.Now().Add(2 * time.Second)
-	for time.Now().Before(dl) {
-		if lc.Snapshot().Status.ContractLoaded {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	tt := ui.NewTester(a.View, 1280, 800)
+	tt := ui.NewTester(func() {
+		lc.SetPostMain(ui.Current().Post)
+		a.View()
+	}, 1280, 800)
 	defer func() {
 		_ = lc.Close()
+		lc.SetPostMain(nil)
 		tt.Close()
 	}()
+
+	waitUI := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			tt.Frame()
+			if cond() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; snap=%+v", desc, lc.Snapshot())
+	}
+
+	lc.Refresh()
+	waitUI("contract loaded", func() bool {
+		return lc.Snapshot().Status.ContractLoaded
+	})
 
 	if err := tt.Click("消息"); err != nil {
 		t.Fatalf("click 消息: %v", err)
@@ -637,16 +655,10 @@ func TestLiveSendButtonSurvivesMidPressDraftFlush(t *testing.T) {
 	tt.Frame()
 
 	tt.ReleaseButton(center, 0)
-	tt.Frame()
-
-	dl = time.Now().Add(2 * time.Second)
-	for time.Now().Before(dl) {
-		if len(lc.Snapshot().Messages) == 1 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if len(lc.Snapshot().Messages) != 1 || lc.Snapshot().Messages[0].Text != "hello mid-press" {
+	waitUI("message.send completed", func() bool {
+		return len(lc.Snapshot().Messages) == 1
+	})
+	if lc.Snapshot().Messages[0].Text != "hello mid-press" {
 		t.Fatalf("expected message.send to succeed after mid-press draft flush, got %+v", lc.Snapshot().Messages)
 	}
 
@@ -662,7 +674,10 @@ func TestLiveSendButtonSurvivesMidPressDraftFlush(t *testing.T) {
 	lc.bumpUI()
 	tt.Frame()
 	tt.ReleaseButton(cCenter, 0)
-	tt.Frame()
+	waitUI("message.stop receipt applied on UI thread", func() bool {
+		msgs := lc.Snapshot().Messages
+		return len(msgs) == 1 && msgs[0].State == "stopped"
+	})
 
 	ft.mu.Lock()
 	var sawStop bool
@@ -676,6 +691,53 @@ func TestLiveSendButtonSurvivesMidPressDraftFlush(t *testing.T) {
 	if !sawStop {
 		t.Fatal("expected message.stop to fire when 取消排队 clicked across mid-press bumpUI")
 	}
-	// Wait briefly for the async StopMessage callback to settle before closing Tester.
-	time.Sleep(20 * time.Millisecond)
+}
+
+func TestLiveClientCloseStopsQueuedAndLateCallbacks(t *testing.T) {
+	a := NewApp()
+	ft := newFakeLiveTransport()
+	lc := attachLiveClient(a, ft, t.TempDir())
+
+	var mu sync.Mutex
+	var queued []func()
+	lc.SetPostMain(func(fn func()) {
+		mu.Lock()
+		queued = append(queued, fn)
+		mu.Unlock()
+	})
+
+	ranQueued := false
+	lc.dispatchUI(func() {
+		ranQueued = true
+	})
+
+	if err := lc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Re-binding postMain after Close must be ignored.
+	reboundCalled := false
+	lc.SetPostMain(func(fn func()) {
+		reboundCalled = true
+		fn()
+	})
+
+	// Late dispatchUI after Close must be dropped.
+	ranLate := false
+	lc.dispatchUI(func() {
+		ranLate = true
+	})
+
+	// Draining callbacks queued before Close must not run after Close.
+	mu.Lock()
+	pending := queued
+	queued = nil
+	mu.Unlock()
+	for _, fn := range pending {
+		fn()
+	}
+
+	if ranQueued || ranLate || reboundCalled {
+		t.Fatalf("expected closed liveClient to drop callbacks: ranQueued=%v ranLate=%v reboundCalled=%v", ranQueued, ranLate, reboundCalled)
+	}
 }

@@ -149,6 +149,11 @@ async function setup(t) {
 		context,
 		live,
 		base,
+		async replace(overrides) {
+			await live.close();
+			live = await createRuntime({ ...options, ...overrides });
+			return live;
+		},
 		async restart() {
 			await live.close();
 			pi = await pi.restart(context);
@@ -430,4 +435,46 @@ test("CLI 离线启动、积压接续与只提交一次", { skip: !piRoot, timeo
 	assert.equal(calls.length, 1);
 	child.kill();
 	await stopped;
+});
+
+test("桌面动态项目无需配置项目编号，原生聊天和逐单写入仍隔离", { skip: !piRoot, timeout: 120000 }, async (t) => {
+	const { replace, folder, calls } = await setup(t);
+	let roots = [];
+	const runtime = await replace({
+		projects: {},
+		desktopScope(id) {
+			assert.equal(id, "from-mio");
+			return roots;
+		},
+	});
+	assert.ok(runtime.status().available);
+	const chat = job({ projectId: "from-mio", botId: "desktop-bot", role: "main" });
+	assert.equal((await runtime.run(chat, context(t, chat))).text, "本机回复");
+	await git(folder, "init", "-qb", "prototype");
+	writeFileSync(join(folder, "sample.md"), "before\n");
+	await git(folder, "add", "sample.md");
+	await git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+	roots = [folder];
+	chat.id = chat.requestId = randomUUID();
+	assert.equal((await runtime.run(chat, context(t, chat))).text, "本机回复");
+	const execute = job({ ...chat, id: randomUUID(), requestId: randomUUID(), sessionId: randomUUID(), nativeSessionId: null,
+		role: "executor", kind: "execute", taskId: "task", round: 1, text: "执行样例",
+		grant: { roots, permissions: ["execute", "write"], write: true },
+	});
+	await assert.rejects(runtime.run(execute, context(t, execute)), { code: "FORBIDDEN", beforeSubmit: true });
+	execute.grant.paths = ["sample.md"];
+	const events = [];
+	const reply = await runtime.run(execute, context(t, execute, events));
+	const { branch, tree } = events[0];
+	assert.ok(reply.head);
+	assert.equal(readFileSync(join(folder, "sample.md"), "utf8"), "before\n");
+	assert.equal(readFileSync(join(tree, "sample.md"), "utf8"), "after\n");
+	const review = job({ ...execute, id: randomUUID(), requestId: randomUUID(), sessionId: randomUUID(), nativeSessionId: null,
+		kind: "review", role: "reviewer", reviewerSessionId: "reviewer", branch, tree, head: reply.head, text: "审查样例",
+		grant: { roots, permissions: ["review"], write: false, paths: ["sample.md"] },
+	});
+	const verdict = await runtime.run(review, context(t, review));
+	assert.equal(verdict.verdict, "revise");
+	assert.notEqual(review.nativeSessionId, execute.nativeSessionId);
+	assert.ok(calls.at(-1).tools.every((tool) => tool.function.name !== "mio_replace"));
 });

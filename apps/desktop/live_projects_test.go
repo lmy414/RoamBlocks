@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,20 +16,30 @@ import (
 )
 
 type fakeProjectsTransport struct {
-	mu              sync.Mutex
-	calls           []string
-	keys            []string
-	projects        []liveProject
-	privateSessions []liveSession
-	projectSessions map[string][]liveSession
-	messages        map[string][]liveMessage
-	drafts          map[string]liveDraft
-	failCreateErr   error
-	failUpdateErr   error
-	failStateErr    error
-	failTopicErr    error
-	eventCh         chan json.RawMessage
-	nextSeq         int64
+	mu                  sync.Mutex
+	calls               []string
+	keys                []string
+	projects            []liveProject
+	privateSessions     []liveSession
+	projectSessions     map[string][]liveSession
+	messages            map[string][]liveMessage
+	drafts              map[string]liveDraft
+	failCreateErr       error
+	failUpdateErr       error
+	failStateErr        error
+	failTopicErr        error
+	pickPath            *string
+	pickErr             error
+	failModelErr        error
+	modelOptions        []liveProjectModelOffer
+	model               *liveProjectModel
+	modelRevision       int64
+	writes              []map[string]any
+	holdSessions        <-chan struct{}
+	sessionEntered      chan struct{}
+	projectSessionCalls int
+	eventCh             chan json.RawMessage
+	nextSeq             int64
 }
 
 func newFakeProjectsTransport() *fakeProjectsTransport {
@@ -87,7 +96,7 @@ func (f *fakeProjectsTransport) pushEvent(evType string, projectID *string, data
 	}
 }
 
-func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string, params any, key string, out any) error {
+func (f *fakeProjectsTransport) Call(ctx context.Context, method, projectID string, params any, key string, out any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, method)
@@ -97,6 +106,9 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 	rawParams, _ := json.Marshal(params)
 	var p map[string]any
 	_ = json.Unmarshal(rawParams, &p)
+	if key != "" {
+		f.writes = append(f.writes, p)
+	}
 
 	encodeOut := func(v any) error {
 		if out == nil {
@@ -120,13 +132,32 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 		})
 	case "events.read":
 		return encodeOut(map[string]any{"items": []any{}})
-	case "project.template":
-		return encodeOut(liveProjectTemplate{
-			Avatar:     p12AvatarEng,
-			Release:    "manual",
-			ReviewMode: "manual",
-			MaxReworks: 2,
-		})
+	case "project.pickRoot":
+		if len(p) != 0 || projectID != "" {
+			return errors.New("invalid picker arguments")
+		}
+		if f.pickErr != nil {
+			return f.pickErr
+		}
+		return encodeOut(map[string]any{"path": f.pickPath})
+	case "model.catalog":
+		return encodeOut(f.modelOptions)
+	case "model.list":
+		return encodeOut(map[string]any{"items": []any{
+			map[string]any{"role": "listener", "revision": 3, "sessionId": nil},
+			map[string]any{"role": "main", "revision": f.modelRevision, "sessionId": nil, "model": f.model},
+		}, "next": nil})
+	case "model.set":
+		if f.failModelErr != nil {
+			return f.failModelErr
+		}
+		if p["role"] != "main" || p["sessionId"] != nil || p["revision"] != float64(f.modelRevision) || projectID == "" || key == "" {
+			return errors.New("invalid model mutation")
+		}
+		buf, _ := json.Marshal(p["model"])
+		_ = json.Unmarshal(buf, &f.model)
+		f.modelRevision++
+		return encodeOut(f.model)
 	case "project.list":
 		return encodeOut(map[string]any{"items": f.projects})
 	case "project.get":
@@ -168,20 +199,9 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 				if int64(rev) != f.projects[i].Revision {
 					return errors.New("CONFLICT: revision mismatch")
 				}
-				var ch liveProject
-				_ = json.Unmarshal(changesRaw, &ch)
-				f.projects[i].Name = ch.Name
-				f.projects[i].BotName = ch.BotName
-				f.projects[i].Description = ch.Description
-				f.projects[i].Avatar = ch.Avatar
-				f.projects[i].Roots = ch.Roots
-				f.projects[i].Permissions = ch.Permissions
-				f.projects[i].Loops = ch.Loops
-				f.projects[i].Release = ch.Release
-				f.projects[i].ReviewMode = ch.ReviewMode
-				f.projects[i].MaxReworks = ch.MaxReworks
+				// Like the service, updates merge only the keys in changes.
+				_ = json.Unmarshal(changesRaw, &f.projects[i])
 				f.projects[i].Revision++
-				f.projects[i].GrantVersion++
 				return encodeOut(f.projects[i])
 			}
 		}
@@ -204,7 +224,21 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 		if projectID == "" {
 			return encodeOut(map[string]any{"items": f.privateSessions})
 		}
-		return encodeOut(map[string]any{"items": f.projectSessions[projectID]})
+		f.projectSessionCalls++
+		result := encodeOut(map[string]any{"items": f.projectSessions[projectID]})
+		if hold := f.holdSessions; hold != nil {
+			f.mu.Unlock()
+			select {
+			case f.sessionEntered <- struct{}{}:
+			case <-ctx.Done():
+			}
+			select {
+			case <-hold:
+			case <-ctx.Done():
+			}
+			f.mu.Lock()
+		}
+		return result
 	case "session.get":
 		sid, _ := p["sessionId"].(string)
 		list := f.privateSessions
@@ -267,14 +301,36 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 		f.drafts[keyScope] = d
 		return encodeOut(d)
 	default:
-		return nil
+		return fmt.Errorf("unexpected method: %s", method)
 	}
+}
+
+func newLiveProjectsTester(a *App, lc *liveClient, w, h float32) (*ui.Tester, func()) {
+	tr := ui.NewTester(func() {
+		if lc != nil {
+			lc.SetPostMain(ui.Current().Post)
+		} else if st := workspaceStoreIfPresent(a); st != nil {
+			st.setMainPost(ui.Current().Post)
+		}
+		a.View()
+	}, w, h)
+	cleanup := func() {
+		if lc != nil {
+			_ = lc.Close()
+			lc.SetPostMain(nil)
+		} else if st := workspaceStoreIfPresent(a); st != nil {
+			st.setMainPost(nil)
+		}
+		tr.Close()
+	}
+	return tr, cleanup
 }
 
 func waitUntilText(t *testing.T, tr *ui.Tester, text string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		tr.Frame()
 		if _, ok := tr.Find(text); ok {
 			return
 		}
@@ -283,10 +339,11 @@ func waitUntilText(t *testing.T, tr *ui.Tester, text string, timeout time.Durati
 	t.Fatalf("timed out waiting for UI text %q", text)
 }
 
-func waitCond(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+func waitCond(t *testing.T, tr *ui.Tester, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		tr.Frame()
 		if cond() {
 			return
 		}
@@ -295,270 +352,322 @@ func waitCond(t *testing.T, timeout time.Duration, cond func() bool, desc string
 	t.Fatalf("timed out waiting for %s", desc)
 }
 
-func TestLiveProjectsEmptyGuideAndCreateFailurePreservesInput(t *testing.T) {
-	a := NewApp()
-	rpc := newFakeProjectsTransport()
-	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
+const liveProjectsWait = 3 * time.Second
 
-	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
-	defer lc.Close()
-
-	// Empty service shows creation guide.
-	waitUntilText(t, tr, "服务中暂无项目 Bot", 2*time.Second)
-
-	st := liveProjectsStateOf(a, lc)
-	st.startCreateProject()
-
-	// Fill form and simulate server failure -> input must be preserved and error shown.
-	st.form.Name.Set("AlphaApp")
-	st.form.BotName.Set("Alpha Bot")
-	st.form.NewRoot.Set("E:/Work/AlphaApp")
-	st.addRootToForm()
-	st.togglePermission("write") // Must auto-include "execute".
-	st.mu.Lock()
-	hasExec := slices.Contains(st.form.Permissions, "execute")
-	hasWrite := slices.Contains(st.form.Permissions, "write")
-	st.mu.Unlock()
-	if !hasExec || !hasWrite {
-		t.Fatalf("expected toggling write to include execute, got perms=%v", st.form.Permissions)
+func liveProjectsClick(t *testing.T, tr *ui.Tester, label string) {
+	t.Helper()
+	waitUntilText(t, tr, label, liveProjectsWait)
+	if err := tr.Click(label); err != nil {
+		t.Fatal(err)
 	}
+	tr.Frame()
+}
+
+func liveProjectsType(t *testing.T, tr *ui.Tester, label, text string) {
+	t.Helper()
+	liveProjectsClick(t, tr, label)
+	tr.Key(ui.Cmd, ui.KeyA)
+	tr.Type(text)
+	tr.Frame()
+}
+
+func newLiveProjectsScenario(t *testing.T, rpc *fakeProjectsTransport, w, h float32) (*App, *liveClient, *ui.Tester) {
+	t.Helper()
+	a := NewApp()
+	lc := attachLiveClient(a, rpc, t.TempDir())
+	a.GoTo(12)
+	tr, cleanup := newLiveProjectsTester(a, lc, w, h)
+	t.Cleanup(func() {
+		liveProjectsStateOf(a, lc).dispose()
+		cleanup()
+	})
+	lc.Refresh()
+	return a, lc, tr
+}
+
+func TestLiveProjectsCreateWithoutDirectoryOpensMainChat(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	a, lc, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	liveProjectsClick(t, tr, "新建 Bot")
+	liveProjectsType(t, tr, "Bot 名称", "样例聊天 Bot")
+	liveProjectsType(t, tr, "项目名称", "样例聊天项目")
+	liveProjectsClick(t, tr, "创建 Bot")
+	liveProjectsClick(t, tr, "项目主聊")
+	waitCond(t, tr, liveProjectsWait, func() bool {
+		return a.Page() == 1 && lc.ProjectID() == "proj-1" && lc.SessionID() == "sess-proj-1-main"
+	}, "open the main chat of the project created without a directory")
 
 	rpc.mu.Lock()
-	rpc.failCreateErr = errors.New("FORBIDDEN: 目录未获本机授权")
-	rpc.mu.Unlock()
-
-	st.submitForm()
-	waitUntilText(t, tr, "创建项目失败：FORBIDDEN: 目录未获本机授权", 2*time.Second)
-
-	// Verify inputs were preserved.
-	st.mu.Lock()
-	rootsLen := len(st.form.Roots)
-	st.mu.Unlock()
-	if st.form.Name.Peek() != "AlphaApp" || st.form.BotName.Peek() != "Alpha Bot" || rootsLen != 1 {
-		t.Fatalf("form inputs lost after failure: name=%q bot=%q roots=%d", st.form.Name.Peek(), st.form.BotName.Peek(), rootsLen)
+	defer rpc.mu.Unlock()
+	if len(rpc.projects) != 1 || len(rpc.projects[0].Roots) != 0 || len(rpc.writes) != 1 {
+		t.Fatal("expected exactly one project created without roots")
 	}
+	if _, sent := rpc.writes[0]["roots"]; sent {
+		t.Fatal("create without directory should leave roots to the service default")
+	}
+	for _, call := range rpc.calls {
+		if call == "project.pickRoot" {
+			t.Fatal("creating without directory should not open the picker")
+		}
+	}
+}
 
-	// Retry succeeds and initializes 4 role sessions.
+func TestLiveProjectsCreateUsesPickerAndServerDefaults(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	_, _, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	waitUntilText(t, tr, "还没有项目 Bot", liveProjectsWait)
+	liveProjectsClick(t, tr, "新建 Bot")
+	liveProjectsType(t, tr, "Bot 名称", "样例工程 Bot")
+	liveProjectsType(t, tr, "项目名称", "样例工程")
+
+	root := filepath.Join(t.TempDir(), "sample")
+	rpc.mu.Lock()
+	rpc.pickPath = &root
+	rpc.mu.Unlock()
+	liveProjectsClick(t, tr, "选择目录")
+	waitUntilText(t, tr, filepath.Base(root), liveProjectsWait)
+	rpc.mu.Lock()
+	rpc.pickPath = nil
+	rpc.mu.Unlock()
+	liveProjectsClick(t, tr, "更换目录")
+	waitUntilText(t, tr, "更换目录", liveProjectsWait)
+	waitUntilText(t, tr, filepath.Base(root), liveProjectsWait)
+
+	rpc.mu.Lock()
+	rpc.failCreateErr = errors.New("目录暂不可用")
+	rpc.mu.Unlock()
+	liveProjectsClick(t, tr, "创建 Bot")
+	waitUntilText(t, tr, "创建项目失败：目录暂不可用", liveProjectsWait)
+	waitUntilText(t, tr, filepath.Base(root), liveProjectsWait)
 	rpc.mu.Lock()
 	rpc.failCreateErr = nil
 	rpc.mu.Unlock()
-	st.submitForm()
+	liveProjectsClick(t, tr, "创建 Bot")
+	for _, role := range []string{"项目主聊", "项目监听", "项目统筹", "独立审查"} {
+		waitUntilText(t, tr, role, liveProjectsWait)
+	}
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if len(rpc.projects) != 1 || rpc.projects[0].Name != "样例工程" || rpc.projects[0].BotName != "样例工程 Bot" {
+		t.Fatalf("wrong created project: %+v", rpc.projects)
+	}
+	if roots := rpc.projects[0].Roots; len(roots) != 1 || roots[0] != root {
+		t.Fatal("the picker receipt was not retained after cancellation and retry")
+	}
+	if len(rpc.writes) != 2 || rpc.keys[0] != rpc.keys[1] {
+		t.Fatalf("unchanged retry did not reuse the write key: %d writes", len(rpc.writes))
+	}
+	for _, payload := range rpc.writes {
+		for _, key := range []string{"permissions", "loops", "release", "reviewMode", "maxReworks"} {
+			if _, present := payload[key]; present {
+				t.Fatalf("request contained policy field %q", key)
+			}
+		}
+	}
+}
 
-	waitUntilText(t, tr, "进入项目主聊", 2*time.Second)
-	waitUntilText(t, tr, "项目监听", 2*time.Second)
+func seedLiveProjects(rpc *fakeProjectsTransport) string {
+	pid := "proj-1"
+	rpc.projects = []liveProject{{
+		ID: pid, Revision: 1, Name: "示例项目", BotName: "示例工程 Bot", Avatar: p12AvatarEng,
+		State: "active", Permissions: []string{"execute", "write"}, Loops: liveProjectLoops{Collection: true},
+		Release: "reviewed", ReviewMode: "automatic", MaxReworks: 1, GrantVersion: 4,
+	}}
+	rpc.projectSessions[pid] = []liveSession{
+		{ID: "proj-main", ProjectID: &pid, Title: "示例工程 Bot", Role: "main", Revision: 1},
+		{ID: "proj-listen", ProjectID: &pid, Title: "项目监听", Role: "listener", Revision: 1},
+	}
+	return pid
 }
 
 func TestLiveProjectsEditPauseResumeAndSessionIsolation(t *testing.T) {
-	a := NewApp()
 	rpc := newFakeProjectsTransport()
-	pid := "proj-1"
-	rpc.projects = []liveProject{
-		{
-			ID:           pid,
-			Revision:     1,
-			Name:         "RoamBlocks",
-			BotName:      "RoamBlocks 工程 Bot",
-			Avatar:       p12AvatarEng,
-			Roots:        []string{"E:/Work/RoamBlocks"},
-			Permissions:  []string{"execute", "write", "workspace.files.read"},
-			Release:      "manual",
-			ReviewMode:   "manual",
-			MaxReworks:   2,
-			GrantVersion: 1,
-			State:        "active",
-		},
+	pid := seedLiveProjects(rpc)
+	rootA := filepath.Join(t.TempDir(), "sample-a")
+	rootB := filepath.Join(t.TempDir(), "sample-b")
+	rpc.projects[0].Roots = []string{rootA, rootB}
+	rpc.messages[liveScopeKey(pid, "proj-listen")] = []liveMessage{{ID: "m1", ProjectID: &pid, SessionID: "proj-listen", Text: "项目记录", Role: "assistant", State: "completed"}}
+	a, lc, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	liveProjectsClick(t, tr, "示例工程 Bot")
+	waitUntilText(t, tr, "项目监听", liveProjectsWait)
+	if lc.SessionID() != "main" || lc.ProjectID() != "" {
+		t.Fatal("expanding a project changed the active session")
 	}
-	rpc.projectSessions[pid] = []liveSession{
-		{ID: "sess-1-main", ProjectID: &pid, Revision: 1, Title: "RoamBlocks 工程 Bot", Role: "main"},
-		{ID: "sess-1-listener", ProjectID: &pid, Revision: 1, Title: "项目监听", Role: "listener"},
-		{ID: "sess-1-planner", ProjectID: &pid, Revision: 1, Title: "项目统筹", Role: "planner"},
+	liveProjectsClick(t, tr, "暂停项目")
+	liveProjectsClick(t, tr, "恢复项目")
+	waitUntilText(t, tr, "暂停项目", liveProjectsWait)
+
+	if err := tr.RightClick("示例工程 Bot"); err != nil {
+		t.Fatal(err)
 	}
-	rpc.messages[liveScopeKey("", "main")] = []liveMessage{
-		{ID: "m-priv", SessionID: "main", Role: "assistant", Text: "私人主聊历史消息", State: "completed"},
-	}
-	rpc.messages[liveScopeKey(pid, "sess-1-main")] = []liveMessage{
-		{ID: "m-proj", ProjectID: &pid, SessionID: "sess-1-main", Role: "assistant", Text: "项目主聊历史消息", State: "completed"},
-	}
-
-	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
-
-	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
-	defer lc.Close()
-
-	waitUntilText(t, tr, "RoamBlocks 工程 Bot", 2*time.Second)
-	waitUntilText(t, tr, "项目统筹", 2*time.Second)
-
-	st := liveProjectsStateOf(a, lc)
-
-	// Create, rename, and archive a private topic.
-	st.newTopicTitle.Set("发布复盘专题")
-	st.createTopic()
-	waitUntilText(t, tr, "发布复盘专题", 2*time.Second)
-
-	st.mu.Lock()
-	var topicSess liveSession
-	for _, s := range st.privateSessions {
-		if s.Role == "topic" {
-			topicSess = s
-			break
-		}
-	}
-	st.mu.Unlock()
-	if topicSess.ID == "" {
-		t.Fatal("expected created topic in privateSessions")
-	}
-
-	st.startRenameTopic(topicSess)
-	st.renameTitle.Set("发布复盘专题 v2")
-	st.commitRenameTopic(topicSess)
-	waitUntilText(t, tr, "发布复盘专题 v2", 2*time.Second)
-
-	// Edit project with CONFLICT failure -> preserves input and shows error.
-	st.mu.Lock()
-	proj := st.projects[0]
-	st.mu.Unlock()
-	st.startEditProject(proj)
-	st.form.Name.Set("RoamBlocks-Edited")
+	liveProjectsClick(t, tr, "编辑 Bot")
+	waitUntilText(t, tr, filepath.Base(rootA), liveProjectsWait)
+	liveProjectsType(t, tr, "Bot 名称", "新 Bot 名称")
 	rpc.mu.Lock()
 	rpc.failUpdateErr = errors.New("CONFLICT: revision mismatch")
 	rpc.mu.Unlock()
-	st.submitForm()
-	waitUntilText(t, tr, "保存项目配置失败：CONFLICT: revision mismatch", 2*time.Second)
-	if st.form.Name.Peek() != "RoamBlocks-Edited" {
-		t.Fatalf("expected edited name preserved on conflict, got %q", st.form.Name.Peek())
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "保存项目失败：CONFLICT: revision mismatch", liveProjectsWait)
+	rpc.mu.Lock()
+	rpc.failUpdateErr = nil
+	rpc.mu.Unlock()
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "新 Bot 名称", liveProjectsWait)
+	rpc.mu.Lock()
+	p := rpc.projects[0]
+	last := rpc.writes[len(rpc.writes)-1]["changes"].(map[string]any)
+	rpc.mu.Unlock()
+	if len(last) != 1 || last["botName"] != "新 Bot 名称" || len(p.Permissions) != 2 || !p.Loops.Collection || p.Release != "reviewed" || p.ReviewMode != "automatic" || p.MaxReworks != 1 || len(p.Roots) != 2 {
+		t.Fatalf("profile update did not preserve existing policy: %+v / %+v", last, p)
 	}
-	st.cancelForm()
+	liveProjectsClick(t, tr, "项目监听")
+	waitCond(t, tr, liveProjectsWait, func() bool { return a.Page() == 1 && lc.ProjectID() == pid && lc.SessionID() == "proj-listen" }, "verified role session")
+	waitUntilText(t, tr, "项目记录", liveProjectsWait)
 
-	// Pause and resume project.
-	st.mu.Lock()
-	proj = st.projects[0]
-	st.mu.Unlock()
-	st.changeProjectState(proj, "paused")
-	waitUntilText(t, tr, "恢复项目", 2*time.Second)
-
-	st.mu.Lock()
-	proj = st.projects[0]
-	st.mu.Unlock()
-	st.changeProjectState(proj, "active")
-	waitUntilText(t, tr, "暂停项目", 2*time.Second)
-
-	// Enter project main chat via session.get + OpenSession -> page 1 shows isolated project history.
-	st.openVerifiedSession(pid, "sess-1-main")
-	waitCond(t, 2*time.Second, func() bool {
-		return a.Page() == 1 && lc.ProjectID() == pid && lc.SessionID() == "sess-1-main"
-	}, "open project main session")
-	waitUntilText(t, tr, "项目主聊历史消息", 2*time.Second)
-	if _, ok := tr.Find("私人主聊历史消息"); ok {
-		t.Fatal("private history leaked into project main chat")
-	}
-
-	// Switch back to private main chat -> isolated private history.
-	lc.OpenSession("", "main")
-	waitCond(t, 2*time.Second, func() bool {
-		return lc.ProjectID() == "" && lc.SessionID() == "main"
-	}, "switch back to private main session")
-	waitUntilText(t, tr, "私人主聊历史消息", 2*time.Second)
-	if _, ok := tr.Find("项目主聊历史消息"); ok {
-		t.Fatal("project history leaked into private main chat")
-	}
-
-	// Event subscription refreshes on project.changed and dispose unsubscribes.
 	a.GoTo(12)
 	rpc.mu.Lock()
-	rpc.projects[0].Name = "RoamBlocks-Updated"
+	rpc.projects[0].BotName = "外部更新名称"
+	rpc.projects[0].Revision++
 	rpc.mu.Unlock()
-	rpc.pushEvent("project.changed", &pid, map[string]any{"id": pid, "revision": 4})
-	waitUntilText(t, tr, "RoamBlocks-Updated", 2*time.Second)
+	rpc.pushEvent("project.changed", &pid, map[string]any{"id": pid})
+	waitUntilText(t, tr, "外部更新名称", liveProjectsWait)
+}
 
-	st.dispose()
+func TestLiveProjectsTopicsInNarrowSettings(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	a, lc, tr := newLiveProjectsScenario(t, rpc, 390, 796)
+	liveProjectsClick(t, tr, "私人专题")
+	liveProjectsType(t, tr, "新专题标题", "本地专题")
+	liveProjectsClick(t, tr, "新建专题")
+	waitUntilText(t, tr, "本地专题", liveProjectsWait)
+	liveProjectsClick(t, tr, "专题操作")
+	liveProjectsClick(t, tr, "改名")
+	liveProjectsType(t, tr, "专题标题", "新专题名")
+	liveProjectsClick(t, tr, "保存标题")
+	waitUntilText(t, tr, "新专题名", liveProjectsWait)
+	liveProjectsClick(t, tr, "专题操作")
+	liveProjectsClick(t, tr, "归档专题")
+	liveProjectsClick(t, tr, "显示已归档")
+	liveProjectsClick(t, tr, "专题操作")
+	liveProjectsClick(t, tr, "恢复专题")
+	waitCond(t, tr, liveProjectsWait, func() bool {
+		rpc.mu.Lock()
+		defer rpc.mu.Unlock()
+		return len(rpc.privateSessions) == 2 && !rpc.privateSessions[1].Archived
+	}, "restore topic")
+	liveProjectsClick(t, tr, "新专题名")
+	waitCond(t, tr, liveProjectsWait, func() bool { return a.Page() == 1 && lc.ProjectID() == "" && lc.SessionID() == "topic-2" }, "verified private topic")
+}
+
+func TestLiveProjectsModelFailureRetriesWithoutCreatingAgain(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	root := filepath.Join(t.TempDir(), "sample")
+	rpc.pickPath = &root
+	rpc.modelOptions = []liveProjectModelOffer{{Provider: "local", Model: "Sample", Thinking: []string{"low", "high"}}}
+	rpc.failModelErr = errors.New("模型暂不可用")
+	a, _, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	openLiveProjectEditor(a, "")
+	liveProjectsType(t, tr, "Bot 名称", "工程 Bot")
+	liveProjectsType(t, tr, "项目名称", "项目示例")
+	liveProjectsClick(t, tr, "选择目录")
+	waitUntilText(t, tr, filepath.Base(root), liveProjectsWait)
+	liveProjectsClick(t, tr, "默认模型（主聊）")
+	liveProjectsClick(t, tr, "local / Sample")
+	liveProjectsClick(t, tr, "推理强度")
+	liveProjectsClick(t, tr, "高")
+	liveProjectsClick(t, tr, "创建 Bot")
+	waitUntilText(t, tr, "项目资料已保存。默认模型未保存：模型暂不可用", liveProjectsWait)
+	rpc.mu.Lock()
+	rpc.failModelErr = nil
+	rpc.mu.Unlock()
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "项目 Bots", liveProjectsWait)
+	rpc.mu.Lock()
+	if len(rpc.projects) != 1 || len(rpc.writes) != 3 || rpc.keys[1] != rpc.keys[2] || rpc.model == nil || rpc.model.Thinking != "high" {
+		rpc.mu.Unlock()
+		t.Fatal("partial model failure recreated the project, changed retry key, or lost model selection")
+	}
+	id := rpc.projects[0].ID
+	rpc.mu.Unlock()
+	openLiveProjectEditor(a, id)
+	waitUntilText(t, tr, "高", liveProjectsWait)
+	liveProjectsClick(t, tr, "默认模型（主聊）")
+	liveProjectsClick(t, tr, "继承默认")
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "项目 Bots", liveProjectsWait)
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if rpc.model != nil || len(rpc.writes) != 4 {
+		t.Fatal("inheritance must clear only the project main role override")
+	}
+}
+
+func TestLiveProjectsSessionReadsCoalesceAndRefreshAfterEvent(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	pid := seedLiveProjects(rpc)
+	gate := make(chan struct{})
+	rpc.holdSessions, rpc.sessionEntered = gate, make(chan struct{}, 10)
+	a, lc, tr := newLiveProjectsScenario(t, rpc, 1200, 820)
+	waitUntilText(t, tr, "示例工程 Bot", liveProjectsWait)
+	st := liveProjectsStateOf(a, lc)
+	st.loadProjectSessions(pid)
+	select {
+	case <-rpc.sessionEntered:
+	case <-time.After(liveProjectsWait):
+		t.Fatal("session request never arrived")
+	}
+	st.selectProject(pid)
+	st.loadProjectSessions(pid)
+	st.refreshProjectSessions(pid)
+	rpc.mu.Lock()
+	rpc.projectSessions[pid] = append(rpc.projectSessions[pid], liveSession{ID: "proj-plan", ProjectID: &pid, Title: "项目统筹", Role: "planner", Revision: 1})
+	rpc.holdSessions = nil
+	rpc.mu.Unlock()
+	close(gate)
+	waitUntilText(t, tr, "项目统筹", liveProjectsWait)
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if rpc.projectSessionCalls != 2 { // One request in flight, then one to cover the event.
+		t.Fatalf("project session.list called %d times", rpc.projectSessionCalls)
+	}
+	if lc.ProjectID() != "" || lc.SessionID() != "main" {
+		t.Fatal("coalesced reads changed active scope")
+	}
 }
 
 func TestLiveProjectsDemoModeRemainsIsolated(t *testing.T) {
 	a := NewApp()
-	if liveFor(a) != nil {
-		t.Fatal("expected nil liveClient in demo mode")
-	}
 	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
-
-	// Demo page 12 must still render its demo content, not liveProjectsPageDraw.
-	if _, ok := tr.Find("项目与会话工作台"); ok {
+	openLiveProjectEditor(a, "")
+	tr, cleanup := newLiveProjectsTester(a, nil, 1200, 820)
+	defer cleanup()
+	tr.Frame()
+	if _, ok := tr.Find("新建 Bot"); ok || liveFor(a) != nil {
 		t.Fatal("live projects UI leaked into Demo mode")
 	}
 }
 
 func TestLiveProjectsShowcase(t *testing.T) {
-	outPath := os.Getenv("MIO_CAPTURE_213")
+	outPath := os.Getenv("MIO_CAPTURE_251")
 	if outPath == "" {
 		return
 	}
-
-	a := NewApp()
 	rpc := newFakeProjectsTransport()
-	pid1 := "proj-roamblocks"
-	pid2 := "proj-docs"
-	rpc.projects = []liveProject{
-		{
-			ID:           pid1,
-			Revision:     3,
-			Name:         "RoamBlocks",
-			BotName:      "RoamBlocks 工程 Bot",
-			Description:  "Mio 原生桌面与协调服务主仓，受限目录与独立审查已启用。",
-			Avatar:       p12AvatarEng,
-			Roots:        []string{"D:/Workspace/RoamBlocks"},
-			Permissions:  []string{"execute", "write", "watch", "review", "workspace.files.read", "workspace.files.write", "workspace.terminal"},
-			Loops:        liveProjectLoops{Development: true, Collection: true, Improvement: false},
-			Release:      "reviewed",
-			ReviewMode:   "automatic",
-			MaxReworks:   2,
-			GrantVersion: 4,
-			State:        "active",
-		},
-		{
-			ID:           pid2,
-			Revision:     1,
-			Name:         "Mio-Docs",
-			BotName:      "文档维护 Bot",
-			Avatar:       p12AvatarBot2,
-			Roots:        []string{"D:/Workspace/Mio-Docs"},
-			Permissions:  []string{"watch", "workspace.files.read"},
-			Release:      "manual",
-			ReviewMode:   "manual",
-			MaxReworks:   1,
-			GrantVersion: 1,
-			State:        "paused",
-		},
-	}
-	rpc.privateSessions = []liveSession{
-		{ID: "main", Title: "Mio", Role: "private", Revision: 1},
-		{ID: "topic-1", Title: "第三期桌面接线专题", Role: "topic", Revision: 2},
-		{ID: "topic-2", Title: "API 契约核对", Role: "topic", Revision: 1},
-	}
-	rpc.projectSessions[pid1] = []liveSession{
-		{ID: "sess-rb-main", ProjectID: &pid1, Revision: 1, Title: "RoamBlocks 工程 Bot", Role: "main"},
-		{ID: "sess-rb-listener", ProjectID: &pid1, Revision: 1, Title: "项目监听", Role: "listener"},
-		{ID: "sess-rb-planner", ProjectID: &pid1, Revision: 1, Title: "项目统筹", Role: "planner"},
-		{ID: "sess-rb-reviewer", ProjectID: &pid1, Revision: 1, Title: "独立审查", Role: "reviewer"},
-	}
-
-	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
-
-	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1440, 900)
-	defer tr.Close()
-	defer lc.Close()
-
-	waitUntilText(t, tr, "第三期桌面接线专题", 2*time.Second)
-	waitUntilText(t, tr, "进入项目主聊", 2*time.Second)
-
+	seedLiveProjects(rpc)
+	rpc.projects[0].Description = "维护示例项目的文档与测试"
+	rpc.projects[0].Roots = []string{filepath.Join(t.TempDir(), "示例工程目录")}
+	rpc.modelOptions = []liveProjectModelOffer{{Provider: "local", Model: "Sample", Thinking: []string{"low", "high"}}}
+	_, _, tr, drain := openNavFixture(t, rpc, 1440, 900)
+	liveProjectsClick(t, tr, "设置")
+	liveProjectsClick(t, tr, "Bot 与项目")
+	liveProjectsClick(t, tr, "编辑")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		tr.Frame()
+		return tr.HasText("更换目录") && tr.HasText("继承默认")
+	}, "project editor and model in settings shell")
+	navRequire(t, tr, "返回工作台")
+	navRequire(t, tr, "Bot 与项目")
+	waitUntilText(t, tr, "默认模型（主聊）", liveProjectsWait)
 	img := tr.Image()
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -571,4 +680,76 @@ func TestLiveProjectsShowcase(t *testing.T) {
 	if err := png.Encode(f, img); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLiveProjectsNarrowEditorReselectsPrimaryWithoutDroppingOtherRoots(t *testing.T) {
+	rpc := newFakeProjectsTransport()
+	pid := seedLiveProjects(rpc)
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "sample-primary")
+	secondary := filepath.Join(dir, "sample-secondary")
+	rpc.projects[0].Roots = []string{primary, secondary}
+	rpc.pickPath = &primary
+	a, _, tr := newLiveProjectsScenario(t, rpc, 390, 480)
+	openLiveProjectEditor(a, pid)
+	liveProjectsClick(t, tr, "更换目录")
+	waitUntilText(t, tr, "更换目录", liveProjectsWait)
+	tr.Scroll(ui.Point{X: 195, Y: 285}, 0, 1100)
+	tr.Frame()
+	liveProjectsClick(t, tr, "保存")
+	waitUntilText(t, tr, "项目 Bots", liveProjectsWait)
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	if len(rpc.writes) != 1 {
+		t.Fatalf("reselecting the current root should send one update, got %d", len(rpc.writes))
+	}
+	patch := rpc.writes[0]["changes"].(map[string]any)
+	roots, _ := patch["roots"].([]any)
+	if len(patch) != 1 || len(roots) != 2 || roots[0] != primary || roots[1] != secondary {
+		t.Fatal("directory reauthorization changed existing additional roots or policy")
+	}
+}
+
+func TestLiveProjectsSidebarEntryKeepsSelectedTopicAndDraft(t *testing.T) {
+	rpc := liveNavFixture()
+	rpc.projects[0].Revision = 1
+	rpc.projects[0].Name = "星图工程"
+	a, lc, tr, drain := openNavFixture(t, rpc, 1440, 900)
+	navWaitCatalog(t, a, lc, tr, drain)
+	liveProjectsClick(t, tr, "读书笔记")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		snap := lc.Snapshot()
+		return snap.ProjectID == "" && snap.SessionID == "topic" && a.Page() == 1
+	}, "private topic selected from workbench")
+	lc.UpdateDraftText("留在专题内的草稿")
+	tr.Frame()
+
+	liveProjectsClick(t, tr, "新建项目 Bot")
+	if a.Page() != 12 || lc.SessionID() != "topic" {
+		t.Fatal("new Bot did not enter settings or switched the active topic")
+	}
+	navRequire(t, tr, "创建 Bot")
+	navRequire(t, tr, "选择目录")
+	navRequire(t, tr, "Bot 与项目")
+	liveProjectsClick(t, tr, "取消")
+	liveProjectsClick(t, tr, "返回工作台")
+
+	bot := navRequire(t, tr, "星图 Bot")
+	tr.RightClickAt(bot.Center())
+	tr.Frame()
+	liveProjectsClick(t, tr, "编辑项目 Bot")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		tr.Frame()
+		st := liveProjectsStateOf(a, lc)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return a.Page() == 12 && st.form != nil && st.form.project.ID == "atlas" && st.form.name.Peek() == "星图工程"
+	}, "project defaults loaded for sidebar right-click edit")
+	navRequire(t, tr, "保存")
+	liveProjectsClick(t, tr, "取消")
+	liveProjectsClick(t, tr, "返回工作台")
+	if a.Page() != 1 || lc.ProjectID() != "" || lc.SessionID() != "topic" || lc.Snapshot().DraftText != "留在专题内的草稿" {
+		t.Fatal("returning from project settings did not preserve the topic and draft")
+	}
+	navRequire(t, tr, "读书笔记")
 }

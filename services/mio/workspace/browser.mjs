@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { chromium } from "./cdp.mjs";
-import { fetchLocal, target } from "./network.mjs";
+import { fetchLocal, localTarget, target } from "./network.mjs";
 import { fail } from "./access.mjs";
 
 const retention = 120000;
@@ -93,7 +93,7 @@ async function resize(tab, { width, height }) {
 	Object.assign(tab, { width, height });
 }
 
-export function createBrowsers(config) {
+export function createBrowsers(config, blocked) {
 	const tabs = new Map();
 	const origins = new Map();
 	for (const [projectId, items] of Object.entries(config?.origins ?? {})) {
@@ -133,6 +133,7 @@ export function createBrowsers(config) {
 	async function intercept(tab, params) {
 		const { requestId, request } = params;
 		try {
+			if (blocked?.has(localTarget(request.url).origin)) fail("FORBIDDEN");
 			const permit = await fetchLocal(request, tab.origins, tab.controller.signal);
 			await tab.send("Fetch.fulfillRequest", { requestId, ...permit });
 		} catch {
@@ -175,9 +176,19 @@ export function createBrowsers(config) {
 	}
 	async function open(params, context) {
 		const { projectId } = context;
-		const allowed = origins.get(projectId);
-		if (!allowed || typeof config.executable !== "string" || !isAbsolute(config.executable))
+		const fixed = origins.get(projectId);
+		const confirming = params.confirmOrigin === true && blocked && context.desktopProject;
+		if ((!fixed && !confirming) || typeof config?.executable !== "string" || !isAbsolute(config.executable))
 			fail("UNAVAILABLE");
+		const requested = localTarget(params.url);
+		if (blocked?.has(requested.origin)) fail("FORBIDDEN");
+		let allowed = fixed?.filter((origin) => !blocked?.has(origin));
+		if (confirming) {
+			if ([...origins].some(([id, list]) => id !== projectId && list.includes(requested.origin)) ||
+				[...tabs.values()].some((tab) => tab.projectId !== projectId && tab.origins.includes(requested.origin)))
+				fail("FORBIDDEN");
+			allowed = [requested.origin];
+		}
 		const url = target(params.url, allowed).href;
 		if (tabs.size >= 8) fail("LIMIT");
 		const tab = {

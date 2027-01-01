@@ -67,6 +67,7 @@
 | `project.create` | 建立项目、Bot 和四个长期会话 | 全局 | 写 | 站长 | 联测 |
 | `project.get` | 读取项目及权限 | 项目 | 读 | 站长 | 联测 |
 | `project.list` | 列出项目和 Bot | 全局 | 读 | 站长 | 联测 |
+| `project.pickRoot` | 从本机桌面原生对话框选择项目目录 | 全局 | 读 | 站长 | 联测 |
 | `project.state` | 暂停、归档或恢复项目 | 项目 | 写 | 站长 | 联测 |
 | `project.template` | 读取默认项目模板 | 全局 | 读 | 站长 | 联测 |
 | `project.update` | 编辑项目资料、目录授权及三个循环 | 项目 | 写 | 站长 | 联测 |
@@ -121,6 +122,12 @@
 | `workspace.terminal.output` | 订阅终端输出及回放 | 项目 | 订阅 | workspace.terminal | 联测 |
 | `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 联测 |
 | `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 联测 |
+
+## 聊天记录分页
+
+`message.list` 默认从最早记录开始，按加入顺序返回。传入 `newest: true` 则从最新开始倒序返回。下一页沿用相同方向，将 `next` 作为 `after`。`next` 为 `null` 时停止。
+
+只在倒序首屏传入 `anchorId`，可从当前会话中一条可见消息开始向前读。该页包含目标消息。目标不可见时返回 `NOT_FOUND`。
 
 ## 附件与投递状态
 

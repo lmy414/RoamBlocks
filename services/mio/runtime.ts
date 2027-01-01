@@ -15,7 +15,7 @@ export type Job = {
 	text: string;
 	attachments: { id: string; name: string; mime: string; data: string }[];
 	model: Model | null;
-	grant: { roots: string[]; permissions: string[]; write: boolean };
+	grant: { roots: string[]; permissions: string[]; write: boolean; paths?: string[] };
 	evidence?: string;
 	// 每轮独立审查使用新身份，长期角色只用于查阅。执行者与审查者均需核实原分支、工作树及待审提交。
 	reviewerSessionId?: string;
