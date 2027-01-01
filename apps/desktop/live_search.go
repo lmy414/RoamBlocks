@@ -72,15 +72,13 @@ type liveSessionListResp struct {
 
 // liveSearchRow 表示一条可执行的实时搜索或快捷跳转条目。
 type liveSearchRow struct {
-	key      string
-	group    string
-	kind     string
-	label    string
-	meta     string
-	hit      *liveSearchHit
-	file     *liveFileHit
-	fileProj string
-	run      func(*App, *liveClient) bool
+	key   string
+	group string
+	kind  string
+	label string
+	meta  string
+	check func() string // 非空时保留搜索面板，提示重新选择。
+	run   func(*App, *liveClient) bool
 }
 
 // liveQueryState 管理一次实时搜索（全局面板或历史右栏）的查询、分页、权限错误和代数。
@@ -90,18 +88,20 @@ type liveQueryState struct {
 	kind     *ui.Signal[string]
 	sel      *ui.Signal[int]
 	rev      *ui.Signal[uint64]
+	notice   *ui.Signal[string]
 	searchEl ui.Element
 	itemEls  map[string]ui.Element
 
-	mu            sync.Mutex
-	postUI        func(func())
-	gen           uint64
-	loading       bool
-	loadingMore   bool
-	lastQuery     string
-	lastScope     int
-	lastKind      string
-	lastProjectID string
+	mu             sync.Mutex
+	postUI         func(func())
+	gen            uint64
+	loading        bool
+	loadingMore    bool
+	lastQuery      string
+	lastScope      int
+	lastKind       string
+	lastProjectID  string
+	lastProjectGen uint64
 
 	hits          []liveSearchHit
 	nextCursor    *int64
@@ -146,6 +146,7 @@ func newLiveQueryState(defaultScope int) *liveQueryState {
 		kind:      ui.NewSignal(""),
 		sel:       ui.NewSignal(0),
 		rev:       ui.NewSignal(uint64(0)),
+		notice:    ui.NewSignal(""),
 		itemEls:   map[string]ui.Element{},
 		lastScope: defaultScope,
 	}
@@ -212,6 +213,7 @@ func (st *liveQueryState) resetPalette() {
 	st.filesAuthErr = false
 	st.mu.Unlock()
 	st.query = ui.NewSignal("")
+	st.notice = ui.NewSignal("")
 	st.kind = ui.NewSignal("")
 	st.sel = ui.NewSignal(0)
 	st.itemEls = map[string]ui.Element{}
@@ -228,6 +230,133 @@ func derefLiveStr(p *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*p)
+}
+
+// liveSearchProject 用项目代数区分离开后又返回同一项目的旧结果。
+type liveSearchProject struct {
+	id  string
+	gen uint64
+}
+
+func liveSearchProjectNow(lc *liveClient) liveSearchProject {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	return liveSearchProject{lc.projectID, lc.projectGen}
+}
+
+func liveSearchError(err error, failure string) string {
+	switch miosvc.Code(err) {
+	case "UNAUTHENTICATED":
+		return "登录已失效，请重新连接。"
+	case "FORBIDDEN":
+		return "没有访问权限。"
+	case "NOT_FOUND":
+		return "内容已不可用。"
+	default:
+		return failure
+	}
+}
+
+func liveSearchUsableTitle(label, id string) string {
+	label = strings.Join(strings.Fields(label), " ")
+	if label == "" || strings.EqualFold(label, id) {
+		return ""
+	}
+	// 某些旧记录使用 UUID 充当标题，不将内部编号展示为名称。
+	if len(label) == 36 {
+		uuid := true
+		for i, b := range []byte(strings.ToLower(label)) {
+			if i == 8 || i == 13 || i == 18 || i == 23 {
+				uuid = uuid && b == '-'
+			} else {
+				uuid = uuid && strings.ContainsRune("0123456789abcdef", rune(b))
+			}
+		}
+		if uuid {
+			return ""
+		}
+	}
+	return label
+}
+
+func liveSearchSessionTitle(sess liveSession) string {
+	if title := liveSearchUsableTitle(sess.Title, sess.ID); title != "" {
+		return title
+	}
+	if sess.ID == liveDefaultSession && sess.ProjectID == nil {
+		return "Mio 主聊"
+	}
+	return "未命名会话"
+}
+
+func liveSearchHitTitle(hit liveSearchHit) string {
+	if hit.Kind == "model" {
+		for _, role := range liveModelRoleOrder {
+			if role.Key == hit.Label {
+				return role.Title
+			}
+		}
+		return "模型设置"
+	}
+	if title := liveSearchUsableTitle(hit.Label, hit.ID); title != "" {
+		return title
+	}
+	if hit.Kind == "session" && hit.ID == liveDefaultSession && hit.ProjectID == nil {
+		return "Mio 主聊"
+	}
+	if hit.Kind == "message" {
+		return "无正文的消息"
+	}
+	return "未命名" + liveSearchKindLabel(hit.Kind)
+}
+
+func liveSearchPageAvailable(a *App, page int) bool {
+	return a.routes.livePages[page] != nil
+}
+
+func liveSearchHitAvailable(a *App, hit liveSearchHit) bool {
+	if strings.TrimSpace(hit.ID) == "" {
+		return false
+	}
+	switch hit.Kind {
+	case "project":
+		return liveSearchPageAvailable(a, 12)
+	case "session":
+		return liveSearchPageAvailable(a, 1)
+	case "message":
+		return derefLiveStr(hit.SessionID) != "" && liveSearchPageAvailable(a, 1)
+	case "task":
+		return derefLiveStr(hit.ProjectID) != "" && liveSearchPageAvailable(a, 11)
+	case "memory":
+		return liveSearchPageAvailable(a, 13)
+	case "plan":
+		return liveSearchPageAvailable(a, 6)
+	case "node":
+		return liveSearchPageAvailable(a, 16)
+	case "model":
+		return liveSearchPageAvailable(a, 7)
+	case "approval", "notification":
+		return true
+	default:
+		return false
+	}
+}
+
+func liveSearchSelectionCheck(lc *liveClient, st *liveQueryState, project liveSearchProject, gen uint64) func() string {
+	return func() string {
+		if liveSearchProjectNow(lc) != project {
+			return "项目已切换，请重新选择。"
+		}
+		if st != nil {
+			st.mu.Lock()
+			current := st.gen == gen
+			st.mu.Unlock()
+			if !current {
+				return "结果已更新，请重新选择。"
+			}
+		}
+		return ""
+	}
 }
 
 // liveSearchKindLabel 返回服务结果类型的中文标签。
@@ -256,36 +385,26 @@ func liveSearchKindLabel(kind string) string {
 	case "file":
 		return "文件"
 	default:
-		return kind
+		return "结果"
 	}
 }
 
 // liveLocateHit 按服务稳定 ID 定位到对应会话、消息、任务或实时页面。
 func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
-	if a == nil || lc == nil {
+	if a == nil || lc == nil || !liveSearchHitAvailable(a, hit) {
 		return false
 	}
 	projID := derefLiveStr(hit.ProjectID)
 	sessID := derefLiveStr(hit.SessionID)
 	switch hit.Kind {
 	case "project":
-		if hit.ID == "" {
-			return false
-		}
 		liveProjectsStateOf(a, lc).selectProject(hit.ID)
 		a.GoTo(12)
 		return true
 	case "session":
-		if hit.ID == "" {
-			return false
-		}
-		lc.OpenSession(projID, hit.ID)
-		a.GoTo(1)
+		liveSearchOpenSession(a, lc, projID, hit.ID)
 		return true
 	case "message":
-		if sessID == "" || hit.ID == "" {
-			return false
-		}
 		a.LocateLiveChatMessage(projID, sessID, hit.ID)
 		return true
 	case "task":
@@ -293,9 +412,13 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 		a.GoTo(11)
 		return true
 	case "memory":
+		liveMemoryPlanStoreFor(a).setScope(projID)
 		a.GoTo(13)
 		return true
 	case "plan":
+		st := liveMemoryPlanStoreFor(a)
+		st.setScope(projID)
+		st.selectPlan(hit.ID)
 		a.GoTo(6)
 		return true
 	case "node":
@@ -308,11 +431,21 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 		openLiveApprovalQueue(a, projID, hit.ID)
 		return true
 	case "notification":
-		notificationCenterFor(a).Open()
+		inbox := liveInboxStateFor(a, lc)
+		inbox.setNotifFilter("all")
+		inbox.setNotifScope(lc, "")
+		openNotifications(a)
 		return true
 	default:
 		return false
 	}
+}
+
+func liveSearchOpenSession(a *App, lc *liveClient, project, session string) {
+	if lc.ProjectID() != project || lc.SessionID() != session {
+		lc.OpenSession(project, session)
+	}
+	a.GoTo(1)
 }
 
 // liveLocateFile 按服务文件检索结果定位到项目文件面板并在授权根中打开目标文件。
@@ -333,7 +466,8 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 		return
 	}
 	trimmed := strings.TrimSpace(query)
-	activeProj := lc.ProjectID()
+	project := liveSearchProjectNow(lc)
+	activeProj := project.id
 	projID := ""
 	if scope == 0 {
 		projID = activeProj
@@ -343,7 +477,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 	st.mu.Lock()
 	var after *int64
 	if loadMore {
-		if st.nextCursor == nil || st.loadingMore || st.lastProjectID != activeProj || st.lastQuery != trimmed || st.lastScope != scope || st.lastKind != kind {
+		if st.nextCursor == nil || st.loadingMore || (liveSearchProject{st.lastProjectID, st.lastProjectGen}) != project || st.lastQuery != trimmed || st.lastScope != scope || st.lastKind != kind {
 			st.mu.Unlock()
 			return
 		}
@@ -356,7 +490,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 		st.sessStamp = liveHistoryStamp{}
 		st.lastKind = kind
 		st.lastScope = scope
-		st.lastProjectID = activeProj
+		st.lastProjectID, st.lastProjectGen = activeProj, project.gen
 		st.filesLoading = loadFiles
 		if trimmed == "" {
 			st.loading = false
@@ -370,6 +504,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 			st.filesErr = ""
 			st.filesAuthErr = false
 			st.mu.Unlock()
+			st.notice.Set("")
 			st.bump()
 			return
 		}
@@ -386,6 +521,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 	}
 	gen := st.gen
 	st.mu.Unlock()
+	st.notice.Set("")
 	st.bump()
 
 	if kind != "file" {
@@ -401,7 +537,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 		}
 		lc.Call("search", projID, params, "", func(raw json.RawMessage, err error) {
 			st.mu.Lock()
-			if gen != st.gen || lc.ProjectID() != activeProj {
+			if gen != st.gen || liveSearchProjectNow(lc) != project {
 				st.mu.Unlock()
 				return
 			}
@@ -413,14 +549,14 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 					st.nextCursor = nil
 					st.searchAuthErr = true
 				}
-				st.searchErr = formatLiveError(err)
+				st.searchErr = liveSearchError(err, "暂时无法搜索，请重试。")
 				st.mu.Unlock()
 				st.bumpAsync()
 				return
 			}
 			var resp liveSearchResp
 			if uErr := json.Unmarshal(raw, &resp); uErr != nil {
-				st.searchErr = formatLiveError(uErr)
+				st.searchErr = "暂时无法搜索，请重试。"
 				st.mu.Unlock()
 				st.bumpAsync()
 				return
@@ -461,7 +597,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 			"query": trimmed,
 		}, "", func(raw json.RawMessage, err error) {
 			st.mu.Lock()
-			if gen != st.gen || lc.ProjectID() != activeProj {
+			if gen != st.gen || liveSearchProjectNow(lc) != project {
 				st.mu.Unlock()
 				return
 			}
@@ -472,14 +608,14 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 					st.filesTrunc = false
 					st.filesAuthErr = true
 				}
-				st.filesErr = formatLiveError(err)
+				st.filesErr = liveSearchError(err, "暂时无法搜索项目文件，请重试。")
 				st.mu.Unlock()
 				st.bumpAsync()
 				return
 			}
 			var resp liveSearchFilesResp
 			if uErr := json.Unmarshal(raw, &resp); uErr != nil {
-				st.filesErr = formatLiveError(uErr)
+				st.filesErr = "暂时无法搜索项目文件，请重试。"
 				st.mu.Unlock()
 				st.bumpAsync()
 				return
@@ -497,17 +633,18 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 // liveLoadSessions keeps a cursor per project. An unscoped session.list is
 // private-only: enumerate project.list before walking each project's history.
 func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bool) {
-	project := lc.ProjectID()
+	scopeProject := liveSearchProjectNow(lc)
+	project := scopeProject.id
 	stamp := liveHistoryStampNow(lc)
 	st.mu.Lock()
-	if loadMore && (st.loading || st.loadingMore || st.lastScope != scope || st.lastProjectID != project || st.sessScopeIdx >= len(st.sessScopes)) {
+	if loadMore && (st.loading || st.loadingMore || st.lastScope != scope || (liveSearchProject{st.lastProjectID, st.lastProjectGen}) != scopeProject || st.sessScopeIdx >= len(st.sessScopes)) {
 		st.mu.Unlock()
 		return
 	}
 	if !loadMore {
 		st.gen++
 		st.sessStamp = stamp
-		st.lastScope, st.lastProjectID = scope, project
+		st.lastScope, st.lastProjectID, st.lastProjectGen = scope, project, scopeProject.gen
 		st.sessions, st.sessNext = nil, nil
 		st.sessScopes, st.sessScopeIdx = []string{project}, 0
 		st.loading = true
@@ -517,16 +654,17 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 	st.sessErr = ""
 	gen := st.gen
 	st.mu.Unlock()
+	st.notice.Set("")
 	st.bump()
 
 	fail := func(err error) {
 		st.mu.Lock()
-		if st.gen != gen || lc.ProjectID() != project {
+		if st.gen != gen || liveSearchProjectNow(lc) != scopeProject {
 			st.mu.Unlock()
 			return
 		}
 		st.loading, st.loadingMore = false, false
-		st.sessErr = formatLiveError(err)
+		st.sessErr = liveSearchError(err, "暂时无法读取会话，请重试。")
 		if isLiveAuthError(err) {
 			st.sessions, st.sessNext, st.sessScopes = nil, nil, nil
 		}
@@ -536,7 +674,7 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 	var loadPage func()
 	loadPage = func() {
 		st.mu.Lock()
-		if st.gen != gen || lc.ProjectID() != project {
+		if st.gen != gen || liveSearchProjectNow(lc) != scopeProject {
 			st.mu.Unlock()
 			return
 		}
@@ -556,7 +694,7 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 				return
 			}
 			st.mu.Lock()
-			if st.gen != gen || lc.ProjectID() != project {
+			if st.gen != gen || liveSearchProjectNow(lc) != scopeProject {
 				st.mu.Unlock()
 				return
 			}
@@ -595,7 +733,7 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 				return
 			}
 			st.mu.Lock()
-			if st.gen != gen || lc.ProjectID() != project {
+			if st.gen != gen || liveSearchProjectNow(lc) != scopeProject {
 				st.mu.Unlock()
 				return
 			}
@@ -632,7 +770,7 @@ func liveSubscribeSearchEvents(lc *liveClient, st *liveQueryState, onRefresh fun
 		switch ev.Type {
 		case "project.created", "project.changed", "approval.changed",
 			"session.created", "session.changed",
-			"message.created", "message.changed",
+			"message.created", "message.changed", "notification.created", "notification.changed",
 			"task.created", "task.changed":
 			if onRefresh != nil {
 				onRefresh()
@@ -647,74 +785,76 @@ func liveSubscribeSearchEvents(lc *liveClient, st *liveQueryState, onRefresh fun
 
 func liveQuickRows(a *App, lc *liveClient) []liveSearchRow {
 	snap := lc.Snapshot()
-	rows := []liveSearchRow{
-		{
-			key: "quick:mio", group: "快速跳转", kind: "session",
-			label: "Mio 主聊", meta: "主对话",
-			run: func(a *App, lc *liveClient) bool {
-				lc.OpenSession("", liveDefaultSession)
-				a.GoTo(1)
-				return true
-			},
-		},
-	}
-	for _, sess := range snap.Sessions {
-		if sess.Archived || sess.ID == liveDefaultSession {
-			continue
-		}
-		sCopy := sess
-		projID := derefLiveStr(sCopy.ProjectID)
-		title := sCopy.Title
-		if title == "" {
-			title = sCopy.ID
-		}
+	var rows []liveSearchRow
+	if liveSearchPageAvailable(a, 1) {
 		rows = append(rows, liveSearchRow{
-			key: "quick:sess:" + sCopy.ID, group: "会话", kind: "session",
-			label: title, meta: sCopy.Role,
+			key: "quick:mio", group: "工作台", kind: "session", label: "Mio 主聊",
 			run: func(a *App, lc *liveClient) bool {
-				lc.OpenSession(projID, sCopy.ID)
-				a.GoTo(1)
+				liveSearchOpenSession(a, lc, "", liveDefaultSession)
 				return true
 			},
 		})
 	}
-	navs := []struct {
-		id    string
-		page  int
-		label string
-		meta  string
-	}{
-		{"live:page:12", 12, "项目管理", "第 12 页"},
-		{"live:page:4", 4, "全局看板", "第 4 页"},
-		{"live:page:11", 11, "交办与任务详情", "第 11 页"},
-		{"live:page:6", 6, "定时计划", "第 6 页"},
-		{"live:page:13", 13, "记忆中心", "第 13 页"},
-		{"live:page:7", 7, "模型配置", "第 7 页"},
-		{"live:page:15", 15, "预算与用量", "第 15 页"},
-		{"live:page:14", 14, "通知与审批", "第 14 页"},
-		{"live:page:16", 16, "节点与监听", "第 16 页"},
-		{"live:page:20", prefsPage, "外观与快捷键", "第 20 页"},
-	}
-	for _, n := range navs {
-		n := n
+	addPage := func(group, label string, page int) {
+		if !liveSearchPageAvailable(a, page) {
+			return
+		}
 		rows = append(rows, liveSearchRow{
-			key: n.id, group: "实时页面", kind: "page",
-			label: n.label, meta: n.meta,
+			key: "page:" + label, group: group, kind: "page", label: label,
 			run: func(a *App, _ *liveClient) bool {
-				a.GoTo(n.page)
+				if !liveSearchPageAvailable(a, page) {
+					return false
+				}
+				if shellIsSettingsPage(a, page) {
+					shellStateFor(a).liveBudgetSelected.Set(label == "用量与预算")
+				}
+				a.GoTo(page)
 				return true
 			},
 		})
 	}
-	rows = append(rows, liveSearchRow{
-		key: "live:cmd:refresh", group: "服务操作", kind: "cmd",
-		label: "刷新服务状态与会话", meta: "RPC",
-		run: func(_ *App, lc *liveClient) bool {
-			lc.Refresh()
+	for _, tab := range shellMobileTabs {
+		switch tab.section {
+		case "board", "schedule", "memory":
+			addPage("工作台", tab.label, tab.page)
+		}
+	}
+	rows = append(rows,
+		liveSearchRow{key: "quick:notifications", group: "工作台", kind: "notification", label: "通知", run: func(a *App, _ *liveClient) bool {
+			openNotifications(a)
 			return true
-		},
+		}},
+		liveSearchRow{key: "quick:approvals", group: "工作台", kind: "approval", label: "审批队列", run: func(a *App, _ *liveClient) bool {
+			openLiveApprovalQueue(a, "", "")
+			return true
+		}},
+	)
+	check := liveSearchSelectionCheck(lc, nil, liveSearchProjectNow(lc), 0)
+	if liveSearchPageAvailable(a, 1) {
+		for _, sess := range snap.Sessions {
+			projID := derefLiveStr(sess.ProjectID)
+			if sess.Archived || sess.ID == "" || sess.ID == liveDefaultSession || projID != snap.ProjectID {
+				continue
+			}
+			rows = append(rows, liveSearchRow{
+				key: "quick:sess:" + sess.ID, group: "会话", kind: "session",
+				label: liveSearchSessionTitle(sess), meta: liveRoleLabel(sess.Role), check: check,
+				run: func(a *App, lc *liveClient) bool {
+					liveSearchOpenSession(a, lc, projID, sess.ID)
+					return true
+				},
+			})
+		}
+	}
+	for _, group := range shellLiveSettingsGroups {
+		for _, item := range group.items {
+			addPage("设置", item.label, item.target)
+		}
+	}
+	return append(rows, liveSearchRow{
+		key: "quick:refresh", group: "操作", kind: "cmd", label: "刷新工作台",
+		run: func(_ *App, lc *liveClient) bool { lc.Refresh(); return true },
 	})
-	return rows
 }
 
 func liveBuildSearchRows(a *App, lc *liveClient, st *liveQueryState) (rows []liveSearchRow, errMsg string, hasMore bool, loading bool, truncFiles bool) {
@@ -730,25 +870,25 @@ func liveBuildSearchRows(a *App, lc *liveClient, st *liveQueryState) (rows []liv
 	filesErr := st.filesErr
 	loading = st.loading || st.filesLoading
 	truncFiles = st.filesTrunc
-	activeProj := st.lastProjectID
+	project := liveSearchProject{st.lastProjectID, st.lastProjectGen}
+	gen := st.gen
 	st.mu.Unlock()
-	if activeProj != lc.ProjectID() {
+	if project != liveSearchProjectNow(lc) {
 		return nil, "", false, true, false
 	}
 
+	check := liveSearchSelectionCheck(lc, st, project, gen)
 	for _, h := range hits {
-		h := h
-		lbl := strings.TrimSpace(h.Label)
-		if lbl == "" {
-			lbl = h.ID
+		if !liveSearchHitAvailable(a, h) {
+			continue
 		}
 		rows = append(rows, liveSearchRow{
 			key:   "hit:" + h.Kind + ":" + h.ID,
-			group: "服务结果",
+			group: "搜索结果",
 			kind:  h.Kind,
-			label: lbl,
+			label: liveSearchHitTitle(h),
 			meta:  liveSearchKindLabel(h.Kind),
-			hit:   &h,
+			check: check,
 			run: func(a *App, lc *liveClient) bool {
 				return liveLocateHit(a, lc, h)
 			},
@@ -757,15 +897,14 @@ func liveBuildSearchRows(a *App, lc *liveClient, st *liveQueryState) (rows []liv
 	for _, f := range files {
 		f := f
 		rows = append(rows, liveSearchRow{
-			key:      "file:" + f.RootID + ":" + f.Path,
-			group:    "项目文件",
-			kind:     "file",
-			label:    f.Path,
-			meta:     "文件",
-			file:     &f,
-			fileProj: activeProj,
+			key:   "file:" + f.RootID + ":" + f.Path,
+			group: "项目文件",
+			kind:  "file",
+			label: f.Path,
+			meta:  "文件",
+			check: check,
 			run: func(a *App, lc *liveClient) bool {
-				return liveLocateFile(a, lc, activeProj, f)
+				return liveLocateFile(a, lc, project.id, f)
 			},
 		})
 	}
@@ -781,7 +920,7 @@ func liveClosePalette(a *App) {
 	if a == nil {
 		return
 	}
-	if a.Page() == overlaysPage {
+	if a.page.Peek() == overlaysPage {
 		a.closeOverlays()
 		return
 	}
@@ -792,11 +931,13 @@ func liveExecuteRow(a *App, lc *liveClient, row liveSearchRow) {
 	if a == nil || lc == nil || row.run == nil {
 		return
 	}
-	if a.Page() == overlaysPage {
-		a.closeOverlays()
-	} else {
-		a.palette.Set(false)
+	if row.check != nil {
+		if msg := row.check(); msg != "" {
+			livePaletteStateFor(a).notice.Set(msg)
+			return
+		}
 	}
+	liveClosePalette(a)
 	if row.run(a, lc) {
 		if row.kind != "file" {
 			shellStateFor(a).toolViewOpen.Set(false)
@@ -881,10 +1022,10 @@ func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 		}
 	}
 	liveSubscribeSearchEvents(lc, st, refresh)
-	ui.Watch(func() string {
+	ui.Watch(func() liveSearchProject {
 		_ = lc.WatchScope()
-		return lc.ProjectID()
-	}, func(_, _ string) { refresh() })
+		return liveSearchProjectNow(lc)
+	}, func(_, _ liveSearchProject) { refresh() })
 	ui.OnCleanup(func() { st.mu.Lock(); st.gen++; st.mu.Unlock() })
 
 	shortcutBind(a, shortcutActionOpenPalette, func() { liveClosePalette(a) })
@@ -972,6 +1113,11 @@ func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 				s.Width(s.Fill), s.MaxHeight(maxH), s.Padding(6),
 			))
 			scroll.Children(func() {
+				ui.DynamicOn(st.notice.Get, func(notice string) {
+					if notice != "" {
+						liveHistoryNoticeRow(p, notice, false)
+					}
+				})
 				if errMsg != "" {
 					ui.Row().Style(s.Of(
 						s.Width(s.Fill), s.Padding(8, 10), s.MarginBottom(4), s.Radius(kitRadiusInner),
@@ -995,7 +1141,7 @@ func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 				}
 				if loading && len(rows) == 0 {
 					ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(20, 12), s.Align(s.Center))).Children(func() {
-						ui.Text("正在检索服务端数据…").Style(
+						ui.Text("正在搜索…").Style(
 							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Muted),
 						)
 					})
@@ -1005,10 +1151,10 @@ func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 					ui.Column().Style(s.Of(
 						s.Width(s.Fill), s.Padding(24, 14), s.Align(s.Center), s.Gap(4),
 					)).Children(func() {
-						ui.Text("没有匹配的服务端结果").Style(
+						ui.Text("没有匹配的结果").Style(
 							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Ink),
 						)
-						ui.Text("仅展示来自 Mio 服务的会话、消息、任务和项目文件。").Style(
+						ui.Text("试试其他关键词。").Style(
 							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 						)
 					})
@@ -1105,7 +1251,8 @@ func liveHistorySearchPanelDraw(a *App) {
 	if lc == nil {
 		return
 	}
-	p := palette(a.Page() == 1)
+	light := a.page.Peek() == 1
+	p := palette(light)
 	st := liveHistoryStateFor(a)
 	if c := ui.Current(); c != nil {
 		st.setPostUI(c.Post)
@@ -1130,7 +1277,7 @@ func liveHistorySearchPanelDraw(a *App) {
 	stamp := liveHistoryStampNow(lc)
 	st.mu.Lock()
 	reuse := strings.TrimSpace(st.query.Peek()) == "" && st.sessStamp == stamp &&
-		st.lastProjectID == lc.ProjectID() && st.lastScope == st.scope.Peek()
+		(liveSearchProject{st.lastProjectID, st.lastProjectGen}) == liveSearchProjectNow(lc) && st.lastScope == st.scope.Peek()
 	if !reuse {
 		st.gen++
 		st.sessStamp = liveHistoryStamp{}
@@ -1183,7 +1330,7 @@ func liveHistorySearchPanelDraw(a *App) {
 				if lc.ProjectID() == "" {
 					currentLabel = "私人会话"
 				}
-				kitSegmented(a.Page() == 1, []string{currentLabel, liveHistoryScopeAll}, st.scope)
+				kitSegmented(light, []string{currentLabel, liveHistoryScopeAll}, st.scope)
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 					ui.Text(func() string {
 						_ = st.rev.Get()
@@ -1257,7 +1404,7 @@ func liveHistorySearchPanelDraw(a *App) {
 			ui.Row().Style(s.Of(
 				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 			)).Children(func() {
-				kitSegmented(a.Page() == 1, []string{"进行中", "全部", "已归档"}, filterSig)
+				kitSegmented(light, []string{"进行中", "全部", "已归档"}, filterSig)
 			})
 
 			ui.Row().Style(s.Of(
@@ -1308,8 +1455,26 @@ func liveHistorySearchPanelDraw(a *App) {
 				searchErr := st.searchErr
 				filesErr := st.filesErr
 				truncFiles := st.filesTrunc
-				activeProj := st.lastProjectID
+				project := liveSearchProject{st.lastProjectID, st.lastProjectGen}
+				gen := st.gen
 				st.mu.Unlock()
+				if project != liveSearchProjectNow(lc) {
+					liveHistoryEmptyState(p, "正在加载…")
+					return
+				}
+				check := liveSearchSelectionCheck(lc, st, project, gen)
+				canChoose := func() bool {
+					if msg := check(); msg != "" {
+						st.notice.Set(msg)
+						return false
+					}
+					return true
+				}
+				ui.DynamicOn(st.notice.Get, func(notice string) {
+					if notice != "" {
+						liveHistoryNoticeRow(p, notice, false)
+					}
+				})
 
 				if q == "" {
 					if sessErr != "" {
@@ -1336,7 +1501,7 @@ func liveHistorySearchPanelDraw(a *App) {
 					ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical))).Children(func() {
 						for _, sess := range filtered {
 							sess := sess
-							title := liveSessionDisplayTitle(sess)
+							title := liveSearchSessionTitle(sess)
 							projID := derefLiveStr(sess.ProjectID)
 							active := sess.ID == snap.SessionID && projID == snap.ProjectID
 							bg := s.Transparent
@@ -1350,8 +1515,10 @@ func liveHistorySearchPanelDraw(a *App) {
 								s.Background(bg), s.Cursor(s.CursorPointer),
 								s.Hover(s.Background(p.Hover())),
 							)).Role(ui.RoleButton).Label(title).OnClick(func() {
-								lc.OpenSession(projID, sess.ID)
-								a.GoTo(1)
+								if !canChoose() || sess.ID == "" || !liveSearchPageAvailable(a, 1) {
+									return
+								}
+								liveSearchOpenSession(a, lc, projID, sess.ID)
 								shellStateFor(a).toolViewOpen.Set(false)
 							}).Children(func() {
 								ui.Text(title).Style(s.Of(
@@ -1370,7 +1537,9 @@ func liveHistorySearchPanelDraw(a *App) {
 											nextArch = false
 										}
 										liveInlineAction(p, archLabel, func() {
-											lc.EditTopic(sess.ID, sess.Revision, nil, &nextArch)
+											if canChoose() {
+												lc.EditTopic(sess.ID, sess.Revision, nil, &nextArch)
+											}
 										})
 									}
 								})
@@ -1390,27 +1559,30 @@ func liveHistorySearchPanelDraw(a *App) {
 				} else if filesErr != "" {
 					liveHistoryNoticeRow(p, filesErr, true)
 				}
+				selectable := hits[:0]
+				for _, h := range hits {
+					if liveSearchHitAvailable(a, h) {
+						selectable = append(selectable, h)
+					}
+				}
+				hits = selectable
 				if loading && len(hits)+len(files) == 0 {
-					liveHistoryEmptyState(p, "正在检索服务端历史…")
+					liveHistoryEmptyState(p, "正在搜索历史…")
 					return
 				}
-				if len(hits)+len(files) == 0 && searchErr == "" && filesErr == "" {
-					liveHistoryEmptyState(p, "没有匹配的服务端结果")
+				if len(hits)+len(files) == 0 && hitsNext == nil && searchErr == "" && filesErr == "" {
+					liveHistoryEmptyState(p, "没有匹配的结果")
 				}
 				ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical))).Children(func() {
 					for _, h := range hits {
-						h := h
-						lbl := strings.TrimSpace(h.Label)
-						if lbl == "" {
-							lbl = h.ID
-						}
+						lbl := liveSearchHitTitle(h)
 						ui.Row().Style(s.Of(
 							s.Width(s.Fill), s.Padding(10, 14),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 							s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
 						)).Role(ui.RoleButton).Focusable().Label(lbl).OnClick(func() {
-							if liveLocateHit(a, lc, h) {
+							if canChoose() && liveLocateHit(a, lc, h) {
 								shellStateFor(a).toolViewOpen.Set(false)
 							}
 						}).Children(func() {
@@ -1432,7 +1604,9 @@ func liveHistorySearchPanelDraw(a *App) {
 							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 							s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
 						)).Role(ui.RoleButton).Focusable().Label(f.Path).OnClick(func() {
-							liveLocateFile(a, lc, activeProj, f)
+							if canChoose() {
+								liveLocateFile(a, lc, project.id, f)
+							}
 						}).Children(func() {
 							ui.Text(f.Path).Style(s.Of(
 								s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
