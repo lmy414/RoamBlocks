@@ -91,8 +91,8 @@ export function createTerminals(config, roots) {
 			!config ||
 			process.platform !== "win32" ||
 			!isAbsolute(config.executable) ||
-			!Array.isArray(config.projects) ||
-			!config.projects.includes(projectId)
+			(!(context.desktopProject && config.desktopEnabled === true) &&
+				!(Array.isArray(config.projects) && config.projects.includes(projectId)))
 		)
 			fail("UNAVAILABLE");
 		if (sessions.size >= 8) fail("LIMIT");
