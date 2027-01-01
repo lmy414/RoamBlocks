@@ -153,6 +153,7 @@ type liveClient struct {
 
 	rev         *ui.Signal[uint64]
 	panelTabSig *ui.Signal[string]
+	scopeSig    *ui.Signal[string]
 }
 
 func liveScopeKey(projectID, sessionID string) string {
@@ -214,6 +215,7 @@ func attachLiveClient(a *App, rpc liveTransport, clientDir string) *liveClient {
 		panelTabSig:    ui.NewSignal(PaneHistory),
 	}
 	lc.loadPersistedState()
+	lc.scopeSig = ui.NewSignal(liveScopeKey(lc.projectID, lc.sessionID))
 	a.locals[liveClientLocalKey] = lc
 	return lc
 }
@@ -224,6 +226,10 @@ func (lc *liveClient) SetPostMain(post func(func())) {
 		return
 	}
 	lc.mu.Lock()
+	if lc.closed && post != nil {
+		lc.mu.Unlock()
+		return
+	}
 	lc.postMain = post
 	lc.mu.Unlock()
 }
@@ -240,7 +246,15 @@ func (lc *liveClient) dispatchUI(fn func()) {
 		return
 	}
 	if post != nil {
-		post(fn)
+		post(func() {
+			lc.mu.Lock()
+			closed := lc.closed
+			lc.mu.Unlock()
+			if closed {
+				return
+			}
+			fn()
+		})
 		return
 	}
 	fn()
@@ -288,6 +302,32 @@ func (lc *liveClient) ActivePanelTab() string {
 		return PaneHistory
 	}
 	return lc.activePanelTab
+}
+
+// WatchPanelTab subscribes the calling binding to right-panel tab changes
+// without subscribing to unrelated lc.bumpUI refreshes.
+func (lc *liveClient) WatchPanelTab() string {
+	if lc == nil {
+		return PaneHistory
+	}
+	if lc.panelTabSig != nil {
+		if key := livePanelKey(lc.panelTabSig.Get()); key != "" {
+			return key
+		}
+	}
+	return lc.ActivePanelTab()
+}
+
+// WatchScope subscribes the calling binding to active project/session changes
+// without subscribing to unrelated lc.bumpUI refreshes.
+func (lc *liveClient) WatchScope() string {
+	if lc == nil {
+		return ""
+	}
+	if lc.scopeSig != nil {
+		return lc.scopeSig.Get()
+	}
+	return liveScopeKey(lc.ProjectID(), lc.SessionID())
 }
 
 func (lc *liveClient) SetActivePanelTab(tab string) {
@@ -396,6 +436,7 @@ func (lc *liveClient) Close() error {
 
 	lc.mu.Lock()
 	lc.closed = true
+	lc.postMain = nil
 	cancel := lc.cancel
 	rpc := lc.rpc
 	lc.mu.Unlock()
@@ -469,6 +510,10 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 
 	lc.projectID = projectID
 	lc.sessionID = sessionID
+	if prevProj != projectID {
+		lc.sessions = nil
+		lc.activePanelTab = PaneHistory
+	}
 	lc.messages = nil
 	lc.progressByJob = map[string]string{}
 	if pending, ok := lc.pendingDrafts[liveScopeKey(projectID, sessionID)]; ok {
@@ -492,6 +537,12 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	}
 
 	lc.savePersistedState()
+	if prevProj != projectID && lc.panelTabSig != nil {
+		lc.panelTabSig.Set(PaneHistory)
+	}
+	if lc.scopeSig != nil {
+		lc.scopeSig.Set(liveScopeKey(projectID, sessionID))
+	}
 	lc.bumpUI()
 
 	if lc.rpc != nil {
@@ -537,7 +588,7 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 	var sessRes struct {
 		Items []liveSession `json:"items"`
 	}
-	_ = lc.rpc.Call(lc.ctx, "session.list", projID, map[string]any{"limit": 100}, "", &sessRes)
+	sessErr := lc.rpc.Call(lc.ctx, "session.list", projID, map[string]any{"limit": 100}, "", &sessRes)
 
 	lc.dispatchUI(func() {
 		lc.mu.Lock()
@@ -555,7 +606,7 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 			Workspace:      stRes.Workspace,
 			Cursor:         stRes.Cursor,
 		}
-		if len(sessRes.Items) > 0 {
+		if sessErr == nil && lc.loadGen == gen && lc.projectID == projID {
 			lc.sessions = sessRes.Items
 		}
 		lc.mu.Unlock()
@@ -566,6 +617,11 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 }
 
 func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
+	var sessRes struct {
+		Items []liveSession `json:"items"`
+	}
+	sessErr := lc.rpc.Call(lc.ctx, "session.list", projID, map[string]any{"limit": 100}, "", &sessRes)
+
 	var allMsgs []liveMessage
 	var msgErr error
 	var after *int64
@@ -610,6 +666,9 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 		if lc.closed || lc.loadGen != gen || lc.projectID != projID || lc.sessionID != sessID {
 			lc.mu.Unlock()
 			return
+		}
+		if sessErr == nil {
+			lc.sessions = sessRes.Items
 		}
 		if msgErr != nil {
 			lc.status.LastError = formatLiveError(msgErr)
@@ -841,7 +900,7 @@ func (lc *liveClient) applyEventLockedSide(ev liveEventEnvelope, activeProj, act
 		}
 	case "session.created", "session.changed":
 		if evProj == activeProj {
-			go lc.fetchSessions(activeProj)
+			go lc.fetchSessionsForGen(lc.loadGen, activeProj)
 		}
 	}
 }
@@ -908,6 +967,10 @@ func (lc *liveClient) fetchDraft(projID, sessID string) {
 }
 
 func (lc *liveClient) fetchSessions(projID string) {
+	lc.fetchSessionsForGen(0, projID)
+}
+
+func (lc *liveClient) fetchSessionsForGen(gen uint64, projID string) {
 	var sessRes struct {
 		Items []liveSession `json:"items"`
 	}
@@ -916,7 +979,7 @@ func (lc *liveClient) fetchSessions(projID string) {
 	}
 	lc.dispatchUI(func() {
 		lc.mu.Lock()
-		if !lc.closed && lc.projectID == projID {
+		if !lc.closed && lc.projectID == projID && (gen == 0 || lc.loadGen == gen) {
 			lc.sessions = sessRes.Items
 		}
 		lc.mu.Unlock()
@@ -1468,4 +1531,51 @@ func formatLiveError(err error) string {
 		return fmt.Sprintf("[%s] %s", code, err.Error())
 	}
 	return err.Error()
+}
+
+func liveRoleLabel(role string) string {
+	switch role {
+	case "private":
+		return "Mio"
+	case "topic":
+		return "私人专题"
+	case "main":
+		return "项目主聊"
+	case "listener":
+		return "项目监听"
+	case "planner":
+		return "项目统筹"
+	case "reviewer":
+		return "独立审查"
+	case "executor":
+		return "执行会话"
+	default:
+		return "会话"
+	}
+}
+
+func liveSessionDisplayTitle(sess liveSession) string {
+	if t := strings.TrimSpace(sess.Title); t != "" {
+		return t
+	}
+	return liveRoleLabel(sess.Role)
+}
+
+func liveActiveSessionTitle(snap liveSnapshot) string {
+	if snap.ProjectID == "" && (snap.SessionID == "" || snap.SessionID == liveDefaultSession) {
+		return "Mio"
+	}
+	for _, sess := range snap.Sessions {
+		sessProj := ""
+		if sess.ProjectID != nil {
+			sessProj = *sess.ProjectID
+		}
+		if sess.ID == snap.SessionID && sessProj == snap.ProjectID {
+			return liveSessionDisplayTitle(sess)
+		}
+	}
+	if snap.ProjectID != "" {
+		return "项目会话"
+	}
+	return "私人专题"
 }

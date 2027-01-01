@@ -710,7 +710,7 @@ func drawLiveSidebar(a *App, lc *liveClient, th shellColors, page int) {
 		ui.Dynamic(func() {
 			_ = lc.Watch()
 			snap := lc.Snapshot()
-			shellRow(th, 36, page == 1 && snap.SessionID == liveDefaultSession, "Mio", func() {
+			shellRow(th, 36, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession, "Mio", func() {
 				lc.OpenSession("", liveDefaultSession)
 				a.GoTo(1)
 			}, func() {
@@ -723,10 +723,7 @@ func drawLiveSidebar(a *App, lc *liveClient, th shellColors, page int) {
 					continue
 				}
 				sess := sess
-				title := sess.Title
-				if title == "" {
-					title = sess.ID
-				}
+				title := liveSessionDisplayTitle(sess)
 				projID := ""
 				if sess.ProjectID != nil {
 					projID = *sess.ProjectID
@@ -1134,7 +1131,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			drawMobileDrawerSearchRow(a, th)
 
 			ui.Dynamic(func() {
-				workspaceWatch(a)
+				shellNarrowWatchTool(a)
 				if spec, ok := shellNarrowToolEntry(a, page); ok {
 					drawMobileDrawerToolEntry(a, st, page, th, spec)
 				}
@@ -1152,7 +1149,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 					_ = lc.Watch()
 					snap := lc.Snapshot()
 					shellGroupTitle(p, "会话")
-					shellRow(th, kitTouchHeight, page == 1 && snap.SessionID == liveDefaultSession, "Mio", func() {
+					shellRow(th, kitTouchHeight, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession, "Mio", func() {
 						st.drawerOpen.Set(false)
 						lc.OpenSession("", liveDefaultSession)
 						a.GoTo(1)
@@ -1165,10 +1162,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 							continue
 						}
 						sess := sess
-						title := sess.Title
-						if title == "" {
-							title = sess.ID
-						}
+						title := liveSessionDisplayTitle(sess)
 						projID := ""
 						if sess.ProjectID != nil {
 							projID = *sess.ProjectID
