@@ -153,6 +153,7 @@ type liveClient struct {
 
 	rev         *ui.Signal[uint64]
 	panelTabSig *ui.Signal[string]
+	scopeSig    *ui.Signal[string]
 }
 
 func liveScopeKey(projectID, sessionID string) string {
@@ -214,6 +215,7 @@ func attachLiveClient(a *App, rpc liveTransport, clientDir string) *liveClient {
 		panelTabSig:    ui.NewSignal(PaneHistory),
 	}
 	lc.loadPersistedState()
+	lc.scopeSig = ui.NewSignal(liveScopeKey(lc.projectID, lc.sessionID))
 	a.locals[liveClientLocalKey] = lc
 	return lc
 }
@@ -300,6 +302,32 @@ func (lc *liveClient) ActivePanelTab() string {
 		return PaneHistory
 	}
 	return lc.activePanelTab
+}
+
+// WatchPanelTab subscribes the calling binding to right-panel tab changes
+// without subscribing to unrelated lc.bumpUI refreshes.
+func (lc *liveClient) WatchPanelTab() string {
+	if lc == nil {
+		return PaneHistory
+	}
+	if lc.panelTabSig != nil {
+		if key := livePanelKey(lc.panelTabSig.Get()); key != "" {
+			return key
+		}
+	}
+	return lc.ActivePanelTab()
+}
+
+// WatchScope subscribes the calling binding to active project/session changes
+// without subscribing to unrelated lc.bumpUI refreshes.
+func (lc *liveClient) WatchScope() string {
+	if lc == nil {
+		return ""
+	}
+	if lc.scopeSig != nil {
+		return lc.scopeSig.Get()
+	}
+	return liveScopeKey(lc.ProjectID(), lc.SessionID())
 }
 
 func (lc *liveClient) SetActivePanelTab(tab string) {
@@ -484,6 +512,7 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	lc.sessionID = sessionID
 	if prevProj != projectID {
 		lc.sessions = nil
+		lc.activePanelTab = PaneHistory
 	}
 	lc.messages = nil
 	lc.progressByJob = map[string]string{}
@@ -508,6 +537,12 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	}
 
 	lc.savePersistedState()
+	if prevProj != projectID && lc.panelTabSig != nil {
+		lc.panelTabSig.Set(PaneHistory)
+	}
+	if lc.scopeSig != nil {
+		lc.scopeSig.Set(liveScopeKey(projectID, sessionID))
+	}
 	lc.bumpUI()
 
 	if lc.rpc != nil {
