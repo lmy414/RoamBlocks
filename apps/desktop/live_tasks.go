@@ -130,8 +130,6 @@ type liveTaskSnapshot struct {
 	BoardPage        int
 	DetailMode       string // "detail" | "assign"
 	AssignProjectID  string
-	AssignResetSeq   uint64
-	LastAssignedProj string
 	LoadingBoard     bool
 	LoadingDetail    bool
 	OpInFlight       bool
@@ -159,8 +157,7 @@ type liveTaskStore struct {
 	boardPage        int
 	detailMode       string
 	assignProjectID  string
-	assignResetSeq   uint64
-	lastAssignedProj string
+	lastSessionScope string
 	loadingBoard     bool
 	loadingDetail    bool
 	opInFlight       bool
@@ -289,8 +286,6 @@ func (st *liveTaskStore) Snapshot() liveTaskSnapshot {
 		BoardPage:        st.boardPage,
 		DetailMode:       st.detailMode,
 		AssignProjectID:  st.assignProjectID,
-		AssignResetSeq:   st.assignResetSeq,
-		LastAssignedProj: st.lastAssignedProj,
 		LoadingBoard:     st.loadingBoard,
 		LoadingDetail:    st.loadingDetail,
 		OpInFlight:       st.opInFlight,
@@ -317,11 +312,24 @@ func (st *liveTaskStore) SetBoardPage(page int) {
 	st.bump()
 }
 
+func (st *liveTaskStore) syncSessionScopeLocked(lc *liveClient) {
+	if lc == nil {
+		return
+	}
+	scope := liveScopeKey(lc.ProjectID(), lc.SessionID())
+	if scope != st.lastSessionScope {
+		st.lastSessionScope = scope
+		st.assignProjectID = lc.ProjectID()
+	}
+}
+
 func (st *liveTaskStore) SetDetailMode(mode string) {
 	if mode != "assign" && mode != "detail" {
 		return
 	}
+	lc := liveFor(st.app)
 	st.mu.Lock()
+	st.syncSessionScopeLocked(lc)
 	st.detailMode = mode
 	st.lastError = ""
 	st.mu.Unlock()
@@ -329,9 +337,20 @@ func (st *liveTaskStore) SetDetailMode(mode string) {
 }
 
 func (st *liveTaskStore) SetAssignProjectID(projectID string) {
+	nextProj := strings.TrimSpace(projectID)
 	st.mu.Lock()
-	st.assignProjectID = strings.TrimSpace(projectID)
+	prevProj := st.assignProjectID
+	st.assignProjectID = nextProj
 	st.mu.Unlock()
+	if prevProj == "" && nextProj != "" {
+		if lc := liveFor(st.app); lc != nil {
+			lc.dispatchUI(func() {
+				liveTaskPromoteUnselectedAssignForm(st.app, nextProj)
+			})
+		} else {
+			liveTaskPromoteUnselectedAssignForm(st.app, nextProj)
+		}
+	}
 	st.bump()
 }
 
@@ -341,6 +360,7 @@ func (st *liveTaskStore) RefreshBoard() {
 		return
 	}
 	st.mu.Lock()
+	st.syncSessionScopeLocked(lc)
 	st.boardGen++
 	gen := st.boardGen
 	st.loadingBoard = true
@@ -361,16 +381,9 @@ func (st *liveTaskStore) RefreshBoard() {
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
 				st.projects = res.Items
-				if st.assignProjectID == "" && st.assignResetSeq == 0 {
+				if st.assignProjectID == "" {
 					if curProj := lc.ProjectID(); curProj != "" {
 						st.assignProjectID = curProj
-					} else {
-						for _, p := range res.Items {
-							if p.State == "active" {
-								st.assignProjectID = p.ID
-								break
-							}
-						}
 					}
 				}
 			}
@@ -629,11 +642,12 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 			st.detailMode = "detail"
 		}
 		if op.Method == "task.assign" {
-			st.assignResetSeq++
-			st.lastAssignedProj = op.ProjectID
 			st.assignProjectID = lc.ProjectID()
 		}
 		st.mu.Unlock()
+		if op.Method == "task.assign" {
+			liveTaskResetAssignForm(st.app, op.ProjectID)
+		}
 		st.bump()
 		st.RefreshBoard()
 		if t.ID != "" {
@@ -1296,22 +1310,17 @@ type liveTaskFormSignals struct {
 	open     *ui.Signal[bool]
 }
 
-func liveTaskAssignFormFor(a *App, projectID string, resetSeq uint64, lastAssignedProj string) *liveTaskFormSignals {
-	forms := a.Local("live.task.assignForms", func() any {
+func liveTaskAssignFormsMap(a *App) map[string]*liveTaskFormSignals {
+	if a == nil {
+		return nil
+	}
+	return a.Local("live.task.assignForms", func() any {
 		return map[string]*liveTaskFormSignals{}
 	}).(map[string]*liveTaskFormSignals)
-	lastReset := a.Local("live.task.assignResetSeq", func() any {
-		return ui.NewSignal(uint64(0))
-	}).(*ui.Signal[uint64])
-	if resetSeq > lastReset.Peek() {
-		lastReset.Set(resetSeq)
-		if f, ok := forms[lastAssignedProj]; ok && f != nil {
-			f.title.Set("")
-			f.text.Set("")
-			f.criteria.Set("")
-			f.write.Set(false)
-		}
-	}
+}
+
+func liveTaskAssignFormFor(a *App, projectID string) *liveTaskFormSignals {
+	forms := liveTaskAssignFormsMap(a)
 	key := strings.TrimSpace(projectID)
 	f, ok := forms[key]
 	if !ok || f == nil {
@@ -1322,9 +1331,59 @@ func liveTaskAssignFormFor(a *App, projectID string, resetSeq uint64, lastAssign
 			write:    ui.NewSignal(false),
 			open:     ui.NewSignal(false),
 		}
-		forms[key] = f
+		if forms != nil {
+			forms[key] = f
+		}
 	}
 	return f
+}
+
+func liveTaskPromoteUnselectedAssignForm(a *App, projectID string) {
+	forms := liveTaskAssignFormsMap(a)
+	if forms == nil {
+		return
+	}
+	unselected, ok := forms[""]
+	if !ok || unselected == nil {
+		return
+	}
+	hasInput := strings.TrimSpace(unselected.title.Peek()) != "" ||
+		strings.TrimSpace(unselected.text.Peek()) != "" ||
+		strings.TrimSpace(unselected.criteria.Peek()) != "" ||
+		unselected.write.Peek()
+	if !hasInput {
+		return
+	}
+	target := liveTaskAssignFormFor(a, projectID)
+	targetEmpty := strings.TrimSpace(target.title.Peek()) == "" &&
+		strings.TrimSpace(target.text.Peek()) == "" &&
+		strings.TrimSpace(target.criteria.Peek()) == "" &&
+		!target.write.Peek()
+	if targetEmpty {
+		target.title.Set(unselected.title.Peek())
+		target.text.Set(unselected.text.Peek())
+		target.criteria.Set(unselected.criteria.Peek())
+		target.write.Set(unselected.write.Peek())
+	}
+	unselected.title.Set("")
+	unselected.text.Set("")
+	unselected.criteria.Set("")
+	unselected.write.Set(false)
+}
+
+func liveTaskResetAssignForm(a *App, projectID string) {
+	forms := liveTaskAssignFormsMap(a)
+	if forms == nil {
+		return
+	}
+	for _, key := range []string{strings.TrimSpace(projectID), ""} {
+		if f, ok := forms[key]; ok && f != nil {
+			f.title.Set("")
+			f.text.Set("")
+			f.criteria.Set("")
+			f.write.Set(false)
+		}
+	}
 }
 
 func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
@@ -1453,7 +1512,7 @@ func liveTaskPageDraw(a *App) {
 					}
 
 					if snap.DetailMode == "assign" || snap.ActiveTask == nil {
-						form := liveTaskAssignFormFor(a, snap.AssignProjectID, snap.AssignResetSeq, snap.LastAssignedProj)
+						form := liveTaskAssignFormFor(a, snap.AssignProjectID)
 						liveTaskAssignView(a, lc, st, c, snap, form.title, form.text, form.criteria, form.write)
 						return
 					}
@@ -1490,6 +1549,15 @@ func liveTaskAssignView(
 		ui.Text("目标项目").Style(
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
 		)
+		if curProj := lc.ProjectID(); curProj != "" {
+			ui.Text("当前来自项目会话：默认指向「"+liveTaskProjectName(snap.Projects, curProj)+"」").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneLive)),
+			)
+		} else if snap.AssignProjectID == "" {
+			ui.Text("请先明确选择目标项目（私人主聊不会自动代选）。").Style(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)),
+			)
+		}
 		if len(snap.Projects) == 0 {
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
 				ui.Text("暂无可用项目，请先在项目页创建或刷新。").Style(

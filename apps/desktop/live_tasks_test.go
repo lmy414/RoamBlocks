@@ -763,20 +763,42 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	editForm := liveTaskEditFormFor(a, queuedTask)
 	editForm.title.Set("修改后编辑标题")
 
-	// 3. New Assign form is isolated per project, preserves on failure, and resets write=false on success.
+	// 3. Private main chat must NOT auto-select first active project.
+	if got := st.Snapshot().AssignProjectID; got != "" {
+		t.Fatalf("expected empty AssignProjectID in private main chat, got %q", got)
+	}
+
+	// Render assign view in private main chat before project selection.
+	a.GoTo(11)
 	st.SetDetailMode("assign")
+	ttAssign := ui.NewTester(a.View, 1440, 900)
+	if _, ok := ttAssign.Find("请先明确选择目标项目（私人主聊不会自动代选）。"); !ok {
+		ttAssign.Close()
+		t.Fatal("expected explicit project selection prompt in private main chat")
+	}
+	ttAssign.Close()
+
+	// Typing before selecting a project must NOT be lost when selecting proj-alpha.
+	formUnselected := liveTaskAssignFormFor(a, "")
+	formUnselected.title.Set("先写委托再选项目")
+	formUnselected.text.Set("委托内容")
+	formUnselected.criteria.Set("验收条件")
+	formUnselected.write.Set(true)
 	st.SetAssignProjectID("proj-alpha")
-	formAlpha := liveTaskAssignFormFor(a, "proj-alpha", st.Snapshot().AssignResetSeq, st.Snapshot().LastAssignedProj)
-	formAlpha.title.Set("新交办任务")
-	formAlpha.text.Set("委托内容")
-	formAlpha.criteria.Set("验收条件")
-	formAlpha.write.Set(true)
+
+	formAlpha := liveTaskAssignFormFor(a, "proj-alpha")
+	if formAlpha.title.Peek() != "先写委托再选项目" || !formAlpha.write.Peek() {
+		t.Fatalf("expected draft preserved after selecting proj-alpha, got title=%q write=%v",
+			formAlpha.title.Peek(), formAlpha.write.Peek())
+	}
 
 	// Switching to proj-beta must NOT inherit proj-alpha's write=true or title.
-	formBeta := liveTaskAssignFormFor(a, "proj-beta", st.Snapshot().AssignResetSeq, st.Snapshot().LastAssignedProj)
+	st.SetAssignProjectID("proj-beta")
+	formBeta := liveTaskAssignFormFor(a, "proj-beta")
 	if formBeta.write.Peek() || formBeta.title.Peek() != "" {
 		t.Fatalf("expected fresh assign form for proj-beta, got write=%v title=%q", formBeta.write.Peek(), formBeta.title.Peek())
 	}
+	st.SetAssignProjectID("proj-alpha")
 
 	// Fail assign -> inputs and write=true must remain preserved.
 	ft.mu.Lock()
@@ -786,23 +808,47 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	waitUntil("assign failed", func() bool {
 		return !st.Snapshot().OpInFlight && st.Snapshot().Error != ""
 	})
-	if !formAlpha.write.Peek() || formAlpha.title.Peek() != "新交办任务" || st.Snapshot().AssignProjectID != "proj-alpha" {
+	if !formAlpha.write.Peek() || formAlpha.title.Peek() != "先写委托再选项目" || st.Snapshot().AssignProjectID != "proj-alpha" {
 		t.Fatalf("expected assign inputs preserved on failure, got write=%v title=%q proj=%q",
 			formAlpha.write.Peek(), formAlpha.title.Peek(), st.Snapshot().AssignProjectID)
 	}
 
-	// Succeed assign -> form resets (write=false, title="") and AssignProjectID resets to lc.ProjectID().
+	// Succeed assign -> form resets (write=false, title="") and AssignProjectID resets to "".
 	st.AssignTask("proj-alpha", formAlpha.title.Peek(), formAlpha.text.Peek(), formAlpha.criteria.Peek(), formAlpha.write.Peek())
 	waitUntil("assign succeeded", func() bool {
 		return !st.Snapshot().OpInFlight && st.Snapshot().ActiveTask != nil && st.Snapshot().ActiveTask.ID == "task-1"
 	})
 	snapAfter := st.Snapshot()
-	formAlphaAfter := liveTaskAssignFormFor(a, "proj-alpha", snapAfter.AssignResetSeq, snapAfter.LastAssignedProj)
+	formAlphaAfter := liveTaskAssignFormFor(a, "proj-alpha")
 	if formAlphaAfter.write.Peek() || formAlphaAfter.title.Peek() != "" {
 		t.Fatalf("expected assign form reset after success, got write=%v title=%q", formAlphaAfter.write.Peek(), formAlphaAfter.title.Peek())
 	}
-	if snapAfter.AssignProjectID != lc.ProjectID() {
-		t.Fatalf("expected AssignProjectID reset to %q, got %q", lc.ProjectID(), snapAfter.AssignProjectID)
+	if snapAfter.AssignProjectID != "" {
+		t.Fatalf("expected AssignProjectID reset to empty in private chat, got %q", snapAfter.AssignProjectID)
+	}
+
+	// 4. Repeated new assign flow.
+	st.SetDetailMode("assign")
+	st.SetAssignProjectID("proj-alpha")
+	formSecond := liveTaskAssignFormFor(a, "proj-alpha")
+	formSecond.title.Set("第二次新建交办")
+	formSecond.text.Set("第二次委托内容")
+	formSecond.criteria.Set("第二次验收条件")
+	st.AssignTask("proj-alpha", formSecond.title.Peek(), formSecond.text.Peek(), formSecond.criteria.Peek(), formSecond.write.Peek())
+	waitUntil("second assign succeeded", func() bool {
+		return !st.Snapshot().OpInFlight && formSecond.title.Peek() == "" && st.Snapshot().AssignProjectID == ""
+	})
+
+	// 5. Switching from project session to private session must NOT carry over project.
+	lc.OpenSession("proj-alpha", "exec-1")
+	st.SetDetailMode("assign")
+	if got := st.Snapshot().AssignProjectID; got != "proj-alpha" {
+		t.Fatalf("expected project session to default AssignProjectID to proj-alpha, got %q", got)
+	}
+	lc.OpenSession("", "main")
+	st.SetDetailMode("assign")
+	if got := st.Snapshot().AssignProjectID; got != "" {
+		t.Fatalf("expected switching to private session to clear AssignProjectID, got %q", got)
 	}
 }
 
