@@ -3,12 +3,15 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/egoist/mygo"
 )
 
 func TestParseOptions(t *testing.T) {
@@ -83,6 +86,136 @@ func TestWindowStateKey(t *testing.T) {
 	}
 	if got := windowStateKey(o); got != "" {
 		t.Errorf("parse with size flags state key = %q, want empty", got)
+	}
+}
+
+func TestInitialWindowSizeWorkArea(t *testing.T) {
+	o, err := parseOptions(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		display mygo.Display
+		want    mygo.Size
+	}{
+		{"100% fits", mygo.Display{WorkArea: mygo.Rectangle{Width: 1920, Height: 1040}, ScaleFactor: 1}, mygo.Size{Width: 1440, Height: 900}},
+		{"100% narrower display", mygo.Display{WorkArea: mygo.Rectangle{Width: 1366, Height: 980}, ScaleFactor: 1}, mygo.Size{Width: 1366, Height: 900}},
+		{"125% clamps height only", mygo.Display{WorkArea: mygo.Rectangle{Width: 1536, Height: 864}, ScaleFactor: 1.25}, mygo.Size{Width: 1440, Height: 863}},
+		{"150% with taskbar and nonzero origin", mygo.Display{WorkArea: mygo.Rectangle{X: -1250, Y: 28, Width: 1240, Height: 692}, ScaleFactor: 1.5}, mygo.Size{Width: 1239, Height: 691}},
+		{"200% clamps both axes", mygo.Display{WorkArea: mygo.Rectangle{Width: 960, Height: 520}, ScaleFactor: 2}, mygo.Size{Width: 959, Height: 519}},
+		{"200% rounded work height equal to default", mygo.Display{WorkArea: mygo.Rectangle{Width: 1920, Height: 900}, ScaleFactor: 2}, mygo.Size{Width: 1440, Height: 899}},
+		{"no display", mygo.Display{}, mygo.Size{Width: 1440, Height: 900}},
+		{"incomplete work area", mygo.Display{WorkArea: mygo.Rectangle{Width: 800}, ScaleFactor: 1.25}, mygo.Size{Width: 1440, Height: 900}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, h := initialWindowSize(o, func() mygo.Display { return test.display })
+			if got := (mygo.Size{Width: w, Height: h}); got != test.want {
+				t.Fatalf("initial size = %+v, want %+v", got, test.want)
+			}
+			if key := windowStateKey(o); key != "main" {
+				t.Fatalf("default sizing changed restoration key: %q", key)
+			}
+		})
+	}
+}
+
+func TestInitialWindowSizeOverrides(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		want mygo.Size
+		key  string
+	}{
+		{"width only", []string{"-width", "1600"}, mygo.Size{Width: 1600, Height: 900}, ""},
+		{"height only", []string{"-height", "1000"}, mygo.Size{Width: 1440, Height: 1000}, ""},
+		{"explicit default width", []string{"-width", "1440"}, mygo.Size{Width: 1440, Height: 900}, ""},
+		{"both sizes", []string{"-width", "390", "-height", "796"}, mygo.Size{Width: 390, Height: 796}, ""},
+		{"capture", []string{"-capture", "shot.png"}, mygo.Size{Width: 1440, Height: 900}, "main"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o, err := parseOptions(test.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, h := initialWindowSize(o, noWindowSizingDisplay(t))
+			if got := (mygo.Size{Width: w, Height: h}); got != test.want || windowStateKey(o) != test.key {
+				t.Fatalf("initial size/key = %+v/%q, want %+v/%q", got, windowStateKey(o), test.want, test.key)
+			}
+		})
+	}
+}
+
+func TestInitialWindowSizeSamplePages(t *testing.T) {
+	for page := 1; page <= PageCount; page++ {
+		t.Run(fmt.Sprint(page), func(t *testing.T) {
+			o, err := parseOptions([]string{"-page", fmt.Sprint(page)}, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, h := initialWindowSize(o, noWindowSizingDisplay(t))
+			if w != defaultWidth || h != defaultHeight || windowStateKey(o) != "main" {
+				t.Fatalf("page %d changed native launch geometry or state key: %dx%d/%q", page, w, h, windowStateKey(o))
+			}
+			path := filepath.Join(t.TempDir(), "shot.png")
+			args := []string{"-page", fmt.Sprint(page), "-capture", path, "-width", "390", "-height", "796"}
+			if err := run(args, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			cfg, err := png.DecodeConfig(f)
+			if err != nil || cfg.Width != 390 || cfg.Height != 796 {
+				t.Fatalf("page %d capture = %dx%d, err=%v", page, cfg.Width, cfg.Height, err)
+			}
+		})
+	}
+}
+
+func TestInitialWindowControls(t *testing.T) {
+	o, err := parseOptions(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []mygo.Display{
+		{WorkArea: mygo.Rectangle{Width: 1536, Height: 864}, ScaleFactor: 1.25},
+		{WorkArea: mygo.Rectangle{Width: 960, Height: 520}, ScaleFactor: 2},
+	} {
+		t.Run(fmt.Sprintf("%.0f%%", d.ScaleFactor*100), func(t *testing.T) {
+			w, h := initialWindowSize(o, func() mygo.Display { return d })
+			a := appearanceTestApp(t)
+			applySampleAppearance(a)
+			a.startAt(defaultPage)
+			tt := titlebarTester(t, a, nil, float32(w), float32(h))
+			for _, name := range []string{"最小化", "最大化", "关闭", "发送"} {
+				info, ok := tt.AccessNamed(name)
+				b := info.Bounds
+				if !ok || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > float32(w) || b.Y+b.H > float32(h) {
+					t.Errorf("%s outside %dx%d: found=%v bounds=%+v", name, w, h, ok, b)
+				}
+			}
+			if out := os.Getenv("MIO_CAPTURE_286"); out != "" && d.ScaleFactor == 1.25 {
+				f, err := os.Create(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = png.Encode(f, tt.Image())
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatalf("write screenshot: %v / %v", err, closeErr)
+				}
+			}
+		})
+	}
+}
+
+func noWindowSizingDisplay(t *testing.T) func() mygo.Display {
+	t.Helper()
+	return func() mygo.Display {
+		t.Fatal("a sample or explicit size must not query the display")
+		return mygo.Display{}
 	}
 }
 
