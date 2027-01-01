@@ -139,11 +139,14 @@ export async function createRuntime(options = {}) {
 		return config.managedModels ? defaultLocalModel(catalog, config.defaultModelName, config.modelOrder) : null;
 	}
 	function status() {
-		if (!online()) reconnect();
-		else refresh();
-		return online() && (!config.managedModels || managedDefault())
+		if (!online()) {
+			reconnect();
+			return { available: false, reason: "Pi 未连接" };
+		}
+		refresh();
+		return !config.managedModels || managedDefault()
 			? { available: true }
-			: { available: false, reason: "Pi 原生运行时或模型不可用" };
+			: { available: false, reason: "Pi 无可用默认模型" };
 	}
 	function models() {
 		return online()
