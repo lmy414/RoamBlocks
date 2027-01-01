@@ -5,6 +5,14 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 
+# 保留 Orca 固定上游这六个 Windows 脚本的 LF，避免检出改动文件字节。
+/vendor/orca/config/scripts/native-build/windows/capture-windows-native-environment.cmd text eol=lf
+/vendor/orca/resources/win32/bin/orca.cmd text eol=lf
+/vendor/orca/tests/e2e/fixtures/golden-stub-agent/claude.cmd text eol=lf
+/vendor/orca/tests/e2e/fixtures/golden-stub-agent/codex.cmd text eol=lf
+/vendor/orca/tests/e2e/fixtures/golden-stub-agent/golden-stub-agent.cmd text eol=lf
+/vendor/orca/tests/e2e/fixtures/golden-stub-agent/grok.cmd text eol=lf
+
 # 二进制不做行尾转换，也不参与 diff 和合并。
 *.png binary
 *.jpg binary

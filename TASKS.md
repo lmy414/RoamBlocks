@@ -2,6 +2,8 @@
 
 ## 当前状态
 
+- [x] [#294](https://github.com/lmy414/RoamBlocks/issues/294) 完成 Orca 固定源码的同仓导入。站长授权按[来源豁免规则](docs/工程规范.md#orca-上游隐私门禁豁免)走常规 PR 和 CI。未运行上游、部署或切版。见[源码来源与复核](docs/工程资产清单.md#orca-同仓维护)和[站长决定](docs/决策记录.md#2027-01-01--orca-同仓维护)。
+
 - [x] #288 文档清理已由 [#289](https://github.com/lmy414/RoamBlocks/pull/289)合入。分开 Windows 实装、离线 Demo、Pi 宿主与 React 预览。首轮 15 项[试用反馈](docs/体验记录.md#站长反馈)未标为已修复。
 - [x] #290 已记录[聊天委托意图偏差的复盘](postmortem/020-assistant-intent.md)，补充[意图与验收检查](docs/工程规范.md#源码依据与交付验收)。只改文档，未修复产品行为。
 
