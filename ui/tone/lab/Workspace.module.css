@@ -4,10 +4,11 @@
   color: var(--tone-ink);
 }
 .page {
+  --tone-corner-shape: round;
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-rows: 44px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
   overflow: clip;
   font: 14px/1.5 var(--tone-font-sans);
@@ -19,14 +20,20 @@
 }
 :global(.dark) .canvas { background: var(--tone-bg); }
 .bar {
+  --tone-parent-pad: var(--tone-space-1);
+  --tone-parent-radius: var(--tone-radius-lg);
+  --tone-radius-concentric: max(var(--tone-space-1), calc(var(--tone-parent-radius) - var(--tone-parent-pad)));
+  --tone-radius-md: var(--tone-radius-concentric);
+  --tone-btn-gap: var(--tone-space-1);
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-inline: 6px;
+  gap: var(--tone-space-1);
+  padding: var(--tone-parent-pad);
   user-select: none;
 }
 .bar strong { margin-right: auto; font-size: 15px; letter-spacing: -.02em; font-weight: 600; }
+.bar button { border-radius: var(--tone-radius-md); }
 .bar button svg { width: 18px; height: 18px; }
 .bar button[aria-expanded="false"] { color: var(--tone-ink-muted); }
 .bar button[aria-expanded="true"] { color: var(--tone-ink); }
@@ -70,7 +77,12 @@
   }
 }
 @media (max-width: 589px) {
-  .bar, .surface { border-radius: 12px; }
+  .page { --tone-radius-lg: var(--tone-space-3); }
+}
+@supports (corner-shape: superellipse(1.25)) {
+  .page { --tone-corner-shape: superellipse(1.25); }
+  .bar, .surface, .bar button { corner-shape: var(--tone-corner-shape); }
+  .divider::after, .page [data-radius="pill"], .page [data-shape="circle"] { corner-shape: round; }
 }
 @media (pointer: coarse) {
   .bar button { min-height: 44px; min-width: 44px; }

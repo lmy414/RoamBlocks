@@ -13,6 +13,8 @@
 
 ## 首页交互原型
 
+- [x] [#302](https://github.com/lmy414/RoamBlocks/issues/302) 已把[圆角与间距](docs/Mio圆角与间距.md)写入原型规范。用[检查命令](docs/Mio圆角与间距.md#执行检查)对照首页原版和独立样例。见[测量记录](docs/体验记录.md#首页圆角检查302)。
+
 - [x] [#300](https://github.com/lmy414/RoamBlocks/issues/300) 站长在侧栏确认[首页第一层骨架](docs/决策记录.md#2027-01-02--首页第一层骨架)。[预览 Skill](.agents/skills/mio-home-preview/SKILL.md) 和 [React 入口](ui/tone/lab/Home.tsx) 随仓库维护。三栏先留白，等站长指定下一处。见[试用记录](docs/体验记录.md#首页骨架试用300)。
 
 ## Windows 第三阶段正式桌面产品（#236，试用中）

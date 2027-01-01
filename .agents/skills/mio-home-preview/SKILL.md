@@ -26,13 +26,19 @@ bun run --cwd ui/tone/lab dev
 
 保存后检查原页是否更新。普通组件和样式改动支持热更新。改变 Hook 顺序可能重建组件，改启动配置需要重启。不要为了检查而重置站长正在试用的页面。用独立浏览器验证，给站长留在同一页面上继续试。等这处确认后再加下一处。
 
+## 圆角与间距
+
+按 [Mio 圆角与间距](../../../docs/Mio圆角与间距.md)检查指定区域。未指定页面或组件时，先确认范围。已有半径变量时调整对应区域的变量。先检查同级和 4 像素网格，再由外向内按间距递减，保留普通圆角回退。交付时逐项列出 `元素: 旧值 -> 新值`。
+
 ## 验证
 
-从工作树根目录运行以下命令。最后一项需要已启动的预览、Python Playwright 和 Chromium。端口变更时在测试命令后加 `--port 41869`。
+从工作树根目录运行以下命令。浏览器检查需要 Python Playwright 和 Chromium。最后两条命令还需要已启动的预览。端口变更时在测试命令后加 `--port 41869`。
 
 ```sh
 bun run --cwd ui/tone/lab check
 bun run --cwd ui/tone/lab build
+python -I -B ui/tone/lab/test_corners.py
+python -I -B ui/tone/lab/check_corners.py --scope home
 python -I -B ui/tone/lab/test_preview.py
 ```
 
