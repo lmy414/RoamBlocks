@@ -265,7 +265,17 @@ func tabsTitleNow(a *App, sessionID, fallback string) string {
 // session's design page without resetting its remembered right-pane tool or
 // draft (#127). Switching back to a session therefore restores its tool.
 func tabsActivate(a *App, sessionID string) {
-	if a == nil || a.Demo() == nil || a.Demo().Session(sessionID) == nil {
+	if a == nil {
+		return
+	}
+	if lc := liveFor(a); lc != nil {
+		if sessionID == SessionMioMain || sessionID == liveDefaultSession {
+			lc.OpenSession("", liveDefaultSession)
+			a.GoTo(1)
+		}
+		return
+	}
+	if a.Demo() == nil || a.Demo().Session(sessionID) == nil {
 		return
 	}
 	workspaceOpenSession(a, sessionID)
@@ -401,15 +411,19 @@ func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Grow(1), s.MinWidth(0),
 			)).Children(func() {
-				tabsHomeTab(a, p, page == 1 && snap.SessionID == liveDefaultSession)
-				if snap.SessionID != "" && snap.SessionID != liveDefaultSession {
+				tabsHomeTab(a, p, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession)
+				if snap.ProjectID != "" || (snap.SessionID != "" && snap.SessionID != liveDefaultSession) {
 					tabsTabSeparator(p)
-					ui.Box().Style(tabsTabPillStyle(p, page == 1, false)).Children(func() {
-						ui.Text(snap.SessionID).Style(
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-							s.FontWeight(s.Medium), s.TextColor(p.Ink), s.MaxLines(1),
-						)
-					})
+					activeTitle := liveActiveSessionTitle(snap)
+					ui.Row().Style(tabsTabPillStyle(p, page == 1, false)).
+						Role(ui.RoleTab).Label(activeTitle).Checked(page == 1).Focusable().
+						OnClick(func() { a.GoTo(1) }).
+						Children(func() {
+							ui.Text(activeTitle).Style(
+								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+								s.FontWeight(s.Medium), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"),
+							)
+						})
 				}
 			})
 		})
