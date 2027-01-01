@@ -528,7 +528,11 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 			}
 		}
 		if err != nil {
+			st.detailGen++
 			st.activeTask = nil
+			st.activeSteps = nil
+			st.activeProgress = nil
+			st.activeDeliveries = nil
 			st.lastError = formatLiveError(err)
 		} else {
 			st.activeTask = &task

@@ -9,7 +9,7 @@ package main
 //
 // 处理：
 //   - 分页：session.list 与 search 通过 after/next 游标增量加载更多；
-//   - 空结果：空查询展示服务端会话与实时页面快捷入口；非空无命中显式空态；
+//   - 空结果：空查询展示会话与实时页面快捷入口；非空无命中显式空态；
 //   - 授权变化：401/403 立即清空过期受保护结果并提示，订阅 project.changed /
 //     approval.changed 等事件同步失效或刷新；
 //   - 过期响应：每次异步请求递增请求代数 gen，回调核对当前代数与作用域，
@@ -119,6 +119,24 @@ type liveQueryState struct {
 	sessErr      string
 	sessScopes   []string
 	sessScopeIdx int
+	sessStamp    liveHistoryStamp
+}
+
+// 同一会话离开设置返回时可继续使用历史分页。切换客户端、会话、
+// 重连或收到新事件后，重新核对服务列表。
+type liveHistoryStamp struct {
+	client     *liveClient
+	loadGen    uint64
+	lastSeq    int64
+	cursor     int64
+	connected  bool
+	connecting bool
+}
+
+func liveHistoryStampNow(lc *liveClient) liveHistoryStamp {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	return liveHistoryStamp{lc, lc.loadGen, lc.lastSeq, lc.status.Cursor, lc.status.Connected, lc.status.Connecting}
 }
 
 func newLiveQueryState(defaultScope int) *liveQueryState {
@@ -286,8 +304,11 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 	case "model":
 		a.GoTo(7)
 		return true
-	case "approval", "notification":
-		a.GoTo(14)
+	case "approval":
+		openLiveApprovalQueue(a, projID, hit.ID)
+		return true
+	case "notification":
+		notificationCenterFor(a).Open()
 		return true
 	default:
 		return false
@@ -296,7 +317,7 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 
 // liveLocateFile 按服务文件检索结果定位到项目文件面板并在授权根中打开目标文件。
 func liveLocateFile(a *App, lc *liveClient, projID string, f liveFileHit) bool {
-	if a == nil || lc == nil || f.Path == "" || f.RootID == "" || projID == "" || projID != lc.ProjectID() {
+	if a == nil || lc == nil || !liveFilesRelative(f.Path) || f.RootID == "" || projID == "" || projID != lc.ProjectID() {
 		return false
 	}
 	liveFilesStateFor(a, lc).openLocatedFile(projID, f.RootID, f.Path)
@@ -332,6 +353,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 	} else {
 		st.gen++
 		st.lastQuery = trimmed
+		st.sessStamp = liveHistoryStamp{}
 		st.lastKind = kind
 		st.lastScope = scope
 		st.lastProjectID = activeProj
@@ -476,6 +498,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 // private-only: enumerate project.list before walking each project's history.
 func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bool) {
 	project := lc.ProjectID()
+	stamp := liveHistoryStampNow(lc)
 	st.mu.Lock()
 	if loadMore && (st.loading || st.loadingMore || st.lastScope != scope || st.lastProjectID != project || st.sessScopeIdx >= len(st.sessScopes)) {
 		st.mu.Unlock()
@@ -483,6 +506,7 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 	}
 	if !loadMore {
 		st.gen++
+		st.sessStamp = stamp
 		st.lastScope, st.lastProjectID = scope, project
 		st.sessions, st.sessNext = nil, nil
 		st.sessScopes, st.sessScopeIdx = []string{project}, 0
@@ -645,7 +669,7 @@ func liveQuickRows(a *App, lc *liveClient) []liveSearchRow {
 			title = sCopy.ID
 		}
 		rows = append(rows, liveSearchRow{
-			key: "quick:sess:" + sCopy.ID, group: "服务端会话", kind: "session",
+			key: "quick:sess:" + sCopy.ID, group: "会话", kind: "session",
 			label: title, meta: sCopy.Role,
 			run: func(a *App, lc *liveClient) bool {
 				lc.OpenSession(projID, sCopy.ID)
@@ -894,7 +918,7 @@ func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 			icon("search", 16, p.Subtle)
 			input := ui.TextInput(st.query)
 			input.Label(p08SearchLabel)
-			input.Placeholder("搜索服务端会话、消息、任务或项目文件…")
+			input.Placeholder("搜索会话、消息、任务或项目文件…")
 			input.Style(s.Of(
 				s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0), s.Radius(0),
 				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
@@ -1103,20 +1127,44 @@ func liveHistorySearchPanelDraw(a *App) {
 			liveLoadSessions(lc, st, st.scope.Peek(), false)
 		}
 	}
+	stamp := liveHistoryStampNow(lc)
 	st.mu.Lock()
-	st.gen++
-	st.sessions, st.hits, st.files = nil, nil, nil
-	st.sessNext, st.nextCursor = nil, nil
-	st.sessScopeIdx = 0
-	st.filesLoading, st.filesTrunc = false, false
-	st.loading, st.loadingMore = true, false
-	st.sessScopes = nil
-	st.sessErr, st.searchErr, st.filesErr = "", "", ""
+	reuse := strings.TrimSpace(st.query.Peek()) == "" && st.sessStamp == stamp &&
+		st.lastProjectID == lc.ProjectID() && st.lastScope == st.scope.Peek()
+	if !reuse {
+		st.gen++
+		st.sessStamp = liveHistoryStamp{}
+		st.sessions, st.hits, st.files = nil, nil, nil
+		st.sessNext, st.nextCursor = nil, nil
+		st.sessScopeIdx = 0
+		st.filesLoading, st.filesTrunc = false, false
+		st.loading, st.loadingMore = true, false
+		st.sessScopes = nil
+		st.sessErr, st.searchErr, st.filesErr = "", "", ""
+		st.searchAuthErr, st.filesAuthErr = false, false
+	}
 	st.mu.Unlock()
-	ui.Current().Post(refresh)
-	ui.OnCleanup(func() { mounted = false; st.mu.Lock(); st.gen++; st.mu.Unlock() })
+	if !reuse {
+		ui.Current().Post(refresh)
+	}
+	ui.OnCleanup(func() {
+		mounted = false
+		// 列表请求可在同一客户端的面板关闭时完成，避免设置往返触发重载。
+		// 检索结果仍随面板卸载作废，尤其是需要重新核权的文件命中。
+		if strings.TrimSpace(st.query.Peek()) != "" {
+			st.mu.Lock()
+			st.gen++
+			st.mu.Unlock()
+		}
+	})
 	liveSubscribeSearchEvents(lc, st, refresh)
-	ui.Watch(st.scope.Get, func(_, _ int) { refresh() })
+	observedScope := st.scope.Peek()
+	ui.Watch(st.scope.Get, func(scope, _ int) {
+		if scope != observedScope {
+			observedScope = scope
+			refresh()
+		}
+	})
 
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
@@ -1268,7 +1316,7 @@ func liveHistorySearchPanelDraw(a *App) {
 						liveHistoryNoticeRow(p, sessErr, true)
 					}
 					if loading && len(sessions) == 0 {
-						liveHistoryEmptyState(p, "正在加载服务端会话…")
+						liveHistoryEmptyState(p, "正在加载会话…")
 						return
 					}
 					mode := filterSig.Get()
@@ -1283,7 +1331,7 @@ func liveHistorySearchPanelDraw(a *App) {
 						filtered = append(filtered, sess)
 					}
 					if len(filtered) == 0 && sessErr == "" {
-						liveHistoryEmptyState(p, "暂无服务端会话")
+						liveHistoryEmptyState(p, "暂无会话")
 					}
 					ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical))).Children(func() {
 						for _, sess := range filtered {
