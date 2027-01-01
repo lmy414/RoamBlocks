@@ -95,6 +95,13 @@ export function desktopRoots(store, pickRoot, protectedItems) {
 			return check(false, "项目目录不可用、包含链接或与受保护路径重叠", "FORBIDDEN");
 		}
 	};
+	const valid = (id, path) => {
+		const saved = get.get(id, path);
+		if (!saved) return undefined;
+		const info = inspect(path);
+		check(info.path === path && saved.identity === info.identity, "目录身份已变化，请重新选择", "FORBIDDEN");
+		return info;
+	};
 	return {
 		owns: (id) => !!project.get(id),
 		mark: (id) => mark.run(id),
@@ -114,17 +121,7 @@ export function desktopRoots(store, pickRoot, protectedItems) {
 				active = false;
 			}
 		},
-		valid(id, path) {
-			const saved = get.get(id, path);
-			if (!saved) return undefined;
-			const info = inspect(path);
-			check(
-				info.path === path && saved.identity === info.identity,
-				"目录身份已变化，请重新选择",
-				"FORBIDDEN",
-			);
-			return path;
-		},
+		valid,
 		claim(path) {
 			check(
 				pending?.path === path && Date.now() < pending.expires,
