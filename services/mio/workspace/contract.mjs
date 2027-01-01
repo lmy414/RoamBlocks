@@ -104,7 +104,11 @@ export const contract = {
 		"workspace.terminal.input": session(terminal, object({ id, text: string(4096) })),
 		"workspace.terminal.resize": session(terminal, object({ id, ...terminalSize }), terminalInfo),
 		"workspace.terminal.stop": session(terminal, object({ id })),
-		"workspace.browser.open": session(browser, object({ url, ...viewport, confirmOrigin: enumeration(true) }, ["confirmOrigin"]), tab),
+		"workspace.browser.open": session(
+			browser,
+			object({ url, ...viewport, confirmOrigin: { ...bool, enum: [true] } }, ["confirmOrigin"]),
+			tab,
+		),
 		"workspace.browser.list": method(browser, object({}), array(tab, 8)),
 		"workspace.browser.navigate": session(
 			browser,
