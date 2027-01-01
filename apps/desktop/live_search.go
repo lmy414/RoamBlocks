@@ -72,13 +72,15 @@ type liveSessionListResp struct {
 
 // liveSearchFocus 保存最近一次从服务搜索定位到的稳定目标，供页面/右栏衔接。
 type liveSearchFocus struct {
-	mu            sync.Mutex
-	MessageID     string
-	TaskProjectID string
-	TaskID        string
-	FileProjectID string
-	FileRootID    string
-	FilePath      string
+	mu                sync.Mutex
+	rev               *ui.Signal[uint64]
+	MessageID         string
+	ScrolledMessageID string
+	TaskProjectID     string
+	TaskID            string
+	FileProjectID     string
+	FileRootID        string
+	FilePath          string
 }
 
 func liveSearchFocusFor(a *App) *liveSearchFocus {
@@ -86,15 +88,47 @@ func liveSearchFocusFor(a *App) *liveSearchFocus {
 		return nil
 	}
 	return a.Local(liveSearchFocusKey, func() any {
-		return &liveSearchFocus{}
+		return &liveSearchFocus{rev: ui.NewSignal(uint64(0))}
 	}).(*liveSearchFocus)
+}
+
+func liveSearchFocusVersion(a *App) uint64 {
+	if f := liveSearchFocusFor(a); f != nil && f.rev != nil {
+		return f.rev.Get()
+	}
+	return 0
+}
+
+func liveFocusedMessageID(a *App) string {
+	if f := liveSearchFocusFor(a); f != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.MessageID
+	}
+	return ""
+}
+
+func liveShouldScrollMessage(a *App, msgID string) bool {
+	if f := liveSearchFocusFor(a); f != nil && msgID != "" {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.MessageID == msgID && f.ScrolledMessageID != msgID {
+			f.ScrolledMessageID = msgID
+			return true
+		}
+	}
+	return false
 }
 
 func liveSetFocusMessage(a *App, msgID string) {
 	if f := liveSearchFocusFor(a); f != nil {
 		f.mu.Lock()
 		f.MessageID = strings.TrimSpace(msgID)
+		f.ScrolledMessageID = ""
 		f.mu.Unlock()
+		if f.rev != nil {
+			f.rev.Set(f.rev.Peek() + 1)
+		}
 	}
 }
 
@@ -104,6 +138,9 @@ func liveSetFocusTask(a *App, projectID, taskID string) {
 		f.TaskProjectID = strings.TrimSpace(projectID)
 		f.TaskID = strings.TrimSpace(taskID)
 		f.mu.Unlock()
+		if f.rev != nil {
+			f.rev.Set(f.rev.Peek() + 1)
+		}
 	}
 }
 
@@ -114,6 +151,9 @@ func liveSetFocusFile(a *App, projectID, rootID, path string) {
 		f.FileRootID = strings.TrimSpace(rootID)
 		f.FilePath = strings.TrimSpace(path)
 		f.mu.Unlock()
+		if f.rev != nil {
+			f.rev.Set(f.rev.Peek() + 1)
+		}
 	}
 }
 
@@ -141,6 +181,7 @@ type liveQueryState struct {
 	itemEls  map[string]ui.Element
 
 	mu            sync.Mutex
+	postUI        func(func())
 	gen           uint64
 	loading       bool
 	loadingMore   bool
@@ -190,10 +231,33 @@ func liveHistoryStateFor(a *App) *liveQueryState {
 	}).(*liveQueryState)
 }
 
+func (st *liveQueryState) setPostUI(fn func(func())) {
+	if st == nil || fn == nil {
+		return
+	}
+	st.mu.Lock()
+	st.postUI = fn
+	st.mu.Unlock()
+}
+
 func (st *liveQueryState) bump() {
 	if st != nil && st.rev != nil {
 		st.rev.Set(st.rev.Peek() + 1)
 	}
+}
+
+func (st *liveQueryState) bumpAsync() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	post := st.postUI
+	st.mu.Unlock()
+	if post != nil {
+		post(st.bump)
+		return
+	}
+	st.bump()
 }
 
 func (st *liveQueryState) resetPalette() {
@@ -302,6 +366,7 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 				lc.OpenSession(projID, liveDefaultSession)
 			}
 		}
+		liveTasksFor(a).OpenTask(projID, hit.ID)
 		a.GoTo(11)
 		return true
 	case "memory":
@@ -324,7 +389,7 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 	}
 }
 
-// liveLocateFile 按服务文件检索结果定位到项目文件面板并记录目标文件。
+// liveLocateFile 按服务文件检索结果定位到项目文件面板并在授权根中打开目标文件。
 func liveLocateFile(a *App, lc *liveClient, projID string, f liveFileHit) bool {
 	if a == nil || lc == nil || f.Path == "" {
 		return false
@@ -333,6 +398,7 @@ func liveLocateFile(a *App, lc *liveClient, projID string, f liveFileHit) bool {
 	if projID != "" && lc.ProjectID() != projID {
 		lc.OpenSession(projID, liveDefaultSession)
 	}
+	liveFilesStateFor(a, lc).openLocatedFile(projID, f.RootID, f.Path)
 	lc.SetActivePanelTab(PaneFiles)
 	a.GoTo(1)
 	return true
@@ -422,14 +488,14 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 				}
 				st.searchErr = formatLiveError(err)
 				st.mu.Unlock()
-				st.bump()
+				st.bumpAsync()
 				return
 			}
 			var resp liveSearchResp
 			if uErr := json.Unmarshal(raw, &resp); uErr != nil {
 				st.searchErr = formatLiveError(uErr)
 				st.mu.Unlock()
-				st.bump()
+				st.bumpAsync()
 				return
 			}
 			st.searchErr = ""
@@ -441,7 +507,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 			}
 			st.nextCursor = resp.Next
 			st.mu.Unlock()
-			st.bump()
+			st.bumpAsync()
 		})
 	} else {
 		st.mu.Lock()
@@ -471,14 +537,14 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 				}
 				st.filesErr = formatLiveError(err)
 				st.mu.Unlock()
-				st.bump()
+				st.bumpAsync()
 				return
 			}
 			var resp liveSearchFilesResp
 			if uErr := json.Unmarshal(raw, &resp); uErr != nil {
 				st.filesErr = formatLiveError(uErr)
 				st.mu.Unlock()
-				st.bump()
+				st.bumpAsync()
 				return
 			}
 			st.files = resp.Items
@@ -486,7 +552,7 @@ func liveRunSearch(lc *liveClient, st *liveQueryState, query, kind string, scope
 			st.filesErr = ""
 			st.filesAuthErr = false
 			st.mu.Unlock()
-			st.bump()
+			st.bumpAsync()
 		})
 	}
 }
@@ -543,14 +609,14 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 			}
 			st.sessErr = formatLiveError(err)
 			st.mu.Unlock()
-			st.bump()
+			st.bumpAsync()
 			return
 		}
 		var resp liveSessionListResp
 		if uErr := json.Unmarshal(raw, &resp); uErr != nil {
 			st.sessErr = formatLiveError(uErr)
 			st.mu.Unlock()
-			st.bump()
+			st.bumpAsync()
 			return
 		}
 		st.sessErr = ""
@@ -563,7 +629,7 @@ func liveLoadSessions(lc *liveClient, st *liveQueryState, scope int, loadMore bo
 		}
 		st.sessNext = resp.Next
 		st.mu.Unlock()
-		st.bump()
+		st.bumpAsync()
 	})
 }
 
@@ -811,6 +877,9 @@ func liveSearchPageDraw(a *App) {
 func drawLivePaletteLayer(a *App, lc *liveClient, st *liveQueryState) {
 	p := palette(false)
 	c := ui.Current()
+	if c != nil {
+		st.setPostUI(c.Post)
+	}
 	motionOn := func() bool { return !c.Preferences().ReduceMotion }
 
 	liveSubscribeSearchEvents(lc, st, func() {
@@ -1035,8 +1104,14 @@ func liveHistorySearchPanelDraw(a *App) {
 	if lc == nil {
 		return
 	}
-	p := palette(false)
+	p := palette(a.Page() == 1)
 	st := liveHistoryStateFor(a)
+	if c := ui.Current(); c != nil {
+		st.setPostUI(c.Post)
+	}
+	filterSig := a.Local("live.history.filter", func() any { return ui.NewSignal(0) }).(*ui.Signal[int])
+	newTopicOpen := a.Local("live.history.newtopic.open", func() any { return ui.NewSignal(false) }).(*ui.Signal[bool])
+	newTopicTitle := a.Local("live.history.newtopic.title", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
 
 	// 初次挂载时拉取第一页服务端会话，并订阅实时事件。
 	if !st.sessLoaded && !st.loading {
@@ -1060,7 +1135,8 @@ func liveHistorySearchPanelDraw(a *App) {
 		}
 	})
 
-	// 当活动项目变化且当前处于“当前项目”模式时，清空过期结果并重新查询。
+	// 当活动项目变化且当前处于“当前项目”模式并有搜索词时，清空过期结果并重新查询；
+	// 空查询直接复用 liveClient 已同步的会话列表，避免在 OpenSession 时重复发 session.list。
 	ui.Watch(lc.Watch, func(_, _ uint64) {
 		curProj := lc.ProjectID()
 		st.mu.Lock()
@@ -1070,7 +1146,11 @@ func liveHistorySearchPanelDraw(a *App) {
 			if q := strings.TrimSpace(st.query.Peek()); q != "" {
 				liveRunSearch(lc, st, q, st.kind.Peek(), st.scope.Peek(), false)
 			} else {
-				liveLoadSessions(lc, st, st.scope.Peek(), false)
+				st.mu.Lock()
+				st.lastProjectID = curProj
+				st.sessions = nil
+				st.sessNext = nil
+				st.mu.Unlock()
 			}
 		}
 	})
@@ -1087,16 +1167,16 @@ func liveHistorySearchPanelDraw(a *App) {
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
 		s.Direction(s.Vertical), s.Background(p.Card),
 	)).Children(func() {
-		// 顶部工具栏：范围切换、计数与搜索框
+		// 顶部工具栏：范围切换、新建专题、状态筛选与搜索框
 		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14, 10, 14), s.Gap(10),
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14, 10, 14), s.Gap(8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 		)).Children(func() {
 			ui.Row().Style(s.Of(
 				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-				s.Justify(s.SpaceBetween), s.Gap(8),
+				s.Justify(s.SpaceBetween), s.Gap(6),
 			)).Children(func() {
-				kitSegmented(false, []string{liveHistoryScopeProj, liveHistoryScopeAll}, st.scope)
+				kitSegmented(a.Page() == 1, []string{liveHistoryScopeProj, liveHistoryScopeAll}, st.scope)
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
 					ui.Text(func() string {
 						_ = st.rev.Get()
@@ -1111,12 +1191,19 @@ func liveHistorySearchPanelDraw(a *App) {
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 						s.FontFeatures("tnum"), s.NoWrap(true),
 					))
+					ui.Button("新建专题").Style(s.Of(
+						s.Padding(2, 8), s.Radius(kitRadiusInner),
+						s.Background(p.Elevated), s.TextColor(p.Ink),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+						s.Cursor(s.CursorPointer),
+					)).OnClick(func() { newTopicOpen.Set(!newTopicOpen.Peek()) })
 					ui.Button("刷新").Style(s.Of(
 						s.Padding(2, 8), s.Radius(kitRadiusInner),
 						s.Background(p.Elevated), s.TextColor(p.Ink),
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.Cursor(s.CursorPointer),
 					)).OnClick(func() {
+						lc.Refresh()
 						if q := strings.TrimSpace(st.query.Peek()); q != "" {
 							liveRunSearch(lc, st, q, st.kind.Peek(), st.scope.Peek(), false)
 						} else {
@@ -1124,6 +1211,46 @@ func liveHistorySearchPanelDraw(a *App) {
 						}
 					})
 				})
+			})
+
+			ui.Show(newTopicOpen, func() {
+				ui.Row().Style(s.Of(
+					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				)).Children(func() {
+					in := ui.TextInput(newTopicTitle).Placeholder("输入专题标题…")
+					in.Label("专题标题")
+					in.Style(s.Of(
+						s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0, 8),
+						s.Radius(kitRadiusInner), s.Background(p.Elevated),
+						s.BorderWidth(1), s.BorderColor(p.Line),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
+					))
+					ui.Button("创建").Style(s.Of(
+						s.Height(30), s.Padding(0, 10), s.Radius(kitRadiusInner),
+						s.Background(p.Ink), s.TextColor(p.OnAccent()),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+						s.Cursor(s.CursorPointer),
+					)).OnClick(func() {
+						title := strings.TrimSpace(newTopicTitle.Peek())
+						if title == "" {
+							return
+						}
+						lc.CreateTopic(title, func(_ liveSession, err error) {
+							if err == nil {
+								newTopicTitle.Set("")
+								newTopicOpen.Set(false)
+								liveLoadSessions(lc, st, st.scope.Peek(), false)
+								a.GoTo(1)
+							}
+						})
+					})
+				})
+			})
+
+			ui.Row().Style(s.Of(
+				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+			)).Children(func() {
+				kitSegmented(a.Page() == 1, []string{"进行中", "全部", "已归档"}, filterSig)
 			})
 
 			ui.Row().Style(s.Of(
@@ -1180,24 +1307,37 @@ func liveHistorySearchPanelDraw(a *App) {
 					if sessErr != "" {
 						liveHistoryNoticeRow(p, sessErr, true)
 					}
-					if loading && len(sessions) == 0 {
+					displaySessions := sessions
+					if len(displaySessions) == 0 && st.scope.Peek() == 0 {
+						displaySessions = snap.Sessions
+					}
+					if loading && len(displaySessions) == 0 {
 						liveHistoryEmptyState(p, "正在加载服务端会话…")
 						return
 					}
-					if len(sessions) == 0 {
+					mode := filterSig.Get()
+					var filtered []liveSession
+					for _, sess := range displaySessions {
+						if mode == 0 && sess.Archived {
+							continue
+						}
+						if mode == 2 && !sess.Archived {
+							continue
+						}
+						filtered = append(filtered, sess)
+					}
+					if len(filtered) == 0 {
+						liveHistoryEmptyState(p, "暂无服务端会话")
+						return
+					}
+					if len(filtered) == 0 {
 						liveHistoryEmptyState(p, "暂无服务端会话")
 						return
 					}
 					ui.Column().Style(s.Of(s.Width(s.Fill), s.Direction(s.Vertical))).Children(func() {
-						for _, sess := range sessions {
-							if sess.Archived {
-								continue
-							}
+						for _, sess := range filtered {
 							sess := sess
-							title := strings.TrimSpace(sess.Title)
-							if title == "" {
-								title = sess.ID
-							}
+							title := liveSessionDisplayTitle(sess)
 							projID := derefLiveStr(sess.ProjectID)
 							active := sess.ID == snap.SessionID && projID == snap.ProjectID
 							bg := s.Transparent
@@ -1218,10 +1358,22 @@ func liveHistorySearchPanelDraw(a *App) {
 									s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"),
 									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Ink),
 								))
-								ui.Text(sess.Role).Style(s.Of(
-									s.NoShrink(true),
-									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
-								))
+								ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true))).Children(func() {
+									ui.Text(liveRoleLabel(sess.Role)).Style(s.Of(
+										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+									))
+									if sess.Role == "topic" && lc.HasMethod("session.edit") {
+										archLabel := "归档"
+										nextArch := true
+										if sess.Archived {
+											archLabel = "恢复"
+											nextArch = false
+										}
+										liveInlineAction(p, archLabel, func() {
+											lc.EditTopic(sess.ID, sess.Revision, nil, &nextArch)
+										})
+									}
+								})
 							})
 						}
 						if sessNext != nil {

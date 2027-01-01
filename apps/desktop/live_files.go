@@ -201,6 +201,45 @@ func (st *liveFilesState) ensureInitialized() {
 	st.reloadProjectAndRoots()
 }
 
+func (st *liveFilesState) openLocatedFile(projID, rootID, fullPath string) {
+	if st == nil {
+		return
+	}
+	projID = strings.TrimSpace(projID)
+	rootID = strings.TrimSpace(rootID)
+	fullPath = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(fullPath), "\\", "/"), "/")
+	if fullPath == "" {
+		return
+	}
+	dir := ""
+	if idx := strings.LastIndex(fullPath, "/"); idx > 0 {
+		dir = fullPath[:idx]
+	}
+	st.mu.Lock()
+	if projID != "" {
+		st.projectID = projID
+		st.boundProjID = projID
+	}
+	st.initialized = true
+	if rootID != "" {
+		st.rootID = rootID
+	}
+	st.relPath = dir
+	st.clearContentLocked()
+	st.permError = ""
+	st.statusMsg = ""
+	st.mu.Unlock()
+	st.editText.Set("")
+	st.viewTab.Set(0)
+	st.bump()
+	if projID != "" {
+		st.loadProjectMetaAndRoots(projID)
+	}
+	if rootID != "" {
+		st.readFile(fullPath, false)
+	}
+}
+
 func (st *liveFilesState) selectProject(projectID string) {
 	st.mu.Lock()
 	st.projectID = strings.TrimSpace(projectID)

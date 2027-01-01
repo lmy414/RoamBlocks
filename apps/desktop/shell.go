@@ -1114,6 +1114,13 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 				// follow the current session's tool and rerender only when
 				// that tool or the active session identity changes (#127/#133).
 				ui.DynamicOn(func() string {
+					if lc := liveFor(a); lc != nil {
+						tab := lc.ActivePanelTab()
+						if lc.panelTabSig != nil {
+							tab = lc.panelTabSig.Get()
+						}
+						return "live|" + tab
+					}
 					workspaceWatch(a)
 					_ = a.DemoVersion().Get()
 					tool := workspaceActiveToolNow(a, page)

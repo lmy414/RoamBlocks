@@ -82,7 +82,41 @@ func (f *searchTestTransport) Call(_ context.Context, method, projID string, par
 			"next": nil,
 		})
 	case "message.list":
-		return encode(map[string]any{"items": []liveMessage{}, "next": nil})
+		return encode(map[string]any{
+			"items": []liveMessage{
+				{ID: "msg_1", ProjectID: strPtr("proj_1"), SessionID: "sess_1", Role: "assistant", Text: "目标消息正文", State: "done", Revision: 1, CreatedAt: 100},
+			},
+			"next": nil,
+		})
+	case "project.list":
+		return encode(map[string]any{
+			"items": []map[string]any{
+				{"id": "proj_1", "name": "项目一", "botName": "Bot1", "state": "active", "permissions": []string{"workspace.files.read"}},
+			},
+			"next": nil,
+		})
+	case "project.get":
+		return encode(map[string]any{
+			"id": projID, "name": "项目一", "botName": "Bot1", "state": "active", "permissions": []string{"workspace.files.read"},
+		})
+	case "task.get":
+		id, _ := p["id"].(string)
+		if id == "" {
+			id = "task_2"
+		}
+		return encode(map[string]any{
+			"id": id, "projectId": "proj_1", "sessionId": "sess_2",
+			"title": "目标任务二详情", "text": "任务详情正文", "criteria": "通过验收",
+			"state": "running", "round": 1, "revision": 1, "createdAt": 100, "updatedAt": 100,
+		})
+	case "step.list", "delivery.list", "task.list":
+		return encode(map[string]any{"items": []any{}, "next": nil})
+	case "workspace.roots":
+		return encode([]map[string]any{{"rootId": "root_1", "name": "主工作区"}})
+	case "workspace.files.list":
+		return encode([]map[string]any{{"name": "target.go", "kind": "file", "size": 128, "version": "v1"}})
+	case "workspace.files.read":
+		return encode(map[string]any{"text": "package main\n// located target file\n", "version": "v1", "size": 36})
 	case "draft.get":
 		return encode(nil)
 	case "search":
@@ -130,7 +164,7 @@ func (f *searchTestTransport) Close() error { return nil }
 
 func strPtr(s string) *string { return &s }
 
-func waitUntil(t *testing.T, desc string, cond func() bool) {
+func liveSearchWaitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 	dl := time.Now().Add(3 * time.Second)
 	for time.Now().Before(dl) {
@@ -260,7 +294,7 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	}
 	tt.Type("none")
 	tt.Frame()
-	waitUntil(t, fmt.Sprintf("empty result notice (q=%q texts=%v)", livePaletteStateFor(a).query.Peek(), tt.Texts()), func() bool {
+	liveSearchWaitUntil(t, fmt.Sprintf("empty result notice (q=%q texts=%v)", livePaletteStateFor(a).query.Peek(), tt.Texts()), func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "没有匹配的服务端结果")
 	})
@@ -269,7 +303,7 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	st := livePaletteStateFor(a)
 	st.query.Set("target")
 	liveRunSearch(lc, st, "target", "", 1, false)
-	waitUntil(t, "page 1 results", func() bool {
+	liveSearchWaitUntil(t, "page 1 results", func() bool {
 		tt.Frame()
 		txt := strings.Join(tt.Texts(), "\n")
 		return strings.Contains(txt, "目标会话一") && strings.Contains(txt, "src/target.go") && strings.Contains(txt, "加载更多结果")
@@ -278,29 +312,32 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	if err := tt.Click("加载更多结果"); err != nil {
 		t.Fatalf("click 加载更多结果: %v", err)
 	}
-	waitUntil(t, "page 2 results", func() bool {
+	liveSearchWaitUntil(t, "page 2 results", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "目标任务二")
 	})
 
-	// 3. 定位消息 -> 切换会话并记录聚焦消息 ID
+	// 3. 定位消息 -> 切换会话、高亮并滚动到目标消息
 	if err := tt.Click("目标消息一"); err != nil {
 		t.Fatalf("click 目标消息一: %v", err)
 	}
-	tt.Frame()
+	liveSearchWaitUntil(t, "located message highlighted and scrolled", func() bool {
+		tt.Frame()
+		txt := strings.Join(tt.Texts(), "\n")
+		return strings.Contains(txt, "目标消息正文") && strings.Contains(txt, "已定位") && liveSearchFocusFor(a).ScrolledMessageID == "msg_1"
+	})
 	if lc.SessionID() != "sess_1" || lc.ProjectID() != "proj_1" || a.Page() != 1 {
 		t.Fatalf("expected session sess_1 on page 1, got proj=%q sess=%q page=%d", lc.ProjectID(), lc.SessionID(), a.Page())
 	}
-	if got := liveSearchFocusFor(a).MessageID; got != "msg_1" {
-		t.Fatalf("expected focused message msg_1, got %q", got)
-	}
 
-	// 4. 定位文件 -> 切到 PaneFiles 并记录文件目标
+	// 4. 定位文件 -> 切到 PaneFiles 并在授权根打开目标文件
 	a.openPalette()
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 	st.query.Set("target")
 	liveRunSearch(lc, st, "target", "", 1, false)
-	waitUntil(t, "file hit visible", func() bool {
+	liveSearchWaitUntil(t, "file hit visible", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "src/target.go")
 	})
@@ -309,33 +346,40 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	}
 	tt.Frame()
 	if lc.ActivePanelTab() != PaneFiles {
+		t.Fatalf("expected active panel PaneFiles immediately after click, got %q (palette=%v)", lc.ActivePanelTab(), a.palette.Peek())
+	}
+	liveSearchWaitUntil(t, fmt.Sprintf("located file opened in authorized root (texts=%v)", tt.Texts()), func() bool {
+		tt.Frame()
+		txt := strings.Join(tt.Texts(), "\n")
+		return strings.Contains(txt, "src/target.go") && (strings.Contains(txt, "located target file") || liveFilesStateFor(a, lc).baseText == "package main\n// located target file\n")
+	})
+	if lc.ActivePanelTab() != PaneFiles {
 		t.Fatalf("expected active panel PaneFiles, got %q", lc.ActivePanelTab())
 	}
-	if got := liveSearchFocusFor(a).FilePath; got != "src/target.go" {
-		t.Fatalf("expected focused file src/target.go, got %q", got)
-	}
 
-	// 5. 定位任务 -> a.GoTo(11)
+	// 5. 定位任务 -> a.GoTo(11) 并打开对应任务详情
 	a.openPalette()
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 	st.query.Set("target")
 	liveRunSearch(lc, st, "target", "", 1, false)
-	waitUntil(t, "load more for task", func() bool {
+	liveSearchWaitUntil(t, "load more for task", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "加载更多结果")
 	})
 	_ = tt.Click("加载更多结果")
-	waitUntil(t, "task hit visible", func() bool {
+	liveSearchWaitUntil(t, "task hit visible", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "目标任务二")
 	})
 	if err := tt.Click("目标任务二"); err != nil {
 		t.Fatalf("click 目标任务二: %v", err)
 	}
-	tt.Frame()
-	if a.Page() != 11 || liveSearchFocusFor(a).TaskID != "task_2" {
-		t.Fatalf("expected page 11 with task_2, got page=%d task=%q", a.Page(), liveSearchFocusFor(a).TaskID)
-	}
+	liveSearchWaitUntil(t, "task detail loaded on page 11", func() bool {
+		tt.Frame()
+		return a.Page() == 11 && strings.Contains(strings.Join(tt.Texts(), "\n"), "目标任务二详情")
+	})
 }
 
 func TestLiveSearchStaleResponseAndAuthChange(t *testing.T) {
@@ -389,7 +433,7 @@ func TestLiveSearchStaleResponseAndAuthChange(t *testing.T) {
 	st.query.Set("new")
 	liveRunSearch(lc, st, "new", "", 1, false)
 
-	waitUntil(t, "new hit applied", func() bool {
+	liveSearchWaitUntil(t, "new hit applied", func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return len(st.hits) == 1 && st.hits[0].Label == "最新会话结果"
@@ -409,7 +453,7 @@ func TestLiveSearchStaleResponseAndAuthChange(t *testing.T) {
 	authFail = true
 	mu.Unlock()
 	liveRunSearch(lc, st, "new", "", 1, false)
-	waitUntil(t, "auth failure clears stale hits", func() bool {
+	liveSearchWaitUntil(t, "auth failure clears stale hits", func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return st.searchAuthErr && len(st.hits) == 0 && st.filesAuthErr && len(st.files) == 0
@@ -450,7 +494,7 @@ func TestLiveHistoryPanelPaginationAndSearch(t *testing.T) {
 		tt.Close()
 	}()
 
-	waitUntil(t, "history page 1 loaded", func() bool {
+	liveSearchWaitUntil(t, "history page 1 loaded", func() bool {
 		tt.Frame()
 		txt := strings.Join(tt.Texts(), "\n")
 		return strings.Contains(txt, "第一页历史会话") && strings.Contains(txt, "加载更多")
@@ -459,7 +503,7 @@ func TestLiveHistoryPanelPaginationAndSearch(t *testing.T) {
 	if err := tt.Click("加载更多"); err != nil {
 		t.Fatalf("click history 加载更多: %v", err)
 	}
-	waitUntil(t, "history page 2 loaded", func() bool {
+	liveSearchWaitUntil(t, "history page 2 loaded", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "第二页历史会话")
 	})
@@ -469,7 +513,7 @@ func TestLiveHistoryPanelPaginationAndSearch(t *testing.T) {
 	}
 	tt.Type("命中")
 	tt.Frame()
-	waitUntil(t, "history search hit", func() bool {
+	liveSearchWaitUntil(t, "history search hit", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "命中历史会话")
 	})
@@ -572,7 +616,7 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	lc.OpenSession(proj.ID, sess.ID)
 	st := livePaletteStateFor(a)
 	liveRunSearch(lc, st, "合成检索", "", 1, false)
-	waitUntil(t, "real node search hits", func() bool {
+	liveSearchWaitUntil(t, "real node search hits", func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return len(st.hits) >= 2 && st.searchErr == ""
@@ -633,7 +677,7 @@ func TestLiveSearchCapture231(t *testing.T) {
 	st := livePaletteStateFor(a)
 	st.query.Set("231")
 	liveRunSearch(lc, st, "231", "", 1, false)
-	waitUntil(t, "capture results ready", func() bool {
+	liveSearchWaitUntil(t, "capture results ready", func() bool {
 		tt.Frame()
 		txt := strings.Join(tt.Texts(), "\n")
 		return strings.Contains(txt, "服务端检索与定位会话") && strings.Contains(txt, "live_search.go")

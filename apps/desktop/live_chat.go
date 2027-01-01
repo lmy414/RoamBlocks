@@ -160,6 +160,7 @@ func liveChatDraw(a *App) {
 					msgID := m.ID
 					ui.DynamicOn(func() string {
 						_ = lc.Watch()
+						_ = liveSearchFocusVersion(a)
 						snap := lc.Snapshot()
 						for _, cur := range snap.Messages {
 							if cur.ID == msgID {
@@ -177,7 +178,8 @@ func liveChatDraw(a *App) {
 										errored++
 									}
 								}
-								return fmt.Sprintf("%d:%s:%d:%d:%d", cur.Revision, cur.State, len(prog), resolved, errored)
+								focused := liveFocusedMessageID(a) == msgID
+								return fmt.Sprintf("%d:%s:%d:%d:%d:%v", cur.Revision, cur.State, len(prog), resolved, errored, focused)
 							}
 						}
 						return ""
@@ -319,10 +321,21 @@ func liveChatMessageRow(a *App, lc *liveClient, light bool, p Colors, m liveMess
 		}
 	}
 
+	focused := liveFocusedMessageID(a) == m.ID
+	var rowStyle []s.Attr
+	if focused {
+		rowStyle = []s.Attr{
+			s.Padding(8, 12), s.Radius(12),
+			s.Background(p.Active()),
+			s.BorderWidth(1), s.BorderColor(p.Ink.Alpha(0.35)),
+		}
+	}
+
 	if isOwner {
-		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.End), s.Gap(4),
-		)).Children(func() {
+		el := ui.Column().Style(s.Of(
+			append([]s.Attr{s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.End), s.Gap(4)}, rowStyle...)...,
+		))
+		el.Children(func() {
 			ui.Column().Style(s.Of(
 				s.MaxWidth(p01UserBubbleMax),
 				s.Padding(10, 14), s.Radius(14), s.Gap(6),
@@ -338,12 +351,16 @@ func liveChatMessageRow(a *App, lc *liveClient, light bool, p Colors, m liveMess
 			})
 			liveMessageMetaRow(a, lc, light, p, m, displayText, true)
 		})
+		if focused && liveShouldScrollMessage(a, m.ID) {
+			el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+		}
 		return
 	}
 
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Start), s.Gap(6),
-	)).Children(func() {
+	el := ui.Column().Style(s.Of(
+		append([]s.Attr{s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Start), s.Gap(6)}, rowStyle...)...,
+	))
+	el.Children(func() {
 		if displayText != "" {
 			chatMarkdownView(a, light, displayText, m.State == "running")
 		} else if m.State == "running" {
@@ -358,6 +375,9 @@ func liveChatMessageRow(a *App, lc *liveClient, light bool, p Colors, m liveMess
 		liveChatMessageAttachments(lc, p, snap, m)
 		liveMessageMetaRow(a, lc, light, p, m, displayText, false)
 	})
+	if focused && liveShouldScrollMessage(a, m.ID) {
+		el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
 }
 
 func liveMessageMetaRow(a *App, lc *liveClient, light bool, p Colors, m liveMessage, copyText string, alignEnd bool) {
@@ -369,6 +389,9 @@ func liveMessageMetaRow(a *App, lc *liveClient, light bool, p Colors, m liveMess
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
 		s.Justify(justify), s.Gap(8), s.Wrap(true),
 	)).Children(func() {
+		if liveFocusedMessageID(a) == m.ID {
+			kitStatus(light, kitToneLive, "已定位")
+		}
 		switch m.State {
 		case "queued":
 			kitStatus(light, kitToneWarn, "排队中")
