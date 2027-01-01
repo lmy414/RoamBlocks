@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,7 +95,6 @@ type liveInboxState struct {
 	releaseLoading      bool
 	releaseLoaded       bool
 	releaseError        string
-	releaseErrorCode    string
 	releaseUnconfigured bool
 
 	actionInFlight   bool
@@ -583,7 +584,6 @@ func (st *liveInboxState) refreshRelease(lc *liveClient) {
 		if err != nil {
 			st.release = nil
 			st.releaseError = liveErrorText(err)
-			st.releaseErrorCode = miosvc.Code(err)
 			st.mu.Unlock()
 			st.bump()
 			return
@@ -591,15 +591,13 @@ func (st *liveInboxState) refreshRelease(lc *liveClient) {
 		var res liveReleaseStatus
 		if uerr := json.Unmarshal(raw, &res); uerr != nil {
 			st.release = nil
-			st.releaseError = uerr.Error()
-			st.releaseErrorCode = ""
+			st.releaseError = liveErrorText(uerr)
 			st.mu.Unlock()
 			st.bump()
 			return
 		}
 		st.release = &res
 		st.releaseError = ""
-		st.releaseErrorCode = ""
 		st.mu.Unlock()
 		st.bump()
 	})
@@ -799,7 +797,7 @@ func (st *liveInboxState) requestRelease(lc *liveClient, kind, target string) {
 		}
 		var created liveServiceApproval
 		if json.Unmarshal(raw, &created) == nil && created.ID != "" {
-			st.actionNotice = fmt.Sprintf("已发起%s请求（%s），请审批批准或拒绝（请求受理不等于实际生效）", liveReleaseKindLabel(kind), target)
+			st.actionNotice = fmt.Sprintf("已发起%s请求（%s），请审批批准或拒绝（请求受理不等于实际生效）", liveReleaseKindLabel(kind), liveInboxVersion(target))
 			st.mu.Unlock()
 			st.mergeApprovals([]liveServiceApproval{created})
 			st.focusApproval(created.ID)
@@ -854,19 +852,19 @@ func (st *liveInboxState) decideApproval(lc *liveClient, ap liveServiceApproval,
 					case "running":
 						st.actionNotice = "审批已受理，等待受控版本回执核对（尚未确认生效）"
 					case "approved":
-						st.actionNotice = "版本回执已核实生效：" + updated.Target
+						st.actionNotice = "版本回执已核实生效：" + liveInboxVersion(updated.Target)
 					case "uncertain":
 						st.actionNotice = "回执状态不确定，请重新核实回执"
 					case "failed":
 						st.actionNotice = "版本切换未生效，保留原版本"
 					}
 				} else {
-					st.actionNotice = "已批准：" + updated.Title
+					st.actionNotice = "已批准：" + liveInboxApprovalTitle(updated)
 				}
 			case "reject":
-				st.actionNotice = "已拒绝：" + updated.Title
+				st.actionNotice = "已拒绝：" + liveInboxApprovalTitle(updated)
 			case "defer":
-				st.actionNotice = "已延后处理：" + updated.Title
+				st.actionNotice = "已延后处理：" + liveInboxApprovalTitle(updated)
 			}
 			st.mu.Unlock()
 			st.mergeApprovals([]liveServiceApproval{updated})
@@ -909,7 +907,7 @@ func (st *liveInboxState) reconcileRelease(lc *liveClient, ap liveServiceApprova
 		var updated liveServiceApproval
 		if json.Unmarshal(raw, &updated) == nil && updated.ID != "" {
 			if updated.State == "approved" {
-				st.actionNotice = "回执核实生效：当前版本已切换至 " + updated.Target
+				st.actionNotice = "回执核实生效：当前版本已切换至 " + liveInboxVersion(updated.Target)
 			} else if updated.State == "failed" {
 				st.actionNotice = "回执核实完成：操作未生效，已保留原版本"
 			}
@@ -995,6 +993,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 		}
 	}
 	projID := lc.ProjectID()
+	projectNames := liveInboxProjectNames(a, lc)
 
 	// Header
 	ui.Column().Style(s.Of(
@@ -1033,9 +1032,12 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.FontWeight(s.Medium), s.TextColor(p.Muted), s.FontFeatures("tnum"),
 		))
-		scopeLabel := "实时服务收件箱（notification.inbox）"
+		scopeLabel := "全部通知"
 		if notifScope == "project" && projID != "" {
-			scopeLabel = "当前项目通知（notification.list · " + projID + "）"
+			scopeLabel = "当前项目"
+			if name := projectNames[projID]; name != "" {
+				scopeLabel += " · " + name
+			}
 		}
 		ui.Text(scopeLabel).Style(s.Of(
 			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
@@ -1061,7 +1063,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 				nextScope := "project"
 				kind := kitBtnGhost
 				if notifScope == "project" {
-					scopeText = "全部收件箱"
+					scopeText = "全部通知"
 					nextScope = ""
 					kind = kitBtnSecondary
 				}
@@ -1100,37 +1102,26 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 				return
 			}
 			if len(visibleNotifs) == 0 {
-				ui.Column().Style(s.Of(
-					s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 12), s.Gap(6),
-				)).Children(func() {
-					ui.Text(notificationEmptyTitle).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Muted),
-					))
-					emptyHint := "当前服务收件箱没有通知记录。"
-					if len(notifs) > 0 && notifFilter == "unread" {
-						emptyHint = "当前没有未读通知，可切换「已读」或「全部」查看。"
-					} else if len(notifs) > 0 && notifFilter == "read" {
-						emptyHint = "当前没有已读通知。"
-					}
-					ui.Text(emptyHint).Style(s.Of(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
-					))
-				})
+				empty := notificationEmptyTitle
+				switch notifFilter {
+				case "unread":
+					empty = "暂无未读通知"
+				case "read":
+					empty = "暂无已读通知"
+				}
+				ui.Text(empty).Style(p14Type(kitSizeBody, s.Medium, p.Muted), s.Padding(16, 8))
 				return
 			}
 			for _, n := range visibleNotifs {
-				liveNotificationRow(a, lc, st, c, light, p, n)
+				liveNotificationRow(a, lc, st, c, light, p, n, liveInboxProjectLabel(projectNames, n.ProjectID))
 			}
 		})
 	})
 }
 
-func liveNotificationRow(a *App, lc *liveClient, st *liveInboxState, c *NotificationCenter, light bool, p Colors, n liveServiceNotification) {
+func liveNotificationRow(a *App, lc *liveClient, st *liveInboxState, c *NotificationCenter, light bool, p Colors, n liveServiceNotification, scopeLabel string) {
 	tone := liveNotificationTone(n.Kind)
-	scopeLabel := "全局"
-	if n.ProjectID != nil && *n.ProjectID != "" {
-		scopeLabel = "项目 " + *n.ProjectID
-	}
+	title := liveInboxNotificationTitle(n)
 	timeStr := liveFormatTime(n.CreatedAt)
 
 	ui.Column().Style(s.Of(
@@ -1162,22 +1153,18 @@ func liveNotificationRow(a *App, lc *liveClient, st *liveInboxState, c *Notifica
 		if n.Read {
 			titleColor = p.Muted
 		}
-		ui.Text(n.Text).Style(s.Of(
+		ui.Text(title).Style(s.Of(
 			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
 			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(titleColor),
 		))
 		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Wrap(true),
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.Wrap(true),
 		)).Children(func() {
-			ui.Text("目标：" + n.Target).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
-				s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true), s.Ellipsis("…"),
-			))
-			notificationAction(light, "定位", "定位通知目标："+n.ID, func() {
+			notificationAction(light, "定位", "定位来源："+title, func() {
 				st.locateNotification(a, lc, c, n)
 			})
 			if !n.Read {
-				notificationAction(light, "标为已读", "标为已读："+n.ID, func() {
+				notificationAction(light, "标为已读", "标为已读："+title, func() {
 					st.markNotificationRead(lc, n)
 				})
 			}
@@ -1223,7 +1210,6 @@ func liveInboxMain(a *App, lc *liveClient, st *liveInboxState) {
 	st.mu.Lock()
 	rel := st.release
 	relErr := st.releaseError
-	relErrCode := st.releaseErrorCode
 	relLoading := !st.releaseLoaded
 	relUnconfigured := st.releaseUnconfigured
 	approvals := append([]liveServiceApproval(nil), st.approvals...)
@@ -1266,7 +1252,7 @@ func liveInboxMain(a *App, lc *liveClient, st *liveInboxState) {
 				}
 
 				if relErr != "" {
-					liveInboxReleaseError(lc, st, light, p, relErrCode, relErr)
+					liveInboxReleaseError(lc, st, light, p, relErr)
 				} else if rel != nil {
 					liveInboxReleaseStatusSection(lc, st, light, p, rel, activeRel, actionBusy)
 					if latestRel := liveLatestReleaseApproval(approvals); latestRel != nil {
@@ -1345,9 +1331,9 @@ func liveInboxPageHead(lc *liveClient, st *liveInboxState, light bool, p Colors,
 func liveInboxHeadline(rel *liveReleaseStatus, relErr string) (string, string) {
 	if rel != nil {
 		if rel.Next != nil && *rel.Next != "" {
-			return "可用更新 " + *rel.Next, "当前运行 " + rel.Current + " · 受控版本状态来自本机服务"
+			return "可用更新 " + liveInboxVersion(*rel.Next), "当前运行 " + liveInboxVersion(rel.Current) + " · 受控版本状态来自本机服务"
 		}
-		return "已是最新 " + rel.Current, "当前运行 " + rel.Current + " · 无待升级版本"
+		return "已是最新 " + liveInboxVersion(rel.Current), "当前运行 " + liveInboxVersion(rel.Current) + " · 无待升级版本"
 	}
 	if relErr != "" {
 		return "版本与更新", "服务版本状态暂不可用"
@@ -1373,16 +1359,12 @@ func liveInboxBanner(light bool, p Colors, tone kitTone, msg string, onRefresh f
 	})
 }
 
-func liveInboxReleaseError(lc *liveClient, st *liveInboxState, light bool, p Colors, code, errText string) {
+func liveInboxReleaseError(lc *liveClient, st *liveInboxState, light bool, p Colors, errText string) {
 	ui.Column().Style(
 		kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth),
 		s.Padding(p14WellPadV, p14WellPadH), s.Direction(s.Vertical), s.Gap(p14WellGap),
 	).Children(func() {
-		title := "无法读取版本状态"
-		if code != "" {
-			title = fmt.Sprintf("无法读取版本状态（%s）", code)
-		}
-		ui.Text(title).Style(p14Type(kitSizeBody, s.Medium, kitToneText(light, kitToneWarn)))
+		ui.Text("无法读取版本状态").Style(p14Type(kitSizeBody, s.Medium, kitToneText(light, kitToneWarn)))
 		ui.Text(errText).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.MarginTop(2)).Children(func() {
 			kitButtonWith(light, kitBtnSecondary, "重新读取版本状态", func() {
@@ -1400,7 +1382,7 @@ func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light boo
 		p14SectionTitle(light, "受控版本与回执状态")
 
 		// Current version row
-		liveInboxVersionRow(light, p, rel.Current, "当前运行", kitToneText(light, kitToneOK), "服务 release.status 核实当前版本", func() {
+		liveInboxVersionRow(light, p, rel.Current, "当前运行", kitToneText(light, kitToneOK), "已核对本机服务版本", func() {
 			ui.Text("无需操作").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.NoShrink(true))
 		})
 
@@ -1419,7 +1401,7 @@ func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light boo
 					return
 				}
 				open := st.confirmFor(prevVer)
-				trigger := kitButtonWith(light, kitBtnSecondary, "回退到此版本 "+prevVer, func() {
+				trigger := kitButtonWith(light, kitBtnSecondary, "回退到此版本 "+liveInboxVersion(prevVer), func() {
 					open.Set(!open.Peek())
 				}, func() {
 					icon("rotate-ccw", 12, p.Muted)
@@ -1441,7 +1423,7 @@ func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light boo
 						s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(6), s.MarginTop(4),
 					).Children(func() {
 						kitButton(light, kitBtnSecondary, "取消", func() { open.Set(false) })
-						kitButtonWith(light, kitBtnPrimary, "确认发起回退 "+prevVer, func() {
+						kitButtonWith(light, kitBtnPrimary, "确认发起回退 "+liveInboxVersion(prevVer), func() {
 							open.Set(false)
 							st.requestRelease(lc, "rollback", prevVer)
 						}, func() { ui.Text("确认发起请求") })
@@ -1459,7 +1441,7 @@ func liveInboxVersionRow(light bool, p Colors, version, tag string, tagColor s.C
 	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(version).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.NoWrap(true))
+				ui.Text(liveInboxVersion(version)).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.NoWrap(true))
 				p14Tag(light, p, tag, tagColor)
 			})
 			if meta != "" {
@@ -1488,13 +1470,13 @@ func liveInboxReleaseApprovalWell(a *App, lc *liveClient, st *liveInboxState, li
 			} else {
 				kitDot(light, tone)
 			}
-			ui.Text(ap.Title+" · "+liveApprovalStateLabel(ap.State)).Style(
+			ui.Text(liveInboxApprovalTitle(ap)+" · "+liveApprovalStateLabel(ap.State)).Style(
 				p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)), s.Grow(1), s.MinWidth(0),
 			)
 		})
 		ui.Text(statusText).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
-		if ap.Reason != nil && *ap.Reason != "" {
-			ui.Text("服务说明：" + *ap.Reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+		if reason := liveInboxApprovalReason(ap); reason != "" {
+			ui.Text(reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
 		}
 		if ap.State == "pending" || ap.State == "deferred" {
 			kitButton(light, kitBtnSecondary, "查看此审批", func() { openLiveApprovalQueue(a, "", ap.ID) })
@@ -1526,6 +1508,7 @@ func liveInboxReleaseApprovalWell(a *App, lc *liveClient, st *liveInboxState, li
 func liveApprovalDialogContent(lc *liveClient, st *liveInboxState, c *NotificationCenter, light bool, p Colors) {
 	st.Watch()
 	st.ensureApprovalsLoaded(lc)
+	projectNames := liveInboxProjectNames(st.app, lc)
 	st.mu.Lock()
 	needVersion := !st.releaseLoaded && !st.releaseLoading
 	var approvals []liveServiceApproval
@@ -1569,6 +1552,7 @@ func liveApprovalDialogContent(lc *liveClient, st *liveInboxState, c *Notificati
 				ui.Text("正在加载待批事项…").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 				return
 			}
+			empty := "暂无待批事项"
 			if id := st.focusApprovalID.Peek(); id != "" && !loading && approvalErr == "" {
 				found := false
 				for _, ap := range approvals {
@@ -1578,20 +1562,23 @@ func liveApprovalDialogContent(lc *liveClient, st *liveInboxState, c *Notificati
 					}
 				}
 				if !found {
-					ui.Text("未找到该审批，或已无权读取。").Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+					empty = "未找到该审批，或已无权读取。"
+					if len(approvals) > 0 {
+						ui.Text(empty).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+					}
 				}
 			}
 			for _, ap := range approvals {
-				liveInboxApprovalItem(lc, st, light, p, ap, actionBusy)
+				liveInboxApprovalItem(lc, st, light, p, ap, liveInboxProjectLabel(projectNames, ap.ProjectID), actionBusy)
 			}
 			if len(approvals) == 0 && approvalErr == "" {
-				ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+				ui.Text(empty).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 			}
 		})
 	})
 }
 
-func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Colors, ap liveServiceApproval, actionBusy bool) ui.Element {
+func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Colors, ap liveServiceApproval, scopeLabel string, actionBusy bool) ui.Element {
 	focused := st != nil && st.focusApprovalID != nil && st.focusApprovalID.Peek() == ap.ID
 	rowStyle := []s.Attr{
 		s.Width(s.Fill), s.Padding(p14ListPadV, 0), s.Direction(s.Vertical), s.Gap(p14SnapItemGap),
@@ -1600,34 +1587,32 @@ func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Col
 	if focused {
 		rowStyle = append(rowStyle, s.Background(p.Active()))
 	}
-	scopeLabel := "全局"
-	if ap.ProjectID != nil && *ap.ProjectID != "" {
-		scopeLabel = "项目 " + *ap.ProjectID
-	}
+	title := liveInboxApprovalTitle(ap)
 	tone := liveApprovalStateTone(ap.State)
 
 	row := ui.Column().Style(rowStyle...).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		).Children(func() {
-			ui.Text(ap.Title).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.Grow(1), s.MinWidth(0))
+			ui.Text(title).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.Grow(1), s.MinWidth(0))
 			ui.Text(liveFormatTime(ap.UpdatedAt)).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.NoShrink(true))
 		})
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 			kitTag(light, liveApprovalKindLabel(ap.Kind))
 			kitTag(light, scopeLabel)
-			p14Tag(light, p, liveApprovalStateLabel(ap.State), kitToneText(light, tone))
+			if ap.Kind == "task" && ap.State == "approved" {
+				p14Tag(light, p, "已批准", kitToneText(light, tone))
+			} else {
+				p14Tag(light, p, liveApprovalStateLabel(ap.State), kitToneText(light, tone))
+			}
 		})
-		detail := "目标：" + ap.Target
-		if ap.Original != nil && *ap.Original != "" {
-			detail = fmt.Sprintf("原版本 %s → 目标 %s", *ap.Original, ap.Target)
+		if ap.Kind == "update" || ap.Kind == "rollback" {
+			if original := liveInboxVersion(liveDeref(ap.Original)); ap.Original != nil {
+				ui.Text("从 " + original + " 切换至 " + liveInboxVersion(ap.Target)).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+			}
 		}
-		if ap.Kind == "task" {
-			detail += fmt.Sprintf(" · 授权版本 v%d", ap.GrantVersion)
-		}
-		ui.Text(detail).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
-		if ap.Reason != nil && *ap.Reason != "" {
-			ui.Text(*ap.Reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+		if reason := liveInboxApprovalReason(ap); reason != "" {
+			ui.Text(reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
 		}
 		ui.Row().Style(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
@@ -1636,17 +1621,17 @@ func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Col
 			switch ap.State {
 			case "pending", "deferred":
 				if ap.State == "pending" {
-					deferBtn := kitButtonWith(light, kitBtnGhost, "稍后 "+ap.ID, func() {
+					deferBtn := kitButtonWith(light, kitBtnGhost, "稍后 "+title, func() {
 						st.decideApproval(lc, ap, "defer")
 					}, func() { ui.Text("稍后") }).Style(s.Height(28), s.Padding(0, 8))
 					if actionBusy {
 						deferBtn.Disabled(true)
 					}
 				}
-				rejectBtn := kitButtonWith(light, kitBtnSecondary, "拒绝 "+ap.ID, func() {
+				rejectBtn := kitButtonWith(light, kitBtnSecondary, "拒绝 "+title, func() {
 					st.decideApproval(lc, ap, "reject")
 				}, func() { ui.Text("拒绝") })
-				approveBtn := kitButtonWith(light, kitBtnPrimary, "批准 "+ap.ID, func() {
+				approveBtn := kitButtonWith(light, kitBtnPrimary, "批准 "+title, func() {
 					st.decideApproval(lc, ap, "approve")
 				}, func() { ui.Text("批准") })
 				if actionBusy {
@@ -1655,7 +1640,7 @@ func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Col
 				}
 			case "uncertain":
 				if ap.Kind == "update" || ap.Kind == "rollback" {
-					btn := kitButtonWith(light, kitBtnPrimary, "重新核实回执 "+ap.ID, func() {
+					btn := kitButtonWith(light, kitBtnPrimary, "重新核实回执 "+title, func() {
 						st.reconcileRelease(lc, ap)
 					}, func() {
 						icon("rotate-ccw", 12, p.OnAccent())
@@ -1668,16 +1653,12 @@ func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Col
 					ui.Text("状态待核实").Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneWarn)))
 				}
 			case "running":
-				btn := kitButtonWith(light, kitBtnSecondary, "刷新回执 "+ap.ID, func() {
+				btn := kitButtonWith(light, kitBtnSecondary, "刷新回执 "+title, func() {
 					st.refreshAll(lc)
 				}, func() { ui.Text("刷新回执") })
 				if actionBusy {
 					btn.Disabled(true)
 				}
-			default:
-				ui.Text(liveApprovalStateLabel(ap.State)).Style(
-					p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)),
-				)
 			}
 		})
 	})
@@ -1697,11 +1678,98 @@ func liveDeref(p *string) string {
 	return *p
 }
 
+// Rendering reads the same project catalog as the sidebar, keyed by each
+// record's project. Never use the active project's name for another scope.
+func liveInboxProjectNames(a *App, lc *liveClient) map[string]string {
+	st := liveProjectsStateOf(a, lc)
+	_ = st.watch()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	names := make(map[string]string, len(st.projects))
+	for _, project := range st.projects {
+		for _, candidate := range []string{project.Name, project.BotName} {
+			if name := strings.TrimSpace(candidate); name != "" && name != project.ID && name != project.BotID &&
+				!liveInboxUUID.MatchString(name) {
+				names[project.ID] = name
+				break
+			}
+		}
+	}
+	return names
+}
+
+func liveInboxProjectLabel(names map[string]string, projectID *string) string {
+	id := liveDeref(projectID)
+	if id == "" {
+		return "全局"
+	}
+	if name := names[id]; name != "" {
+		return name
+	}
+	return "项目"
+}
+
+var liveInboxUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b`)
+
+func liveInboxText(text, fallback string, ids ...string) string {
+	text = strings.TrimSpace(text)
+	for _, id := range ids {
+		if id != "" && text == id {
+			return fallback
+		}
+	}
+	if text == "" || liveInboxUUID.FindString(text) == text {
+		return fallback
+	}
+	return liveInboxUUID.ReplaceAllString(text, "（编号已隐藏）")
+}
+
+func liveInboxNotificationTitle(n liveServiceNotification) string {
+	text := n.Text
+	if n.Kind == "task" {
+		// tasks.mjs appends the task state to completion notifications.
+		if i := strings.LastIndex(text, " · "); i >= 0 {
+			state := text[i+len(" · "):]
+			text = text[:i] + " · " + liveTaskStateLabel(state, false)
+		}
+	}
+	return liveInboxText(text, liveNotificationKindLabel(n.Kind), n.ID, n.Target, liveDeref(n.ProjectID))
+}
+
+func liveInboxApprovalTitle(ap liveServiceApproval) string {
+	if ap.Kind == "update" || ap.Kind == "rollback" {
+		return liveReleaseKindLabel(ap.Kind) + "至 " + liveInboxVersion(ap.Target)
+	}
+	return liveInboxText(ap.Title, "任务授权", ap.ID, ap.Target, liveDeref(ap.ProjectID))
+}
+
+func liveInboxApprovalReason(ap liveServiceApproval) string {
+	return liveInboxText(liveDeref(ap.Reason), "", ap.ID, ap.Target, liveDeref(ap.ProjectID))
+}
+
+func liveInboxVersion(version string) string {
+	return liveInboxText(version, "版本未知")
+}
+
+// Keep error details in the transport, not in the notification or receipt UI.
 func liveErrorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return err.Error()
+	switch miosvc.Code(err) {
+	case "UNAUTHENTICATED":
+		return "请重新连接并验证身份。"
+	case "FORBIDDEN":
+		return "你没有权限执行此操作。"
+	case "NOT_FOUND":
+		return "此记录已不存在或不可访问。"
+	case "CONFLICT":
+		return "资料已变更，请刷新后重试。"
+	case "UNAVAILABLE":
+		return "服务暂不可用，请稍后重试。"
+	default:
+		return "请检查服务连接后重试。"
+	}
 }
 
 func liveFormatTime(ms int64) string {
@@ -1782,7 +1850,7 @@ func liveApprovalStateLabel(state string) string {
 	case "expired":
 		return "已过期"
 	default:
-		return state
+		return "状态待确认"
 	}
 }
 
@@ -1857,7 +1925,7 @@ func liveLatestReleaseApproval(approvals []liveServiceApproval) *liveServiceAppr
 func liveReleasePhaseDetail(rel *liveReleaseStatus, ap liveServiceApproval) string {
 	cur := ""
 	if rel != nil {
-		cur = rel.Current
+		cur = liveInboxVersion(rel.Current)
 	}
 	switch ap.State {
 	case "pending":
@@ -1871,7 +1939,7 @@ func liveReleasePhaseDetail(rel *liveReleaseStatus, ap liveServiceApproval) stri
 	case "uncertain":
 		return "回执尚未核实（可能因服务重启或交接中断），请点击「重新核实回执」核对当前版本与原回执。"
 	case "approved":
-		return "已核实受控回执，版本切换实际生效（目标 " + ap.Target + "）。"
+		return "已核实受控回执，版本切换实际生效（目标 " + liveInboxVersion(ap.Target) + "）。"
 	case "failed":
 		return "受控回执报告切换未生效，当前版本保持 " + cur + "。"
 	case "expired":
