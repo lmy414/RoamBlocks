@@ -2,6 +2,8 @@
 
 ## 当前状态
 
+- [x] [#296](https://github.com/lmy414/RoamBlocks/issues/296) 已整理 [Mio 与 Orca 功能和接口对照](docs/mio-orca/README.md)。按功能名或 F001 至 F120 查操作、接口、源码和待确认项，也可[从接口反查功能](docs/mio-orca/接口目录.md)。后续讨论沿用原编号，接入方案待确认。
+
 - [x] [#294](https://github.com/lmy414/RoamBlocks/issues/294) 完成 Orca 固定源码的同仓导入。站长授权按[来源豁免规则](docs/工程规范.md#orca-上游隐私门禁豁免)走常规 PR 和 CI。未运行上游、部署或切版。见[源码来源与复核](docs/工程资产清单.md#orca-同仓维护)和[站长决定](docs/决策记录.md#2027-01-01--orca-同仓维护)。
 
 - [x] #288 文档清理已由 [#289](https://github.com/lmy414/RoamBlocks/pull/289)合入。分开 Windows 实装、离线 Demo、Pi 宿主与 React 预览。首轮 15 项[试用反馈](docs/体验记录.md#站长反馈)未标为已修复。
@@ -36,3 +38,5 @@
 Issue #2 项目 Bot 开发任务的隔离结果见[当时的任务记录](https://github.com/lmy414/RoamBlocks/blob/bbaede8368aefaab3af7c11c996634aa4ff5113d/TASKS.md#L210-L214)和[任务工作树](docs/任务工作树.md)。真实任务的 PR 回执与回收未据此验收。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
