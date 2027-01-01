@@ -44,7 +44,7 @@ func desktopReleaseLocalBlock(a *App, lc *liveClient) string {
 		st.mu.Unlock()
 		dirty = dirty || st.newTopicTitle.Peek() != "" || st.renamingID.Peek() != ""
 	}
-	if dirty {
+	if dirty || desktopReleaseHasTopicDraft(a) {
 		return releaseDraftBlock
 	}
 	// Sort keys so two blockers report consistently in either entry point.

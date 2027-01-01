@@ -107,6 +107,8 @@ type desktopReleaseFakeRPC struct {
 	messagePages                                    int
 	editStart, editRelease                          chan struct{}
 	editResult                                      liveTask
+	ingestStarted                                   chan map[string]any
+	ingestRelease                                   chan struct{}
 }
 
 func newDesktopReleaseFakeRPC() *desktopReleaseFakeRPC {
@@ -116,6 +118,15 @@ func newDesktopReleaseFakeRPC() *desktopReleaseFakeRPC {
 }
 
 func (r *desktopReleaseFakeRPC) Call(ctx context.Context, method, project string, params any, key string, out any) error {
+	if method == "watch.ingest" && r.ingestStarted != nil {
+		r.ingestStarted <- params.(map[string]any)
+		select {
+		case <-r.ingestRelease:
+			return json.Unmarshal([]byte(`{"id":"feedback-saved"}`), out)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if method == "task.edit" && r.editStart != nil {
 		close(r.editStart)
 		select {
@@ -138,6 +149,10 @@ func (r *desktopReleaseFakeRPC) Call(ctx context.Context, method, project string
 			return errors.New("synthetic offline")
 		}
 		return respond(`{"available":false,"workspace":true,"cursor":1}`)
+	case "node.list":
+		return respond(`{"items":[{"id":"feedback-node","projectId":"observatory","name":"本机反馈","channel":"feedback","action":"collect","enabled":true,"localCollection":true}],"localCollectionAvailable":true}`)
+	case "watch.list", "watch.sources", "delivery.list", "task.list":
+		return respond(`{"items":[],"next":null}`)
 	case "task.board":
 		if r.task != "" {
 			return respond(`{"items":[{"state":"` + r.task + `"}],"next":null}`)
@@ -586,5 +601,120 @@ func TestDesktopReleaseUsesTaskEditGuard(t *testing.T) {
 				t.Fatal("任务就绪后未提交重启更新")
 			}
 		})
+	}
+}
+
+func TestDesktopReleaseGuardsEventDraftsAcrossNavigation(t *testing.T) {
+	a, lc, release, m, rpc, tr, drain, closed := releaseTestWindow(t, 1180, 760)
+	release.latest, release.prepared = m.release, &desktopupdate.Prepared{}
+	release.touch()
+	goEvents := func() *liveEventsState {
+		a.GoTo(16)
+		tr.Frame()
+		st := liveEventsStateOf(a, lc)
+		releaseWait(t, tr, drain, func() bool { return !st.loading && st.localAvailable })
+		return st
+	}
+	goUpdate := func() { a.GoTo(14); tr.Frame() }
+	confirm := func() {
+		navClick(t, tr, "重启更新…")
+		navClick(t, tr, "确认重启更新")
+	}
+	st := goEvents()
+	navClick(t, tr, "添加节点")
+	st.nodeDlgName.Set("旧节点草稿")
+	st.nodeDlgCriteria.Set("旧节点条件")
+	goUpdate()
+	confirm()
+	if !strings.Contains(release.notice, "监听节点尚未保存") || *closed != 0 || !st.nodeDlgOpen.Peek() {
+		t.Fatal("切页后更新未保护节点表单")
+	}
+	goEvents()
+	if st.nodeDlgName.Peek() != "旧节点草稿" {
+		t.Fatal("尝试更新改动了旧草稿")
+	}
+	navClick(t, tr, "取消")
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("取消节点编辑后仍阻止重启：%s", got)
+	}
+	navClick(t, tr, "添加节点")
+	if st.nodeDlgName.Peek() != "" || st.nodeDlgCriteria.Peek() != "" {
+		t.Fatal("新节点表单复用了取消的输入")
+	}
+	navClick(t, tr, "取消")
+
+	st.openIngest()
+	tr.Frame()
+	st.ingestTitle.Set("旧反馈草稿")
+	goUpdate()
+	confirm()
+	if !strings.Contains(release.notice, "反馈尚未提交") || *closed != 0 || st.ingestTitle.Peek() != "旧反馈草稿" {
+		t.Fatal("切页后更新未保护反馈表单")
+	}
+	goEvents()
+	navClick(t, tr, "取消")
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("取消录入后仍阻止重启：%s", got)
+	}
+	st.openIngest()
+	tr.Frame()
+	if st.ingestTitle.Peek() != "" || st.ingestText.Peek() != "" {
+		t.Fatal("新反馈表单复用了旧输入")
+	}
+	st.ingestSource.Set("feedback-sample")
+	st.ingestSubject.Set("subject-sample")
+	st.ingestTitle.Set("新反馈标题")
+	st.ingestText.Set("新反馈详情")
+	rpc.ingestStarted, rpc.ingestRelease = make(chan map[string]any, 1), make(chan struct{})
+	navClick(t, tr, "提交")
+	select {
+	case params := <-rpc.ingestStarted:
+		if params["title"] != "新反馈标题" || params["text"] != "新反馈详情" {
+			t.Fatal("提交混入了旧输入")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("反馈未发送到合成服务")
+	}
+	navClick(t, tr, "取消")
+	goUpdate()
+	confirm()
+	if !st.busy || st.ingestOpen.Peek() || st.desktopRestartBlock() == "" || *closed != 0 {
+		t.Fatal("关闭表单后，尚未完成的提交仍应阻止重启")
+	}
+	close(rpc.ingestRelease)
+	releaseWait(t, tr, drain, func() bool { return !st.busy })
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("反馈完成后仍阻止重启：%s", got)
+	}
+	confirm()
+	releaseWait(t, tr, drain, func() bool { return *closed == 1 })
+	if m.switched != 1 {
+		t.Fatal("反馈完成后无法更新")
+	}
+}
+
+func TestDesktopReleaseGuardsRetainedHistoryTopicTitle(t *testing.T) {
+	a, lc, _, _, _, tr, _, _ := releaseTestWindow(t, 1280, 800)
+	lc.SetActivePanelTab(PaneHistory)
+	if !a.PanelOpen() {
+		a.TogglePanel()
+	}
+	tr.Frame()
+	navClick(t, tr, "新建专题")
+	navClick(t, tr, "专题标题")
+	tr.Type("还没创建的专题")
+	title := a.locals["live.history.newtopic.title"].(*ui.Signal[string])
+	if title.Peek() == "" {
+		t.Fatal("专题标题未输入")
+	}
+	navClick(t, tr, "新建专题") // Hide the field without discarding its contents.
+	a.GoTo(14)
+	tr.Frame()
+	if got := desktopReleaseLocalBlock(a, lc); got != releaseDraftBlock {
+		t.Fatalf("隐藏标题后未拦截重启：%s", got)
+	}
+	title.Set("")
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("清空标题后仍拦截重启：%s", got)
 	}
 }
