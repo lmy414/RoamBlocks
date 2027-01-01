@@ -398,7 +398,10 @@ func livePaginatedHistoryPanelDraw(a *App) {
 	if lc == nil {
 		return
 	}
-	p := palette(a.Page() == 1)
+	// The shell remounts this panel on route changes. Sample the route for
+	// its palette without creating another reactive dependency in the panel.
+	light := a.page.Peek() == 1
+	p := palette(light)
 
 	querySig := a.Local("live.history.query", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
 	filterSig := a.Local("live.history.filter", func() any { return ui.NewSignal(0) }).(*ui.Signal[int])
@@ -467,7 +470,7 @@ func livePaginatedHistoryPanelDraw(a *App) {
 		ui.Row().Style(s.Of(
 			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		)).Children(func() {
-			kitSegmented(a.Page() == 1, []string{"进行中", "全部", "已归档"}, filterSig)
+			kitSegmented(light, []string{"进行中", "全部", "已归档"}, filterSig)
 		})
 
 		ui.Row().Style(s.Of(
