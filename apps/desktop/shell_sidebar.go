@@ -658,7 +658,7 @@ func drawOwnerButton(a *App, th shellColors, page int) {
 // unfolding, or over 150ms ease both ways when the desktop asks for less
 // motion (width jumps at once then). Like the design's inert / aria-hidden on
 // the folded sidebar, it is hidden from input and assistive technology at once.
-func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
+func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom, paneDragging func() bool) {
 	p := th.p
 	c := ui.Current()
 	folded := func() bool { return geom().folded }
@@ -666,6 +666,7 @@ func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 		s.Width(func() float32 { return geom().sidebarWidth }),
 		s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip),
 		shellSidebarMotion,
+		s.When(paneDragging, ui.Animate(nil)),
 	))
 	outer.Children(func() {
 		inner := ui.Column().Style(s.Of(
