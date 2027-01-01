@@ -625,13 +625,20 @@ func TestLiveProjectsShowcase(t *testing.T) {
 		return
 	}
 	rpc := newFakeProjectsTransport()
-	pid := seedLiveProjects(rpc)
+	seedLiveProjects(rpc)
 	rpc.projects[0].Description = "维护示例项目的文档与测试"
 	rpc.projects[0].Roots = []string{filepath.Join(t.TempDir(), "示例工程目录")}
 	rpc.modelOptions = []liveProjectModelOffer{{Provider: "local", Model: "Sample", Thinking: []string{"low", "high"}}}
-	a, _, tr := newLiveProjectsScenario(t, rpc, 1440, 900)
-	openLiveProjectEditor(a, pid)
-	waitUntilText(t, tr, "更换目录", liveProjectsWait)
+	_, _, tr, drain := openNavFixture(t, rpc, 1440, 900)
+	liveProjectsClick(t, tr, "设置")
+	liveProjectsClick(t, tr, "Bot 与项目")
+	liveProjectsClick(t, tr, "编辑")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		tr.Frame()
+		return tr.HasText("更换目录") && tr.HasText("继承默认")
+	}, "project editor and model in settings shell")
+	navRequire(t, tr, "返回工作台")
+	navRequire(t, tr, "Bot 与项目")
 	waitUntilText(t, tr, "默认模型（主聊）", liveProjectsWait)
 	img := tr.Image()
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
@@ -673,4 +680,48 @@ func TestLiveProjectsNarrowEditorReselectsPrimaryWithoutDroppingOtherRoots(t *te
 	if len(patch) != 1 || len(roots) != 2 || roots[0] != primary || roots[1] != secondary {
 		t.Fatal("directory reauthorization changed existing additional roots or policy")
 	}
+}
+
+func TestLiveProjectsSidebarEntryKeepsSelectedTopicAndDraft(t *testing.T) {
+	rpc := liveNavFixture()
+	rpc.projects[0].Revision = 1
+	rpc.projects[0].Name = "星图工程"
+	a, lc, tr, drain := openNavFixture(t, rpc, 1440, 900)
+	navWaitCatalog(t, a, lc, tr, drain)
+	liveProjectsClick(t, tr, "读书笔记")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		snap := lc.Snapshot()
+		return snap.ProjectID == "" && snap.SessionID == "topic" && a.Page() == 1
+	}, "private topic selected from workbench")
+	lc.UpdateDraftText("留在专题内的草稿")
+	tr.Frame()
+
+	liveProjectsClick(t, tr, "新建项目 Bot")
+	if a.Page() != 12 || lc.SessionID() != "topic" {
+		t.Fatal("new Bot did not enter settings or switched the active topic")
+	}
+	navRequire(t, tr, "创建 Bot")
+	navRequire(t, tr, "选择目录")
+	navRequire(t, tr, "Bot 与项目")
+	liveProjectsClick(t, tr, "取消")
+	liveProjectsClick(t, tr, "返回工作台")
+
+	bot := navRequire(t, tr, "星图 Bot")
+	tr.RightClickAt(bot.Center())
+	tr.Frame()
+	liveProjectsClick(t, tr, "编辑项目 Bot")
+	switchWaitCondDrain(t, liveProjectsWait, drain, func() bool {
+		tr.Frame()
+		st := liveProjectsStateOf(a, lc)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return a.Page() == 12 && st.form != nil && st.form.project.ID == "atlas" && st.form.name.Peek() == "星图工程"
+	}, "project defaults loaded for sidebar right-click edit")
+	navRequire(t, tr, "保存")
+	liveProjectsClick(t, tr, "取消")
+	liveProjectsClick(t, tr, "返回工作台")
+	if a.Page() != 1 || lc.ProjectID() != "" || lc.SessionID() != "topic" || lc.Snapshot().DraftText != "留在专题内的草稿" {
+		t.Fatal("returning from project settings did not preserve the topic and draft")
+	}
+	navRequire(t, tr, "读书笔记")
 }

@@ -13,6 +13,7 @@ const liveProjectsLocalKey = "live.projects"
 
 func init() {
 	registerLivePage(12, liveProjectsPageDraw)
+	registerLiveProjectEntry(openLiveProjectEditor)
 }
 
 type liveProjectLoops struct {
