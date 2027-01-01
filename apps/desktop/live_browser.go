@@ -22,6 +22,7 @@ import (
 	"image/jpeg"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ const (
 	liveBrowserDefaultHeight = 720
 	liveBrowserMobileWidth   = 390
 	liveBrowserMobileHeight  = 844
+	liveBrowserDirectoryHint = "请在设置 → Bot 与项目选择可用目录。"
 )
 
 func init() {
@@ -380,10 +382,11 @@ func (st *liveBrowserState) RefreshTabs(lc *liveClient) {
 		st.loading = false
 		if err != nil {
 			if liveBrowserAccessLost(err) {
+				st.originRequest.Set(nil)
 				st.tabs = nil
 				st.applySelectedTabLocked(lc, projID, "")
 			}
-			st.errText = formatLiveError(err)
+			st.errText = liveBrowserErrorText(err)
 			st.mu.Unlock()
 			st.bumpUI()
 			return
@@ -519,10 +522,10 @@ func (st *liveBrowserState) openTab(lc *liveClient, rawURL string, width, height
 		st.listGen++ // Any in-flight list predates the open result.
 		st.loading = false
 		if err != nil {
+			st.errText = liveBrowserErrorText(err)
 			if !confirmed {
 				st.offerOriginLocked(lc, projID, active.ID, active.URL, rawURL, targetURL, err)
 			}
-			st.errText = formatLiveError(err)
 			st.mu.Unlock()
 			st.bumpUI()
 			return
@@ -594,10 +597,10 @@ func (st *liveBrowserState) Navigate(lc *liveClient, action, rawURL string) {
 			if miosvc.Code(err) == "NOT_FOUND" {
 				st.removeTabLocked(lc, projID, tab.ID)
 			}
+			st.errText = liveBrowserErrorText(err)
 			if action == "goto" && miosvc.Code(err) == "FORBIDDEN" {
 				st.offerOriginLocked(lc, projID, tab.ID, tab.URL, rawURL, targetURL, err)
 			}
-			st.errText = formatLiveError(err)
 			st.mu.Unlock()
 			st.bumpUI()
 			return
@@ -624,6 +627,7 @@ func liveBrowserSupportsOriginConfirmation(lc *liveClient) bool {
 		Methods map[string]struct {
 			Params struct {
 				Properties map[string]struct {
+					Type string            `json:"type"`
 					Enum []json.RawMessage `json:"enum"`
 				} `json:"properties"`
 			} `json:"params"`
@@ -632,22 +636,53 @@ func liveBrowserSupportsOriginConfirmation(lc *liveClient) bool {
 	if json.Unmarshal(raw, &contract) != nil {
 		return false
 	}
-	values := contract.Methods["workspace.browser.open"].Params.Properties["confirmOrigin"].Enum
-	return len(values) == 1 && string(values[0]) == "true"
+	param := contract.Methods["workspace.browser.open"].Params.Properties["confirmOrigin"]
+	_, desktop := contract.Methods["project.pickRoot"]
+	return desktop && param.Type == "boolean" && len(param.Enum) == 1 && string(param.Enum[0]) == "true"
 }
 
 // Only an explicit address submission can lead to a prompt. A label selected
 // from the server list or a reload/back/forward can never grant an origin.
 func (st *liveBrowserState) offerOriginLocked(lc *liveClient, projectID, tabID, oldURL, address, targetURL string, err error) {
 	code := miosvc.Code(err)
-	if code != "UNAVAILABLE" && code != "FORBIDDEN" {
+	if (code != "UNAVAILABLE" && code != "FORBIDDEN") || liveBrowserDirectoryInvalid(err) ||
+		targetURL == "" || st.activeTabID != tabID || st.urlInput.Peek() != address || !liveBrowserSupportsOriginConfirmation(lc) {
 		return
 	}
-	if !strings.HasPrefix(strings.TrimSpace(address), "http://127.0.0.1:") || targetURL == "" ||
-		targetURL == oldURL || st.activeTabID != tabID || st.urlInput.Peek() != address || !liveBrowserSupportsOriginConfirmation(lc) {
+	canConfirm := strings.HasPrefix(strings.TrimSpace(address), "http://127.0.0.1:") && targetURL != oldURL
+	if !canConfirm && code != "UNAVAILABLE" {
 		return
 	}
-	st.originRequest.Set(&liveBrowserOriginRequest{projectID: projectID, tabID: tabID, address: address, url: targetURL, mount: st.mountGen})
+	// Let the ordinary open run first: a configured origin can work without a
+	// directory. Read the current project only before asking for a new grant.
+	mount, gen := st.mountGen, st.listGen
+	st.loading = true
+	lc.Call("project.get", projectID, struct{}{}, "", func(raw json.RawMessage, err error) {
+		if lc.ProjectID() != projectID {
+			return
+		}
+		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount || st.listGen != gen {
+			st.mu.Unlock()
+			return
+		}
+		st.loading = false
+		var project liveProject
+		if err == nil && json.Unmarshal(raw, &project) == nil && project.ID == projectID &&
+			project.State == "active" && st.activeTabID == tabID && st.urlInput.Peek() == address {
+			switch {
+			case !slices.Contains(project.Permissions, "workspace.browser"):
+				st.errText = "浏览器未获访问授权。"
+			case len(project.Roots) == 0:
+				st.errText = liveBrowserDirectoryHint
+			case canConfirm:
+				st.errText = ""
+				st.originRequest.Set(&liveBrowserOriginRequest{projectID: projectID, tabID: tabID, address: address, url: targetURL, mount: mount})
+			}
+		}
+		st.mu.Unlock()
+		st.bumpUI()
+	})
 }
 
 func (st *liveBrowserState) confirmOrigin(lc *liveClient, request *liveBrowserOriginRequest) {
@@ -716,7 +751,7 @@ func (st *liveBrowserState) Resize(lc *liveClient, width, height int) {
 			if miosvc.Code(err) == "NOT_FOUND" {
 				st.removeTabLocked(lc, projID, tab.ID)
 			}
-			st.errText = formatLiveError(err)
+			st.errText = liveBrowserErrorText(err)
 			st.mu.Unlock()
 			st.bumpUI()
 			return
@@ -770,7 +805,7 @@ func (st *liveBrowserState) CloseTab(lc *liveClient, tabID string) {
 		st.listGen++
 		st.loading = false
 		if err != nil && miosvc.Code(err) != "NOT_FOUND" {
-			st.errText = formatLiveError(err)
+			st.errText = liveBrowserErrorText(err)
 			st.mu.Unlock()
 			st.bumpUI()
 			return
@@ -866,7 +901,7 @@ func (st *liveBrowserState) runFrameStream(ctx context.Context, lc *liveClient, 
 				}
 				st.tabs = nil
 				st.applySelectedTabLocked(lc, projID, "")
-				st.errText = formatLiveError(err)
+				st.errText = liveBrowserErrorText(err)
 				st.mu.Unlock()
 				st.bumpUI()
 			})
@@ -909,6 +944,35 @@ func (st *liveBrowserState) runFrameStream(ctx context.Context, lc *liveClient, 
 }
 
 var errLiveBrowserClosed = errors.New("browser tab closed")
+
+// rootsFor rejects an unavailable or replaced authorized directory before
+// dispatching to the browser. Other FORBIDDEN responses are not directory errors.
+func liveBrowserDirectoryInvalid(err error) bool {
+	var apiErr *miosvc.Error
+	return errors.As(err, &apiErr) && apiErr.Code == "FORBIDDEN" && apiErr.Message == "目录授权失效"
+}
+
+func liveBrowserErrorText(err error) string {
+	if liveBrowserDirectoryInvalid(err) {
+		return liveBrowserDirectoryHint
+	}
+	switch miosvc.Code(err) {
+	case "FORBIDDEN":
+		return "浏览器未获访问授权。"
+	case "UNAVAILABLE", "UNAUTHENTICATED":
+		return "浏览器暂不可用。"
+	case "NOT_FOUND":
+		return "找不到浏览器标签。"
+	case "CONFLICT":
+		return "浏览器正忙，请重试。"
+	case "LIMIT":
+		return "浏览器已达使用上限。"
+	case "CANCELLED":
+		return "已取消浏览器操作。"
+	default:
+		return "无法完成浏览器操作。"
+	}
+}
 
 func liveBrowserAccessLost(err error) bool {
 	switch miosvc.Code(err) {
@@ -1471,11 +1535,19 @@ func liveBrowserBody(a *App, lc *liveClient, st *liveBrowserState, c Colors, ful
 			req := st.originRequest.Get()
 			if req != nil && st.urlInput.Get() == req.address {
 				liveBrowserOriginPrompt(lc, st, c, req)
-			} else if errText != "" {
-				liveBrowserErrorBanner(c, errText)
+			} else if errText != "" && !loading {
+				var editProject func()
+				if errText == liveBrowserDirectoryHint && lc.HasMethod("project.pickRoot") {
+					editProject = func() {
+						if lc.ProjectID() == projID {
+							openLiveProjectEditor(a, projID)
+						}
+					}
+				}
+				liveBrowserErrorBanner(c, errText, editProject)
 			}
 		})
-		liveBrowserViewport(lc, st, c, activeID, loading)
+		liveBrowserViewport(lc, st, c, activeID, loading, errText == "")
 		liveBrowserStatusBar(lc, st, c, streamStatus)
 	})
 }
@@ -1625,7 +1697,7 @@ func liveBrowserOriginPrompt(lc *liveClient, st *liveBrowserState, c Colors, req
 	})
 }
 
-func liveBrowserErrorBanner(c Colors, errText string) {
+func liveBrowserErrorBanner(c Colors, errText string, editProject func()) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Padding(6, 10), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
@@ -1636,10 +1708,13 @@ func liveBrowserErrorBanner(c Colors, errText string) {
 			p05Type(kitSizeCaption, s.Regular, kitToneText(c.IsLight(), kitToneErr)),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"),
 		)
+		if editProject != nil {
+			kitButton(c.IsLight(), kitBtnGhost, "编辑项目", editProject).Style(s.NoShrink(true))
+		}
 	})
 }
 
-func liveBrowserViewport(lc *liveClient, st *liveBrowserState, c Colors, activeID string, loading bool) {
+func liveBrowserViewport(lc *liveClient, st *liveBrowserState, c Colors, activeID string, loading, showEmptyHint bool) {
 	viewportBG := p05ViewportColor
 	if c.IsLight() {
 		viewportBG = c.Well
@@ -1649,11 +1724,10 @@ func liveBrowserViewport(lc *liveClient, st *liveBrowserState, c Colors, activeI
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(viewportBG),
 			s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8),
 		).Children(func() {
-			ui.Text("打开一个回环地址开始实时浏览").Style(
-				p05Type(kitSizeCaption, s.Regular, c.Subtle),
-			)
 			if loading {
 				ui.Text("加载中…").Style(p05Type(kitSizeCaption, s.Regular, c.Muted))
+			} else if showEmptyHint {
+				ui.Text("打开一个回环地址开始实时浏览").Style(p05Type(kitSizeCaption, s.Regular, c.Subtle))
 			}
 		})
 		return

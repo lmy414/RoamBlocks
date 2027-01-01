@@ -28700,7 +28700,7 @@
             "maximum": 1080
           },
           "confirmOrigin": {
-            "type": "string",
+            "type": "boolean",
             "enum": [
               true
             ]
