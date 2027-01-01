@@ -396,9 +396,14 @@ func chatScrollToLatest(st *ui.ScrollState) {
 // chatBackToLatestButton 在会话滚动离开底部时显示「回到最新」浮动按钮，
 // 点击后回到底部并自动隐藏。按钮随滚动状态显示/隐藏，不改变其他会话。
 func chatBackToLatestButton(a *App, light bool, sessionID string) {
-	st := chatScrollStateFor(a, sessionID)
+	chatLatestButton(light, func() bool { return !chatScrollAtLatest(chatScrollStateFor(a, sessionID)) }, func() {
+		chatScrollToLatest(chatScrollStateFor(a, sessionID))
+	})
+}
+
+func chatLatestButton(light bool, visible func() bool, jump func()) {
 	p := palette(light)
-	ui.Show(func() bool { return !chatScrollAtLatest(st) }, func() {
+	ui.Show(visible, func() {
 		ui.Box().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Height(30),
 			s.Padding(0, 12), s.Radius(kitRadiusPill), s.Background(p.Elevated),
@@ -407,7 +412,7 @@ func chatBackToLatestButton(a *App, light bool, sessionID string) {
 			s.Cursor(s.CursorPointer), kitButtonMotion, s.TextColor(p.Muted),
 			s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		)).Role(ui.RoleButton).Focusable().Label("回到最新").Tooltip("滚动到最新消息").
-			OnClick(func() { chatScrollToLatest(st) }).Children(func() {
+			OnClick(jump).Children(func() {
 			icon("chevron-down", 13, p.Muted)
 			ui.Text("回到最新").Style(s.Of(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(p.Muted),

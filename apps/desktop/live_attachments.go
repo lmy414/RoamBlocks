@@ -153,11 +153,7 @@ func liveAttachmentLabel(snap liveSnapshot, id string) (name, meta, errMsg strin
 		name = f.Name
 		meta = formatAttachmentBytes(f.Size)
 	} else {
-		short := id
-		if len(short) > 8 {
-			short = short[:8]
-		}
-		name = "附件 " + short
+		name = "附件"
 		meta = "加载中…"
 	}
 	if e := snap.AttachmentErrors[id]; e != "" {
@@ -167,48 +163,24 @@ func liveAttachmentLabel(snap liveSnapshot, id string) (name, meta, errMsg strin
 	return name, meta, errMsg
 }
 
-func liveAttachmentLimitSummary(snap liveSnapshot) string {
-	caps := snap.Status.Attachments
-	if caps == nil {
-		return "存储上限：单件 4.0 MB · 最多 20 件"
-	}
-	if caps.Runtime != nil {
-		rt := caps.Runtime
-		return fmt.Sprintf("模型限制：文本类 · 单件 %s · 合计 %s · 最多 %d 件",
-			formatAttachmentBytes(rt.MaxBytesPerItem),
-			formatAttachmentBytes(rt.MaxBytesTotal),
-			rt.MaxItems)
-	}
-	if caps.Storage != nil {
-		st := caps.Storage
-		return fmt.Sprintf("存储上限：单件 %s · 合计 %s · 最多 %d 件",
-			formatAttachmentBytes(st.MaxFileBytes),
-			formatAttachmentBytes(st.MaxTotalBytes),
-			st.MaxFiles)
-	}
-	return "存储上限：单件 4.0 MB · 最多 20 件"
-}
-
 func liveChatAttachButton(lc *liveClient, light bool, p Colors) {
 	ui.Box().Style(s.Of(
 		s.Width(28), s.Height(28), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer), s.TextColor(p.Muted),
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-	)).Role(ui.RoleButton).Focusable().Label("添加附件").Tooltip("上传或查看附件限制").
+	)).Role(ui.RoleButton).Focusable().Label("添加附件").Tooltip("添加附件").
 		PopoverMenuButton(func(m *ui.Menu) {
 			snap := lc.Snapshot()
 			canUpload := snap.Status.Connected && lc.HasMethod("attachment.put")
 			up := m.Item("上传本地文件…")
 			if !canUpload {
-				up.Subtitle("缺少服务能力或未连接").Disabled(true)
+				up.Subtitle("暂时不能添加附件").Disabled(true)
 			} else if snap.UploadInFlight {
 				up.Subtitle("正在上传…").Disabled(true)
 			} else {
 				up.OnClick(func() { liveUploadLocalFileAsync(lc) })
 			}
-			m.Separator()
-			m.Item(liveAttachmentLimitSummary(snap)).Disabled(true)
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Offset: 6}}).Children(func() {
 		icon("paperclip", 14, p.Muted)
 	})
@@ -246,35 +218,37 @@ func liveChatDraftAttachmentsBar(lc *liveClient, light bool, p Colors, snap live
 			})
 		}
 		if len(snap.DraftAttachments) > 0 {
-			ui.Row().Style(s.Of(
-				s.Width(s.Fill), s.Direction(s.Horizontal), s.Wrap(true), s.Gap(6), s.Align(s.Center),
-			)).Children(func() {
-				for _, attID := range snap.DraftAttachments {
-					attID := attID
-					name, meta, errMsg := liveAttachmentLabel(snap, attID)
-					ui.Row().Style(s.Of(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Height(28),
-						s.PaddingLeft(8), s.PaddingRight(4), s.NoShrink(true),
-						s.Radius(kitRadiusSmall), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
-					)).Children(func() {
-						icon("paperclip", 12, p.Muted)
-						ui.Text(name).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink)))
-						ui.Text(meta).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
-						if errMsg != "" {
-							liveInlineAction(p, "重试找回", func() { lc.EnsureAttachmentMetadata(snap.SessionID, attID) })
-						} else {
-							liveInlineAction(p, "下载", func() { liveDownloadAttachmentAsync(lc, snap.SessionID, attID) })
-						}
-						ui.Box().Style(s.Of(
-							s.Width(22), s.Height(22), s.Radius(kitRadiusSmall), s.Align(s.Center), s.Justify(s.Center),
-							s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
-						)).Role(ui.RoleButton).Focusable().Label("移除附件 " + name).OnClick(func() {
-							lc.RemoveDraftAttachment(attID)
-						}).Children(func() {
-							icon("x", 11, p.Subtle)
+			ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fit), s.MaxHeight(82), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Of(
+					s.Width(s.Fill), s.Direction(s.Horizontal), s.Wrap(true), s.Gap(6), s.Align(s.Center),
+				)).Children(func() {
+					for _, attID := range snap.DraftAttachments {
+						attID := attID
+						name, meta, errMsg := liveAttachmentLabel(snap, attID)
+						ui.Row().Style(s.Of(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Height(28),
+							s.PaddingLeft(8), s.PaddingRight(4), s.NoShrink(true),
+							s.Radius(kitRadiusSmall), s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong),
+						)).Children(func() {
+							icon("paperclip", 12, p.Muted)
+							ui.Text(name).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink), s.MaxWidth(134), s.SingleLine(true))).Tooltip(name)
+							ui.Text(meta).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
+							if errMsg != "" {
+								liveInlineAction(p, "重试找回", func() { lc.EnsureAttachmentMetadata(snap.SessionID, attID) })
+							} else {
+								liveInlineAction(p, "下载", func() { liveDownloadAttachmentAsync(lc, snap.SessionID, attID) })
+							}
+							ui.Box().Style(s.Of(
+								s.Width(22), s.Height(22), s.Radius(kitRadiusSmall), s.Align(s.Center), s.Justify(s.Center),
+								s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover())),
+							)).Role(ui.RoleButton).Focusable().Label("移除附件 " + name).OnClick(func() {
+								lc.RemoveDraftAttachment(attID)
+							}).Children(func() {
+								icon("x", 11, p.Subtle)
+							})
 						})
-					})
-				}
+					}
+				})
 			})
 		}
 	})
@@ -296,7 +270,7 @@ func liveChatMessageAttachments(lc *liveClient, p Colors, snap liveSnapshot, m l
 				s.BorderWidth(1), s.BorderColor(p.Line),
 			)).Children(func() {
 				icon("paperclip", 12, p.Muted)
-				ui.Text(name).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink)))
+				ui.Text(name).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink), s.MaxWidth(134), s.SingleLine(true))).Tooltip(name)
 				ui.Text(meta).Style(s.Of(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.FontFeatures("tnum")))
 				if errMsg != "" {
 					liveInlineAction(p, "重试找回", func() { lc.EnsureAttachmentMetadata(m.SessionID, attID) })
@@ -410,11 +384,8 @@ func livePaginatedHistoryPanelDraw(a *App) {
 		s.Padding(14), s.Gap(10), s.Background(p.Card),
 	)).Children(func() {
 		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(6),
 		)).Children(func() {
-			ui.Text("服务端会话").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold), s.TextColor(p.Ink),
-			)
 			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Gap(6))).Children(func() {
 				ui.Button("新建专题").Style(s.Of(
 					s.Padding(4, 8), s.Radius(kitRadiusInner),
