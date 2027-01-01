@@ -116,6 +116,8 @@ type livePendingTaskOp struct {
 	Params    any
 	Key       string
 	TaskID    string
+	noteKey   string
+	noteValue string
 }
 
 type liveTaskSnapshot struct {
@@ -656,6 +658,7 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 		if op.Method == "task.assign" {
 			liveTaskResetAssignForm(st.app, op.ProjectID)
 		}
+		clearConfirmedTaskNote(st.app, op)
 		st.bump()
 		st.RefreshBoard()
 		if t.ID != "" {
@@ -813,6 +816,8 @@ func (st *liveTaskStore) ReworkTask(t liveTask, text string) {
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "text": text},
 		Key:       lc.NewKey(),
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: text,
 	})
 }
 
@@ -836,6 +841,8 @@ func (st *liveTaskStore) AcceptTask(t liveTask, evidence string) {
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "evidence": evidence},
 		Key:       lc.NewKey(),
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: evidence,
 	})
 }
 
@@ -859,6 +866,8 @@ func (st *liveTaskStore) ReopenTask(t liveTask, text string) {
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "text": text},
 		Key:       lc.NewKey(),
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: text,
 	})
 }
 
@@ -1394,11 +1403,27 @@ func liveTaskResetAssignForm(a *App, projectID string) {
 	}
 }
 
+func liveTaskActionNoteKey(t liveTask) string {
+	return fmt.Sprintf("%s|%s|%d", t.ID, t.State, t.Round)
+}
+
+// Do not leave already accepted notes blocking a subsequent restart. A note
+// edited again while the service was saving remains an unsaved draft.
+func clearConfirmedTaskNote(a *App, op livePendingTaskOp) {
+	if op.noteKey == "" {
+		return
+	}
+	notes, _ := a.locals["live.task.notes"].(map[string]*ui.Signal[string])
+	if note := notes[op.noteKey]; note != nil && strings.TrimSpace(note.Peek()) == op.noteValue {
+		note.Set("")
+	}
+}
+
 func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
 	notes := a.Local("live.task.notes", func() any {
 		return map[string]*ui.Signal[string]{}
 	}).(map[string]*ui.Signal[string])
-	key := fmt.Sprintf("%s|%s|%d", t.ID, t.State, t.Round)
+	key := liveTaskActionNoteKey(t)
 	sig, ok := notes[key]
 	if !ok || sig == nil {
 		sig = ui.NewSignal("")

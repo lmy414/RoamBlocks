@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,29 @@ import (
 func init() { registerDesktopReleasePage(drawDesktopReleasePage) }
 
 func desktopReleaseVersion(r *desktopupdate.Release) string { return "v" + r.Version }
+
+// A successful rollback retains the newer version as Previous. The API still
+// switches the same slot; the label describes the direction for the user.
+func desktopReleaseRestorable(current, target *desktopupdate.Release) bool {
+	if current == nil || target == nil {
+		return false
+	}
+	from, to := strings.Split(current.Version, "."), strings.Split(target.Version, ".")
+	if len(from) != 3 || len(to) != len(from) {
+		return false
+	}
+	for i := range from {
+		x, err := strconv.Atoi(from[i])
+		y, otherErr := strconv.Atoi(to[i])
+		if err != nil || otherErr != nil {
+			return false
+		}
+		if x != y {
+			return y > x
+		}
+	}
+	return false
+}
 
 // Drawn by the settings route; the lightweight entry uses the same state.
 func drawDesktopReleasePage(a *App) {
@@ -37,10 +61,14 @@ func drawDesktopReleasePage(a *App) {
 					}
 				}
 				if prev := st.status.Previous; prev != nil {
-					kitSectionTitle(light, "上一版本")
+					label, title := "回退到此版本", "上一版本"
+					if desktopReleaseRestorable(st.status.Current, prev) {
+						label, title = "恢复到此版本", "可恢复版本"
+					}
+					kitSectionTitle(light, title)
 					ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true))).Children(func() {
 						desktopReleaseVersionRow(light, prev)
-						desktopReleaseAction(light, kitBtnSecondary, "回退到此版本", st.ready && st.phase == releaseIdle, func() { st.openConfirm(true) })
+						desktopReleaseAction(light, kitBtnSecondary, label, st.ready && st.phase == releaseIdle, func() { st.openConfirm(true) })
 					})
 				}
 			})
@@ -206,6 +234,9 @@ func drawDesktopReleaseOverlays(a *App) {
 				verb, title := "确认重启更新", "重启并更新到 "
 				if st.rollback {
 					verb, title = "确认回退并重启", "重启并回退到 "
+					if desktopReleaseRestorable(st.status.Current, target) {
+						verb, title = "确认恢复并重启", "重启并恢复到 "
+					}
 				}
 				kitHeading(light, title+desktopReleaseVersion(target)+"？")
 				if st.phase >= releaseGuarding {

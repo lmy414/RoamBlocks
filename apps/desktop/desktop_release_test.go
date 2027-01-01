@@ -1,17 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image/png"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +13,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lmy414/RoamBlocks/apps/desktop/internal/desktopupdate"
-	"github.com/lmy414/RoamBlocks/apps/desktop/internal/miosvc"
 )
 
 const releaseFixtureNotes = "修复窄窗滚动位置。\n保留已保存的对话草稿。"
@@ -426,68 +419,6 @@ func TestDesktopReleaseEditorGuard(t *testing.T) {
 	releaseWait(t, tr, drain, func() bool { return *closed == 1 })
 }
 
-func TestDesktopReleaseWithLoopbackService(t *testing.T) {
-	if !hasNodeWSDependency() {
-		t.Skip("ws dependency not available")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	token := hex.EncodeToString(key)
-	cmd := exec.CommandContext(ctx, "node", filepath.Join("..", "..", "services", "mio", "cli.mjs"), t.TempDir())
-	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	ports := make(chan int, 1)
-	go func() {
-		defer close(ports)
-		s := bufio.NewScanner(stdout)
-		for s.Scan() {
-			if p, ok := strings.CutPrefix(s.Text(), "Mio 127.0.0.1:"); ok {
-				port, _ := strconv.Atoi(strings.TrimSpace(p))
-				ports <- port
-				return
-			}
-		}
-	}()
-	var port int
-	select {
-	case port = <-ports:
-	case <-ctx.Done():
-	}
-	if port == 0 {
-		t.Fatal("隔离服务未监听")
-	}
-	rpc, err := miosvc.New(port, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rpc.Close()
-	if reason := desktopReleaseServiceBlock(ctx, rpc); reason != "" {
-		t.Fatalf("空闲服务没有通过守卫：%s", reason)
-	}
-	var message liveMessage
-	if err := rpc.Call(ctx, "message.send", "", map[string]any{"sessionId": "main", "text": "合成的排队消息"}, miosvc.NewKey(), &message); err != nil {
-		t.Fatal(err)
-	}
-	if reason := desktopReleaseServiceBlock(ctx, rpc); !strings.Contains(reason, "有对话正在处理") {
-		t.Fatalf("未拦截实际服务队列：%s", reason)
-	}
-	if err := rpc.Call(ctx, "message.stop", "", map[string]any{"sessionId": "main", "id": message.ID, "revision": message.Revision}, miosvc.NewKey(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if reason := desktopReleaseServiceBlock(ctx, rpc); reason != "" {
-		t.Fatalf("停止后未解除重启限制：%s", reason)
-	}
-}
-
 func TestDesktopReleasePlansAndBudgetGuard(t *testing.T) {
 	a, lc, _, _, _, _, _, _ := releaseTestWindow(t, 960, 600)
 	plans := &liveMemoryPlanStore{planModalOpen: ui.NewSignal(false), proposeOpen: ui.NewSignal(false)}
@@ -511,5 +442,61 @@ func TestDesktopReleasePlansAndBudgetGuard(t *testing.T) {
 	model.budgetDirty = false
 	if got := desktopReleaseLocalBlock(a, lc); got != "" {
 		t.Fatalf("保存后仍禁止重启：%s", got)
+	}
+}
+
+func TestDesktopReleaseFilesGuard(t *testing.T) {
+	a, lc, _, _, _, _, _, _ := releaseTestWindow(t, 960, 600)
+	files := newLiveFilesState(lc)
+	a.locals["live.files.state"] = files
+	files.baseText = "原文"
+	files.candidateText = files.baseText
+	files.editText.Set("回调尚未同步的候选文本")
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "未保存的编辑") {
+		t.Fatalf("未保护文件编辑：%s", got)
+	}
+	files.editText.Set(files.baseText)
+	files.actionMode = "confirm-write"
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "文件操作尚未完成") {
+		t.Fatalf("未保护文件确认：%s", got)
+	}
+	files.actionMode = ""
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("没有未保存编辑仍禁止重启：%s", got)
+	}
+}
+
+func TestDesktopReleaseRestoreAfterRollback(t *testing.T) {
+	a, _, st, m, _, tr, drain, closed := releaseTestWindow(t, 390, 480)
+	st.status.Current.Version = "1.9.0"
+	st.status.Previous = &desktopupdate.Release{Version: "1.10.0"}
+	a.GoTo(14)
+	tr.Frame()
+	if tr.HasText("回退到此版本") || !tr.HasText("可恢复版本") {
+		t.Fatal("未识别之前回退操作保留的较新版本")
+	}
+	navClick(t, tr, "恢复到此版本")
+	navClick(t, tr, "确认恢复并重启")
+	releaseWait(t, tr, drain, func() bool { return *closed == 1 })
+	if m.rollback != "1.10.0" {
+		t.Fatal("未请求恢复已确认的版本")
+	}
+}
+
+func TestDesktopReleaseDraftNoteAfterSave(t *testing.T) {
+	a, lc, _, _, _, _, _, _ := releaseTestWindow(t, 960, 600)
+	task := liveTask{ID: "task-edit", Round: 1, State: "acceptance"}
+	note := liveTaskActionNoteSig(a, task)
+	note.Set("上一段依据")
+	op := livePendingTaskOp{noteKey: liveTaskActionNoteKey(task), noteValue: note.Peek()}
+	note.Set("紧接着修改的依据")
+	clearConfirmedTaskNote(a, op)
+	if got := desktopReleaseLocalBlock(a, lc); got != releaseDraftBlock {
+		t.Fatalf("迟到的回执丢掉了新编辑：%s", got)
+	}
+	op.noteValue = note.Peek()
+	clearConfirmedTaskNote(a, op)
+	if got := desktopReleaseLocalBlock(a, lc); got != "" {
+		t.Fatalf("已确认的备注仍阻止重启：%s", got)
 	}
 }

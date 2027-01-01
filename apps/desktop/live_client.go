@@ -454,7 +454,7 @@ func (lc *liveClient) Call(method, projectID string, params any, key string, don
 		if lc.desktopRestartFence {
 			lc.mu.Unlock()
 			if done != nil {
-				done(nil, errors.New("正在检查是否可以安全重启"))
+				lc.dispatchUI(func() { done(nil, errors.New("正在检查是否可以安全重启")) })
 			}
 			return
 		}

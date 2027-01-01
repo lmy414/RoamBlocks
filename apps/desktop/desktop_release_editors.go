@@ -23,3 +23,15 @@ func (st *liveModelState) desktopRestartBlock() string {
 	}
 	return ""
 }
+
+func (st *liveFilesState) desktopRestartBlock() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.actionBusy || st.actionMode != "" {
+		return "有文件操作尚未完成。请完成或取消后再重启。"
+	}
+	if st.isNewFile || st.editText.Peek() != st.baseText || st.candidateText != st.baseText || st.conflictMsg != "" {
+		return "项目文件有未保存的编辑。请先保存或取消编辑，再重启。"
+	}
+	return ""
+}
