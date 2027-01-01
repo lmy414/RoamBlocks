@@ -85,7 +85,29 @@ func (f *fakeInboxTransport) Call(_ context.Context, method, projectID string, p
 	case "draft.get":
 		return encode(nil)
 	case "notification.inbox":
-		return encode(map[string]any{"items": f.notifications, "next": nil})
+		unreadOnly, _ := p["unread"].(bool)
+		var items []liveServiceNotification
+		for _, n := range f.notifications {
+			if unreadOnly && n.Read {
+				continue
+			}
+			items = append(items, n)
+		}
+		return encode(map[string]any{"items": items, "next": nil})
+	case "notification.list":
+		unreadOnly, _ := p["unread"].(bool)
+		var items []liveServiceNotification
+		for _, n := range f.notifications {
+			if unreadOnly && n.Read {
+				continue
+			}
+			if projectID == "" && n.ProjectID == nil {
+				items = append(items, n)
+			} else if projectID != "" && n.ProjectID != nil && *n.ProjectID == projectID {
+				items = append(items, n)
+			}
+		}
+		return encode(map[string]any{"items": items, "next": nil})
 	case "notification.read":
 		id, _ := p["id"].(string)
 		revF, _ := p["revision"].(float64)
@@ -236,10 +258,11 @@ func setupLiveInboxApp(t *testing.T, tr liveTransport, width, height float32) (*
 		a.View()
 	}, width, height)
 	t.Cleanup(tt.Close)
+	t.Cleanup(func() { lc.SetPostMain(nil) })
 	return a, lc, tt
 }
 
-func waitUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
+func waitInboxUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
 	dl := time.Now().Add(3 * time.Second)
 	for time.Now().Before(dl) {
@@ -259,7 +282,7 @@ func TestLiveInboxNoDemoFallbackOnServiceError(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitUntil(t, tt, "release error displayed", func() bool {
+	waitInboxUntil(t, tt, "release error displayed", func() bool {
 		return tt.HasText("无法读取版本状态（UNAVAILABLE）")
 	})
 
@@ -319,8 +342,8 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	a.GoTo(1)
 	tt.Frame()
 
-	waitUntil(t, tt, "unread notification badge count 2", func() bool {
-		return liveNotificationUnreadCount(a, lc) == 2
+	waitInboxUntil(t, tt, "unread notification badge count 2", func() bool {
+		return st.unreadCount() == 2
 	})
 
 	// Open notification center dialog via the header bell button.
@@ -329,7 +352,7 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	}
 	tt.Frame()
 
-	waitUntil(t, tt, "service notifications rendered", func() bool {
+	waitInboxUntil(t, tt, "service notifications rendered", func() bool {
 		return tt.HasText("实时服务收件箱（notification.inbox）") &&
 			tt.HasText("待审批：授权修复登录竞态")
 	})
@@ -338,9 +361,22 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	if err := tt.Click("标为已读：n-ap-1"); err != nil {
 		t.Fatalf("click mark read: %v", err)
 	}
-	waitUntil(t, tt, "n-ap-1 marked read", func() bool {
-		return liveNotificationUnreadCount(a, lc) == 1
+	waitInboxUntil(t, tt, "n-ap-1 marked read", func() bool {
+		return st.unreadCount() == 1 && tt.HasText("已读")
 	})
+
+	// Read notification remains queryable via the "已读" filter.
+	if err := tt.Click("筛选通知：已读"); err != nil {
+		t.Fatalf("click filter read: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("待审批：授权修复登录竞态") || tt.HasText("任务等待验收：修复登录竞态") {
+		t.Fatalf("expected only read notification under 已读 filter; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("筛选通知：全部"); err != nil {
+		t.Fatalf("click filter all: %v", err)
+	}
+	tt.Frame()
 
 	// Locate approval notification -> navigates to page 14 and focuses ap-task-1.
 	if err := tt.Click("定位通知目标：n-ap-1"); err != nil {
@@ -366,6 +402,35 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	if a.Page() != 11 {
 		t.Fatalf("expected locate task to go to page 11, got %d", a.Page())
 	}
+	// Verify project-scoped notification.list toggle when a project is active.
+	lc.OpenSession("proj-alpha", "main")
+	tt.Frame()
+	if err := tt.Click("通知"); err != nil {
+		t.Fatalf("open notification center for project scope: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("切换通知范围：当前项目"); err != nil {
+		t.Fatalf("click switch to project scope: %v", err)
+	}
+	waitInboxUntil(t, tt, "project notification.list active", func() bool {
+		return tt.HasText("当前项目通知（notification.list · proj-alpha）")
+	})
+	tr.mu.Lock()
+	hasListCall := false
+	for _, c := range tr.calls {
+		if c == "notification.list" {
+			hasListCall = true
+			break
+		}
+	}
+	tr.mu.Unlock()
+	if !hasListCall {
+		t.Fatal("expected notification.list RPC call when switching to project scope")
+	}
+	if err := tt.Click("关闭通知"); err != nil {
+		t.Fatalf("close notification center: %v", err)
+	}
+	tt.Frame()
 }
 
 func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
@@ -375,7 +440,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitUntil(t, tt, "release status v1.0.0 -> v1.1.0 loaded", func() bool {
+	waitInboxUntil(t, tt, "release status v1.0.0 -> v1.1.0 loaded", func() bool {
 		return tt.HasText("可用更新 v1.1.0") && tt.HasText("发起升级请求")
 	})
 
@@ -383,7 +448,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	if err := tt.Click("发起升级请求"); err != nil {
 		t.Fatalf("click request update: %v", err)
 	}
-	waitUntil(t, tt, "pending approval created", func() bool {
+	waitInboxUntil(t, tt, "pending approval created", func() bool {
 		return tt.HasText("升级至 v1.1.0") && tt.HasText("待审批")
 	})
 	if tr.release.Current != "v1.0.0" {
@@ -397,7 +462,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	if err := tt.Click("批准 " + apID); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
-	waitUntil(t, tt, "approval running state", func() bool {
+	waitInboxUntil(t, tt, "approval running state", func() bool {
 		return tt.HasText("受理执行中")
 	})
 	if tr.release.Current != "v1.0.0" {
@@ -413,7 +478,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	tr.mu.Unlock()
 	tr.eventCh <- json.RawMessage(`{"seq":1,"projectId":null,"type":"approval.changed","at":1735689601000,"data":{"id":"` + apID + `"}}`)
 
-	waitUntil(t, tt, "uncertain state and reconcile button", func() bool {
+	waitInboxUntil(t, tt, "uncertain state and reconcile button", func() bool {
 		_, ok := tt.Find("重新核实回执 " + apID)
 		return ok
 	})
@@ -422,7 +487,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	if err := tt.Click("重新核实回执 " + apID); err != nil {
 		t.Fatalf("click reconcile: %v", err)
 	}
-	waitUntil(t, tt, "reconciled to v1.1.0", func() bool {
+	waitInboxUntil(t, tt, "reconciled to v1.1.0", func() bool {
 		return tt.HasText("已是最新 v1.1.0") && tt.HasText("已生效")
 	})
 
@@ -452,7 +517,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	if err := tt.Click("确认发起回退 v1.0.0"); err != nil {
 		t.Fatalf("click confirm rollback: %v", err)
 	}
-	waitUntil(t, tt, "rollback approval created", func() bool {
+	waitInboxUntil(t, tt, "rollback approval created", func() bool {
 		return tt.HasText("回退至 v1.0.0")
 	})
 	tr.mu.Lock()
@@ -461,7 +526,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	if err := tt.Click("拒绝 " + rbID); err != nil {
 		t.Fatalf("click reject rollback: %v", err)
 	}
-	waitUntil(t, tt, "rollback rejected", func() bool {
+	waitInboxUntil(t, tt, "rollback rejected", func() bool {
 		return tt.HasText("已拒绝")
 	})
 	if tr.release.Current != "v1.1.0" {
@@ -487,7 +552,7 @@ func TestLiveInboxNarrowLayout(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitUntil(t, tt, "narrow approvals inline", func() bool {
+	waitInboxUntil(t, tt, "narrow approvals inline", func() bool {
 		_, ok := tt.Find("批准 ap-narrow-1")
 		return tt.HasText("窄窗待批事项") && ok
 	})
@@ -588,7 +653,7 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitUntil(t, tt, "real service release.status v1 -> v2", func() bool {
+	waitInboxUntil(t, tt, "real service release.status v1 -> v2", func() bool {
 		return tt.HasText("可用更新 v2") && tt.HasText("发起升级请求")
 	})
 
@@ -596,11 +661,11 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	if err := tt.Click("发起升级请求"); err != nil {
 		t.Fatalf("click request update: %v", err)
 	}
-	waitUntil(t, tt, "real approval & notification created", func() bool {
+	waitInboxUntil(t, tt, "real approval & notification created", func() bool {
 		st.mu.Lock()
 		ok := len(st.approvals) == 1 && st.approvals[0].State == "pending"
 		st.mu.Unlock()
-		return ok && liveNotificationUnreadCount(a, lc) >= 1
+		return ok && st.unreadCount() >= 1
 	})
 
 	st.mu.Lock()
@@ -611,7 +676,7 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	if err := tt.Click("批准 " + apID); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
-	waitUntil(t, tt, "approval reaches uncertain awaiting receipt", func() bool {
+	waitInboxUntil(t, tt, "approval reaches uncertain awaiting receipt", func() bool {
 		_, ok := tt.Find("重新核实回执 " + apID)
 		return ok
 	})
@@ -631,7 +696,7 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	if err := tt.Click("重新核实回执 " + apID); err != nil {
 		t.Fatalf("click reconcile: %v", err)
 	}
-	waitUntil(t, tt, "real service reconciled to v2", func() bool {
+	waitInboxUntil(t, tt, "real service reconciled to v2", func() bool {
 		return tt.HasText("已是最新 v2") && tt.HasText("已生效")
 	})
 }
@@ -697,7 +762,7 @@ func TestLiveInboxCapture(t *testing.T) {
 	t.Cleanup(st.Close)
 	lc.Refresh()
 
-	waitUntil(t, tt, "capture view ready", func() bool {
+	waitInboxUntil(t, tt, "capture view ready", func() bool {
 		_, ok := tt.Find("重新核实回执 ap-rel-220")
 		return tt.HasText("可用更新 0.3.20") && ok && tt.HasText("授权执行：补齐收件箱回执校验")
 	})

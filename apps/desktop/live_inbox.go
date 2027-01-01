@@ -76,6 +76,8 @@ type liveInboxState struct {
 	notifLoading    bool
 	notifLoaded     bool
 	notifError      string
+	notifFilter     string // "", "unread", "read"
+	notifScope      string // "", "project"
 	readAllInFlight bool
 
 	approvals       []liveServiceApproval
@@ -271,6 +273,46 @@ func (st *liveInboxState) refreshAll(lc *liveClient) {
 	st.refreshRelease(lc)
 }
 
+func (st *liveInboxState) unreadCount() int {
+	if st == nil {
+		return 0
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := 0
+	for _, item := range st.notifications {
+		if !item.Read {
+			n++
+		}
+	}
+	return n
+}
+
+func (st *liveInboxState) setNotifFilter(filter string) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.notifFilter = filter
+	st.mu.Unlock()
+	st.bump()
+}
+
+func (st *liveInboxState) setNotifScope(lc *liveClient, scope string) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.notifScope == scope {
+		st.mu.Unlock()
+		return
+	}
+	st.notifScope = scope
+	st.mu.Unlock()
+	st.bump()
+	st.refreshNotifications(lc)
+}
+
 func (st *liveInboxState) refreshNotifications(lc *liveClient) {
 	if st == nil || lc == nil {
 		return
@@ -281,44 +323,74 @@ func (st *liveInboxState) refreshNotifications(lc *liveClient) {
 		return
 	}
 	st.notifLoading = true
+	scope := st.notifScope
+	projID := lc.ProjectID()
 	st.mu.Unlock()
 
-	lc.Call("notification.inbox", "", map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
-		st.mu.Lock()
-		st.notifLoading = false
-		st.notifLoaded = true
-		if err != nil {
-			st.notifError = liveErrorText(err)
+	method := "notification.inbox"
+	callProj := ""
+	if scope == "project" && projID != "" {
+		method = "notification.list"
+		callProj = projID
+	}
+
+	var all []liveServiceNotification
+	var fetchPage func(after *int64)
+	fetchPage = func(after *int64) {
+		params := map[string]any{"limit": 100}
+		if after != nil {
+			params["after"] = *after
+		}
+		lc.Call(method, callProj, params, "", func(raw json.RawMessage, err error) {
+			if err != nil {
+				st.mu.Lock()
+				st.notifLoading = false
+				st.notifLoaded = true
+				st.notifError = liveErrorText(err)
+				st.mu.Unlock()
+				st.bump()
+				return
+			}
+			var res struct {
+				Items []liveServiceNotification `json:"items"`
+				Next  *int64                    `json:"next"`
+			}
+			if uerr := json.Unmarshal(raw, &res); uerr != nil {
+				st.mu.Lock()
+				st.notifLoading = false
+				st.notifLoaded = true
+				st.notifError = uerr.Error()
+				st.mu.Unlock()
+				st.bump()
+				return
+			}
+			all = append(all, res.Items...)
+			if res.Next != nil && len(res.Items) > 0 && len(all) < 500 {
+				fetchPage(res.Next)
+				return
+			}
+			sort.SliceStable(all, func(i, j int) bool {
+				if all[i].Read != all[j].Read {
+					return !all[i].Read
+				}
+				if all[i].UpdatedAt != all[j].UpdatedAt {
+					return all[i].UpdatedAt > all[j].UpdatedAt
+				}
+				if all[i].CreatedAt != all[j].CreatedAt {
+					return all[i].CreatedAt > all[j].CreatedAt
+				}
+				return all[i].ID < all[j].ID
+			})
+			st.mu.Lock()
+			st.notifLoading = false
+			st.notifLoaded = true
+			st.notifications = all
+			st.notifError = ""
 			st.mu.Unlock()
 			st.bump()
-			return
-		}
-		var res struct {
-			Items []liveServiceNotification `json:"items"`
-		}
-		if uerr := json.Unmarshal(raw, &res); uerr != nil {
-			st.notifError = uerr.Error()
-			st.mu.Unlock()
-			st.bump()
-			return
-		}
-		sort.SliceStable(res.Items, func(i, j int) bool {
-			if res.Items[i].Read != res.Items[j].Read {
-				return !res.Items[i].Read
-			}
-			if res.Items[i].UpdatedAt != res.Items[j].UpdatedAt {
-				return res.Items[i].UpdatedAt > res.Items[j].UpdatedAt
-			}
-			if res.Items[i].CreatedAt != res.Items[j].CreatedAt {
-				return res.Items[i].CreatedAt > res.Items[j].CreatedAt
-			}
-			return res.Items[i].ID < res.Items[j].ID
 		})
-		st.notifications = res.Items
-		st.notifError = ""
-		st.mu.Unlock()
-		st.bump()
-	})
+	}
+	fetchPage(nil)
 }
 
 func (st *liveInboxState) refreshApprovals(lc *liveClient) {
@@ -838,14 +910,34 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 	notifs := append([]liveServiceNotification(nil), st.notifications...)
 	approvals := append([]liveServiceApproval(nil), st.approvals...)
 	notifErr := st.notifError
+	notifFilter := st.notifFilter
+	notifScope := st.notifScope
 	loading := st.notifLoading && !st.notifLoaded
 	readAllBusy := st.readAllInFlight
 	st.mu.Unlock()
 
 	unreadCount := 0
+	readCount := 0
 	for _, n := range notifs {
-		if !n.Read {
+		if n.Read {
+			readCount++
+		} else {
 			unreadCount++
+		}
+	}
+	var visibleNotifs []liveServiceNotification
+	for _, n := range notifs {
+		switch notifFilter {
+		case "unread":
+			if !n.Read {
+				visibleNotifs = append(visibleNotifs, n)
+			}
+		case "read":
+			if n.Read {
+				visibleNotifs = append(visibleNotifs, n)
+			}
+		default:
+			visibleNotifs = append(visibleNotifs, n)
 		}
 	}
 	pendingApprovals := 0
@@ -854,6 +946,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 			pendingApprovals++
 		}
 	}
+	projID := lc.ProjectID()
 
 	// Header
 	ui.Column().Style(s.Of(
@@ -887,13 +980,47 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 			})
 			closeBtn.Children(func() { icon("x", 14, p.Muted) })
 		})
-		ui.Text(fmt.Sprintf("未读 %d · 待批 %d · 共 %d 条", unreadCount, pendingApprovals, len(notifs))).Style(s.Of(
+		ui.Text(fmt.Sprintf("未读 %d · 已读 %d · 待批 %d · 共 %d 条", unreadCount, readCount, pendingApprovals, len(notifs))).Style(s.Of(
 			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.FontWeight(s.Medium), s.TextColor(p.Muted), s.FontFeatures("tnum"),
 		))
-		ui.Text("实时服务收件箱（notification.inbox）").Style(s.Of(
+		scopeLabel := "实时服务收件箱（notification.inbox）"
+		if notifScope == "project" && projID != "" {
+			scopeLabel = "当前项目通知（notification.list · " + projID + "）"
+		}
+		ui.Text(scopeLabel).Style(s.Of(
 			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 		))
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Wrap(true),
+		)).Children(func() {
+			filterBtn := func(key, text string) {
+				kind := kitBtnGhost
+				if notifFilter == key {
+					kind = kitBtnSecondary
+				}
+				kitButtonWith(light, kind, "筛选通知："+text, func() {
+					st.setNotifFilter(key)
+				}, func() { ui.Text(text) }).Style(s.Height(24), s.Padding(0, 8), s.FontSize(kitFont(kitSizeCaption)))
+			}
+			filterBtn("", "全部")
+			filterBtn("unread", "未读")
+			filterBtn("read", "已读")
+			if projID != "" {
+				ui.Spacer()
+				scopeText := "当前项目"
+				nextScope := "project"
+				kind := kitBtnGhost
+				if notifScope == "project" {
+					scopeText = "全部收件箱"
+					nextScope = ""
+					kind = kitBtnSecondary
+				}
+				kitButtonWith(light, kind, "切换通知范围："+scopeText, func() {
+					st.setNotifScope(lc, nextScope)
+				}, func() { ui.Text(scopeText) }).Style(s.Height(24), s.Padding(0, 8), s.FontSize(kitFont(kitSizeCaption)))
+			}
+		})
 	})
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Line))
 
@@ -920,20 +1047,26 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 				))
 				return
 			}
-			if len(notifs) == 0 {
+			if len(visibleNotifs) == 0 {
 				ui.Column().Style(s.Of(
 					s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 12), s.Gap(6),
 				)).Children(func() {
 					ui.Text(notificationEmptyTitle).Style(s.Of(
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Muted),
 					))
-					ui.Text("当前服务收件箱没有通知记录。").Style(s.Of(
+					emptyHint := "当前服务收件箱没有通知记录。"
+					if len(notifs) > 0 && notifFilter == "unread" {
+						emptyHint = "当前没有未读通知，可切换「已读」或「全部」查看。"
+					} else if len(notifs) > 0 && notifFilter == "read" {
+						emptyHint = "当前没有已读通知。"
+					}
+					ui.Text(emptyHint).Style(s.Of(
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
 					))
 				})
 				return
 			}
-			for _, n := range notifs {
+			for _, n := range visibleNotifs {
 				liveNotificationRow(a, lc, st, c, light, p, n)
 			}
 		})

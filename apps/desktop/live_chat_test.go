@@ -593,3 +593,89 @@ func TestLiveWithRealNodeService(t *testing.T) {
 	})
 	_ = fmt.Sprintf("verified real node service on port %d", port)
 }
+
+func TestLiveSendButtonSurvivesMidPressDraftFlush(t *testing.T) {
+	a := NewApp()
+	appearanceFor(a).SetZoomPercent(125)
+	defer appearanceFor(a).SetZoomPercent(100)
+	ft := newFakeLiveTransport()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+	lc.SetPostMain(func(fn func()) { fn() })
+
+	lc.Refresh()
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if lc.Snapshot().Status.ContractLoaded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer func() {
+		_ = lc.Close()
+		tt.Close()
+	}()
+
+	if err := tt.Click("消息"); err != nil {
+		t.Fatalf("click 消息: %v", err)
+	}
+	tt.Type("hello mid-press")
+	tt.Frame()
+
+	r, ok := tt.Find("发送")
+	if !ok {
+		t.Fatal("发送 button not found")
+	}
+	center := r.Center()
+	tt.MoveTo(center)
+	tt.PressButton(center, 0, 1)
+
+	// Simulate 350ms draft.save receipt arriving between WM_LBUTTONDOWN and WM_LBUTTONUP.
+	lc.flushDraft("", "main")
+	tt.Frame()
+
+	tt.ReleaseButton(center, 0)
+	tt.Frame()
+
+	dl = time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if len(lc.Snapshot().Messages) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(lc.Snapshot().Messages) != 1 || lc.Snapshot().Messages[0].Text != "hello mid-press" {
+		t.Fatalf("expected message.send to succeed after mid-press draft flush, got %+v", lc.Snapshot().Messages)
+	}
+
+	// Also verify queued message action button ("取消排队") survives mid-press bumpUI().
+	tt.Frame()
+	cancelRect, ok := tt.Find("取消排队")
+	if !ok {
+		t.Fatal("取消排队 button not found")
+	}
+	cCenter := cancelRect.Center()
+	tt.MoveTo(cCenter)
+	tt.PressButton(cCenter, 0, 1)
+	lc.bumpUI()
+	tt.Frame()
+	tt.ReleaseButton(cCenter, 0)
+	tt.Frame()
+
+	ft.mu.Lock()
+	var sawStop bool
+	for _, c := range ft.calls {
+		if c == "message.stop" {
+			sawStop = true
+			break
+		}
+	}
+	ft.mu.Unlock()
+	if !sawStop {
+		t.Fatal("expected message.stop to fire when 取消排队 clicked across mid-press bumpUI")
+	}
+	// Wait briefly for the async StopMessage callback to settle before closing Tester.
+	time.Sleep(20 * time.Millisecond)
+}
