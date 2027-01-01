@@ -27,6 +27,15 @@ const FORBIDDEN_PATHS = [
 	{ name: '本地设置文件', re: /\.local$/ },
 ];
 
+const DRIVE_PREFIX = String.raw`(?:[A-Za-z]:(?:\\\\|[\\/])|\/[A-Za-z]\/)`;
+const SEP = String.raw`(?:\\\\|[\\/])`;
+
+function localPathRule(name, buildBody) {
+	const unquoted = `(?<![A-Za-z0-9._/-])${DRIVE_PREFIX}${buildBody(String.raw`\s`)}`;
+	const quoted = `(?<=['"\`])${DRIVE_PREFIX}${buildBody(String.raw`\r\n`)}`;
+	return { name, re: new RegExp(`(?:${quoted}|${unquoted})`, 'i') };
+}
+
 // 内容规则：每一项返回命中的位置。
 const CONTENT_RULES = [
 	{ name: 'GitHub 令牌', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
@@ -43,15 +52,16 @@ const CONTENT_RULES = [
 	// 本机用户名会随路径泄出去。占位写法（<用户名>）不算。
 	{ name: '本机用户目录路径', re: /(?<![A-Za-z0-9._/-])(?:[A-Za-z]:[\\/]Users[\\/]|\/(?:Users|home)\/)[^\s\\/'"<>)]+/i },
 	// Windows 临时目录常含本机用户或编号子目录；保留环境变量、相对路径与脱敏占位。
-	{
-		name: '本机临时目录路径',
-		re: /(?<![A-Za-z0-9._/-])(?:[A-Za-z]:(?:\\\\|[\\/])|\/[A-Za-z]\/)Temp(?:\\\\|[\\/])(?!\.{2,}(?:\\\\|[\\/]))[^\s\\/'"<>)$%{}…]+(?:\\\\|[\\/])[^\s\\/'"<>)]+/i,
-	},
+	localPathRule(
+		'本机临时目录路径',
+		(ws) => String.raw`Temp${SEP}(?!\.{2,}${SEP})[^${ws}\\/'"\`<>)$%{}…]+${SEP}[^${ws}\\/'"\`<>)]+`,
+	),
 	// 任意工程绝对路径下的 .local/.../node_modules 会暴露本机工作区布局；保留相对路径、环境变量与脱敏占位。
-	{
-		name: '本机工程私有依赖绝对路径',
-		re: /(?<![A-Za-z0-9._/-])(?:[A-Za-z]:(?:\\\\|[\\/])|\/[A-Za-z]\/)(?:(?!\.{2,}(?:\\\\|[\\/]))[^\s\\/'"<>)$%{}…]+(?:\\\\|[\\/]))*\.local(?:\\\\|[\\/])(?:[^\s\\/'"<>)]+(?:\\\\|[\\/]))*node_modules(?=$|[\s\\/'"<>).,;:])/i,
-	},
+	localPathRule(
+		'本机工程私有依赖绝对路径',
+		(ws) =>
+			String.raw`(?:(?!\.{2,}${SEP})[^${ws}\\/'"\`<>)$%{}…]+${SEP})*\.local${SEP}(?:[^${ws}\\/'"\`<>)]+${SEP})*node_modules(?=$|[\s\\/'"\`<>).,;:])`,
+	),
 ];
 
 // 形如 password = "…" 的赋值。占位值不算。

@@ -76,6 +76,8 @@ test('local temp and project dependency absolute path rules catch variants witho
 		'$REPO_ROOT' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules',
 		'E:' + '/' + '<workspace>' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules',
 		'E:' + '/' + '...' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules',
+		'"' + 'D:' + '\\' + 'Temp' + '\\' + '<用户名>' + '\\' + 'sub dir' + '"',
+		'"' + 'E:' + '/' + '<my workspace>' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules' + '"',
 		'https://example.com/c/Temp/alice/sub',
 	].join('\n');
 
@@ -85,19 +87,23 @@ test('local temp and project dependency absolute path rules catch variants witho
 	check('staged', 0);
 	check('all', 0);
 
-	// Positive examples: forward slash, backslash, escaped backslash, and Git Bash drive forms.
+	// Positive examples: forward slash, backslash, escaped backslash, Git Bash, and quoted spaces.
 	// Constructed dynamically so this test file itself stays clean under `guard.mjs all`.
 	const tempVariants = [
 		'C:' + '/' + 'Temp' + '/' + 'alice' + '/' + 'go-build123' + '/' + 'app.test.exe',
 		'D:' + '\\' + 'Temp' + '\\' + 'bob' + '\\' + 'go-build456' + '\\' + 'app.test.exe',
 		'E:' + '\\\\' + 'Temp' + '\\\\' + 'u1001' + '\\\\' + 'sub' + '\\\\' + 'bin.exe',
 		'/' + 'e' + '/' + 'Temp' + '/' + 'u1001' + '/' + 'sub' + '/' + 'bin.exe',
+		'"' + 'C:' + '\\' + 'Temp' + '\\' + 'my user' + '\\' + 'sub dir' + '\\' + 'app.test.exe' + '"',
+		"'" + 'E:' + '/' + 'Temp' + '/' + 'u1001' + '/' + 'sub dir' + '/' + 'app.test.exe' + "'",
 	];
 	const depVariants = [
 		'D:' + '/' + 'proj' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules' + '/' + 'ws',
 		'E:' + '\\' + 'work' + '\\' + 'repo' + '\\' + '.local' + '\\' + 'roam' + '\\' + 'node_modules',
 		'E:' + '\\\\' + 'work' + '\\\\' + 'repo' + '\\\\' + '.local' + '\\\\' + 'roam' + '\\\\' + 'node_modules',
 		'/' + 'e' + '/' + 'work' + '/' + 'repo' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules',
+		'"' + 'E:' + '\\' + 'My Workbench' + '\\' + 'My Repo' + '\\' + '.local' + '\\' + 'roam' + '\\' + 'node_modules' + '"',
+		'`' + '/' + 'e' + '/' + 'My Workbench' + '/' + 'My Repo' + '/' + '.local' + '/' + 'roam' + '/' + 'node_modules' + '`',
 	];
 
 	for (const sample of tempVariants) {
