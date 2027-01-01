@@ -72,6 +72,9 @@ func notificationBellCount(a *App) int {
 	if a == nil {
 		return 0
 	}
+	if lc := liveFor(a); lc != nil {
+		return liveNotificationUnreadCount(a, lc)
+	}
 	c := notificationCenterFor(a)
 	_ = c.Version().Get()
 	_ = a.DemoVersion().Get()
@@ -174,6 +177,10 @@ func notificationDialog(a *App, light bool) {
 			s.Font(kitFontSans),
 		))
 		ui.Dynamic(func() {
+			if lc := liveFor(a); lc != nil {
+				liveNotificationDialogContent(a, lc, c, light, p)
+				return
+			}
 			_ = c.Version().Get()
 			_ = a.DemoVersion().Get()
 			_ = connectionStoreFor(a).Version().Get()

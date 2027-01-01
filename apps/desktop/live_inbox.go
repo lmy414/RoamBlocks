@@ -1,0 +1,1704 @@
+package main
+
+// #220 · 实时模式第 14 页（更新与审批队列）与通知中心接线.
+//
+// 连接本机 services/mio 的 notification.*、approval.* 与 release.* 接口，
+// 沿用 v12 深色页面与右侧「待批事项」面板风格，严格以服务返回值为准，
+// 区分请求受理（pending/running）与实际生效（approved/failed/uncertain），
+// 绝不混入演示数据或触碰正式安装。
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/lmy414/RoamBlocks/apps/desktop/internal/miosvc"
+)
+
+func init() {
+	registerLivePage(p14Page, liveInboxDraw)
+	registerLivePagePanel(p14Page, liveInboxPanelDraw)
+}
+
+type liveServiceNotification struct {
+	ID        string  `json:"id"`
+	ProjectID *string `json:"projectId"`
+	Revision  int64   `json:"revision"`
+	CreatedAt int64   `json:"createdAt"`
+	UpdatedAt int64   `json:"updatedAt"`
+	Kind      string  `json:"kind"`
+	Target    string  `json:"target"`
+	Text      string  `json:"text"`
+	Read      bool    `json:"read"`
+}
+
+type liveServiceApproval struct {
+	ID           string  `json:"id"`
+	ProjectID    *string `json:"projectId"`
+	Revision     int64   `json:"revision"`
+	CreatedAt    int64   `json:"createdAt"`
+	UpdatedAt    int64   `json:"updatedAt"`
+	Kind         string  `json:"kind"`
+	Target       string  `json:"target"`
+	Title        string  `json:"title"`
+	State        string  `json:"state"`
+	Reason       *string `json:"reason"`
+	ExpiresAt    int64   `json:"expiresAt"`
+	Original     *string `json:"original"`
+	GrantVersion int64   `json:"grantVersion"`
+}
+
+type liveReleaseStatus struct {
+	Current  string  `json:"current"`
+	Previous *string `json:"previous"`
+	Next     *string `json:"next"`
+}
+
+type liveInboxState struct {
+	mu    sync.Mutex
+	app   *App
+	lc    *liveClient
+	unsub func()
+
+	rev               *ui.Signal[uint64]
+	confirm           map[string]*ui.Signal[bool]
+	focusApprovalID   *ui.Signal[string]
+	revealApprovalSeq *ui.Signal[uint64]
+	revealApprovalID  string
+	revealedApproval  uint64
+
+	notifications   []liveServiceNotification
+	notifLoading    bool
+	notifLoaded     bool
+	notifError      string
+	readAllInFlight bool
+
+	approvals       []liveServiceApproval
+	approvalLoading bool
+	approvalLoaded  bool
+	approvalError   string
+
+	release          *liveReleaseStatus
+	releaseLoading   bool
+	releaseLoaded    bool
+	releaseError     string
+	releaseErrorCode string
+
+	actionInFlight bool
+	actionError    string
+	actionNotice   string
+
+	lastLocatedKind    string
+	lastLocatedTarget  string
+	lastLocatedProject string
+	lastRefreshProj    string
+}
+
+func liveInboxStateFor(a *App, lc *liveClient) *liveInboxState {
+	if a == nil {
+		return nil
+	}
+	st := a.Local("live.inbox", func() any {
+		return &liveInboxState{
+			app:               a,
+			rev:               ui.NewSignal(uint64(0)),
+			confirm:           map[string]*ui.Signal[bool]{},
+			focusApprovalID:   ui.NewSignal(""),
+			revealApprovalSeq: ui.NewSignal(uint64(0)),
+		}
+	}).(*liveInboxState)
+	st.bindClient(lc)
+	return st
+}
+
+func (st *liveInboxState) bindClient(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.lc == lc && st.unsub != nil {
+		st.mu.Unlock()
+		return
+	}
+	oldUnsub := st.unsub
+	st.lc = lc
+	st.unsub = nil
+	st.mu.Unlock()
+
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+	unsub := lc.SubscribeEvents(func(raw json.RawMessage) {
+		st.handleEvent(lc, raw)
+	})
+	st.mu.Lock()
+	if st.lc == lc {
+		st.unsub = unsub
+		unsub = nil
+	}
+	st.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (st *liveInboxState) Close() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	unsub := st.unsub
+	st.unsub = nil
+	st.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (st *liveInboxState) bump() {
+	if st == nil || st.rev == nil {
+		return
+	}
+	st.rev.Set(st.rev.Peek() + 1)
+}
+
+func (st *liveInboxState) Watch() uint64 {
+	if st == nil {
+		return 0
+	}
+	if st.rev != nil {
+		_ = st.rev.Get()
+	}
+	if st.focusApprovalID != nil {
+		_ = st.focusApprovalID.Get()
+	}
+	if st.revealApprovalSeq != nil {
+		_ = st.revealApprovalSeq.Get()
+	}
+	return 0
+}
+
+func (st *liveInboxState) confirmFor(version string) *ui.Signal[bool] {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.confirm == nil {
+		st.confirm = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := st.confirm[version]
+	if !ok {
+		sig = ui.NewSignal(false)
+		st.confirm[version] = sig
+	}
+	return sig
+}
+
+func (st *liveInboxState) focusApproval(approvalID string) {
+	if st == nil || strings.TrimSpace(approvalID) == "" {
+		return
+	}
+	st.focusApprovalID.Set(approvalID)
+	st.revealApprovalID = approvalID
+	st.revealApprovalSeq.Set(st.revealApprovalSeq.Peek() + 1)
+}
+
+func (st *liveInboxState) revealPending(approvalID string) bool {
+	if st == nil || st.revealApprovalSeq == nil || st.revealApprovalID == "" || st.revealApprovalID != approvalID {
+		return false
+	}
+	seq := st.revealApprovalSeq.Peek()
+	if seq == 0 || seq == st.revealedApproval {
+		return false
+	}
+	st.revealedApproval = seq
+	return true
+}
+
+func (st *liveInboxState) handleEvent(lc *liveClient, raw json.RawMessage) {
+	var ev liveEventEnvelope
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return
+	}
+	switch ev.Type {
+	case "notification.created", "notification.changed":
+		st.refreshNotifications(lc)
+	case "approval.created", "approval.changed":
+		st.refreshApprovals(lc)
+		st.refreshRelease(lc)
+	case "task.created", "task.changed", "project.changed":
+		st.refreshNotifications(lc)
+		st.refreshApprovals(lc)
+	}
+}
+
+func (st *liveInboxState) ensureNotificationsLoaded(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	need := !st.notifLoaded && !st.notifLoading
+	st.mu.Unlock()
+	if need {
+		st.refreshNotifications(lc)
+	}
+}
+
+func (st *liveInboxState) ensurePage14Loaded(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	proj := lc.ProjectID()
+	st.mu.Lock()
+	needApproval := (!st.approvalLoaded || st.lastRefreshProj != proj) && !st.approvalLoading
+	needRelease := !st.releaseLoaded && !st.releaseLoading
+	st.lastRefreshProj = proj
+	st.mu.Unlock()
+	if needApproval {
+		st.refreshApprovals(lc)
+	}
+	if needRelease {
+		st.refreshRelease(lc)
+	}
+}
+
+func (st *liveInboxState) refreshAll(lc *liveClient) {
+	st.refreshNotifications(lc)
+	st.refreshApprovals(lc)
+	st.refreshRelease(lc)
+}
+
+func (st *liveInboxState) refreshNotifications(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.notifLoading {
+		st.mu.Unlock()
+		return
+	}
+	st.notifLoading = true
+	st.mu.Unlock()
+
+	lc.Call("notification.inbox", "", map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		st.notifLoading = false
+		st.notifLoaded = true
+		if err != nil {
+			st.notifError = liveErrorText(err)
+			st.mu.Unlock()
+			st.bump()
+			return
+		}
+		var res struct {
+			Items []liveServiceNotification `json:"items"`
+		}
+		if uerr := json.Unmarshal(raw, &res); uerr != nil {
+			st.notifError = uerr.Error()
+			st.mu.Unlock()
+			st.bump()
+			return
+		}
+		sort.SliceStable(res.Items, func(i, j int) bool {
+			if res.Items[i].Read != res.Items[j].Read {
+				return !res.Items[i].Read
+			}
+			if res.Items[i].UpdatedAt != res.Items[j].UpdatedAt {
+				return res.Items[i].UpdatedAt > res.Items[j].UpdatedAt
+			}
+			if res.Items[i].CreatedAt != res.Items[j].CreatedAt {
+				return res.Items[i].CreatedAt > res.Items[j].CreatedAt
+			}
+			return res.Items[i].ID < res.Items[j].ID
+		})
+		st.notifications = res.Items
+		st.notifError = ""
+		st.mu.Unlock()
+		st.bump()
+	})
+}
+
+func (st *liveInboxState) refreshApprovals(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.approvalLoading {
+		st.mu.Unlock()
+		return
+	}
+	st.approvalLoading = true
+	projID := lc.ProjectID()
+	st.mu.Unlock()
+
+	var inboxItems []liveServiceApproval
+	var globalItems []liveServiceApproval
+	var projItems []liveServiceApproval
+	var firstErr error
+	pendingCalls := 2
+	if projID != "" {
+		pendingCalls = 3
+	}
+
+	finish := func() {
+		pendingCalls--
+		if pendingCalls > 0 {
+			return
+		}
+		merged := map[string]liveServiceApproval{}
+		addAll := func(items []liveServiceApproval) {
+			for _, item := range items {
+				if prev, ok := merged[item.ID]; !ok || item.Revision >= prev.Revision {
+					merged[item.ID] = item
+				}
+			}
+		}
+		addAll(globalItems)
+		addAll(projItems)
+		addAll(inboxItems)
+
+		list := make([]liveServiceApproval, 0, len(merged))
+		for _, item := range merged {
+			list = append(list, item)
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			ai := liveApprovalPriority(list[i].State)
+			aj := liveApprovalPriority(list[j].State)
+			if ai != aj {
+				return ai < aj
+			}
+			if list[i].UpdatedAt != list[j].UpdatedAt {
+				return list[i].UpdatedAt > list[j].UpdatedAt
+			}
+			if list[i].CreatedAt != list[j].CreatedAt {
+				return list[i].CreatedAt > list[j].CreatedAt
+			}
+			return list[i].ID < list[j].ID
+		})
+
+		st.mu.Lock()
+		st.approvalLoading = false
+		st.approvalLoaded = true
+		if firstErr != nil && len(list) == 0 {
+			st.approvalError = liveErrorText(firstErr)
+		} else {
+			st.approvals = list
+			if firstErr != nil {
+				st.approvalError = liveErrorText(firstErr)
+			} else {
+				st.approvalError = ""
+			}
+		}
+		st.mu.Unlock()
+		st.bump()
+	}
+
+	lc.Call("approval.inbox", "", map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			var res struct {
+				Items []liveServiceApproval `json:"items"`
+			}
+			if uerr := json.Unmarshal(raw, &res); uerr == nil {
+				inboxItems = res.Items
+			} else if firstErr == nil {
+				firstErr = uerr
+			}
+		}
+		finish()
+	})
+
+	lc.Call("approval.list", "", map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			var res struct {
+				Items []liveServiceApproval `json:"items"`
+			}
+			if uerr := json.Unmarshal(raw, &res); uerr == nil {
+				globalItems = res.Items
+			} else if firstErr == nil {
+				firstErr = uerr
+			}
+		}
+		finish()
+	})
+
+	if projID != "" {
+		lc.Call("approval.list", projID, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
+			if err == nil {
+				var res struct {
+					Items []liveServiceApproval `json:"items"`
+				}
+				if uerr := json.Unmarshal(raw, &res); uerr == nil {
+					projItems = res.Items
+				}
+			}
+			finish()
+		})
+	}
+}
+
+func (st *liveInboxState) refreshRelease(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.releaseLoading {
+		st.mu.Unlock()
+		return
+	}
+	st.releaseLoading = true
+	st.mu.Unlock()
+
+	lc.Call("release.status", "", struct{}{}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		st.releaseLoading = false
+		st.releaseLoaded = true
+		if err != nil {
+			st.release = nil
+			st.releaseError = liveErrorText(err)
+			st.releaseErrorCode = miosvc.Code(err)
+			st.mu.Unlock()
+			st.bump()
+			return
+		}
+		var res liveReleaseStatus
+		if uerr := json.Unmarshal(raw, &res); uerr != nil {
+			st.release = nil
+			st.releaseError = uerr.Error()
+			st.releaseErrorCode = ""
+			st.mu.Unlock()
+			st.bump()
+			return
+		}
+		st.release = &res
+		st.releaseError = ""
+		st.releaseErrorCode = ""
+		st.mu.Unlock()
+		st.bump()
+	})
+}
+
+func (st *liveInboxState) markNotificationRead(lc *liveClient, n liveServiceNotification) {
+	if st == nil || lc == nil || n.Read {
+		return
+	}
+	projID := liveDeref(n.ProjectID)
+	params := map[string]any{"id": n.ID, "revision": n.Revision}
+	lc.Call("notification.read", projID, params, lc.NewKey(), func(raw json.RawMessage, err error) {
+		if err != nil {
+			st.mu.Lock()
+			st.notifError = liveErrorText(err)
+			st.mu.Unlock()
+			st.bump()
+			if miosvc.Code(err) == "CONFLICT" {
+				st.refreshNotifications(lc)
+			}
+			return
+		}
+		var updated liveServiceNotification
+		if json.Unmarshal(raw, &updated) == nil && updated.ID != "" {
+			st.mu.Lock()
+			for i := range st.notifications {
+				if st.notifications[i].ID == updated.ID {
+					st.notifications[i] = updated
+					break
+				}
+			}
+			st.notifError = ""
+			st.mu.Unlock()
+			st.bump()
+		}
+		st.refreshNotifications(lc)
+	})
+}
+
+func (st *liveInboxState) markAllNotificationsRead(lc *liveClient) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.readAllInFlight {
+		st.mu.Unlock()
+		return
+	}
+	var unread []liveServiceNotification
+	for _, n := range st.notifications {
+		if !n.Read {
+			unread = append(unread, n)
+		}
+	}
+	if len(unread) == 0 {
+		st.mu.Unlock()
+		return
+	}
+	st.readAllInFlight = true
+	st.mu.Unlock()
+	st.bump()
+
+	remaining := len(unread)
+	for _, n := range unread {
+		projID := liveDeref(n.ProjectID)
+		params := map[string]any{"id": n.ID, "revision": n.Revision}
+		lc.Call("notification.read", projID, params, lc.NewKey(), func(_ json.RawMessage, err error) {
+			if err != nil {
+				st.mu.Lock()
+				st.notifError = liveErrorText(err)
+				st.mu.Unlock()
+			}
+			remaining--
+			if remaining <= 0 {
+				st.mu.Lock()
+				st.readAllInFlight = false
+				st.mu.Unlock()
+				st.refreshNotifications(lc)
+			}
+		})
+	}
+}
+
+func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *NotificationCenter, n liveServiceNotification) {
+	if st == nil || a == nil {
+		return
+	}
+	if c != nil {
+		c.Close()
+	}
+	projID := liveDeref(n.ProjectID)
+	st.mu.Lock()
+	st.lastLocatedKind = n.Kind
+	st.lastLocatedTarget = n.Target
+	st.lastLocatedProject = projID
+	st.mu.Unlock()
+
+	switch n.Kind {
+	case "approval":
+		st.focusApproval(n.Target)
+		if projID != "" && lc != nil {
+			lc.Call("approval.list", projID, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
+				if err == nil {
+					var res struct {
+						Items []liveServiceApproval `json:"items"`
+					}
+					if json.Unmarshal(raw, &res) == nil {
+						st.mergeApprovals(res.Items)
+					}
+				}
+			})
+		}
+		a.GoTo(p14Page)
+	case "task":
+		a.GoTo(11)
+	case "watch", "signal", "node":
+		a.GoTo(16)
+	case "budget":
+		a.GoTo(15)
+	case "plan", "planRun":
+		a.GoTo(6)
+	case "message", "session":
+		if lc != nil && n.Target != "" {
+			lc.OpenSession(projID, n.Target)
+		}
+		a.GoTo(1)
+	default:
+		if projID != "" {
+			a.GoTo(12)
+		} else {
+			a.GoTo(p14Page)
+		}
+	}
+}
+
+func (st *liveInboxState) mergeApprovals(items []liveServiceApproval) {
+	if len(items) == 0 {
+		return
+	}
+	st.mu.Lock()
+	merged := map[string]liveServiceApproval{}
+	for _, item := range st.approvals {
+		merged[item.ID] = item
+	}
+	for _, item := range items {
+		if prev, ok := merged[item.ID]; !ok || item.Revision >= prev.Revision {
+			merged[item.ID] = item
+		}
+	}
+	list := make([]liveServiceApproval, 0, len(merged))
+	for _, item := range merged {
+		list = append(list, item)
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		ai := liveApprovalPriority(list[i].State)
+		aj := liveApprovalPriority(list[j].State)
+		if ai != aj {
+			return ai < aj
+		}
+		if list[i].UpdatedAt != list[j].UpdatedAt {
+			return list[i].UpdatedAt > list[j].UpdatedAt
+		}
+		return list[i].ID < list[j].ID
+	})
+	st.approvals = list
+	st.mu.Unlock()
+	st.bump()
+}
+
+func (st *liveInboxState) requestRelease(lc *liveClient, kind, target string) {
+	if st == nil || lc == nil || target == "" {
+		return
+	}
+	st.mu.Lock()
+	if st.actionInFlight {
+		st.mu.Unlock()
+		return
+	}
+	st.actionInFlight = true
+	st.actionError = ""
+	st.actionNotice = ""
+	st.mu.Unlock()
+	st.bump()
+
+	params := map[string]any{"kind": kind, "target": target}
+	lc.Call("release.request", "", params, lc.NewKey(), func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		st.actionInFlight = false
+		if err != nil {
+			st.actionError = liveErrorText(err)
+			st.mu.Unlock()
+			st.bump()
+			if miosvc.Code(err) == "CONFLICT" {
+				st.refreshAll(lc)
+			}
+			return
+		}
+		var created liveServiceApproval
+		if json.Unmarshal(raw, &created) == nil && created.ID != "" {
+			st.actionNotice = fmt.Sprintf("已发起%s请求（%s），请审批批准或拒绝（请求受理不等于实际生效）", liveReleaseKindLabel(kind), target)
+			st.mu.Unlock()
+			st.mergeApprovals([]liveServiceApproval{created})
+			st.focusApproval(created.ID)
+		} else {
+			st.actionNotice = "已发起版本请求，请查看待批事项"
+			st.mu.Unlock()
+		}
+		st.refreshAll(lc)
+	})
+}
+
+func (st *liveInboxState) decideApproval(lc *liveClient, ap liveServiceApproval, decision string) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.actionInFlight {
+		st.mu.Unlock()
+		return
+	}
+	st.actionInFlight = true
+	st.actionError = ""
+	st.actionNotice = ""
+	st.mu.Unlock()
+	st.bump()
+
+	projID := liveDeref(ap.ProjectID)
+	params := map[string]any{
+		"id":       ap.ID,
+		"revision": ap.Revision,
+		"decision": decision,
+	}
+	lc.Call("approval.decide", projID, params, lc.NewKey(), func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		st.actionInFlight = false
+		if err != nil {
+			st.actionError = liveErrorText(err)
+			st.mu.Unlock()
+			st.bump()
+			if miosvc.Code(err) == "CONFLICT" {
+				st.refreshAll(lc)
+			}
+			return
+		}
+		var updated liveServiceApproval
+		if json.Unmarshal(raw, &updated) == nil && updated.ID != "" {
+			switch decision {
+			case "approve":
+				if updated.Kind == "update" || updated.Kind == "rollback" {
+					switch updated.State {
+					case "running":
+						st.actionNotice = "审批已受理，等待受控版本回执核对（尚未确认生效）"
+					case "approved":
+						st.actionNotice = "版本回执已核实生效：" + updated.Target
+					case "uncertain":
+						st.actionNotice = "回执状态不确定，请重新核实回执"
+					case "failed":
+						st.actionNotice = "版本切换未生效，保留原版本"
+					}
+				} else {
+					st.actionNotice = "已批准：" + updated.Title
+				}
+			case "reject":
+				st.actionNotice = "已拒绝：" + updated.Title
+			case "defer":
+				st.actionNotice = "已延后处理：" + updated.Title
+			}
+			st.mu.Unlock()
+			st.mergeApprovals([]liveServiceApproval{updated})
+		} else {
+			st.mu.Unlock()
+		}
+		st.refreshAll(lc)
+	})
+}
+
+func (st *liveInboxState) reconcileRelease(lc *liveClient, ap liveServiceApproval) {
+	if st == nil || lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.actionInFlight {
+		st.mu.Unlock()
+		return
+	}
+	st.actionInFlight = true
+	st.actionError = ""
+	st.actionNotice = ""
+	st.mu.Unlock()
+	st.bump()
+
+	params := map[string]any{"id": ap.ID, "revision": ap.Revision}
+	lc.Call("release.reconcile", "", params, lc.NewKey(), func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		st.actionInFlight = false
+		if err != nil {
+			st.actionError = liveErrorText(err)
+			st.mu.Unlock()
+			st.bump()
+			if miosvc.Code(err) == "CONFLICT" {
+				st.refreshAll(lc)
+			}
+			return
+		}
+		var updated liveServiceApproval
+		if json.Unmarshal(raw, &updated) == nil && updated.ID != "" {
+			if updated.State == "approved" {
+				st.actionNotice = "回执核实生效：当前版本已切换至 " + updated.Target
+			} else if updated.State == "failed" {
+				st.actionNotice = "回执核实完成：操作未生效，已保留原版本"
+			}
+			st.mu.Unlock()
+			st.mergeApprovals([]liveServiceApproval{updated})
+		} else {
+			st.mu.Unlock()
+		}
+		st.refreshAll(lc)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Notification Center (Live Mode)
+
+func liveNotificationUnreadCount(a *App, lc *liveClient) int {
+	st := liveInboxStateFor(a, lc)
+	if st == nil {
+		return 0
+	}
+	st.Watch()
+	st.ensureNotificationsLoaded(lc)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := 0
+	for _, item := range st.notifications {
+		if !item.Read {
+			n++
+		}
+	}
+	return n
+}
+
+func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter, light bool, p Colors) {
+	st := liveInboxStateFor(a, lc)
+	if st == nil {
+		return
+	}
+	st.Watch()
+	st.ensureNotificationsLoaded(lc)
+	st.ensurePage14Loaded(lc)
+
+	st.mu.Lock()
+	notifs := append([]liveServiceNotification(nil), st.notifications...)
+	approvals := append([]liveServiceApproval(nil), st.approvals...)
+	notifErr := st.notifError
+	loading := st.notifLoading && !st.notifLoaded
+	readAllBusy := st.readAllInFlight
+	st.mu.Unlock()
+
+	unreadCount := 0
+	for _, n := range notifs {
+		if !n.Read {
+			unreadCount++
+		}
+	}
+	pendingApprovals := 0
+	for _, ap := range approvals {
+		if liveApprovalIsPending(ap.State) {
+			pendingApprovals++
+		}
+	}
+
+	// Header
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(14, 16, 12, 16), s.Gap(8),
+	)).Children(func() {
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+		)).Children(func() {
+			icon("activity", 16, p.Muted)
+			ui.Text(notificationTitle).Style(s.Of(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold),
+				s.TextColor(p.Ink), s.NoWrap(true),
+			))
+			ui.Spacer()
+			readAll := kitButtonWith(light, kitBtnGhost, notificationReadAllLabel, func() {
+				st.markAllNotificationsRead(lc)
+			}, func() {
+				ui.Text(notificationReadAllLabel)
+			})
+			readAll.Disabled(unreadCount == 0 || readAllBusy)
+			closeBtn := ui.Button("").Style(s.Of(
+				s.Width(28), s.Height(28), s.Radius(kitRadiusSmall), s.NoShrink(true),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
+				s.Cursor(s.CursorPointer), kitButtonMotion,
+				s.Hover(s.Background(p.Hover())),
+			)).Label(notificationCloseLabel).Focusable().OnClick(func() {
+				if c != nil {
+					c.Close()
+				}
+			})
+			closeBtn.Children(func() { icon("x", 14, p.Muted) })
+		})
+		ui.Text(fmt.Sprintf("未读 %d · 待批 %d · 共 %d 条", unreadCount, pendingApprovals, len(notifs))).Style(s.Of(
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+			s.FontWeight(s.Medium), s.TextColor(p.Muted), s.FontFeatures("tnum"),
+		))
+		ui.Text("实时服务收件箱（notification.inbox）").Style(s.Of(
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+		))
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Line))
+
+	body := ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("通知列表")
+	body.Children(func() {
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill), s.Padding(4, 14, 14, 14), s.Direction(s.Vertical), s.Gap(2),
+		)).Children(func() {
+			if notifErr != "" {
+				ui.Column().Style(kitWellStyle(light), s.Width(s.Fill), s.Padding(8, 10), s.MarginTop(6), s.Gap(4)).Children(func() {
+					ui.Text("通知读取失败：" + notifErr).Style(s.Of(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+						s.TextColor(kitToneText(light, kitToneErr)), s.LineHeight(1.45),
+					))
+					kitButtonWith(light, kitBtnGhost, "重新读取通知", func() {
+						st.refreshNotifications(lc)
+					}, func() { ui.Text("重试") }).Style(s.Height(24), s.Padding(0, 8))
+				})
+			}
+			if loading && len(notifs) == 0 {
+				ui.Text("正在从服务加载通知…").Style(s.Of(
+					s.Width(s.Fill), s.Padding(24, 12), s.Font(kitFontSans),
+					s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+				))
+				return
+			}
+			if len(notifs) == 0 {
+				ui.Column().Style(s.Of(
+					s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 12), s.Gap(6),
+				)).Children(func() {
+					ui.Text(notificationEmptyTitle).Style(s.Of(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(p.Muted),
+					))
+					ui.Text("当前服务收件箱没有通知记录。").Style(s.Of(
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+					))
+				})
+				return
+			}
+			for _, n := range notifs {
+				liveNotificationRow(a, lc, st, c, light, p, n)
+			}
+		})
+	})
+}
+
+func liveNotificationRow(a *App, lc *liveClient, st *liveInboxState, c *NotificationCenter, light bool, p Colors, n liveServiceNotification) {
+	tone := liveNotificationTone(n.Kind)
+	scopeLabel := "全局"
+	if n.ProjectID != nil && *n.ProjectID != "" {
+		scopeLabel = "项目 " + *n.ProjectID
+	}
+	timeStr := liveFormatTime(n.CreatedAt)
+
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Padding(10, 8), s.Direction(s.Vertical), s.Gap(5),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	)).Children(func() {
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		)).Children(func() {
+			if !n.Read {
+				kitDot(light, tone)
+			}
+			kitTag(light, liveNotificationKindLabel(n.Kind))
+			kitTag(light, scopeLabel)
+			ui.Spacer()
+			if timeStr != "" {
+				ui.Text(timeStr).Style(s.Of(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+					s.FontFeatures("tnum"), s.NoWrap(true),
+				))
+			}
+			if n.Read {
+				ui.Text("已读").Style(s.Of(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle), s.NoWrap(true),
+				))
+			}
+		})
+		titleColor := p.Ink
+		if n.Read {
+			titleColor = p.Muted
+		}
+		ui.Text(n.Text).Style(s.Of(
+			s.Width(s.Fill), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
+			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(titleColor),
+		))
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Wrap(true),
+		)).Children(func() {
+			ui.Text("目标：" + n.Target).Style(s.Of(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
+				s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.SingleLine(true), s.Ellipsis("…"),
+			))
+			notificationAction(light, "定位", "定位通知目标："+n.ID, func() {
+				st.locateNotification(a, lc, c, n)
+			})
+			if !n.Read {
+				notificationAction(light, "标为已读", "标为已读："+n.ID, func() {
+					st.markNotificationRead(lc, n)
+				})
+			}
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Page 14 (Live Mode): Updates, Controlled Receipts & Approvals Queue
+
+func liveInboxDraw(a *App) {
+	lc := liveFor(a)
+	if lc == nil {
+		return
+	}
+	st := liveInboxStateFor(a, lc)
+	ui.Dynamic(func() {
+		_ = lc.Watch()
+		st.Watch()
+		st.ensurePage14Loaded(lc)
+		liveInboxMain(a, lc, st)
+	})
+}
+
+func liveInboxPanelDraw(a *App) {
+	lc := liveFor(a)
+	if lc == nil {
+		return
+	}
+	st := liveInboxStateFor(a, lc)
+	ui.Dynamic(func() {
+		_ = lc.Watch()
+		st.Watch()
+		st.ensurePage14Loaded(lc)
+		liveInboxPanel(lc, st)
+	})
+}
+
+func liveInboxMain(a *App, lc *liveClient, st *liveInboxState) {
+	const light = false
+	p := palette(light)
+	narrow := ui.Current().Size().Get().Width <= p14NarrowMax
+
+	st.mu.Lock()
+	rel := st.release
+	relErr := st.releaseError
+	relErrCode := st.releaseErrorCode
+	relLoading := st.releaseLoading && !st.releaseLoaded
+	approvals := append([]liveServiceApproval(nil), st.approvals...)
+	approvalErr := st.approvalError
+	actionBusy := st.actionInFlight
+	actionErr := st.actionError
+	actionNotice := st.actionNotice
+	st.mu.Unlock()
+
+	activeRel := liveActiveReleaseApproval(approvals)
+
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(p.Card),
+	)).Children(func() {
+		liveInboxPageHead(lc, st, light, p, rel, activeRel, actionBusy, narrow)
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.Padding(p14ScrollPadTop, p14HeadPadH, p14ScrollPadBot, p14HeadPadH),
+				s.Direction(s.Vertical), s.Align(s.Center), s.Gap(p14DocGap),
+			).Children(func() {
+				if actionErr != "" {
+					liveInboxBanner(light, p, kitToneErr, "操作未完成："+actionErr, func() {
+						st.refreshAll(lc)
+					})
+				} else if actionNotice != "" {
+					liveInboxBanner(light, p, kitToneLive, actionNotice, nil)
+				}
+
+				if relLoading && rel == nil && relErr == "" {
+					ui.Column().Style(kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth), s.Padding(p14WellPadV, p14WellPadH)).Children(func() {
+						ui.Text("正在从本机服务读取版本状态…").Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+					})
+				} else if relErr != "" {
+					liveInboxReleaseError(lc, st, light, p, relErrCode, relErr)
+				} else if rel != nil {
+					liveInboxReleaseStatusSection(lc, st, light, p, rel, activeRel, actionBusy, narrow)
+				}
+
+				if latestRel := liveLatestReleaseApproval(approvals); latestRel != nil {
+					liveInboxReleaseApprovalWell(lc, st, light, p, rel, *latestRel, actionBusy)
+				}
+
+				if narrow {
+					liveInboxApprovalsSection(lc, st, light, p, approvals, approvalErr, actionBusy)
+				}
+			})
+		})
+	})
+}
+
+func liveInboxPageHead(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, activeRel *liveServiceApproval, actionBusy, narrow bool) {
+	title, sub := liveInboxHeadline(rel, st.releaseError)
+	action := func() {
+		if rel == nil || rel.Next == nil || *rel.Next == "" {
+			kitButtonWith(light, kitBtnSecondary, "刷新状态", func() {
+				st.refreshAll(lc)
+			}, func() {
+				icon("rotate-ccw", 12, p.Muted)
+				ui.Text("刷新状态")
+			}).Style(s.Height(30), s.Padding(0, 12))
+			return
+		}
+		target := *rel.Next
+		if activeRel != nil {
+			label := liveApprovalStateLabel(activeRel.State)
+			btn := kitButtonWith(light, kitBtnSecondary, label, nil, func() {
+				ui.Text(label)
+			}).Style(s.Height(32), s.Padding(0, 14))
+			btn.Disabled(true)
+			return
+		}
+		btn := kitButtonWith(light, kitBtnPrimary, "发起升级请求", func() {
+			st.requestRelease(lc, "update", target)
+		}, func() {
+			icon("download", 13, p.OnAccent())
+			ui.Text("发起升级请求")
+		}).Style(s.Height(32), s.Padding(0, 14))
+		if actionBusy {
+			btn.Disabled(true)
+		}
+	}
+
+	if narrow {
+		ui.Column().Style(
+			s.Width(s.Fill), s.NoShrink(true),
+			s.Padding(p14HeadPadV, p14HeadPadH, p14HeadPadBottom, p14HeadPadH),
+			s.Direction(s.Vertical), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+				s.Gap(12), s.Wrap(true),
+			).Children(func() {
+				p14HeadTitle(light, p, title)
+				action()
+			})
+			ui.Text(sub).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+		})
+		return
+	}
+
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true),
+		s.Padding(p14HeadPadV, p14HeadPadH, p14HeadPadBottom, p14HeadPadH),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(16),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	).Children(func() {
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Baseline), s.Gap(10), s.MinWidth(0)).Children(func() {
+			p14HeadTitle(light, p, title)
+			ui.Text(sub).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+		})
+		action()
+	})
+}
+
+func liveInboxHeadline(rel *liveReleaseStatus, relErr string) (string, string) {
+	if rel != nil {
+		if rel.Next != nil && *rel.Next != "" {
+			return "可用更新 " + *rel.Next, "当前运行 " + rel.Current + " · 受控版本状态来自本机服务"
+		}
+		return "已是最新 " + rel.Current, "当前运行 " + rel.Current + " · 无待升级版本"
+	}
+	if relErr != "" {
+		return p14Title, "版本状态暂不可用 · 仅按服务返回值显示"
+	}
+	return p14Title, "正在核对本机服务版本状态"
+}
+
+func liveInboxBanner(light bool, p Colors, tone kitTone, msg string, onRefresh func()) {
+	ui.Row().Style(
+		kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth),
+		s.Padding(p14WellPadV, p14WellPadH), s.Direction(s.Horizontal),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+	).Children(func() {
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0)).Children(func() {
+			kitDot(light, tone)
+			ui.Text(msg).Style(p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)), s.Grow(1), s.MinWidth(0))
+		})
+		if onRefresh != nil {
+			kitButtonWith(light, kitBtnGhost, "刷新状态", onRefresh, func() {
+				ui.Text("刷新")
+			}).Style(s.Height(24), s.Padding(0, 8))
+		}
+	})
+}
+
+func liveInboxReleaseError(lc *liveClient, st *liveInboxState, light bool, p Colors, code, errText string) {
+	ui.Column().Style(
+		kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth),
+		s.Padding(p14WellPadV, p14WellPadH), s.Direction(s.Vertical), s.Gap(p14WellGap),
+	).Children(func() {
+		title := "无法读取版本状态"
+		if code != "" {
+			title = fmt.Sprintf("无法读取版本状态（%s）", code)
+		}
+		ui.Text(title).Style(p14Type(kitSizeBody, s.Medium, kitToneText(light, kitToneWarn)))
+		ui.Text(errText).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.MarginTop(2)).Children(func() {
+			kitButtonWith(light, kitBtnSecondary, "重新读取版本状态", func() {
+				st.refreshRelease(lc)
+			}, func() {
+				icon("rotate-ccw", 12, p.Muted)
+				ui.Text("重新读取")
+			}).Style(s.Height(26), s.Padding(0, 10))
+		})
+	})
+}
+
+func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, activeRel *liveServiceApproval, actionBusy, narrow bool) {
+	reserve := float32(p14SnapReserve)
+	if narrow {
+		reserve = 0
+	}
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth), s.PaddingBottom(reserve)).Children(func() {
+		p14SectionTitle(light, "受控版本与回执状态")
+
+		// Current version row
+		liveInboxVersionRow(light, p, rel.Current, "当前运行", kitToneText(light, kitToneOK), "服务 release.status 核实当前版本", func() {
+			ui.Text("无需操作").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.NoShrink(true))
+		})
+
+		// Next available version row
+		if rel.Next != nil && *rel.Next != "" {
+			nextVer := *rel.Next
+			liveInboxVersionRow(light, p, nextVer, "可升级", kitToneText(light, kitToneLive), "发起请求后需经批准并核实受控回执才会生效", func() {
+				if activeRel != nil {
+					ui.Text(liveApprovalStateLabel(activeRel.State)).Style(p14Type(kitSizeCaption, s.Regular, p.Muted), s.NoShrink(true))
+					return
+				}
+				btn := kitButtonWith(light, kitBtnSecondary, "发起升级请求 "+nextVer, func() {
+					st.requestRelease(lc, "update", nextVer)
+				}, func() {
+					icon("download", 12, p.Muted)
+					ui.Text("发起升级请求")
+				})
+				if actionBusy {
+					btn.Disabled(true)
+				}
+			})
+		}
+
+		// Previous rollback version row
+		if rel.Previous != nil && *rel.Previous != "" {
+			prevVer := *rel.Previous
+			liveInboxVersionRow(light, p, prevVer, "可回退", p.Muted, "回退需先发起请求并由站长批准后核实回执", func() {
+				if activeRel != nil {
+					ui.Text(liveApprovalStateLabel(activeRel.State)).Style(p14Type(kitSizeCaption, s.Regular, p.Muted), s.NoShrink(true))
+					return
+				}
+				open := st.confirmFor(prevVer)
+				trigger := kitButtonWith(light, kitBtnSecondary, "回退到此版本 "+prevVer, func() {
+					open.Set(!open.Peek())
+				}, func() {
+					icon("rotate-ccw", 12, p.Muted)
+					ui.Text("回退到此版本")
+				}).Expanded(open)
+				if actionBusy {
+					trigger.Disabled(true)
+				}
+				ui.PopoverBase(trigger, open, func(panel ui.Element) {
+					panel.Style(
+						s.Width(p14PopWidth), s.Padding(p14PopPad), s.Direction(s.Vertical), s.Gap(8),
+						s.Radius(p14PopRadius), s.Background(s.Hex(p14PopBackground)),
+						s.BorderWidth(1), s.BorderColor(p.Strong),
+						s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.52)}),
+					)
+					ui.Text("发起回退到 " + prevVer + " 请求？").Style(p14Type(kitSizeBody, s.Medium, p.Ink))
+					ui.Text("仅向本机服务提交受控回退审批请求，批准并核实回执后才会生效。").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+					ui.Row().Style(
+						s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(6), s.MarginTop(4),
+					).Children(func() {
+						kitButton(light, kitBtnSecondary, "取消", func() { open.Set(false) })
+						kitButtonWith(light, kitBtnPrimary, "确认发起回退 "+prevVer, func() {
+							open.Set(false)
+							st.requestRelease(lc, "rollback", prevVer)
+						}, func() { ui.Text("确认发起请求") })
+					})
+				}, p14PopPlacement())
+			})
+		}
+	})
+}
+
+func liveInboxVersionRow(light bool, p Colors, version, tag string, tagColor s.Color, meta string, action func()) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Gap(p14SnapGap), s.Padding(p14ListPadV, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(version).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.NoWrap(true))
+				p14Tag(light, p, tag, tagColor)
+			})
+			if meta != "" {
+				ui.Text(meta).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.MarginTop(3))
+			}
+		})
+		if action != nil {
+			action()
+		}
+	})
+}
+
+func liveInboxReleaseApprovalWell(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, ap liveServiceApproval, actionBusy bool) {
+	tone := liveApprovalStateTone(ap.State)
+	statusText := liveReleasePhaseDetail(rel, ap)
+
+	ui.Column().Style(
+		kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth),
+		s.Padding(p14WellPadV, p14WellPadH), s.Direction(s.Vertical), s.Gap(p14WellGap),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+		).Children(func() {
+			if ap.State == "running" {
+				kitSpinRing()
+			} else {
+				kitDot(light, tone)
+			}
+			ui.Text(ap.Title+" · "+liveApprovalStateLabel(ap.State)).Style(
+				p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)), s.Grow(1), s.MinWidth(0),
+			)
+		})
+		ui.Text(statusText).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+		if ap.Reason != nil && *ap.Reason != "" {
+			ui.Text("服务说明：" + *ap.Reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+		}
+		if ap.State == "uncertain" {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.MarginTop(2)).Children(func() {
+				btn := kitButtonWith(light, kitBtnPrimary, "重新核实回执", func() {
+					st.reconcileRelease(lc, ap)
+				}, func() {
+					icon("rotate-ccw", 12, p.OnAccent())
+					ui.Text("重新核实回执")
+				}).Style(s.Height(28), s.Padding(0, 12))
+				if actionBusy {
+					btn.Disabled(true)
+				}
+			})
+		} else if ap.State == "running" {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.MarginTop(2)).Children(func() {
+				kitButtonWith(light, kitBtnSecondary, "刷新回执", func() {
+					st.refreshAll(lc)
+				}, func() {
+					icon("rotate-ccw", 12, p.Muted)
+					ui.Text("刷新回执")
+				}).Style(s.Height(26), s.Padding(0, 10))
+			})
+		}
+	})
+}
+
+func liveInboxPanel(lc *liveClient, st *liveInboxState) {
+	const light = false
+	p := palette(light)
+
+	st.mu.Lock()
+	approvals := append([]liveServiceApproval(nil), st.approvals...)
+	approvalErr := st.approvalError
+	loading := st.approvalLoading && !st.approvalLoaded
+	actionBusy := st.actionInFlight
+	st.mu.Unlock()
+
+	pending := livePendingApprovalCount(approvals)
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		p14PanelHead(light, p, pending)
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.Padding(p14PaneBodyPadV, p14PaneBodyPadH), s.Direction(s.Vertical), s.Gap(p14PaneGap),
+			).Children(func() {
+				if approvalErr != "" {
+					ui.Text("审批读取失败：" + approvalErr).Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneErr)))
+				}
+				if loading && len(approvals) == 0 {
+					ui.Text("正在加载待批事项…").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(8, 0))
+					return
+				}
+				for _, ap := range approvals {
+					liveInboxApprovalItem(lc, st, light, p, ap, actionBusy)
+				}
+				if len(approvals) == 0 {
+					ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(8, 0))
+				}
+			})
+		})
+	})
+}
+
+func liveInboxApprovalsSection(lc *liveClient, st *liveInboxState, light bool, p Colors, approvals []liveServiceApproval, approvalErr string, actionBusy bool) {
+	pending := livePendingApprovalCount(approvals)
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Gap(8), s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+		).Children(func() {
+			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
+				icon("shield", 14, p.Ink)
+				ui.Text("待批事项").Style(p14Type(kitSizeBody, s.Semibold, p.Ink))
+			})
+			p14PendingBadge(light, p, pending)
+		})
+		if approvalErr != "" {
+			ui.Text("审批读取失败："+approvalErr).Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneErr)), s.Padding(8, 0))
+		}
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			for _, ap := range approvals {
+				liveInboxApprovalItem(lc, st, light, p, ap, actionBusy)
+			}
+			if len(approvals) == 0 {
+				ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(14, 0))
+			}
+		})
+	})
+}
+
+func liveInboxApprovalItem(lc *liveClient, st *liveInboxState, light bool, p Colors, ap liveServiceApproval, actionBusy bool) ui.Element {
+	focused := st != nil && st.focusApprovalID != nil && st.focusApprovalID.Peek() == ap.ID
+	rowStyle := []s.Attr{
+		s.Width(s.Fill), s.Padding(p14ListPadV, 0), s.Direction(s.Vertical), s.Gap(p14SnapItemGap),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	}
+	if focused {
+		rowStyle = append(rowStyle, s.Background(p.Active()))
+	}
+	scopeLabel := "全局"
+	if ap.ProjectID != nil && *ap.ProjectID != "" {
+		scopeLabel = "项目 " + *ap.ProjectID
+	}
+	tone := liveApprovalStateTone(ap.State)
+
+	row := ui.Column().Style(rowStyle...).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		).Children(func() {
+			ui.Text(ap.Title).Style(p14Type(kitSizeBody, s.Medium, p.Ink), s.Grow(1), s.MinWidth(0))
+			ui.Text(liveFormatTime(ap.UpdatedAt)).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.NoShrink(true))
+		})
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+			kitTag(light, liveApprovalKindLabel(ap.Kind))
+			kitTag(light, scopeLabel)
+			p14Tag(light, p, liveApprovalStateLabel(ap.State), kitToneText(light, tone))
+		})
+		detail := "目标：" + ap.Target
+		if ap.Original != nil && *ap.Original != "" {
+			detail = fmt.Sprintf("原版本 %s → 目标 %s", *ap.Original, ap.Target)
+		}
+		if ap.Kind == "task" {
+			detail += fmt.Sprintf(" · 授权版本 v%d", ap.GrantVersion)
+		}
+		ui.Text(detail).Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+		if ap.Reason != nil && *ap.Reason != "" {
+			ui.Text(*ap.Reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+		}
+		ui.Row().Style(
+			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
+			s.Gap(6), s.MarginTop(2), s.Wrap(true),
+		).Children(func() {
+			switch ap.State {
+			case "pending", "deferred":
+				if ap.State == "pending" {
+					deferBtn := kitButtonWith(light, kitBtnGhost, "稍后 "+ap.ID, func() {
+						st.decideApproval(lc, ap, "defer")
+					}, func() { ui.Text("稍后") }).Style(s.Height(28), s.Padding(0, 8))
+					if actionBusy {
+						deferBtn.Disabled(true)
+					}
+				}
+				rejectBtn := kitButtonWith(light, kitBtnSecondary, "拒绝 "+ap.ID, func() {
+					st.decideApproval(lc, ap, "reject")
+				}, func() { ui.Text("拒绝") })
+				approveBtn := kitButtonWith(light, kitBtnPrimary, "批准 "+ap.ID, func() {
+					st.decideApproval(lc, ap, "approve")
+				}, func() { ui.Text("批准") })
+				if actionBusy {
+					rejectBtn.Disabled(true)
+					approveBtn.Disabled(true)
+				}
+			case "uncertain":
+				if ap.Kind == "update" || ap.Kind == "rollback" {
+					btn := kitButtonWith(light, kitBtnPrimary, "重新核实回执 "+ap.ID, func() {
+						st.reconcileRelease(lc, ap)
+					}, func() {
+						icon("rotate-ccw", 12, p.OnAccent())
+						ui.Text("重新核实回执")
+					})
+					if actionBusy {
+						btn.Disabled(true)
+					}
+				} else {
+					ui.Text("状态待核实").Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneWarn)))
+				}
+			case "running":
+				btn := kitButtonWith(light, kitBtnSecondary, "刷新回执 "+ap.ID, func() {
+					st.refreshAll(lc)
+				}, func() { ui.Text("刷新回执") })
+				if actionBusy {
+					btn.Disabled(true)
+				}
+			default:
+				ui.Text(liveApprovalStateLabel(ap.State)).Style(
+					p14Type(kitSizeCaption, s.Medium, kitToneText(light, tone)),
+				)
+			}
+		})
+	})
+	if st != nil && st.revealPending(ap.ID) {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
+	return row
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+func liveDeref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func liveErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func liveFormatTime(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).Local().Format("15:04")
+}
+
+func liveNotificationKindLabel(kind string) string {
+	switch kind {
+	case "approval":
+		return "审批"
+	case "task":
+		return "任务"
+	case "watch", "signal", "node":
+		return "监听"
+	case "budget":
+		return "预算"
+	case "plan", "planRun":
+		return "计划"
+	case "message", "session":
+		return "会话"
+	default:
+		return "通知"
+	}
+}
+
+func liveNotificationTone(kind string) kitTone {
+	switch kind {
+	case "approval":
+		return kitToneWarn
+	case "budget":
+		return kitToneErr
+	case "task":
+		return kitToneLive
+	default:
+		return kitToneNeutral
+	}
+}
+
+func liveReleaseKindLabel(kind string) string {
+	if kind == "rollback" {
+		return "回退"
+	}
+	return "升级"
+}
+
+func liveApprovalKindLabel(kind string) string {
+	switch kind {
+	case "update":
+		return "版本升级"
+	case "rollback":
+		return "版本回退"
+	case "task":
+		return "任务授权"
+	default:
+		return "审批"
+	}
+}
+
+func liveApprovalStateLabel(state string) string {
+	switch state {
+	case "pending":
+		return "待审批"
+	case "deferred":
+		return "已延后"
+	case "running":
+		return "受理执行中"
+	case "uncertain":
+		return "待核实回执"
+	case "approved":
+		return "已生效"
+	case "rejected":
+		return "已拒绝"
+	case "failed":
+		return "切换失败"
+	case "expired":
+		return "已过期"
+	default:
+		return state
+	}
+}
+
+func liveApprovalStateTone(state string) kitTone {
+	switch state {
+	case "pending", "uncertain":
+		return kitToneWarn
+	case "running":
+		return kitToneLive
+	case "approved":
+		return kitToneOK
+	case "rejected", "failed", "expired":
+		return kitToneErr
+	default:
+		return kitToneNeutral
+	}
+}
+
+func liveApprovalIsPending(state string) bool {
+	switch state {
+	case "pending", "deferred", "running", "uncertain":
+		return true
+	}
+	return false
+}
+
+func liveApprovalPriority(state string) int {
+	switch state {
+	case "uncertain":
+		return 0
+	case "pending":
+		return 1
+	case "running":
+		return 2
+	case "deferred":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func livePendingApprovalCount(approvals []liveServiceApproval) int {
+	n := 0
+	for _, ap := range approvals {
+		if liveApprovalIsPending(ap.State) {
+			n++
+		}
+	}
+	return n
+}
+
+func liveActiveReleaseApproval(approvals []liveServiceApproval) *liveServiceApproval {
+	for i := range approvals {
+		ap := approvals[i]
+		if (ap.Kind == "update" || ap.Kind == "rollback") && liveApprovalIsPending(ap.State) {
+			return &ap
+		}
+	}
+	return nil
+}
+
+func liveLatestReleaseApproval(approvals []liveServiceApproval) *liveServiceApproval {
+	for i := range approvals {
+		ap := approvals[i]
+		if ap.Kind == "update" || ap.Kind == "rollback" {
+			return &ap
+		}
+	}
+	return nil
+}
+
+func liveReleasePhaseDetail(rel *liveReleaseStatus, ap liveServiceApproval) string {
+	cur := ""
+	if rel != nil {
+		cur = rel.Current
+	}
+	switch ap.State {
+	case "pending":
+		return "请求已受理，尚未批准；批准前不会改动版本（当前保持 " + cur + "）。"
+	case "deferred":
+		return "审批已延后，尚未执行版本切换（当前保持 " + cur + "）。"
+	case "rejected":
+		return "已拒绝该请求，未执行版本切换（当前保持 " + cur + "）。"
+	case "running":
+		return "审批已受理，正在等待受控版本回执；回执确认前不视为已生效。"
+	case "uncertain":
+		return "回执尚未核实（可能因服务重启或交接中断），请点击「重新核实回执」核对当前版本与原回执。"
+	case "approved":
+		return "已核实受控回执，版本切换实际生效（目标 " + ap.Target + "）。"
+	case "failed":
+		return "受控回执报告切换未生效，当前版本保持 " + cur + "。"
+	case "expired":
+		return "审批请求已过期，未执行版本切换。"
+	default:
+		return ""
+	}
+}

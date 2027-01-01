@@ -417,6 +417,7 @@ func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
 		ui.Row().Style(s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
 		)).Children(func() {
+			notificationBellButton(a, light)
 			statusLabel := "未连接"
 			statusCol := kitToneColor(light, kitToneErr)
 			if snap.Status.Connected && snap.Status.Available {

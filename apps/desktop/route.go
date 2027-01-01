@@ -29,19 +29,21 @@ type pageDef struct {
 // draws. NewApp snapshots the package registry, so an App sees every page
 // registered before it was made.
 type routeTable struct {
-	pages      map[int]pageDef
-	panels     map[int]func(*App)
-	livePages  map[int]func(*App)
-	livePanels map[string]func(*App)
-	shell      func(*App, func())
+	pages          map[int]pageDef
+	panels         map[int]func(*App)
+	livePages      map[int]func(*App)
+	livePanels     map[string]func(*App)
+	livePagePanels map[int]func(*App)
+	shell          func(*App, func())
 }
 
 func newRouteTable() routeTable {
 	return routeTable{
-		pages:      map[int]pageDef{},
-		panels:     map[int]func(*App){},
-		livePages:  map[int]func(*App){},
-		livePanels: map[string]func(*App){},
+		pages:          map[int]pageDef{},
+		panels:         map[int]func(*App){},
+		livePages:      map[int]func(*App){},
+		livePanels:     map[string]func(*App){},
+		livePagePanels: map[int]func(*App){},
 	}
 }
 
@@ -58,6 +60,9 @@ func (r routeTable) clone() routeTable {
 	}
 	for tab, draw := range r.livePanels {
 		out.livePanels[tab] = draw
+	}
+	for id, draw := range r.livePagePanels {
+		out.livePagePanels[id] = draw
 	}
 	out.shell = r.shell
 	return out
@@ -161,6 +166,23 @@ func registerLivePanel(tab string, draw func(*App)) {
 		panic(fmt.Sprintf("desktop: live panel %q is already registered", key))
 	}
 	desktopRegistry.livePanels[key] = draw
+}
+
+// registerLivePagePanel registers the live-mode right-panel draw function for
+// a self-titled page (such as page 14) that does not use the shared tool tabs.
+func registerLivePagePanel(page int, draw func(*App)) {
+	if page <= 0 {
+		panic(fmt.Sprintf("desktop: live page panel id %d must be positive", page))
+	}
+	if draw == nil {
+		panic(fmt.Sprintf("desktop: live page panel %d draw is nil", page))
+	}
+	desktopRegistryMu.Lock()
+	defer desktopRegistryMu.Unlock()
+	if _, exists := desktopRegistry.livePagePanels[page]; exists {
+		panic(fmt.Sprintf("desktop: live page panel %d is already registered", page))
+	}
+	desktopRegistry.livePagePanels[page] = draw
 }
 
 // registerShell registers the optional app shell that wraps every page: shell
@@ -346,7 +368,7 @@ func (a *App) Local(key string, init func() any) any {
 func (a *App) HasPanel() bool {
 	page := a.page.Get()
 	if liveFor(a) != nil {
-		return shellPageHasTools(page)
+		return shellPageHasTools(page) || a.routes.livePagePanels[page] != nil
 	}
 	_, ok := a.routes.panels[page]
 	return ok
@@ -360,6 +382,13 @@ func (a *App) HasPanel() bool {
 func (a *App) DrawPanel() {
 	page := a.page.Peek()
 	if lc := liveFor(a); lc != nil {
+		if !shellPageHasTools(page) {
+			if draw, ok := a.routes.livePagePanels[page]; ok {
+				draw(a)
+				return
+			}
+			return
+		}
 		tab := livePanelKey(lc.ActivePanelTab())
 		if draw, ok := a.routes.livePanels[tab]; ok {
 			draw(a)
