@@ -105,6 +105,8 @@ type desktopReleaseFakeRPC struct {
 	job, task                                       string
 	terminal, browser, imminent, offline, badCursor bool
 	messagePages                                    int
+	editStart, editRelease                          chan struct{}
+	editResult                                      liveTask
 }
 
 func newDesktopReleaseFakeRPC() *desktopReleaseFakeRPC {
@@ -114,6 +116,19 @@ func newDesktopReleaseFakeRPC() *desktopReleaseFakeRPC {
 }
 
 func (r *desktopReleaseFakeRPC) Call(ctx context.Context, method, project string, params any, key string, out any) error {
+	if method == "task.edit" && r.editStart != nil {
+		close(r.editStart)
+		select {
+		case <-r.editRelease:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		b, err := json.Marshal(r.editResult)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, out)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	respond := func(data string) error { return json.Unmarshal([]byte(data), out) }
@@ -485,18 +500,91 @@ func TestDesktopReleaseRestoreAfterRollback(t *testing.T) {
 
 func TestDesktopReleaseDraftNoteAfterSave(t *testing.T) {
 	a, lc, _, _, _, _, _, _ := releaseTestWindow(t, 960, 600)
+	_ = liveTasksFor(a)
 	task := liveTask{ID: "task-edit", Round: 1, State: "acceptance"}
 	note := liveTaskActionNoteSig(a, task)
 	note.Set("上一段依据")
 	op := livePendingTaskOp{noteKey: liveTaskActionNoteKey(task), noteValue: note.Peek()}
 	note.Set("紧接着修改的依据")
 	clearConfirmedTaskNote(a, op)
-	if got := desktopReleaseLocalBlock(a, lc); got != releaseDraftBlock {
+	if got := desktopReleaseLocalBlock(a, lc); !strings.Contains(got, "未提交的任务备注") {
 		t.Fatalf("迟到的回执丢掉了新编辑：%s", got)
 	}
 	op.noteValue = note.Peek()
 	clearConfirmedTaskNote(a, op)
 	if got := desktopReleaseLocalBlock(a, lc); got != "" {
 		t.Fatalf("已确认的备注仍阻止重启：%s", got)
+	}
+}
+
+func TestDesktopReleaseUsesTaskEditGuard(t *testing.T) {
+	for _, changeAgain := range []bool{false, true} {
+		name := "acknowledged edit allows restart"
+		if changeAgain {
+			name = "later draft survives acknowledgement"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, lc, st, m, rpc, tr, drain, closed := releaseTestWindow(t, 1000, 700)
+			tasks := liveTasksFor(a)
+			task := liveTask{ID: "task-edit", ProjectID: "observatory", State: "queued", Revision: 1, Round: 1,
+				Title: "初稿", Text: "正文", Criteria: "条件"}
+			f := liveTaskEditFormFor(a, task)
+			f.open.Set(true)
+			f.title.Set("已改标题")
+			st.latest, st.prepared = m.release, &desktopupdate.Prepared{}
+			st.touch()
+			releasePanelClick(t, tr, false)
+			confirm := func() {
+				navClick(t, tr, "重启更新…")
+				navClick(t, tr, "确认重启更新")
+			}
+			confirm()
+			if !strings.Contains(st.notice, "未保存的任务表单") || *closed != 0 {
+				t.Fatal("未调用任务模块自身的重启门禁")
+			}
+
+			rpc.editStart, rpc.editRelease = make(chan struct{}), make(chan struct{})
+			rpc.editResult = task
+			rpc.editResult.Revision++
+			rpc.editResult.Title = f.title.Peek()
+			input := f.input()
+			tasks.EditTask(task, input[0], input[1], input[2])
+			select {
+			case <-rpc.editStart:
+			case <-time.After(2 * time.Second):
+				t.Fatal("没有发送任务编辑")
+			}
+			if desktopReleaseLocalBlock(a, lc) == "" {
+				t.Fatal("未保护在途任务编辑")
+			}
+			if changeAgain {
+				f.title.Set("另一份未保存的编辑")
+			}
+			close(rpc.editRelease)
+			releaseWait(t, tr, drain, func() bool { return !tasks.Snapshot().OpInFlight && tasks.Snapshot().PendingOp == nil })
+			if changeAgain {
+				if f.title.Peek() != "另一份未保存的编辑" || !strings.Contains(desktopReleaseLocalBlock(a, lc), "未保存的任务表单") {
+					t.Fatal("保存回执不应清掉较新的编辑")
+				}
+				f.reset()
+			}
+			if got := desktopReleaseLocalBlock(a, lc); got != "" {
+				t.Fatalf("已清理的任务编辑仍阻止重启：%s", got)
+			}
+			// Only the independent service ledger can now block or allow restart.
+			rpc.mu.Lock()
+			rpc.task = "queued"
+			rpc.mu.Unlock()
+			confirm()
+			releaseWait(t, tr, drain, func() bool { return strings.Contains(st.notice, "有任务正在排队") })
+			rpc.mu.Lock()
+			rpc.task = "reviewReady"
+			rpc.mu.Unlock()
+			confirm()
+			releaseWait(t, tr, drain, func() bool { return *closed == 1 })
+			if m.switched != 1 {
+				t.Fatal("任务就绪后未提交重启更新")
+			}
+		})
 	}
 }

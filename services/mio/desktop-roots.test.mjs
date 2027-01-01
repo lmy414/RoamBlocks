@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fixture, until } from "./fixture.mjs";
 import * as workspace from "./workspace/index.mjs";
@@ -200,4 +201,116 @@ test("桌面手工交办和独立审查不启用循环，写入只给明确文�
 	assert.deepEqual(calls[3].grant.paths, ["sample.md"]);
 	assert.deepEqual(calls[4].grant.paths, ["sample.md"]);
 	assert.equal(calls[4].grant.write, false);
+});
+
+test("逐文件交办绑定授权版本和物理根，目录重绑不接续历史写入", async (t) => {
+	let choice, online = true;
+	const jobs = [];
+	const runtime = {
+		status: () => ({ available: online }),
+		models: () => [],
+		close() {},
+		async run(job, ctx) {
+			jobs.push(job);
+			ctx.emit({
+				type: "bound",
+				nativeSessionId: `native-${job.sessionId}`,
+				...(job.grant.write ? { tree: "isolated", branch: "work" } : {}),
+			});
+			return job.kind === "review"
+				? { text: "独立审查通过", verdict: "pass", head: job.head }
+				: { text: "执行完成", evidence: "核对文件范围", head: "a".repeat(40) };
+		},
+	};
+	const { dir, call, read, restart, close } = await fixture(t, {
+		trustedRoots: [],
+		desktop: { pickRoot: () => choice },
+		runtime,
+		workspace,
+		evidenceOnly: [],
+	});
+	const base = realpathSync.native(dir);
+	const root = join(base, "原目录");
+	const other = join(base, "新目录");
+	const seed = (path) => {
+		mkdirSync(path);
+		writeFileSync(join(path, "sample.md"), "合成内容");
+	};
+	seed(root);
+	seed(other);
+	const pick = async (path) => {
+		choice = path;
+		await read("project.pickRoot", {});
+	};
+	await pick(root);
+	let proj = await call("project.create", { ...names(1), roots: [root] });
+	const id = proj.id;
+	const assign = (expectedGrantVersion, key = randomUUID(), error) =>
+		call("task.assign", { ...brief, write: true, paths: ["sample.md"], expectedGrantVersion }, id, key, error);
+	const get = (task) => read("task.get", { id: task.id }, id);
+	const state = (task, value) => until(() => get(task), (item) => item.state === value);
+	const act = (method, task, params = {}, error) =>
+		call(`task.${method}`, { id: task.id, revision: task.revision, ...params }, id, randomUUID(), error);
+	const bind = async (path) => {
+		await pick(path);
+		proj = await call("project.update", { revision: proj.revision, changes: { roots: [path] } }, id);
+	};
+	const key = randomUUID();
+	const task = await assign(proj.grantVersion, key);
+	assert.deepEqual(await assign(proj.grantVersion, key), task);
+	const ready = await state(task, "reviewReady");
+	assert.deepEqual(ready.paths, ["sample.md"]);
+	assert.deepEqual((await read("task.list", {}, id)).items[0].paths, ready.paths);
+	assert.deepEqual((await read("task.board", {})).items[0].paths, ready.paths);
+	proj = await call("project.state", { revision: proj.revision, state: "paused" }, id);
+	proj = await call("project.state", { revision: proj.revision, state: "active" }, id);
+	await act("review", await get(task));
+	const accepted = await state(task, "acceptance");
+	assert.equal(jobs[1].grant.write, false);
+	assert.deepEqual(jobs[1].grant.paths, ready.paths);
+	const oldVersion = proj.grantVersion;
+	const closed = await act("accept", accepted, { evidence: "已核对" });
+	const pendingReview = await state(await assign(oldVersion), "reviewReady");
+	const pendingRework = await state(await assign(oldVersion), "reviewReady");
+	await act("review", pendingRework);
+	const reworkable = await state(pendingRework, "acceptance");
+	online = false;
+	const paused = await act("pause", await assign(oldVersion));
+	const resumed = await act("resume", paused);
+	assert.equal(resumed.paused, false);
+	const pausedAgain = await act("pause", resumed);
+	const queued = await assign(oldVersion);
+	const n = jobs.length;
+	await bind(other);
+	await assign(oldVersion, randomUUID(), "CONFLICT");
+	await act("resume", pausedAgain, {}, "FORBIDDEN");
+	await act("review", pendingReview, {}, "FORBIDDEN");
+	await act("rework", reworkable, { text: "再补一例" }, "FORBIDDEN");
+	await act("reopen", closed, { text: "再补一例" }, "FORBIDDEN");
+	assert.deepEqual((await get(closed)).paths, ready.paths);
+	online = true;
+	await restart();
+	await until(() => get(queued), (item) => item.reason?.includes("重新选择文件"));
+	assert.equal(jobs.length, n);
+	const newTask = await state(await assign(proj.grantVersion), "reviewReady");
+	assert.deepEqual(jobs.at(-1).grant.roots, [other]);
+	// Reauthorizing a different physical directory under the same name is
+	// still a different grant, even though both children have the same names.
+	renameSync(other, join(base, "原新目录"));
+	seed(other);
+	await bind(other);
+	await act("review", newTask, {}, "FORBIDDEN");
+	assert.deepEqual((await get(newTask)).paths, ["sample.md"]);
+	await close();
+	const db = new DatabaseSync(join(base, "data", "db"), { readOnly: true });
+	try {
+		const row = db.prepare("SELECT data FROM records WHERE kind='task' AND id=?").get(newTask.id);
+		// An old service only reads this base record. Its managed runtime
+		// rejects write:true with no explicit paths, even after a rebind.
+		const raw = JSON.parse(row.data);
+		assert.equal(raw.write, true);
+		assert.equal(raw.paths, undefined);
+	} finally {
+		db.close();
+	}
 });

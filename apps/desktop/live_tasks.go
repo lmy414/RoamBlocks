@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -39,35 +39,36 @@ type liveTaskProject struct {
 }
 
 type liveTask struct {
-	ID              string  `json:"id"`
-	ProjectID       string  `json:"projectId"`
-	Revision        int64   `json:"revision"`
-	CreatedAt       int64   `json:"createdAt"`
-	UpdatedAt       int64   `json:"updatedAt"`
-	Title           string  `json:"title"`
-	Text            string  `json:"text"`
-	Criteria        string  `json:"criteria"`
-	Write           bool    `json:"write"`
-	BotID           string  `json:"botId"`
-	SessionID       string  `json:"sessionId"`
-	OriginID        string  `json:"originId"`
-	OriginMessageID *string `json:"originMessageId"`
-	Round           int     `json:"round"`
-	State           string  `json:"state"`
-	Paused          bool    `json:"paused"`
-	Reason          *string `json:"reason"`
-	JobID           string  `json:"jobId"`
-	Branch          *string `json:"branch"`
-	Tree            *string `json:"tree"`
-	Head            *string `json:"head"`
-	ReviewSessionID *string `json:"reviewSessionId"`
-	Report          *string `json:"report"`
-	Evidence        *string `json:"evidence"`
-	Review          *string `json:"review"`
-	Verdict         *string `json:"verdict"`
-	Acceptance      *string `json:"acceptance"`
-	Source          *string `json:"source"`
-	GrantVersion    int64   `json:"grantVersion"`
+	ID              string   `json:"id"`
+	ProjectID       string   `json:"projectId"`
+	Revision        int64    `json:"revision"`
+	CreatedAt       int64    `json:"createdAt"`
+	UpdatedAt       int64    `json:"updatedAt"`
+	Title           string   `json:"title"`
+	Text            string   `json:"text"`
+	Criteria        string   `json:"criteria"`
+	Write           bool     `json:"write"`
+	Paths           []string `json:"paths"`
+	BotID           string   `json:"botId"`
+	SessionID       string   `json:"sessionId"`
+	OriginID        string   `json:"originId"`
+	OriginMessageID *string  `json:"originMessageId"`
+	Round           int      `json:"round"`
+	State           string   `json:"state"`
+	Paused          bool     `json:"paused"`
+	Reason          *string  `json:"reason"`
+	JobID           string   `json:"jobId"`
+	Branch          *string  `json:"branch"`
+	Tree            *string  `json:"tree"`
+	Head            *string  `json:"head"`
+	ReviewSessionID *string  `json:"reviewSessionId"`
+	Report          *string  `json:"report"`
+	Evidence        *string  `json:"evidence"`
+	Review          *string  `json:"review"`
+	Verdict         *string  `json:"verdict"`
+	Acceptance      *string  `json:"acceptance"`
+	Source          *string  `json:"source"`
+	GrantVersion    int64    `json:"grantVersion"`
 }
 
 type liveTaskStep struct {
@@ -87,28 +88,6 @@ type liveTaskStep struct {
 	JobID     string  `json:"jobId"`
 }
 
-type liveTaskProgress struct {
-	TaskID    string  `json:"taskId"`
-	ProjectID string  `json:"projectId"`
-	Round     int     `json:"round"`
-	State     string  `json:"state"`
-	Paused    bool    `json:"paused"`
-	Reason    *string `json:"reason"`
-	Verdict   *string `json:"verdict"`
-	StepID    string  `json:"stepId"`
-	UpdatedAt int64   `json:"updatedAt"`
-}
-
-type liveDelivery struct {
-	ID       string  `json:"id"`
-	TaskID   string  `json:"taskId"`
-	Round    int     `json:"round"`
-	Mode     string  `json:"mode"`
-	State    string  `json:"state"`
-	Head     *string `json:"head"`
-	SourceID *string `json:"sourceId"`
-}
-
 type livePendingTaskOp struct {
 	Label     string
 	Method    string
@@ -118,26 +97,28 @@ type livePendingTaskOp struct {
 	TaskID    string
 	noteKey   string
 	noteValue string
+	editKey   string
+	editInput [3]string
+	viewGen   uint64
+	scope     string
 }
 
 type liveTaskSnapshot struct {
-	Projects         []liveTaskProject
-	Tasks            []liveTask
-	BoardHasMore     bool
-	LoadingMore      bool
-	ActiveTask       *liveTask
-	ActiveSteps      []liveTaskStep
-	ActiveProgress   *liveTaskProgress
-	ActiveDeliveries []liveDelivery
-	BoardFilter      string
-	BoardPage        int
-	DetailMode       string // "detail" | "assign"
-	AssignProjectID  string
-	LoadingBoard     bool
-	LoadingDetail    bool
-	OpInFlight       bool
-	Error            string
-	PendingOp        *livePendingTaskOp
+	Projects        []liveTaskProject
+	Tasks           []liveTask
+	BoardHasMore    bool
+	LoadingMore     bool
+	ActiveTask      *liveTask
+	ActiveSteps     []liveTaskStep
+	BoardFilter     string
+	BoardPage       int
+	DetailMode      string // "detail" | "assign"
+	AssignProjectID string
+	LoadingBoard    bool
+	LoadingDetail   bool
+	OpInFlight      bool
+	Error           string
+	PendingOp       *livePendingTaskOp
 }
 
 // liveTaskStore manages real-mode task.*, project.list, and delivery.list state
@@ -154,8 +135,6 @@ type liveTaskStore struct {
 	loadingMore      bool
 	activeTask       *liveTask
 	activeSteps      []liveTaskStep
-	activeProgress   *liveTaskProgress
-	activeDeliveries []liveDelivery
 	boardFilter      string
 	boardPage        int
 	detailMode       string
@@ -168,6 +147,9 @@ type liveTaskStore struct {
 	pendingOp        *livePendingTaskOp
 	boardGen         uint64
 	detailGen        uint64
+	viewGen          uint64
+	detailProjectID  string
+	detailTaskID     string
 
 	rev *ui.Signal[uint64]
 }
@@ -239,21 +221,20 @@ func (st *liveTaskStore) onEvent(raw json.RawMessage) {
 		return
 	}
 	switch env.Type {
-	case "task.created", "task.changed", "step.created", "step.changed",
-		"project.created", "project.changed", "delivery.created", "delivery.changed":
+	case "task.created", "task.changed", "project.created", "project.changed":
 		st.RefreshBoard()
 		st.mu.Lock()
-		active := st.activeTask
+		projectID, taskID := st.detailProjectID, st.detailTaskID
+		showDetail := st.detailMode == "detail"
 		st.mu.Unlock()
-		if active != nil {
+		if showDetail && taskID != "" {
 			var d struct {
-				ID     string `json:"id"`
-				TaskID string `json:"taskId"`
+				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(env.Data, &d)
-			if d.ID == active.ID || d.TaskID == active.ID || strings.HasPrefix(env.Type, "delivery.") ||
-				(env.Type == "project.changed" && d.ID == active.ProjectID) {
-				st.OpenTask(active.ProjectID, active.ID)
+			if d.ID == taskID ||
+				(env.Type == "project.changed" && d.ID == projectID) {
+				st.openTask(projectID, taskID, false)
 			}
 		}
 	}
@@ -267,34 +248,27 @@ func (st *liveTaskStore) Snapshot() liveTaskSnapshot {
 		t := *st.activeTask
 		activeCopy = &t
 	}
-	var progCopy *liveTaskProgress
-	if st.activeProgress != nil {
-		p := *st.activeProgress
-		progCopy = &p
-	}
 	var pendingCopy *livePendingTaskOp
 	if st.pendingOp != nil {
 		op := *st.pendingOp
 		pendingCopy = &op
 	}
 	return liveTaskSnapshot{
-		Projects:         append([]liveTaskProject(nil), st.projects...),
-		Tasks:            append([]liveTask(nil), st.tasks...),
-		BoardHasMore:     st.boardNext != nil,
-		LoadingMore:      st.loadingMore,
-		ActiveTask:       activeCopy,
-		ActiveSteps:      append([]liveTaskStep(nil), st.activeSteps...),
-		ActiveProgress:   progCopy,
-		ActiveDeliveries: append([]liveDelivery(nil), st.activeDeliveries...),
-		BoardFilter:      st.boardFilter,
-		BoardPage:        st.boardPage,
-		DetailMode:       st.detailMode,
-		AssignProjectID:  st.assignProjectID,
-		LoadingBoard:     st.loadingBoard,
-		LoadingDetail:    st.loadingDetail,
-		OpInFlight:       st.opInFlight,
-		Error:            st.lastError,
-		PendingOp:        pendingCopy,
+		Projects:        append([]liveTaskProject(nil), st.projects...),
+		Tasks:           append([]liveTask(nil), st.tasks...),
+		BoardHasMore:    st.boardNext != nil,
+		LoadingMore:     st.loadingMore,
+		ActiveTask:      activeCopy,
+		ActiveSteps:     append([]liveTaskStep(nil), st.activeSteps...),
+		BoardFilter:     st.boardFilter,
+		BoardPage:       st.boardPage,
+		DetailMode:      st.detailMode,
+		AssignProjectID: st.assignProjectID,
+		LoadingBoard:    st.loadingBoard,
+		LoadingDetail:   st.loadingDetail,
+		OpInFlight:      st.opInFlight,
+		Error:           st.lastError,
+		PendingOp:       pendingCopy,
 	}
 }
 
@@ -324,6 +298,7 @@ func (st *liveTaskStore) syncSessionScopeLocked(lc *liveClient) {
 	if scope != st.lastSessionScope {
 		st.lastSessionScope = scope
 		st.assignProjectID = lc.ProjectID()
+		st.viewGen++
 	}
 }
 
@@ -334,8 +309,13 @@ func (st *liveTaskStore) SetDetailMode(mode string) {
 	lc := liveFor(st.app)
 	st.mu.Lock()
 	st.syncSessionScopeLocked(lc)
+	if st.detailMode != mode {
+		st.viewGen++
+	}
 	st.detailMode = mode
-	st.lastError = ""
+	if st.pendingOp == nil {
+		st.lastError = ""
+	}
 	st.mu.Unlock()
 	st.bump()
 }
@@ -344,6 +324,9 @@ func (st *liveTaskStore) SetAssignProjectID(projectID string) {
 	nextProj := strings.TrimSpace(projectID)
 	st.mu.Lock()
 	prevProj := st.assignProjectID
+	if nextProj != prevProj {
+		st.viewGen++
+	}
 	st.assignProjectID = nextProj
 	st.mu.Unlock()
 	if prevProj == "" && nextProj != "" {
@@ -489,6 +472,13 @@ func (st *liveTaskStore) LoadMoreBoard() {
 	})
 }
 
+func (st *liveTaskStore) retryDetail() {
+	st.mu.Lock()
+	projectID, taskID := st.detailProjectID, st.detailTaskID
+	st.mu.Unlock()
+	st.OpenTask(projectID, taskID)
+}
+
 func (st *liveTaskStore) OpenTask(projectID, taskID string) {
 	st.openTask(projectID, taskID, true)
 }
@@ -499,18 +489,23 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 		return
 	}
 	st.mu.Lock()
+	if clearError {
+		st.viewGen++
+	} else if st.detailMode != "detail" || st.detailProjectID != projectID || st.detailTaskID != taskID {
+		st.mu.Unlock()
+		return
+	}
 	st.detailGen++
 	gen := st.detailGen
 	st.loadingDetail = true
 	st.detailMode = "detail"
-	if clearError {
+	st.detailProjectID, st.detailTaskID = projectID, taskID
+	if clearError && st.pendingOp == nil {
 		st.lastError = ""
 	}
 	if st.activeTask == nil || st.activeTask.ID != taskID || st.activeTask.ProjectID != projectID {
 		st.activeTask = nil
 		st.activeSteps = nil
-		st.activeProgress = nil
-		st.activeDeliveries = nil
 	}
 	st.mu.Unlock()
 	st.bump()
@@ -530,7 +525,9 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 			}
 		}
 		if err != nil {
+			st.detailGen++
 			st.activeTask = nil
+			st.activeSteps = nil
 			st.lastError = formatLiveError(err)
 		} else {
 			st.activeTask = &task
@@ -550,55 +547,18 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 				Items []liveTaskStep `json:"items"`
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
-				st.activeSteps = res.Items
-			}
-		}
-		st.mu.Unlock()
-		st.bump()
-	})
-
-	sessID := lc.SessionID()
-	if sessID != "" {
-		lc.Call("task.progress", "", map[string]any{"sessionId": sessID, "taskId": taskID}, "", func(raw json.RawMessage, err error) {
-			st.mu.Lock()
-			if gen != st.detailGen {
-				st.mu.Unlock()
-				return
-			}
-			if err == nil {
-				var p liveTaskProgress
-				if uErr := json.Unmarshal(raw, &p); uErr == nil {
-					st.activeProgress = &p
-				}
-			}
-			st.mu.Unlock()
-			st.bump()
-		})
-	}
-
-	lc.Call("delivery.list", projectID, map[string]any{"limit": 50}, "", func(raw json.RawMessage, err error) {
-		st.mu.Lock()
-		if gen != st.detailGen {
-			st.mu.Unlock()
-			return
-		}
-		if err == nil {
-			var res struct {
-				Items []liveDelivery `json:"items"`
-			}
-			if uErr := json.Unmarshal(raw, &res); uErr == nil {
-				var filtered []liveDelivery
-				for _, d := range res.Items {
-					if d.TaskID == taskID {
-						filtered = append(filtered, d)
+				st.activeSteps = nil
+				for _, step := range res.Items {
+					if step.TaskID == taskID && step.ProjectID == projectID {
+						st.activeSteps = append(st.activeSteps, step)
 					}
 				}
-				st.activeDeliveries = filtered
 			}
 		}
 		st.mu.Unlock()
 		st.bump()
 	})
+
 }
 
 func isRetryableTaskRPCError(err error) bool {
@@ -620,9 +580,13 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 		op.Key = lc.NewKey()
 	}
 	st.mu.Lock()
-	if st.opInFlight {
+	if st.opInFlight || (st.pendingOp != nil && st.pendingOp.Key != op.Key) {
 		st.mu.Unlock()
 		return
+	}
+	if st.pendingOp == nil {
+		op.viewGen = st.viewGen
+		op.scope = liveScopeKey(lc.ProjectID(), lc.SessionID())
 	}
 	st.opInFlight = true
 	st.lastError = ""
@@ -631,41 +595,58 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 	st.bump()
 
 	lc.Call(op.Method, op.ProjectID, op.Params, op.Key, func(raw json.RawMessage, err error) {
+		var t liveTask
+		if err == nil && (json.Unmarshal(raw, &t) != nil || t.ID == "" || t.ProjectID != op.ProjectID ||
+			(op.TaskID != "" && t.ID != op.TaskID)) {
+			err = errors.New("无法确认任务操作结果")
+		}
 		st.mu.Lock()
 		st.opInFlight = false
 		if err != nil {
 			st.lastError = formatLiveError(err)
-			if !isRetryableTaskRPCError(err) {
+			retryable := isRetryableTaskRPCError(err)
+			if !retryable {
 				st.pendingOp = nil
 			}
 			st.mu.Unlock()
 			st.bump()
-			if !isRetryableTaskRPCError(err) && op.TaskID != "" {
-				st.openTask(op.ProjectID, op.TaskID, false)
+			if !retryable {
+				if op.TaskID != "" {
+					st.openTask(op.ProjectID, op.TaskID, false)
+				} else {
+					st.RefreshBoard()
+				}
 			}
 			return
 		}
 		st.pendingOp = nil
-		var t liveTask
-		if uErr := json.Unmarshal(raw, &t); uErr == nil && t.ID != "" {
+		st.lastError = ""
+		follow := st.viewGen == op.viewGen && op.scope == liveScopeKey(lc.ProjectID(), lc.SessionID())
+		if follow {
+			st.detailGen++ // Fence reads issued before the mutation finished.
 			st.activeTask = &t
 			st.detailMode = "detail"
-		}
-		if op.Method == "task.assign" {
-			st.assignProjectID = lc.ProjectID()
+			st.detailProjectID, st.detailTaskID = t.ProjectID, t.ID
+			if op.Method == "task.assign" {
+				st.activeSteps = nil
+				st.assignProjectID = lc.ProjectID()
+			}
 		}
 		st.mu.Unlock()
 		if op.Method == "task.assign" {
 			liveTaskResetAssignForm(st.app, op.ProjectID)
 		}
 		clearConfirmedTaskNote(st.app, op)
+		if op.editKey != "" {
+			edits, _ := st.app.locals["live.task.editForms"].(map[string]*liveTaskFormSignals)
+			// Remove only the revision and input acknowledged by this save.
+			if form := edits[op.editKey]; form != nil && form.input() == op.editInput {
+				delete(edits, op.editKey)
+			}
+		}
 		st.bump()
 		st.RefreshBoard()
-		if t.ID != "" {
-			st.OpenTask(t.ProjectID, t.ID)
-		} else if op.TaskID != "" {
-			st.OpenTask(op.ProjectID, op.TaskID)
-		}
+		st.openTask(t.ProjectID, t.ID, false)
 	})
 }
 
@@ -680,54 +661,58 @@ func (st *liveTaskStore) RetryPendingOp() {
 	st.runTaskMutation(op)
 }
 
-func (st *liveTaskStore) ClearPendingOp() {
+func (st *liveTaskStore) assignError(message string) {
 	st.mu.Lock()
-	st.pendingOp = nil
-	st.lastError = ""
+	if st.pendingOp == nil {
+		st.lastError = message
+	}
 	st.mu.Unlock()
 	st.bump()
 }
 
-func (st *liveTaskStore) AssignTask(projectID, title, text, criteria string, write bool) {
+func (st *liveTaskStore) AssignTask(projectID, title, text, criteria string, write bool, paths ...string) {
 	lc := liveFor(st.app)
 	if lc == nil {
 		return
 	}
 	projectID = strings.TrimSpace(projectID)
-	title = strings.TrimSpace(title)
-	text = strings.TrimSpace(text)
-	criteria = strings.TrimSpace(criteria)
+	title, text, criteria = strings.TrimSpace(title), strings.TrimSpace(text), strings.TrimSpace(criteria)
 	if projectID == "" {
-		st.mu.Lock()
-		st.lastError = "请明确选择目标项目"
-		st.mu.Unlock()
-		st.bump()
+		st.assignError("请选择项目。")
 		return
 	}
 	if title == "" || text == "" || criteria == "" {
-		st.mu.Lock()
-		st.lastError = "请填写任务标题、委托内容和验收条件"
-		st.mu.Unlock()
-		st.bump()
+		st.assignError("请填写任务标题、委托内容和验收条件。")
+		return
+	}
+	project := liveTaskProjectFor(st.Snapshot().Projects, projectID)
+	if !project.canAssign() {
+		st.assignError("项目不可交办，请检查项目授权。")
 		return
 	}
 	originID := lc.SessionID()
 	if originID == "" {
 		originID = liveDefaultSession
 	}
-	st.runTaskMutation(livePendingTaskOp{
-		Label:     "新建交办",
-		Method:    "task.assign",
-		ProjectID: projectID,
-		Params: map[string]any{
-			"title":    title,
-			"text":     text,
-			"criteria": criteria,
-			"write":    write,
-			"originId": originID,
-		},
-		Key: lc.NewKey(),
-	})
+	params := map[string]any{"title": title, "text": text, "criteria": criteria, "write": write, "originId": originID}
+	if write {
+		f := liveTaskAssignFormFor(st.app, projectID)
+		v := f.files.Peek()
+		if !project.canChooseFiles() || v.grantVersion != project.GrantVersion || v.busy ||
+			len(paths) == 0 || len(paths) > liveTaskMaxFiles || !slices.Equal(paths, v.selected) {
+			st.assignError("请选择本次允许修改的文件。")
+			return
+		}
+		for _, relative := range paths {
+			if !liveTaskValidPath(relative, true) {
+				st.assignError("文件路径无效，请重新选择。")
+				return
+			}
+		}
+		params["paths"] = slices.Clone(paths)
+		params["expectedGrantVersion"] = v.grantVersion
+	}
+	st.runTaskMutation(livePendingTaskOp{Label: "新建交办", Method: "task.assign", ProjectID: projectID, Params: params})
 }
 
 func (st *liveTaskStore) EditTask(t liveTask, title, text, criteria string) {
@@ -738,6 +723,8 @@ func (st *liveTaskStore) EditTask(t liveTask, title, text, criteria string) {
 	st.runTaskMutation(livePendingTaskOp{
 		Label:     "编辑委托",
 		Method:    "task.edit",
+		editKey:   liveTaskEditKey(t),
+		editInput: [3]string{title, text, criteria},
 		ProjectID: t.ProjectID,
 		TaskID:    t.ID,
 		Params: map[string]any{
@@ -812,12 +799,12 @@ func (st *liveTaskStore) ReworkTask(t liveTask, text string) {
 	st.runTaskMutation(livePendingTaskOp{
 		Label:     "退回原会话返工",
 		Method:    "task.rework",
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: text,
 		ProjectID: t.ProjectID,
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "text": text},
 		Key:       lc.NewKey(),
-		noteKey:   liveTaskActionNoteKey(t),
-		noteValue: text,
 	})
 }
 
@@ -837,12 +824,12 @@ func (st *liveTaskStore) AcceptTask(t liveTask, evidence string) {
 	st.runTaskMutation(livePendingTaskOp{
 		Label:     "验收结案",
 		Method:    "task.accept",
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: evidence,
 		ProjectID: t.ProjectID,
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "evidence": evidence},
 		Key:       lc.NewKey(),
-		noteKey:   liveTaskActionNoteKey(t),
-		noteValue: evidence,
 	})
 }
 
@@ -862,12 +849,12 @@ func (st *liveTaskStore) ReopenTask(t liveTask, text string) {
 	st.runTaskMutation(livePendingTaskOp{
 		Label:     "重开任务",
 		Method:    "task.reopen",
+		noteKey:   liveTaskActionNoteKey(t),
+		noteValue: text,
 		ProjectID: t.ProjectID,
 		TaskID:    t.ID,
 		Params:    map[string]any{"id": t.ID, "revision": t.Revision, "text": text},
 		Key:       lc.NewKey(),
-		noteKey:   liveTaskActionNoteKey(t),
-		noteValue: text,
 	})
 }
 
@@ -1325,6 +1312,8 @@ type liveTaskFormSignals struct {
 	criteria *ui.Signal[string]
 	write    *ui.Signal[bool]
 	open     *ui.Signal[bool]
+	files    liveTaskFileSignal
+	original [3]string
 }
 
 func liveTaskAssignFormsMap(a *App) map[string]*liveTaskFormSignals {
@@ -1347,6 +1336,7 @@ func liveTaskAssignFormFor(a *App, projectID string) *liveTaskFormSignals {
 			criteria: ui.NewSignal(""),
 			write:    ui.NewSignal(false),
 			open:     ui.NewSignal(false),
+			files:    liveTaskFileSignal{ui.NewSignal(&liveTaskFilePicker{})},
 		}
 		if forms != nil {
 			forms[key] = f
@@ -1355,51 +1345,44 @@ func liveTaskAssignFormFor(a *App, projectID string) *liveTaskFormSignals {
 	return f
 }
 
+func (f *liveTaskFormSignals) input() [3]string {
+	return [3]string{f.title.Peek(), f.text.Peek(), f.criteria.Peek()}
+}
+
+func (f *liveTaskFormSignals) dirty() bool {
+	return f.input() != f.original || (f.files.Signal != nil && (f.write.Peek() || len(f.files.Peek().selected) != 0))
+}
+
+func (f *liveTaskFormSignals) reset() {
+	f.title.Set(f.original[0])
+	f.text.Set(f.original[1])
+	f.criteria.Set(f.original[2])
+	f.open.Set(false)
+	if f.files.Signal != nil {
+		f.clearTaskFiles()
+		f.write.Set(false)
+	}
+}
+
 func liveTaskPromoteUnselectedAssignForm(a *App, projectID string) {
-	forms := liveTaskAssignFormsMap(a)
-	if forms == nil {
-		return
-	}
-	unselected, ok := forms[""]
-	if !ok || unselected == nil {
-		return
-	}
-	hasInput := strings.TrimSpace(unselected.title.Peek()) != "" ||
-		strings.TrimSpace(unselected.text.Peek()) != "" ||
-		strings.TrimSpace(unselected.criteria.Peek()) != "" ||
-		unselected.write.Peek()
-	if !hasInput {
+	unselected := liveTaskAssignFormsMap(a)[""]
+	if unselected == nil || !unselected.dirty() {
 		return
 	}
 	target := liveTaskAssignFormFor(a, projectID)
-	targetEmpty := strings.TrimSpace(target.title.Peek()) == "" &&
-		strings.TrimSpace(target.text.Peek()) == "" &&
-		strings.TrimSpace(target.criteria.Peek()) == "" &&
-		!target.write.Peek()
-	if targetEmpty {
-		target.title.Set(unselected.title.Peek())
-		target.text.Set(unselected.text.Peek())
-		target.criteria.Set(unselected.criteria.Peek())
-		target.write.Set(unselected.write.Peek())
+	if target.dirty() {
+		return
 	}
-	unselected.title.Set("")
-	unselected.text.Set("")
-	unselected.criteria.Set("")
-	unselected.write.Set(false)
+	input := unselected.input()
+	target.title.Set(input[0])
+	target.text.Set(input[1])
+	target.criteria.Set(input[2])
+	unselected.reset()
 }
 
 func liveTaskResetAssignForm(a *App, projectID string) {
-	forms := liveTaskAssignFormsMap(a)
-	if forms == nil {
-		return
-	}
-	for _, key := range []string{strings.TrimSpace(projectID), ""} {
-		if f, ok := forms[key]; ok && f != nil {
-			f.title.Set("")
-			f.text.Set("")
-			f.criteria.Set("")
-			f.write.Set(false)
-		}
+	if f := liveTaskAssignFormsMap(a)[strings.TrimSpace(projectID)]; f != nil {
+		f.reset()
 	}
 }
 
@@ -1407,8 +1390,20 @@ func liveTaskActionNoteKey(t liveTask) string {
 	return fmt.Sprintf("%s|%s|%d", t.ID, t.State, t.Round)
 }
 
-// Do not leave already accepted notes blocking a subsequent restart. A note
-// edited again while the service was saving remains an unsaved draft.
+func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
+	notes := a.Local("live.task.notes", func() any {
+		return map[string]*ui.Signal[string]{}
+	}).(map[string]*ui.Signal[string])
+	key := liveTaskActionNoteKey(t)
+	sig := notes[key]
+	if sig == nil {
+		sig = ui.NewSignal("")
+		notes[key] = sig
+	}
+	return sig
+}
+
+// Keep any newer content typed after the saved operation was sent.
 func clearConfirmedTaskNote(a *App, op livePendingTaskOp) {
 	if op.noteKey == "" {
 		return
@@ -1419,629 +1414,45 @@ func clearConfirmedTaskNote(a *App, op livePendingTaskOp) {
 	}
 }
 
-func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
-	notes := a.Local("live.task.notes", func() any {
-		return map[string]*ui.Signal[string]{}
-	}).(map[string]*ui.Signal[string])
-	key := liveTaskActionNoteKey(t)
-	sig, ok := notes[key]
-	if !ok || sig == nil {
-		sig = ui.NewSignal("")
-		notes[key] = sig
-	}
-	return sig
-}
+func liveTaskEditKey(t liveTask) string { return fmt.Sprintf("%s|%d", t.ID, t.Revision) }
 
 func liveTaskEditFormFor(a *App, t liveTask) *liveTaskFormSignals {
 	edits := a.Local("live.task.editForms", func() any {
 		return map[string]*liveTaskFormSignals{}
 	}).(map[string]*liveTaskFormSignals)
-	key := fmt.Sprintf("%s|%d", t.ID, t.Revision)
-	f, ok := edits[key]
-	if !ok || f == nil {
+	key := liveTaskEditKey(t)
+	f := edits[key]
+	if f == nil {
 		f = &liveTaskFormSignals{
-			title:    ui.NewSignal(t.Title),
-			text:     ui.NewSignal(t.Text),
-			criteria: ui.NewSignal(t.Criteria),
-			write:    ui.NewSignal(t.Write),
-			open:     ui.NewSignal(false),
+			title: ui.NewSignal(t.Title), text: ui.NewSignal(t.Text), criteria: ui.NewSignal(t.Criteria),
+			write: ui.NewSignal(t.Write), open: ui.NewSignal(false), original: [3]string{t.Title, t.Text, t.Criteria},
 		}
 		edits[key] = f
 	}
 	return f
 }
 
-func liveTaskPageDraw(a *App) {
-	lc := liveFor(a)
-	st := liveTasksFor(a)
-	if lc == nil || st == nil {
-		return
+// The update page discovers this method without importing task form state.
+func (st *liveTaskStore) desktopRestartBlock() string {
+	st.mu.Lock()
+	busy := st.opInFlight || st.pendingOp != nil
+	st.mu.Unlock()
+	if busy {
+		return "任务操作尚未确认。请处理后再重启。"
 	}
-	c := palette(false)
-
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Card),
-	)).Children(func() {
-		ui.ScrollView().Style(s.Of(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(24, 32, 32),
-		)).Children(func() {
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(16),
-			)).Children(func() {
-				// Top bar
-				ui.Row().Style(s.Of(
-					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-				)).Children(func() {
-					ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-						ui.Button("返回看板").Style(s.Of(
-							s.Padding(6, 12), s.Radius(kitRadiusInner),
-							s.Background(c.Elevated), s.TextColor(c.Ink),
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-							s.Cursor(s.CursorPointer),
-						)).OnClick(func() { a.GoTo(4) })
-						ui.Button("返回主聊").Style(s.Of(
-							s.Padding(6, 12), s.Radius(kitRadiusInner),
-							s.Background(c.Elevated), s.TextColor(c.Ink),
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-							s.Cursor(s.CursorPointer),
-						)).OnClick(func() { a.GoTo(1) })
-					})
-					ui.Dynamic(func() {
-						_ = st.Watch()
-						snap := st.Snapshot()
-						ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-							if snap.ActiveTask != nil && snap.DetailMode == "assign" {
-								ui.Button("查看当前任务").Style(s.Of(
-									s.Padding(6, 12), s.Radius(kitRadiusInner),
-									s.Background(c.Elevated), s.TextColor(c.Ink),
-									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-									s.Cursor(s.CursorPointer),
-								)).OnClick(func() { st.SetDetailMode("detail") })
-							}
-							if snap.DetailMode != "assign" {
-								ui.Button("新建交办").Style(s.Of(
-									s.Padding(6, 12), s.Radius(kitRadiusInner),
-									s.Background(c.Ink), s.TextColor(c.OnAccent()),
-									s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-									s.Cursor(s.CursorPointer),
-								)).OnClick(func() { st.SetDetailMode("assign") })
-							}
-						})
-					})
-				})
-
-				ui.Dynamic(func() {
-					_ = st.Watch()
-					snap := st.Snapshot()
-
-					if snap.Error != "" {
-						ui.Column().Style(s.Of(
-							s.Width(s.Fill), s.Padding(10, 12), s.Radius(kitRadiusInner),
-							s.Background(kitToneText(false, kitToneErr).Alpha(0.12)), s.Gap(8),
-						)).Children(func() {
-							ui.Text(snap.Error).Style(
-								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneErr)),
-							)
-							if snap.PendingOp != nil {
-								ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-									ui.Text("上次操作结果未知，可按原幂等键重试：").Style(
-										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-									)
-									ui.Button("重试原操作").Disabled(snap.OpInFlight).Style(s.Of(
-										s.Padding(4, 10), s.Radius(kitRadiusInner),
-										s.Background(c.Ink), s.TextColor(c.OnAccent()),
-										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-										s.Cursor(s.CursorPointer),
-									)).OnClick(st.RetryPendingOp)
-									ui.Button("放弃").Style(s.Of(
-										s.Padding(4, 10), s.Radius(kitRadiusInner),
-										s.Background(c.Elevated), s.TextColor(c.Ink),
-										s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-										s.Cursor(s.CursorPointer),
-									)).OnClick(st.ClearPendingOp)
-								})
-							}
-						})
-					}
-
-					if snap.DetailMode == "assign" {
-						form := liveTaskAssignFormFor(a, snap.AssignProjectID)
-						liveTaskAssignView(a, lc, st, c, snap, form.title, form.text, form.criteria, form.write)
-						return
-					}
-					if snap.LoadingDetail {
-						ui.Text("正在读取任务详情…").Style(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted))
-						return
-					}
-					if snap.ActiveTask == nil {
-						return
-					}
-					t := *snap.ActiveTask
-					actionNoteSig := liveTaskActionNoteSig(a, t)
-					editForm := liveTaskEditFormFor(a, t)
-					liveTaskDetailView(a, lc, st, c, snap, t, actionNoteSig, editForm.open, editForm.title, editForm.text, editForm.criteria)
-				})
-			})
-		})
-	})
-}
-
-func liveTaskAssignView(
-	a *App,
-	lc *liveClient,
-	st *liveTaskStore,
-	c Colors,
-	snap liveTaskSnapshot,
-	titleSig, textSig, criteriaSig *ui.Signal[string],
-	writeSig *ui.Signal[bool],
-) {
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(18), s.Radius(kitRadiusInner),
-		s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Line), s.Gap(12),
-	)).Children(func() {
-		ui.Text("明确交办到项目").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(16)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-		ui.Text("必须明确选择目标项目并填写验收条件；不会自动从普通聊天静默建单。").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-		)
-
-		ui.Text("目标项目").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
-		)
-		if curProj := lc.ProjectID(); curProj != "" {
-			ui.Text("当前来自项目会话：默认指向「"+liveTaskProjectName(snap.Projects, curProj)+"」").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneLive)),
-			)
-		} else if snap.AssignProjectID == "" {
-			ui.Text("请先明确选择目标项目（私人主聊不会自动代选）。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)),
-			)
-		}
-		if len(snap.Projects) == 0 {
-			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.Text("暂无可用项目，请先在项目页创建或刷新。").Style(
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-				)
-				ui.Button("前往项目").Style(s.Of(
-					s.Padding(4, 10), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { a.GoTo(12) })
-			})
-		} else {
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Wrap(true), s.Gap(6))).Children(func() {
-				for _, proj := range snap.Projects {
-					proj := proj
-					selected := snap.AssignProjectID == proj.ID
-					bg := c.Card
-					fg := c.Ink
-					if selected {
-						bg = c.Ink
-						fg = c.OnAccent()
-					}
-					label := proj.Name
-					if label == "" {
-						label = proj.BotName
-					}
-					if proj.State != "active" {
-						label += "（" + proj.State + "）"
-					}
-					ui.Button(label).Style(s.Of(
-						s.Padding(6, 10), s.Radius(kitRadiusInner),
-						s.Background(bg), s.TextColor(fg),
-						s.BorderWidth(1), s.BorderColor(c.Line),
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-						s.Cursor(s.CursorPointer),
-					)).OnClick(func() { st.SetAssignProjectID(proj.ID) })
-				}
-			})
-		}
-
-		ui.Text("任务标题").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
-		)
-		ui.TextInput(titleSig).Placeholder("例如：修复看板状态筛选").Style(s.Of(
-			s.Width(s.Fill), s.Padding(8, 10), s.Radius(kitRadiusInner),
-			s.Background(c.Card), s.TextColor(c.Ink),
-			s.BorderWidth(1), s.BorderColor(c.Line),
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-		))
-
-		ui.Text("委托内容").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
-		)
-		ui.TextArea(textSig).Placeholder("描述具体目标、范围与约束...").Style(s.Of(
-			s.Width(s.Fill), s.Height(84), s.Padding(8, 10), s.Radius(kitRadiusInner),
-			s.Background(c.Card), s.TextColor(c.Ink),
-			s.BorderWidth(1), s.BorderColor(c.Line),
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-		))
-
-		ui.Text("验收条件").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
-		)
-		ui.TextArea(criteriaSig).Placeholder("明确如何判定完成（单测、截图或证据要求）...").Style(s.Of(
-			s.Width(s.Fill), s.Height(68), s.Padding(8, 10), s.Radius(kitRadiusInner),
-			s.Background(c.Card), s.TextColor(c.Ink),
-			s.BorderWidth(1), s.BorderColor(c.Line),
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-		))
-
-		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-		)).Children(func() {
-			write := writeSig.Get()
-			wLabel := "只读调研（write=false）"
-			if write {
-				wLabel = "允许修改工作树（write=true）"
+	for _, storage := range []string{"live.task.assignForms", "live.task.editForms"} {
+		forms, _ := st.app.locals[storage].(map[string]*liveTaskFormSignals)
+		for _, f := range forms {
+			if f != nil && f.dirty() {
+				return "有未保存的任务表单。请先提交或放弃草稿。"
 			}
-			ui.Button(wLabel).Style(s.Of(
-				s.Padding(6, 10), s.Radius(kitRadiusInner),
-				s.Background(c.Card), s.TextColor(c.Ink),
-				s.BorderWidth(1), s.BorderColor(c.Line),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() { writeSig.Set(!write) })
-
-			canSubmit := !snap.OpInFlight &&
-				snap.AssignProjectID != "" &&
-				strings.TrimSpace(titleSig.Get()) != "" &&
-				strings.TrimSpace(textSig.Get()) != "" &&
-				strings.TrimSpace(criteriaSig.Get()) != ""
-			ui.Button("确认交办").Disabled(!canSubmit).Style(s.Of(
-				s.Padding(8, 16), s.Radius(kitRadiusInner),
-				s.Background(c.Ink), s.TextColor(c.OnAccent()),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() {
-				st.AssignTask(
-					snap.AssignProjectID,
-					titleSig.Peek(),
-					textSig.Peek(),
-					criteriaSig.Peek(),
-					writeSig.Peek(),
-				)
-			})
-		})
-	})
-}
-
-func liveTaskDetailView(
-	a *App,
-	lc *liveClient,
-	st *liveTaskStore,
-	c Colors,
-	snap liveTaskSnapshot,
-	t liveTask,
-	actionNoteSig *ui.Signal[string],
-	editOpenSig *ui.Signal[bool],
-	titleSig, textSig, criteriaSig *ui.Signal[string],
-) {
-	projName := liveTaskProjectName(snap.Projects, t.ProjectID)
-
-	// Summary card
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(18), s.Radius(kitRadiusInner),
-		s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Line), s.Gap(10),
-	)).Children(func() {
-		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-		)).Children(func() {
-			ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-				liveTaskBadge(false, liveTaskStateLabel(t.State, t.Paused), liveTaskStateTone(t.State, t.Paused))
-				ui.Text(fmt.Sprintf("第 %d 轮 · %s", t.Round, projName)).Style(
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-				)
-			})
-			kitButton(false, kitBtnGhost, "审批队列", func() { openLiveApprovalQueue(a, t.ProjectID, "") })
-			ui.Button("刷新").Style(s.Of(
-				s.Padding(4, 10), s.Radius(kitRadiusInner),
-				s.Background(c.Card), s.TextColor(c.Ink),
-				s.BorderWidth(1), s.BorderColor(c.Line),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() { st.OpenTask(t.ProjectID, t.ID) })
-		})
-
-		ui.Text(t.Title).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(17)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-
-		if t.State == "uncertain" {
-			ui.Text("状态：待核实（服务端正在或曾经执行/停止该请求，请先核实或恢复，勿盲目重发新任务）。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)),
-			)
 		}
-		if t.Reason != nil && *t.Reason != "" {
-			ui.Text("说明："+*t.Reason).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-			)
+	}
+	notes, _ := st.app.locals["live.task.notes"].(map[string]*ui.Signal[string])
+	for _, note := range notes {
+		if note != nil && note.Peek() != "" {
+			return "有未提交的任务备注。请先提交或清空。"
 		}
-
-		// Session & worktree links
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Wrap(true), s.Gap(8))).Children(func() {
-			ui.Button("打开执行会话").Style(s.Of(
-				s.Padding(5, 10), s.Radius(kitRadiusInner),
-				s.Background(c.Card), s.TextColor(c.Ink),
-				s.BorderWidth(1), s.BorderColor(c.Line),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(func() {
-				lc.OpenSession(t.ProjectID, t.SessionID)
-				a.GoTo(1)
-			})
-			if t.ReviewSessionID != nil && *t.ReviewSessionID != "" {
-				revSess := *t.ReviewSessionID
-				ui.Button("打开审查会话").Style(s.Of(
-					s.Padding(5, 10), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() {
-					lc.OpenSession(t.ProjectID, revSess)
-					a.GoTo(1)
-				})
-			}
-			if t.Branch != nil && *t.Branch != "" {
-				ui.Text("分支："+*t.Branch).Style(
-					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
-				)
-			}
-			if t.Head != nil && *t.Head != "" {
-				h := *t.Head
-				if len(h) > 10 {
-					h = h[:10]
-				}
-				ui.Text("提交："+h).Style(
-					s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
-				)
-			}
-		})
-
-		ui.Text("委托说明").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-		ui.Text(t.Text).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(c.Ink),
-		)
-
-		ui.Text("验收条件").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-		ui.Text(t.Criteria).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(c.Muted),
-		)
-
-		if t.Report != nil && *t.Report != "" {
-			ui.Text("执行回报").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-			)
-			ui.Text(*t.Report).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
-			)
-		}
-		if t.Evidence != nil && *t.Evidence != "" {
-			ui.Text("执行证据").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-			)
-			ui.Text(*t.Evidence).Style(
-				s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-			)
-		}
-		if t.Review != nil && *t.Review != "" {
-			vText := "审查意见"
-			if t.Verdict != nil && *t.Verdict != "" {
-				vText += "（结论：" + *t.Verdict + "）"
-			}
-			ui.Text(vText).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-			)
-			ui.Text(*t.Review).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
-			)
-		}
-		if t.Acceptance != nil && *t.Acceptance != "" {
-			ui.Text("验收结案依据").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-			)
-			ui.Text(*t.Acceptance).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneOK)),
-			)
-		}
-		if snap.ActiveProgress != nil && snap.ActiveProgress.TaskID == t.ID {
-			ui.Text(fmt.Sprintf("实时进度：第 %d 轮 · %s · 依据 %s",
-				snap.ActiveProgress.Round,
-				liveTaskStateLabel(snap.ActiveProgress.State, snap.ActiveProgress.Paused),
-				snap.ActiveProgress.StepID,
-			)).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
-			)
-		}
-		if len(snap.ActiveDeliveries) > 0 {
-			d := snap.ActiveDeliveries[len(snap.ActiveDeliveries)-1]
-			ui.Text(fmt.Sprintf("交付核验：%s（%s · 第 %d 轮）", d.Mode, d.State, d.Round)).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-			)
-		}
-	})
-
-	// Actions card
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(16), s.Radius(kitRadiusInner),
-		s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Line), s.Gap(10),
-	)).Children(func() {
-		ui.Text("流转操作").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-
-		needsNote := t.State == "rework" || t.State == "acceptance" || t.State == "hold" || t.State == "closed"
-		if needsNote {
-			ph := "填写返工理由、验收依据或重开理由..."
-			if t.State == "acceptance" {
-				ph = "填写验收依据（或退回原会话返工的理由）..."
-			} else if t.State == "closed" {
-				ph = "填写重开理由（将沿用原会话进入下一轮次）..."
-			}
-			ui.TextInput(actionNoteSig).Placeholder(ph).Style(s.Of(
-				s.Width(s.Fill), s.Padding(8, 10), s.Radius(kitRadiusInner),
-				s.Background(c.Card), s.TextColor(c.Ink),
-				s.BorderWidth(1), s.BorderColor(c.Line),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-			))
-		}
-
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Wrap(true), s.Gap(8))).Children(func() {
-			if t.State == "queued" && t.Round == 1 && !t.Paused {
-				ui.Button("编辑委托").Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() {
-					titleSig.Set(t.Title)
-					textSig.Set(t.Text)
-					criteriaSig.Set(t.Criteria)
-					editOpenSig.Set(!editOpenSig.Peek())
-				})
-			}
-			if !t.Paused && (t.State == "queued" || t.State == "running" || t.State == "reviewQueued" || t.State == "reviewing") {
-				ui.Button("暂停").Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.PauseTask(t) })
-			}
-			if (t.Paused || t.State == "uncertain" || (t.Reason != nil && *t.Reason != "")) &&
-				(t.State == "queued" || t.State == "reviewQueued" || t.State == "uncertain") {
-				label := "恢复"
-				if t.State == "uncertain" {
-					label = "核实并恢复"
-				}
-				ui.Button(label).Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Ink), s.TextColor(c.OnAccent()),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.ResumeTask(t) })
-			}
-			if !t.Paused && (t.State == "reviewReady" || t.State == "hold") {
-				ui.Button("提交审查").Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Ink), s.TextColor(c.OnAccent()),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.SubmitReview(t) })
-			}
-			if !t.Paused && (t.State == "rework" || t.State == "acceptance" || t.State == "hold") {
-				ui.Button("退回原会话返工").Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(kitToneText(false, kitToneWarn)),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.ReworkTask(t, actionNoteSig.Peek()) })
-			}
-			if !t.Paused && t.State == "acceptance" && t.Verdict != nil && *t.Verdict == "pass" && t.Evidence != nil && *t.Evidence != "" {
-				ui.Button("验收结案").Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Ink), s.TextColor(c.OnAccent()),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.AcceptTask(t, actionNoteSig.Peek()) })
-			}
-			if !t.Paused && t.State == "closed" {
-				ui.Button("重开（沿用原会话）").Disabled(snap.OpInFlight).Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink),
-					s.BorderWidth(1), s.BorderColor(c.Line),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.Cursor(s.CursorPointer),
-				)).OnClick(func() { st.ReopenTask(t, actionNoteSig.Peek()) })
-			}
-		})
-
-		if editOpenSig.Get() && t.State == "queued" && t.Round == 1 {
-			ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(10, 0, 0), s.Gap(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line))).Children(func() {
-				ui.TextInput(titleSig).Style(s.Of(
-					s.Width(s.Fill), s.Padding(6, 8), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink), s.BorderWidth(1), s.BorderColor(c.Line),
-				))
-				ui.TextArea(textSig).Style(s.Of(
-					s.Width(s.Fill), s.Height(64), s.Padding(6, 8), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink), s.BorderWidth(1), s.BorderColor(c.Line),
-				))
-				ui.TextArea(criteriaSig).Style(s.Of(
-					s.Width(s.Fill), s.Height(56), s.Padding(6, 8), s.Radius(kitRadiusInner),
-					s.Background(c.Card), s.TextColor(c.Ink), s.BorderWidth(1), s.BorderColor(c.Line),
-				))
-				ui.Button("保存修改").Style(s.Of(
-					s.Padding(6, 12), s.Radius(kitRadiusInner),
-					s.Background(c.Ink), s.TextColor(c.OnAccent()),
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				)).OnClick(func() {
-					st.EditTask(t, titleSig.Peek(), textSig.Peek(), criteriaSig.Peek())
-					editOpenSig.Set(false)
-				})
-			})
-		}
-	})
-
-	// Steps & evidence timeline
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(16), s.Radius(kitRadiusInner),
-		s.Background(c.Elevated), s.BorderWidth(1), s.BorderColor(c.Line), s.Gap(10),
-	)).Children(func() {
-		ui.Text(fmt.Sprintf("步骤与证据（%d 条）", len(snap.ActiveSteps))).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
-		)
-		if len(snap.ActiveSteps) == 0 {
-			ui.Text("暂无步骤记录。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-			)
-			return
-		}
-		for _, step := range snap.ActiveSteps {
-			ts := time.UnixMilli(step.CreatedAt).Format("15:04:05")
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Padding(10, 12), s.Radius(kitRadiusInner),
-				s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Line), s.Gap(4),
-			)).Children(func() {
-				ui.Row().Style(s.Of(
-					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-				)).Children(func() {
-					ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
-						liveTaskBadge(false, liveTaskStateLabel(step.State, false), liveTaskStateTone(step.State, false))
-						ui.Text(fmt.Sprintf("第 %d 轮", step.Round)).Style(
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-						)
-						if step.Verdict != nil && *step.Verdict != "" {
-							ui.Text("结论："+*step.Verdict).Style(
-								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
-							)
-						}
-					})
-					ui.Text(ts).Style(
-						s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle),
-					)
-				})
-				if step.Text != "" {
-					ui.Text(step.Text).Style(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Ink),
-					)
-				}
-				if step.Evidence != nil && *step.Evidence != "" {
-					ui.Text("证据："+*step.Evidence).Style(
-						s.Font(kitFontMono), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
-					)
-				}
-			})
-		}
-	})
+	}
+	return ""
 }

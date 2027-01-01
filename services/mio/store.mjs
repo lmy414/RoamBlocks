@@ -28,6 +28,9 @@ export class Store {
 		try {
 			this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA busy_timeout=500; PRAGMA synchronous=FULL");
 			this.transaction(() => {
+				this.db.exec(`CREATE TABLE IF NOT EXISTS task_file_grants (
+					task TEXT PRIMARY KEY, paths TEXT NOT NULL, root TEXT NOT NULL
+				)`);
 				if (existing) {
 					check(
 						this.db.prepare("PRAGMA application_id").get().application_id === 0x4d494f31 &&
@@ -73,10 +76,25 @@ export class Store {
 			throw e;
 		}
 	}
+	bindTaskFiles(id, paths, root) {
+		this.db.prepare("INSERT INTO task_file_grants VALUES(?,?,?)").run(id, encode(paths), root);
+	}
+	taskFileGrant(id) {
+		return this.db.prepare("SELECT paths,root FROM task_file_grants WHERE task=?").get(id);
+	}
+	decode(kind, data) {
+		const item = JSON.parse(data);
+		if (kind === "task") {
+			const binding = this.taskFileGrant(item.id);
+			if (binding) item.paths = JSON.parse(binding.paths);
+		}
+		return item;
+	}
+
 	get(kind, id, scope) {
 		const row = this.db.prepare("SELECT scope,data FROM records WHERE kind=? AND id=?").get(kind, id);
 		check(row && (scope === undefined || row.scope === (scope ?? "")), "未找到对应记录", "NOT_FOUND");
-		return JSON.parse(row.data);
+		return this.decode(kind, row.data);
 	}
 	has(kind, id) {
 		return !!this.db.prepare("SELECT 1 FROM records WHERE kind=? AND id=?").get(kind, id);
@@ -94,7 +112,13 @@ export class Store {
 		const current = this.get(kind, item.id, item.projectId);
 		check(current.revision === revision, "记录已变更，请重新读取", "CONFLICT");
 		const next = { ...current, ...fields, revision: revision + 1, updatedAt: this.now() };
-		this.db.prepare("UPDATE records SET data=? WHERE kind=? AND id=?").run(encode(next), kind, item.id);
+		let data = next;
+		if (kind === "task" && this.taskFileGrant(item.id)) {
+			// Keep the file grant out of the base record even on later revisions.
+			data = { ...next };
+			delete data.paths;
+		}
+		this.db.prepare("UPDATE records SET data=? WHERE kind=? AND id=?").run(encode(data), kind, item.id);
 		this.emit(item.projectId, `${kind}.changed`, { id: item.id, revision: next.revision });
 		return next;
 	}
@@ -105,12 +129,12 @@ export class Store {
 			" ORDER BY seq";
 		const args = scope === undefined ? [kind, after] : [kind, after, scope ?? ""];
 		const rows = this.db.prepare(sql).iterate(...args);
-		return (function* () {
+		return (function* (store) {
 			for (const row of rows) {
-				const item = JSON.parse(row.data);
+				const item = store.decode(kind, row.data);
 				if (filter(item)) yield { seq: row.seq, item };
 			}
-		})();
+		})(this);
 	}
 	all(kind, scope, filter) {
 		return Array.from(this.rows(kind, scope, filter), (r) => r.item);

@@ -643,6 +643,10 @@ func (a *App) drawPlaceholder(page int) {
 // drawPalette draws the in-place command palette when page 08 is registered
 // and otherwise the built-in page picker dialog while it is open.
 func (a *App) drawPalette() {
+	if liveFor(a) != nil {
+		drawLiveCommandPalette(a)
+		return
+	}
 	if _, ok := a.routes.pages[overlaysPage]; ok {
 		a.drawCommandPalette()
 		return

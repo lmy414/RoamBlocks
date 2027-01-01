@@ -659,7 +659,12 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draft *ui.Si
 		ui.Row().Style(s.Width(s.Fill), s.Height(composerBarH), s.Align(s.Center), s.Gap(6)).Children(func() {
 			liveChatAttachButton(lc, light, p)
 			if _, ready := a.routes.livePages[11]; ready {
-				liveInlineAction(p, "交办", func() { a.GoTo(11) }).Style(s.Height(28), s.NoShrink(true))
+				liveInlineAction(p, "交办", func() {
+					if st := liveTasksFor(a); st != nil {
+						st.SetDetailMode("assign")
+						a.GoTo(11)
+					}
+				}).Style(s.Height(28), s.NoShrink(true))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0))
 			liveChatModelButton(a, light, p, model)
@@ -681,5 +686,5 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draft *ui.Si
 }
 
 func liveHistoryPanelDraw(a *App) {
-	livePaginatedHistoryPanelDraw(a)
+	liveHistorySearchPanelDraw(a)
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"slices"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 const releaseDraftBlock = "有草稿或未保存的编辑。请先保存或取消编辑，再重试。"
@@ -45,26 +43,6 @@ func desktopReleaseLocalBlock(a *App, lc *liveClient) string {
 		dirty = dirty || st.form != nil
 		st.mu.Unlock()
 		dirty = dirty || st.newTopicTitle.Peek() != "" || st.renamingID.Peek() != ""
-	}
-	if st, _ := a.locals["live.tasks"].(*liveTaskStore); st != nil {
-		st.mu.Lock()
-		busy = st.opInFlight || st.pendingOp != nil
-		st.mu.Unlock()
-		if busy {
-			return "任务操作尚未确认。请处理后再重启。"
-		}
-	}
-	forms, _ := a.locals["live.task.assignForms"].(map[string]*liveTaskFormSignals)
-	for _, f := range forms {
-		dirty = dirty || f.title.Peek() != "" || f.text.Peek() != "" || f.criteria.Peek() != "" || f.write.Peek()
-	}
-	edits, _ := a.locals["live.task.editForms"].(map[string]*liveTaskFormSignals)
-	for _, f := range edits {
-		dirty = dirty || f.open.Peek()
-	}
-	notes, _ := a.locals["live.task.notes"].(map[string]*ui.Signal[string])
-	for _, note := range notes {
-		dirty = dirty || note.Peek() != ""
 	}
 	if dirty {
 		return releaseDraftBlock

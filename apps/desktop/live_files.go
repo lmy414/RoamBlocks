@@ -252,6 +252,12 @@ func (st *liveFilesState) openLocatedFile(projID, rootID, fullPath string) {
 		dir = ""
 	}
 	st.mu.Lock()
+	if st.sameScopeLocked() && (st.isNewFile || st.candidateText != st.baseText || st.editText.Peek() != st.baseText || st.actionSent) {
+		st.statusMsg = "请先保存或放弃当前文件的修改，再打开搜索结果。"
+		st.mu.Unlock()
+		st.bump()
+		return
+	}
 	st.initialized, st.boundProjID = true, projID
 	st.resetProjectLocked(projID)
 	st.rootID, st.relPath, st.locatedPath = rootID, dir, fullPath
