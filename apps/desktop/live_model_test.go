@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +117,9 @@ func (m *mockModelRPC) Call(_ context.Context, method, projectID string, params 
 	case "project.list":
 		return writeOut(map[string]any{"items": m.projects})
 	case "session.list":
+		if projectID == "" {
+			return writeOut(map[string]any{"items": []liveSession{{ID: "main", Title: "私人主聊", Role: "private"}}})
+		}
 		return writeOut(map[string]any{"items": m.sessions})
 	case "message.list":
 		return writeOut(map[string]any{"items": []any{}, "next": nil})
@@ -127,6 +131,13 @@ func (m *mockModelRPC) Call(_ context.Context, method, projectID string, params 
 		}
 		return writeOut(m.catalog)
 	case "model.list":
+		var req struct {
+			Limit int `json:"limit"`
+		}
+		_ = json.Unmarshal(pBytes, &req)
+		if req.Limit < 1 || req.Limit > 100 {
+			return &miosvc.Error{Code: "INVALID_ARGUMENT", Message: "limit 不符合契约"}
+		}
 		if projectID == "" {
 			return writeOut(map[string]any{"items": m.globalModels})
 		}
@@ -137,25 +148,57 @@ func (m *mockModelRPC) Call(_ context.Context, method, projectID string, params 
 		}
 		return writeOut(m.projPolicy)
 	case "model.effective":
-		return writeOut(m.effective)
+		var req struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(pBytes, &req)
+		if projectID == "" && req.SessionID == "main" {
+			if choice := liveFindChoice(m.globalModels, "private", "main"); choice != nil && choice.Model != nil {
+				return writeOut(liveModelEffective{Model: choice.Model, Source: "session"})
+			}
+			return writeOut(liveModelEffective{})
+		}
+		if projectID == "proj-1" && req.SessionID == "sess-1" {
+			if choice := liveFindChoice(m.projModels, "main", "sess-1"); choice != nil && choice.Model != nil {
+				return writeOut(liveModelEffective{Model: choice.Model, Source: "session"})
+			}
+			return writeOut(m.effective)
+		}
+		return &miosvc.Error{Code: "NOT_FOUND", Message: "未找到对应记录"}
 	case "model.set":
 		var req struct {
 			Role      string        `json:"role"`
 			SessionID *string       `json:"sessionId"`
 			Model     *liveModelRef `json:"model"`
+			Revision  int64         `json:"revision"`
 		}
 		_ = json.Unmarshal(pBytes, &req)
-		if req.SessionID != nil && *req.SessionID != "" {
-			if req.Model == nil {
-				m.effective = &liveModelEffective{
-					Model:  &liveModelRef{Provider: "local", Model: "qwen-2.5", Thinking: "medium"},
-					Source: "global",
-				}
-			} else {
-				m.effective = &liveModelEffective{Model: req.Model, Source: "session"}
+		models := &m.globalModels
+		if projectID != "" {
+			models = &m.projModels
+		}
+		var session string
+		if req.SessionID != nil {
+			session = *req.SessionID
+			if (projectID == "" && (session != "main" || req.Role != "private")) ||
+				(projectID != "" && (session != "sess-1" || req.Role != "main")) {
+				return &miosvc.Error{Code: "NOT_FOUND", Message: "会话作用域不符"}
 			}
 		}
-		return writeOut(map[string]any{"id": "mc-updated", "revision": 2, "role": req.Role, "sessionId": req.SessionID, "model": req.Model})
+		prev := liveFindChoice(*models, req.Role, session)
+		if (prev == nil && req.Revision != 0) || (prev != nil && prev.Revision != req.Revision) {
+			return &miosvc.Error{Code: "CONFLICT", Message: "配置版本不符"}
+		}
+		choice := liveModelChoice{ID: "mc-saved", Role: req.Role, SessionID: req.SessionID, Model: req.Model, Revision: req.Revision + 1}
+		if prev != nil {
+			*prev = choice
+		} else {
+			*models = append(*models, choice)
+		}
+		if projectID != "" && req.SessionID != nil && req.Model == nil {
+			m.effective = &liveModelEffective{Model: &liveModelRef{Provider: "local", Model: "qwen-2.5", Thinking: "medium"}, Source: "global"}
+		}
+		return writeOut(choice)
 	case "model.policy":
 		var req struct {
 			Allowed []liveModelAllowed `json:"allowed"`
@@ -170,15 +213,22 @@ func (m *mockModelRPC) Call(_ context.Context, method, projectID string, params 
 		}
 		return writeOut(pol)
 	case "budget.get":
+		if projectID == "" {
+			return &miosvc.Error{Code: "INVALID_ARGUMENT", Message: "缺少项目"}
+		}
 		return writeOut(m.budget)
 	case "budget.set":
 		var req struct {
 			LimitMicros int64  `json:"limitMicros"`
 			Threshold   int    `json:"threshold"`
 			Policy      string `json:"policy"`
+			Revision    int64  `json:"revision"`
 		}
 		_ = json.Unmarshal(pBytes, &req)
 		if m.budget != nil && m.budget.Config != nil {
+			if projectID != "proj-1" || m.budget.Config.Revision != req.Revision {
+				return &miosvc.Error{Code: "CONFLICT", Message: "预算作用域或版本不符"}
+			}
 			m.budget.Config.LimitMicros = req.LimitMicros
 			m.budget.Config.Threshold = req.Threshold
 			m.budget.Config.Policy = req.Policy
@@ -245,39 +295,50 @@ func (m *mockModelRPC) lastCall(method string) (mockRPCCall, bool) {
 	return mockRPCCall{}, false
 }
 
-func newLiveModelTestApp(t *testing.T, rpc *mockModelRPC, connected bool) (*App, *liveClient) {
+func newLiveModelTester(a *App, lc *liveClient, connect bool, w, h float32) (*ui.Tester, func()) {
+	tr := ui.NewTester(func() {
+		lc.SetPostMain(ui.Current().Post)
+		drawWindowContent(a)
+	}, w, h)
+	if connect {
+		lc.Refresh()
+	}
+	cleanup := func() {
+		_ = lc.Close()
+		lc.SetPostMain(nil)
+		tr.Close()
+	}
+	return tr, cleanup
+}
+
+func newLiveModelTestApp(t *testing.T, rpc liveTransport) (*App, *liveClient) {
 	t.Helper()
 	a := NewApp()
 	lc := attachLiveClient(a, rpc, t.TempDir())
-	if connected {
-		lc.Refresh()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if lc.Snapshot().Status.Connected {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
+	t.Cleanup(func() { _ = lc.Close() })
 	return a, lc
+}
+
+func waitForLiveModel(t *testing.T, tt *ui.Tester, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if check() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for model view; got %v", tt.Texts())
 }
 
 func waitForModelLoaded(t *testing.T, st *liveModelState, tt *ui.Tester, check func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if tt != nil {
-			tt.Frame()
-		}
+	waitForLiveModel(t, tt, func() bool {
 		st.mu.Lock()
-		ok := check()
-		st.mu.Unlock()
-		if ok {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for liveModelState")
+		defer st.mu.Unlock()
+		return check()
+	})
 }
 
 func hasTextContaining(tt *ui.Tester, sub string) bool {
@@ -291,25 +352,25 @@ func hasTextContaining(tt *ui.Tester, sub string) bool {
 
 func TestLiveModelDisconnectedNoDemoFallback(t *testing.T) {
 	rpc := newMockModelRPC()
-	a, lc := newLiveModelTestApp(t, rpc, false)
-	defer lc.Close()
+	a, lc := newLiveModelTestApp(t, rpc)
 
 	a.GoTo(7)
-	tt7 := ui.NewTester(a.View, 1140, 820)
-	if !hasTextContaining(tt7, "服务未连接") {
-		tt7.Close()
+	tt7, close7 := newLiveModelTester(a, lc, false, 1140, 820)
+	if !hasTextContaining(tt7, "未连接到本机 Mio 服务") {
+		close7()
 		t.Fatalf("page 7 should show disconnected status, got %v", tt7.Texts())
 	}
 	if hasTextContaining(tt7, "Claude Sonnet 4") {
-		tt7.Close()
+		close7()
 		t.Fatal("page 7 must not fall back to Demo models when disconnected")
 	}
-	tt7.Close()
+	close7()
 
+	a, lc = newLiveModelTestApp(t, rpc)
 	a.GoTo(15)
-	tt15 := ui.NewTester(a.View, 1140, 820)
-	defer tt15.Close()
-	if !hasTextContaining(tt15, "服务未连接") {
+	tt15, close15 := newLiveModelTester(a, lc, false, 1140, 820)
+	defer close15()
+	if !hasTextContaining(tt15, "未连接到本机 Mio 服务") {
 		t.Fatalf("page 15 should show disconnected status, got %v", tt15.Texts())
 	}
 	if hasTextContaining(tt15, "Anthropic") {
@@ -321,15 +382,13 @@ func TestLiveModelRuntimeOfflineAndEmptyCatalog(t *testing.T) {
 	rpc := newMockModelRPC()
 	rpc.available = false
 	rpc.reason = "运行时离线"
-	a, lc := newLiveModelTestApp(t, rpc, true)
-	defer lc.Close()
+	a, lc := newLiveModelTestApp(t, rpc)
 
 	a.GoTo(7)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1140, 820)
+	defer cleanup()
 	st := liveModelStateOf(a, lc)
-	waitForModelLoaded(t, st, nil, func() bool { return st.catalogErr != "" })
-
-	tt := ui.NewTester(a.View, 1140, 820)
-	defer tt.Close()
+	waitForModelLoaded(t, st, tt, func() bool { return st.catalogErr != "" })
 	if !hasTextContaining(tt, "无运行时") {
 		t.Fatalf("expected 无运行时 notice when runtime is offline, got %v", tt.Texts())
 	}
@@ -356,6 +415,15 @@ func TestLiveModelRuntimeOfflineAndEmptyCatalog(t *testing.T) {
 	}
 }
 
+func clickLiveModel(t *testing.T, tt *ui.Tester, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+	}
+}
+
 func TestLiveModelUnavailableAndInheritanceAndSessionOverride(t *testing.T) {
 	rpc := newMockModelRPC()
 	// Configured model is not in catalog -> should show unavailable warning
@@ -363,17 +431,16 @@ func TestLiveModelUnavailableAndInheritanceAndSessionOverride(t *testing.T) {
 		Model:  &liveModelRef{Provider: "missing", Model: "ghost-9", Thinking: "high"},
 		Source: "project",
 	}
-	a, lc := newLiveModelTestApp(t, rpc, true)
-	defer lc.Close()
+	a, lc := newLiveModelTestApp(t, rpc)
 
 	a.GoTo(7)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1140, 820)
+	defer cleanup()
+	lc.OpenSession("proj-1", "sess-1")
 	st := liveModelStateOf(a, lc)
-	waitForModelLoaded(t, st, nil, func() bool {
-		return len(st.catalog) == 2 && st.effective != nil && st.effective.Source == "project"
+	waitForModelLoaded(t, st, tt, func() bool {
+		return len(st.catalog) == 2 && st.effective != nil && st.effective.Source == "project" && st.projectChoicesReady && st.globalChoicesReady
 	})
-
-	tt := ui.NewTester(a.View, 1140, 820)
-	defer tt.Close()
 	if !hasTextContaining(tt, "继承来源：项目覆盖") {
 		t.Fatalf("expected project inheritance source label, got %v", tt.Texts())
 	}
@@ -381,10 +448,17 @@ func TestLiveModelUnavailableAndInheritanceAndSessionOverride(t *testing.T) {
 		t.Fatalf("expected unavailable model warning for missing model, got %v", tt.Texts())
 	}
 
-	// Override session model -> verify model.set called with sessionId & Idempotency-Key
-	if err := tt.Click("为当前会话单独指定"); err != nil {
-		t.Fatalf("click session override: %v", err)
+	// Cancel the first edit, then save only the chosen model and supported effort.
+	clickLiveModel(t, tt, "修改会话模型", "会话模型", "openai / gpt-5-mini")
+	clickLiveModel(t, tt, "会话推理档位")
+	if tt.HasExactText("中") || !tt.HasExactText("低") {
+		t.Fatal("model editor must only offer the selected Pi model's thinking levels")
 	}
+	clickLiveModel(t, tt, "低", "取消")
+	if rpc.countMethod("model.set") != 0 {
+		t.Fatal("cancel wrote a model override")
+	}
+	clickLiveModel(t, tt, "修改会话模型", "会话模型", "openai / gpt-5-mini", "会话推理档位", "低", "保存模型")
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
@@ -394,17 +468,16 @@ func TestLiveModelUnavailableAndInheritanceAndSessionOverride(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	call, ok := rpc.lastCall("model.set")
-	if !ok || call.Key == "" {
-		t.Fatal("expected model.set call with idempotency key")
+	if !ok || call.Key == "" || call.ProjectID != "proj-1" ||
+		!strings.Contains(string(call.Params), `"model":"gpt-5-mini","thinking":"low"`) {
+		t.Fatalf("wrong model or effort saved: %+v", call)
 	}
-	waitForModelLoaded(t, st, tt, func() bool { return st.effective != nil && st.effective.Source == "session" })
+	waitForModelLoaded(t, st, tt, func() bool { return st.effective != nil && st.effective.Source == "session" && st.projectChoicesReady })
 	_ = tt.Image()
 	if !hasTextContaining(tt, "继承来源：会话指定") {
 		t.Fatalf("expected session inheritance source after override, got %v", tt.Texts())
 	}
-	if err := tt.Click("清除会话覆盖"); err != nil {
-		t.Fatalf("click clear session override: %v", err)
-	}
+	clickLiveModel(t, tt, "会话恢复继承")
 	waitForModelLoaded(t, st, tt, func() bool { return st.effective != nil && st.effective.Source == "global" })
 
 	// Verify Page 7 -> Page 15 entry via settings sidebar
@@ -420,22 +493,21 @@ func TestLivePage15UsageUnbilledBudgetSetAndRelease(t *testing.T) {
 	rpc := newMockModelRPC()
 	rpc.budget.State.Overspent = true
 	rpc.budget.State.Spent = 11.20
-	a, lc := newLiveModelTestApp(t, rpc, true)
-	defer lc.Close()
+	a, lc := newLiveModelTestApp(t, rpc)
 
 	a.GoTo(15)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1140, 820)
+	defer cleanup()
+	lc.OpenSession("proj-1", "sess-1")
 	st := liveModelStateOf(a, lc)
-	waitForModelLoaded(t, st, nil, func() bool {
+	waitForModelLoaded(t, st, tt, func() bool {
 		return st.budget != nil && st.usageSummary != nil && len(st.usageItems) == 2
 	})
-
-	tt := ui.NewTester(a.View, 1140, 820)
-	defer tt.Close()
 
 	if !hasTextContaining(tt, "未计费 1 次") || !tt.HasExactText("未计费") {
 		t.Fatalf("expected explicit 未计费 indicator for unknown cost calls, got %v", tt.Texts())
 	}
-	if !hasTextContaining(tt, "预算已超支并触发暂停") {
+	if !hasTextContaining(tt, "服务可能暂停执行") {
 		t.Fatalf("expected overspent block banner, got %v", tt.Texts())
 	}
 	if err := tt.Click("解除暂停"); err != nil {
@@ -455,29 +527,39 @@ func TestLivePage15UsageUnbilledBudgetSetAndRelease(t *testing.T) {
 		t.Fatal("expected budget.release call with idempotency key")
 	}
 
-	// Save updated budget
-	st.budgetLimitInput.Set("25.50")
-	st.budgetThreshInput.Set("85")
-	st.saveBudget()
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if rpc.countMethod("budget.set") > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if call.ProjectID != "proj-1" || string(call.Params) != `{"taskId":null}` {
+		t.Fatalf("release outside selected project: %+v", call)
 	}
+	waitForModelLoaded(t, st, tt, func() bool { return st.budget != nil && !st.budgetWriting && !st.budget.State.Overspent })
+
+	// Save a six-decimal amount; assert scope, revision, and readback.
+	st.budgetLimitInput.Set("25.500019")
+	st.budgetThreshInput.Set("85")
+	if err := tt.Click("保存预算"); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelLoaded(t, st, tt, func() bool {
+		return st.budget != nil && st.budget.Config.Revision == 2
+	})
 	setCall, ok := rpc.lastCall("budget.set")
-	if !ok || setCall.Key == "" {
-		t.Fatal("expected budget.set call with idempotency key")
+	if !ok || setCall.ProjectID != "proj-1" || setCall.Key == "" ||
+		string(setCall.Params) != `{"limitMicros":25500019,"policy":"block","revision":1,"taskId":null,"threshold":85}` {
+		t.Fatalf("incorrect budget write: %+v", setCall)
+	}
+	if !hasTextContaining(tt, "已保存项目月度预算") || st.budgetLimitInput.Peek() != "25.500019" {
+		t.Fatal("budget receipt or exact amount missing")
 	}
 }
 
 func TestLiveModelEventSubscriptionAndCleanup(t *testing.T) {
 	rpc := newMockModelRPC()
-	a, lc := newLiveModelTestApp(t, rpc, true)
+	a, lc := newLiveModelTestApp(t, rpc)
 	a.GoTo(15)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1140, 820)
+	defer cleanup()
+	lc.OpenSession("proj-1", "sess-1")
 	st := liveModelStateOf(a, lc)
-	waitForModelLoaded(t, st, nil, func() bool { return st.budget != nil })
+	waitForModelLoaded(t, st, tt, func() bool { return st.budget != nil })
 
 	lc.mu.Lock()
 	subCount := len(lc.subscribers)
@@ -490,6 +572,7 @@ func TestLiveModelEventSubscriptionAndCleanup(t *testing.T) {
 	rpc.eventCh <- json.RawMessage(`{"seq":2,"type":"budget.changed","at":1700000001000,"data":{"id":"b-1"}}`)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		tt.Frame()
 		if rpc.countMethod("budget.get") > before {
 			break
 		}
@@ -515,6 +598,150 @@ func TestLiveModelEventSubscriptionAndCleanup(t *testing.T) {
 	t.Fatal("expected liveModelState to unregister event subscriber on close")
 }
 
+func TestLiveModelPrivateScopeKeepsEmptyProjectAndMatchesSession(t *testing.T) {
+	rpc := newMockModelRPC()
+	a, lc := newLiveModelTestApp(t, rpc)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1440, 900)
+	defer cleanup()
+	if err := tt.Click("设置"); err != nil || a.page.Peek() != 7 {
+		t.Fatalf("private chat settings entry: %v", err)
+	}
+	st := liveModelStateOf(a, lc)
+	waitForModelLoaded(t, st, tt, func() bool {
+		return len(st.projects) == 1 && st.effective != nil && st.globalChoicesReady
+	})
+	if st.currentProjectID() != "" || st.currentSessionID() != "main" || hasTextContaining(tt, "NOT_FOUND") {
+		t.Fatal("opening settings rebound private main to a project")
+	}
+	clickLiveModel(t, tt, "修改会话模型", "会话模型", "local / qwen-2.5", "保存模型")
+	waitForModelLoaded(t, st, tt, func() bool { return st.effective != nil && st.effective.Source == "session" })
+	call, _ := rpc.lastCall("model.set")
+	if call.ProjectID != "" || !strings.Contains(string(call.Params), `"role":"private","sessionId":"main"`) {
+		t.Fatalf("private model override crossed scopes: %+v", call)
+	}
+	if err := tt.Click("用量与预算"); err != nil || a.page.Peek() != 15 {
+		t.Fatalf("budget entry: %v", err)
+	}
+	if !hasTextContaining(tt, "当前处于私人/全局作用域") || tt.HasExactText("保存预算") || rpc.countMethod("budget.get") != 0 {
+		t.Fatalf("private view must require explicit budget project: %v", tt.Texts())
+	}
+	if err := tt.Click("选择项目"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("SyntheticApp"); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelLoaded(t, st, tt, func() bool {
+		return st.selectedProjID == "proj-1" && st.selectedSessID == "sess-1" && st.budget != nil && st.effective != nil
+	})
+	if lc.ProjectID() != "" || lc.SessionID() != "main" {
+		t.Fatal("settings selection changed active chat")
+	}
+	if err := tt.Click("角色设置"); err != nil || a.page.Peek() != 7 || st.currentProjectID() != "proj-1" {
+		t.Fatalf("switching settings pages discarded selected project: %v", err)
+	}
+	lc.OpenSession("proj-1", "sess-1")
+	lc.OpenSession("", "main")
+	waitForModelLoaded(t, st, tt, func() bool {
+		return st.selectedProjID == "" && st.selectedSessID == "main" && st.budget == nil && st.effective != nil
+	})
+	rpc.mu.Lock()
+	defer rpc.mu.Unlock()
+	for _, call := range rpc.calls {
+		if call.Method == "model.effective" && call.ProjectID != "" && strings.Contains(string(call.Params), `"sessionId":"main"`) {
+			t.Fatalf("incorrect scoped RPC: %+v", call)
+		}
+	}
+}
+
+// Hold completed RPCs before dispatch so a scope switch precedes their replies.
+type delayedLiveModelRPC struct {
+	*mockModelRPC
+	method  string
+	arrived chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (m *delayedLiveModelRPC) Call(ctx context.Context, method, projectID string, params any, key string, out any) error {
+	err := m.mockModelRPC.Call(ctx, method, projectID, params, key, out)
+	if method == m.method && projectID == "proj-1" {
+		m.once.Do(func() { close(m.arrived) })
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
+func TestLiveModelIgnoresLateProjectReceipts(t *testing.T) {
+	for _, method := range []string{"model.effective", "budget.set"} {
+		t.Run(method, func(t *testing.T) {
+			rpc := &delayedLiveModelRPC{mockModelRPC: newMockModelRPC(), method: method,
+				arrived: make(chan struct{}), release: make(chan struct{})}
+			a, lc := newLiveModelTestApp(t, rpc)
+			var posted atomic.Uint64
+			tr := ui.NewTester(func() {
+				post := ui.Current().Post
+				lc.SetPostMain(func(fn func()) { post(fn); posted.Add(1) })
+				drawWindowContent(a)
+			}, 1440, 900)
+			defer func() { _ = lc.Close(); lc.SetPostMain(nil); tr.Close() }()
+			lc.Refresh()
+			lc.OpenSession("proj-1", "sess-1")
+			a.GoTo(15)
+			st := liveModelStateOf(a, lc)
+			waitForModelLoaded(t, st, tr, func() bool { return st.budget != nil })
+			if method == "budget.set" {
+				st.budgetLimitInput.Set("47.125")
+				if err := tr.Click("保存预算"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForLiveModel(t, tr, func() bool {
+				select {
+				case <-rpc.arrived:
+					return true
+				default:
+					return false
+				}
+			})
+			lc.OpenSession("", "main")
+			waitForModelLoaded(t, st, tr, func() bool { return st.selectedSessID == "main" && st.effective != nil })
+			before := posted.Load()
+			close(rpc.release)
+			waitForLiveModel(t, tr, func() bool { return posted.Load() > before })
+			tr.Frame()
+			if st.selectedProjID != "" || st.selectedSessID != "main" || st.effective == nil ||
+				st.effective.Model != nil || st.budget != nil || st.actionMsg != "" || tr.HasExactText("保存预算") {
+				t.Fatalf("late %s changed private scope or showed a project receipt", method)
+			}
+		})
+	}
+}
+
+func TestLiveModelBudgetAmountMatchesServiceInteger(t *testing.T) {
+	for _, tc := range []struct {
+		input  string
+		micros int64
+	}{
+		{"0.000001", 1}, {"25.500019", 25500019}, {"9007199254.740991", 1<<53 - 1},
+		{"9007199254.740992", 0}, {"0.0000001", 0}, {"+25", 0}, {"1e3", 0}, {"0", 0}, {"1..2", 0},
+	} {
+		got, ok := parseLiveModelBudgetAmount(tc.input)
+		if ok != (tc.micros != 0) || ok && got != tc.micros {
+			t.Errorf("parse %q: got %d,%v, want %d", tc.input, got, ok, tc.micros)
+		}
+		if ok {
+			if roundTrip, valid := parseLiveModelBudgetAmount(liveModelBudgetAmount(got)); !valid || roundTrip != got {
+				t.Errorf("budget prefill lost precision: %d → %d", got, roundTrip)
+			}
+		}
+	}
+}
+
 func TestLiveModelRenderScreenshot(t *testing.T) {
 	outPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_221"))
 	if outPath == "" {
@@ -523,17 +750,16 @@ func TestLiveModelRenderScreenshot(t *testing.T) {
 	rpc := newMockModelRPC()
 	rpc.budget.State.Overspent = true
 	rpc.budget.State.Spent = 10.50
-	a, lc := newLiveModelTestApp(t, rpc, true)
-	defer lc.Close()
+	a, lc := newLiveModelTestApp(t, rpc)
 
 	a.GoTo(15)
+	tt, cleanup := newLiveModelTester(a, lc, true, 1440, 900)
+	defer cleanup()
+	lc.OpenSession("proj-1", "sess-1")
 	st := liveModelStateOf(a, lc)
-	waitForModelLoaded(t, st, nil, func() bool {
+	waitForModelLoaded(t, st, tt, func() bool {
 		return len(st.catalog) == 2 && st.budget != nil && st.usageSummary != nil
 	})
-
-	tt := ui.NewTester(a.View, 1440, 900)
-	defer tt.Close()
 	img := tt.Image()
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {

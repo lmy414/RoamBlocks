@@ -107,8 +107,7 @@ func run(args []string, stderr io.Writer) error {
 			if err := attachClientAppearance(a, cfg.ClientDir); err != nil {
 				fmt.Fprintln(stderr, "mio: appearance:", err)
 			}
-			lc := attachLiveClient(a, client, cfg.ClientDir)
-			lc.Refresh()
+			_ = attachLiveClient(a, client, cfg.ClientDir)
 			return runWindow(a, o)
 		}
 	}
@@ -164,22 +163,34 @@ func runWindow(a *App, o desktopOptions) error {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { flush() })
 	mygo.App.OnQuit(flush)
 	mygo.App.WhenReady(func() {
+		maxSig := titlebarMaximizedSignal(a)
+		liveRefreshed := false
 		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Mio",
-			Width:     o.width,
-			Height:    o.height,
-			MinWidth:  390,
-			MinHeight: 480,
-			StateKey:  windowStateKey(o),
+			Title:             "Mio",
+			Width:             o.width,
+			Height:            o.height,
+			MinWidth:          390,
+			MinHeight:         480,
+			TitleBarStyle:     mygo.TitleBarHidden,
+			TitleBarHeight:    desktopTitleBarHeight,
+			HideWindowButtons: true,
+			StateKey:          windowStateKey(o),
 			Content: ui.View(func() {
 				if lc := liveFor(a); lc != nil {
 					lc.SetPostMain(ui.Current().Post)
+					if !liveRefreshed {
+						liveRefreshed = true
+						lc.Refresh()
+					}
 				} else if st := workspaceStoreIfPresent(a); st != nil {
 					st.setMainPost(ui.Current().Post)
 				}
-				a.View()
+				drawWindowContent(a)
 			}),
 		})
+		maxSig.Set(w.IsMaximized())
+		w.OnMaximize(func() { maxSig.Set(true) })
+		w.OnUnmaximize(func() { maxSig.Set(false) })
 		w.OnClose(func(*mygo.CloseEvent) { flush() })
 	})
 	return mygo.App.Run()

@@ -146,8 +146,6 @@ var liveModelRoleOrder = []liveModelRoleMeta{
 	{Key: "reviewer", Title: "独立审查", Desc: "与执行模型隔离的质量复核"},
 }
 
-var liveModelThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
-
 func liveModelThinkingLabel(level string) string {
 	switch level {
 	case "off":
@@ -185,11 +183,11 @@ func liveModelSourceLabel(source string) string {
 func liveModelPolicyLabel(policy string) string {
 	switch policy {
 	case "notify":
-		return "仅提醒 (notify)"
+		return "仅提醒"
 	case "record":
-		return "仅记录 (record)"
+		return "仅记录"
 	case "block":
-		return "超额暂停 (block)"
+		return "超额暂停"
 	default:
 		return policy
 	}
@@ -197,28 +195,33 @@ func liveModelPolicyLabel(policy string) string {
 
 // liveModelState holds the cached service model, usage, and budget state for one App.
 type liveModelState struct {
-	app *App
-	lc  *liveClient
+	lc *liveClient
 
-	mu             sync.Mutex
-	disposed       bool
-	unsub          func()
-	loadSeq        uint64
-	loading        bool
-	selectedProjID string
-	selectedSessID string
+	mu               sync.Mutex
+	disposed         bool
+	unsub            func()
+	loadSeq          uint64
+	scopeSeq         uint64
+	lastConnected    bool
+	lastRuntime      bool
+	lastClientProjID string
+	lastClientSessID string
+	selectedProjID   string
+	selectedSessID   string
 
-	projects       []liveModelProject
-	sessions       []liveSession
-	catalog        []liveModelOffer
-	catalogErr     string
-	catalogCode    string
-	globalChoices  []liveModelChoice
-	projectChoices []liveModelChoice
-	globalPolicy   *liveModelPolicy
-	projectPolicy  *liveModelPolicy
-	effective      *liveModelEffective
-	effectiveErr   string
+	projects                                []liveModelProject
+	sessions                                []liveSession
+	catalog                                 []liveModelOffer
+	catalogErr                              string
+	catalogCode                             string
+	globalChoices                           []liveModelChoice
+	projectChoices                          []liveModelChoice
+	globalChoicesReady, projectChoicesReady bool
+	choicesErr                              string
+	globalPolicy                            *liveModelPolicy
+	projectPolicy                           *liveModelPolicy
+	effective                               *liveModelEffective
+	effectiveErr                            string
 
 	budget       *liveModelBudgetGetResult
 	budgetErr    string
@@ -231,11 +234,11 @@ type liveModelState struct {
 
 	// UI signals
 	rev               *ui.Signal[uint64]
-	scopeSig          *ui.Signal[int]
 	budgetLimitInput  *ui.Signal[string]
 	budgetThreshInput *ui.Signal[string]
 	budgetPolicySig   *ui.Signal[string]
 	budgetDirty       bool
+	budgetWriting     bool
 }
 
 func liveModelStateOf(a *App, lc *liveClient) *liveModelState {
@@ -245,20 +248,24 @@ func liveModelStateOf(a *App, lc *liveClient) *liveModelState {
 	if st, ok := a.locals[liveModelLocalKey].(*liveModelState); ok && st != nil && st.lc == lc {
 		return st
 	}
+	snap := lc.Snapshot()
 	st := &liveModelState{
-		app:               a,
 		lc:                lc,
-		selectedProjID:    lc.ProjectID(),
-		selectedSessID:    lc.SessionID(),
+		lastClientProjID:  snap.ProjectID,
+		lastClientSessID:  snap.SessionID,
+		lastConnected:     snap.Status.Connected,
+		lastRuntime:       snap.Status.Available,
+		selectedProjID:    snap.ProjectID,
+		selectedSessID:    snap.SessionID,
 		rev:               ui.NewSignal(uint64(0)),
-		scopeSig:          ui.NewSignal(0),
 		budgetLimitInput:  ui.NewSignal("10.00"),
 		budgetThreshInput: ui.NewSignal("80"),
 		budgetPolicySig:   ui.NewSignal("notify"),
 	}
 	st.unsub = lc.SubscribeEvents(func(raw json.RawMessage) {
 		var env struct {
-			Type string `json:"type"`
+			Type      string  `json:"type"`
+			ProjectID *string `json:"projectId"`
 		}
 		if err := json.Unmarshal(raw, &env); err != nil {
 			return
@@ -270,7 +277,9 @@ func liveModelStateOf(a *App, lc *liveClient) *liveModelState {
 			strings.HasPrefix(env.Type, "project."),
 			strings.HasPrefix(env.Type, "session."),
 			strings.HasPrefix(env.Type, "service."):
-			st.refresh()
+			if env.ProjectID == nil || *env.ProjectID == st.currentProjectID() || strings.HasPrefix(env.Type, "project.") {
+				st.refresh()
+			}
 		}
 	})
 	if lc.ctx != nil {
@@ -335,6 +344,101 @@ func (st *liveModelState) currentSessionID() string {
 	return st.selectedSessID
 }
 
+// watchClient follows the chat identity, not the project listing. A manual
+// choice in settings survives page 7 ↔ 15 until the chat identity changes.
+func (st *liveModelState) watchClient() {
+	type source struct {
+		project, session   string
+		connected, runtime bool
+	}
+	ui.Watch(func() source {
+		st.lc.Watch()
+		snap := st.lc.Snapshot()
+		return source{snap.ProjectID, snap.SessionID, snap.Status.Connected, snap.Status.Available}
+	}, func(v, _ source) {
+		st.mu.Lock()
+		identityChanged := v.project != st.lastClientProjID || v.session != st.lastClientSessID
+		statusChanged := v.connected != st.lastConnected || v.runtime != st.lastRuntime
+		st.lastClientProjID, st.lastClientSessID = v.project, v.session
+		st.lastConnected, st.lastRuntime = v.connected, v.runtime
+		if identityChanged {
+			st.switchScopeLocked(v.project, v.session)
+		}
+		st.mu.Unlock()
+		if identityChanged || statusChanged {
+			st.refresh()
+		}
+	})
+}
+
+func (st *liveModelState) switchScopeLocked(projectID, sessionID string) {
+	st.scopeSeq++
+	st.selectedProjID, st.selectedSessID = projectID, sessionID
+	st.sessions, st.effective = nil, nil
+	st.effectiveErr = ""
+	st.projectChoices, st.projectPolicy = nil, nil
+	st.projectChoicesReady = false
+	st.budget, st.usageSummary, st.usageItems = nil, nil, nil
+	st.budgetErr, st.usageErr, st.actionMsg = "", "", ""
+	st.budgetDirty, st.budgetWriting = false, false
+}
+
+// Read cursors in the selected scope only. The contract caps each page at 100.
+func readLiveModelPages[T any](st *liveModelState, seq uint64, method, projectID string, done func([]T, error)) {
+	var all []T
+	var request func(int64)
+	request = func(after int64) {
+		st.lc.Call(method, projectID, map[string]any{"limit": 100, "after": after}, "", func(raw json.RawMessage, err error) {
+			st.mu.Lock()
+			current := !st.disposed && seq == st.loadSeq
+			st.mu.Unlock()
+			if !current {
+				return
+			}
+			var page struct {
+				Items []T    `json:"items"`
+				Next  *int64 `json:"next"`
+			}
+			if err == nil {
+				err = json.Unmarshal(raw, &page)
+			}
+			if err != nil {
+				done(nil, err)
+				return
+			}
+			all = append(all, page.Items...)
+			if page.Next == nil {
+				done(all, nil)
+			} else if *page.Next > after && len(page.Items) != 0 {
+				request(*page.Next)
+			} else {
+				done(nil, fmt.Errorf("%s 分页游标无效", method))
+			}
+		})
+	}
+	request(0)
+}
+
+func (st *liveModelState) readChoices(seq uint64, projectID string) {
+	readLiveModelPages(st, seq, "model.list", projectID, func(items []liveModelChoice, err error) {
+		st.mu.Lock()
+		if seq != st.loadSeq {
+			st.mu.Unlock()
+			return
+		}
+		if projectID == "" {
+			st.globalChoices, st.globalChoicesReady = items, err == nil
+		} else {
+			st.projectChoices, st.projectChoicesReady = items, err == nil
+		}
+		if err != nil {
+			st.choicesErr = "无法读取模型配置，请重试。"
+		}
+		st.mu.Unlock()
+		st.bump()
+	})
+}
+
 func (st *liveModelState) refresh() {
 	if st == nil || st.lc == nil {
 		return
@@ -347,54 +451,23 @@ func (st *liveModelState) refresh() {
 	}
 	st.loadSeq++
 	seq := st.loadSeq
-	st.loading = true
 	projID := st.selectedProjID
-	if projID == "" && snap.ProjectID != "" {
-		projID = snap.ProjectID
-		st.selectedProjID = projID
-	}
-	sessID := st.selectedSessID
-	if sessID == "" {
-		sessID = snap.SessionID
-		if sessID == "" {
-			sessID = liveDefaultSession
-		}
-		st.selectedSessID = sessID
-	}
+	st.choicesErr = ""
 	st.mu.Unlock()
 	st.bump()
 
 	if !snap.Status.Connected {
-		st.mu.Lock()
-		if st.loadSeq == seq {
-			st.loading = false
-		}
-		st.mu.Unlock()
-		st.bump()
 		return
 	}
 
-	// Load projects
-	st.lc.Call("project.list", "", map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
-			return
+	// The project list only supplies choices, never a default project.
+	readLiveModelPages(st, seq, "project.list", "", func(items []liveModelProject, err error) {
+		st.mu.Lock()
+		if st.loadSeq == seq && err == nil {
+			st.projects = items
 		}
-		var res struct {
-			Items []liveModelProject `json:"items"`
-		}
-		if json.Unmarshal(raw, &res) == nil {
-			st.mu.Lock()
-			if st.loadSeq == seq {
-				st.projects = res.Items
-				if st.selectedProjID == "" && len(res.Items) > 0 {
-					st.selectedProjID = res.Items[0].ID
-					projID = st.selectedProjID
-				}
-			}
-			st.mu.Unlock()
-			st.bump()
-			st.refreshProjectScoped(seq, st.currentProjectID(), st.currentSessionID())
-		}
+		st.mu.Unlock()
+		st.bump()
 	})
 
 	// Load catalog
@@ -424,23 +497,7 @@ func (st *liveModelState) refresh() {
 		st.bump()
 	})
 
-	// Load global model.list
-	st.lc.Call("model.list", "", map[string]any{"limit": 200}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
-			return
-		}
-		var res struct {
-			Items []liveModelChoice `json:"items"`
-		}
-		if json.Unmarshal(raw, &res) == nil {
-			st.mu.Lock()
-			if st.loadSeq == seq {
-				st.globalChoices = res.Items
-			}
-			st.mu.Unlock()
-			st.bump()
-		}
-	})
+	st.readChoices(seq, "")
 
 	// Load global model.policyGet
 	st.lc.Call("model.policyGet", "", struct{}{}, "", func(raw json.RawMessage, err error) {
@@ -462,102 +519,92 @@ func (st *liveModelState) refresh() {
 		st.bump()
 	})
 
-	st.refreshProjectScoped(seq, projID, sessID)
+	st.refreshProjectScoped(seq, projID)
 }
 
-func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string) {
-	if st == nil || st.lc == nil {
+func (st *liveModelState) fetchEffective(seq uint64, projID, sessID string) {
+	if st == nil || st.lc == nil || sessID == "" {
 		return
 	}
-	// Sessions in current scope (global or project)
-	st.lc.Call("session.list", projID, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
+	st.lc.Call("model.effective", projID, map[string]any{"sessionId": sessID}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		if st.loadSeq != seq || st.selectedProjID != projID || st.selectedSessID != sessID {
+			st.mu.Unlock()
 			return
 		}
-		var res struct {
-			Items []liveSession `json:"items"`
-		}
-		if json.Unmarshal(raw, &res) == nil {
-			st.mu.Lock()
-			if st.loadSeq == seq {
-				st.sessions = res.Items
-				found := false
-				for _, s := range res.Items {
-					if s.ID == st.selectedSessID {
-						found = true
-						break
-					}
-				}
-				if !found && len(res.Items) > 0 {
-					st.selectedSessID = res.Items[0].ID
-					sessID = st.selectedSessID
-				}
-			}
-			st.mu.Unlock()
-			st.bump()
-		}
-	})
-
-	// Effective model for selected session
-	if sessID != "" {
-		st.lc.Call("model.effective", projID, map[string]any{"sessionId": sessID}, "", func(raw json.RawMessage, err error) {
-			st.mu.Lock()
-			if st.loadSeq != seq {
-				st.mu.Unlock()
-				return
-			}
-			if err != nil {
+		if err != nil {
+			st.effective = nil
+			st.effectiveErr = "请重试，或选择其他会话。"
+		} else {
+			var eff liveModelEffective
+			if uErr := json.Unmarshal(raw, &eff); uErr != nil {
 				st.effective = nil
-				st.effectiveErr = err.Error()
+				st.effectiveErr = "请重试。"
 			} else {
-				var eff liveModelEffective
-				if uErr := json.Unmarshal(raw, &eff); uErr != nil {
-					st.effective = nil
-					st.effectiveErr = uErr.Error()
-				} else {
-					st.effective = &eff
-					st.effectiveErr = ""
-				}
+				st.effective = &eff
+				st.effectiveErr = ""
 			}
-			st.mu.Unlock()
-			st.bump()
-		})
-	}
-
-	if projID == "" {
-		st.mu.Lock()
-		if st.loadSeq == seq {
-			st.projectChoices = nil
-			st.projectPolicy = nil
-			st.budget = nil
-			st.budgetErr = ""
-			st.usageSummary = nil
-			st.usageItems = nil
-			st.usageErr = ""
-			st.loading = false
 		}
 		st.mu.Unlock()
 		st.bump()
+	})
+}
+
+func (st *liveModelState) refreshProjectScoped(seq uint64, projID string) {
+	// A project change selects a session only from that project's records.
+	// An explicit chat/session ID is never silently replaced with another one.
+	readLiveModelPages(st, seq, "session.list", projID, func(items []liveSession, err error) {
+		st.mu.Lock()
+		if st.loadSeq != seq || st.selectedProjID != projID {
+			st.mu.Unlock()
+			return
+		}
+		if err != nil {
+			st.effective, st.effectiveErr = nil, "无法读取当前作用域的会话。"
+			st.mu.Unlock()
+			st.bump()
+			return
+		}
+		var mainID, target string
+		st.sessions = nil
+		for _, session := range items {
+			id := ""
+			if session.ProjectID != nil {
+				id = *session.ProjectID
+			}
+			if id != projID {
+				continue
+			}
+			st.sessions = append(st.sessions, session)
+			if session.ID == st.selectedSessID {
+				target = session.ID
+			}
+			if session.Role == "main" && !session.Archived {
+				mainID = session.ID
+			}
+		}
+		if st.selectedSessID == "" {
+			target = mainID
+			if target == "" && len(st.sessions) != 0 {
+				target = st.sessions[0].ID
+			}
+			st.selectedSessID = target
+		}
+		if target == "" {
+			st.effective, st.effectiveErr = nil, "当前作用域没有匹配的会话。"
+		} else {
+			st.effectiveErr = ""
+		}
+		st.mu.Unlock()
+		st.bump()
+		st.fetchEffective(seq, projID, target)
+	})
+
+	if projID == "" {
 		return
 	}
 
-	// Project model overrides
-	st.lc.Call("model.list", projID, map[string]any{"limit": 200}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
-			return
-		}
-		var res struct {
-			Items []liveModelChoice `json:"items"`
-		}
-		if json.Unmarshal(raw, &res) == nil {
-			st.mu.Lock()
-			if st.loadSeq == seq {
-				st.projectChoices = res.Items
-			}
-			st.mu.Unlock()
-			st.bump()
-		}
-	})
+	st.readChoices(seq, projID)
 
 	// Project policy
 	st.lc.Call("model.policyGet", projID, struct{}{}, "", func(raw json.RawMessage, err error) {
@@ -572,7 +619,7 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 			}
 		}
 		st.mu.Lock()
-		if st.loadSeq == seq {
+		if st.loadSeq == seq && st.selectedProjID == projID {
 			st.projectPolicy = pol
 		}
 		st.mu.Unlock()
@@ -581,54 +628,56 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 
 	// Project budget.get
 	st.lc.Call("budget.get", projID, map[string]any{"taskId": nil}, "", func(raw json.RawMessage, err error) {
+		var res liveModelBudgetGetResult
+		if err == nil {
+			err = json.Unmarshal(raw, &res)
+		}
 		st.mu.Lock()
-		if st.loadSeq != seq {
+		if st.loadSeq != seq || st.selectedProjID != projID {
 			st.mu.Unlock()
 			return
 		}
+		st.budget, st.budgetErr = nil, ""
 		if err != nil {
-			st.budget = nil
-			st.budgetErr = err.Error()
+			st.budgetErr = "请重试。"
 		} else {
-			var res liveModelBudgetGetResult
-			if uErr := json.Unmarshal(raw, &res); uErr != nil {
-				st.budget = nil
-				st.budgetErr = uErr.Error()
-			} else {
-				st.budget = &res
-				st.budgetErr = ""
-				if !st.budgetDirty && res.Config != nil {
-					st.budgetLimitInput.Set(fmt.Sprintf("%.2f", float64(res.Config.LimitMicros)/1e6))
-					st.budgetThreshInput.Set(strconv.Itoa(res.Config.Threshold))
-					st.budgetPolicySig.Set(res.Config.Policy)
-				}
-			}
+			st.budget = &res
 		}
+		prefill := err == nil && !st.budgetDirty && !st.budgetWriting
 		st.mu.Unlock()
+		if prefill {
+			limit, threshold, policy := "", "80", "notify"
+			if res.Config != nil {
+				limit = liveModelBudgetAmount(res.Config.LimitMicros)
+				threshold, policy = strconv.Itoa(res.Config.Threshold), res.Config.Policy
+			}
+			st.budgetLimitInput.Set(limit)
+			st.budgetThreshInput.Set(threshold)
+			st.budgetPolicySig.Set(policy)
+		}
 		st.bump()
 	})
 
 	// Project usage.summary
 	st.lc.Call("usage.summary", projID, struct{}{}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.loadSeq != seq {
+		if st.loadSeq != seq || st.selectedProjID != projID {
 			st.mu.Unlock()
 			return
 		}
 		if err != nil {
 			st.usageSummary = nil
-			st.usageErr = err.Error()
+			st.usageErr = "请重试。"
 		} else {
 			var sum liveModelUsageSummary
 			if uErr := json.Unmarshal(raw, &sum); uErr != nil {
 				st.usageSummary = nil
-				st.usageErr = uErr.Error()
+				st.usageErr = "请重试。"
 			} else {
 				st.usageSummary = &sum
 				st.usageErr = ""
 			}
 		}
-		st.loading = false
 		st.mu.Unlock()
 		st.bump()
 	})
@@ -643,7 +692,7 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 		}
 		if json.Unmarshal(raw, &res) == nil {
 			st.mu.Lock()
-			if st.loadSeq == seq {
+			if st.loadSeq == seq && st.selectedProjID == projID {
 				st.usageItems = res.Items
 			}
 			st.mu.Unlock()
@@ -658,8 +707,13 @@ func (st *liveModelState) selectProject(projID string) {
 		st.mu.Unlock()
 		return
 	}
-	st.selectedProjID = projID
-	st.budgetDirty = false
+	sessionID := ""
+	if projID == st.lastClientProjID {
+		sessionID = st.lastClientSessID
+	} else if projID == "" {
+		sessionID = liveDefaultSession
+	}
+	st.switchScopeLocked(projID, sessionID)
 	st.mu.Unlock()
 	st.refresh()
 }
@@ -670,13 +724,34 @@ func (st *liveModelState) selectSession(sessID string) {
 		st.mu.Unlock()
 		return
 	}
+	st.scopeSeq++
 	st.selectedSessID = sessID
+	st.effective, st.effectiveErr, st.actionMsg = nil, "", ""
+	st.budgetWriting = false
 	st.mu.Unlock()
 	st.refresh()
 }
 
+// A late mutation reply must not change the status of another view/scope.
+func (st *liveModelState) mutationScope(projectID, sessionID string) (uint64, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.scopeSeq, !st.disposed && st.selectedProjID == projectID &&
+		(sessionID == "" || st.selectedSessID == sessionID)
+}
+
+func (st *liveModelState) sameMutationScope(seq uint64) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return !st.disposed && st.scopeSeq == seq
+}
+
 func (st *liveModelState) setRoleModel(projID, role, sessID string, model *liveModelRef, revision int64) {
 	if st == nil || st.lc == nil {
+		return
+	}
+	scope, ok := st.mutationScope(projID, sessID)
+	if !ok || !st.lc.Snapshot().Status.Connected {
 		return
 	}
 	var sid *string
@@ -691,8 +766,12 @@ func (st *liveModelState) setRoleModel(projID, role, sessID string, model *liveM
 		"model":     model,
 	}
 	st.lc.Call("model.set", projID, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
+		if !st.sameMutationScope(scope) {
+			return
+		}
 		if err != nil {
-			st.setFeedback("保存模型失败："+err.Error(), true)
+			st.setFeedback("未保存模型"+liveModelWriteError(err), true)
+			st.refresh()
 			return
 		}
 		if model == nil {
@@ -708,14 +787,22 @@ func (st *liveModelState) savePolicy(projID string, allowed []liveModelAllowed, 
 	if st == nil || st.lc == nil {
 		return
 	}
+	scope, ok := st.mutationScope(projID, "")
+	if !ok {
+		return
+	}
 	params := map[string]any{
 		"allowed":  allowed,
 		"auto":     auto,
 		"revision": revision,
 	}
 	st.lc.Call("model.policy", projID, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
+		if !st.sameMutationScope(scope) {
+			return
+		}
 		if err != nil {
-			st.setFeedback("保存选型规则失败："+err.Error(), true)
+			st.setFeedback("未保存选型规则"+liveModelWriteError(err), true)
+			st.refresh()
 			return
 		}
 		st.setFeedback("已保存模型允许清单与自动选型规则", false)
@@ -723,23 +810,96 @@ func (st *liveModelState) savePolicy(projID string, allowed []liveModelAllowed, 
 	})
 }
 
-func (st *liveModelState) saveBudget() {
-	if st == nil || st.lc == nil {
+func liveModelWriteError(err error) string {
+	switch miosvc.Code(err) {
+	case "CONFLICT":
+		return "：配置已更新，请核对后重试。"
+	case "FORBIDDEN", "UNAUTHENTICATED":
+		return "：当前没有操作权限。"
+	default:
+		return "，请重试。"
+	}
+}
+
+// Budget amounts are integral microdollars on the wire, within the service's
+// safe integer range. Avoid rounding a small or overflowing input into a write.
+func parseLiveModelBudgetAmount(text string) (int64, bool) {
+	whole, frac, _ := strings.Cut(strings.TrimSpace(text), ".")
+	if whole == "" || len(frac) > 6 {
+		return 0, false
+	}
+	for _, r := range whole + frac {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	micros, err := strconv.ParseInt(whole+frac+strings.Repeat("0", 6-len(frac)), 10, 64)
+	return micros, err == nil && micros > 0 && micros <= 1<<53-1
+}
+
+func liveModelBudgetAmount(micros int64) string {
+	amount := strings.TrimRight(fmt.Sprintf("%d.%06d", micros/1e6, micros%1e6), "0")
+	if strings.HasSuffix(amount, ".") {
+		return amount + "00"
+	}
+	return amount
+}
+
+func (st *liveModelState) beginBudgetWrite(projID string) (scope uint64, revision int64, ok bool) {
+	if projID == "" || !st.lc.Snapshot().Status.Connected {
+		return 0, 0, false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.disposed || st.selectedProjID != projID || st.budget == nil || st.budgetWriting {
+		return 0, 0, false
+	}
+	if st.budget.Config != nil {
+		revision = st.budget.Config.Revision
+	}
+	st.budgetWriting = true
+	return st.scopeSeq, revision, true
+}
+
+func (st *liveModelState) finishBudgetWrite(scope uint64, message string, err error, saved bool) {
+	st.mu.Lock()
+	if st.disposed || st.scopeSeq != scope {
+		st.mu.Unlock()
 		return
 	}
-	projID := st.currentProjectID()
+	st.budgetWriting = false
+	if err == nil {
+		// Wait for a fresh server revision before accepting another write.
+		st.budget = nil
+		if saved {
+			st.budgetDirty = false
+		}
+	}
+	st.mu.Unlock()
+	if err != nil {
+		st.setFeedback(message+"失败"+liveModelWriteError(err), true)
+		if miosvc.Code(err) == "CONFLICT" {
+			st.refresh()
+		}
+		return
+	}
+	if saved {
+		st.setFeedback("已保存项目月度预算", false)
+	} else {
+		st.setFeedback("已请求解除暂停，服务将重新核验额度", false)
+	}
+	st.refresh()
+}
+
+func (st *liveModelState) saveBudget(projID string) {
 	if projID == "" {
 		st.setFeedback("请先选择项目后再保存预算", true)
 		return
 	}
-	usd, err := strconv.ParseFloat(strings.TrimSpace(st.budgetLimitInput.Peek()), 64)
-	if err != nil || math.IsNaN(usd) || math.IsInf(usd, 0) || usd <= 0 {
-		st.setFeedback("预算上限请输入大于 0 的美元金额（如 10.00）", true)
+	limitMicros, ok := parseLiveModelBudgetAmount(st.budgetLimitInput.Peek())
+	if !ok {
+		st.setFeedback("请输入大于 0 的有效美元金额，最多 6 位小数", true)
 		return
-	}
-	limitMicros := int64(math.Round(usd * 1e6))
-	if limitMicros <= 0 {
-		limitMicros = 1
 	}
 	thresh, err := strconv.Atoi(strings.TrimSpace(st.budgetThreshInput.Peek()))
 	if err != nil || thresh < 1 || thresh > 100 {
@@ -747,16 +907,10 @@ func (st *liveModelState) saveBudget() {
 		return
 	}
 	policy := st.budgetPolicySig.Peek()
-	if policy == "" {
-		policy = "notify"
+	scope, rev, ok := st.beginBudgetWrite(projID)
+	if !ok {
+		return
 	}
-	var rev int64
-	st.mu.Lock()
-	if st.budget != nil && st.budget.Config != nil {
-		rev = st.budget.Config.Revision
-	}
-	st.mu.Unlock()
-
 	params := map[string]any{
 		"taskId":      nil,
 		"revision":    rev,
@@ -764,35 +918,20 @@ func (st *liveModelState) saveBudget() {
 		"threshold":   thresh,
 		"policy":      policy,
 	}
+	st.bump()
 	st.lc.Call("budget.set", projID, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
-		if err != nil {
-			st.setFeedback("保存预算失败："+err.Error(), true)
-			return
-		}
-		st.mu.Lock()
-		st.budgetDirty = false
-		st.mu.Unlock()
-		st.setFeedback(fmt.Sprintf("已保存月度预算：$%.2f（阈值 %d%%）", float64(limitMicros)/1e6, thresh), false)
-		st.refresh()
+		st.finishBudgetWrite(scope, "保存预算", err, true)
 	})
 }
 
-func (st *liveModelState) releaseBudget() {
-	if st == nil || st.lc == nil {
+func (st *liveModelState) releaseBudget(projID string) {
+	scope, _, ok := st.beginBudgetWrite(projID)
+	if !ok {
 		return
 	}
-	projID := st.currentProjectID()
-	if projID == "" {
-		st.setFeedback("请先选择项目", true)
-		return
-	}
+	st.bump()
 	st.lc.Call("budget.release", projID, map[string]any{"taskId": nil}, st.lc.NewKey(), func(_ json.RawMessage, err error) {
-		if err != nil {
-			st.setFeedback("解除暂停失败："+err.Error(), true)
-			return
-		}
-		st.setFeedback("已解除预算暂停并重新核验额度", false)
-		st.refresh()
+		st.finishBudgetWrite(scope, "解除暂停", err, false)
 	})
 }
 
@@ -887,21 +1026,6 @@ func liveFindChoice(choices []liveModelChoice, role string, sessionID string) *l
 	return nil
 }
 
-func liveModelID(ref *liveModelRef) string {
-	if ref == nil || ref.Provider == "" || ref.Model == "" {
-		return ""
-	}
-	return ref.Provider + "/" + ref.Model
-}
-
-func liveParseModelID(id string) (string, string, bool) {
-	idx := strings.IndexByte(id, '/')
-	if idx <= 0 || idx >= len(id)-1 {
-		return "", "", false
-	}
-	return id[:idx], id[idx+1:], true
-}
-
 func liveModelFormatUSD(v float64) string {
 	if v == 0 {
 		return "$0.00"
@@ -918,47 +1042,51 @@ func liveModelConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
 	catalogErr := st.catalogErr
 	catalogCode := st.catalogCode
 	catalogLen := len(st.catalog)
+	choicesErr := st.choicesErr
 	msg := st.actionMsg
 	msgErr := st.actionErr
 	st.mu.Unlock()
 
 	if !snap.Status.Connected {
 		tone := kitToneWarn
-		title := "服务未连接"
-		detail := "尚未连接到本机 Mio 服务，真实模式下不展示演示数据。"
+		title := "未连接到本机 Mio 服务"
+		detail := "请重新连接。"
 		if snap.Status.Connecting {
-			title = "正在连接 Mio 服务..."
-			detail = "正在读取服务契约与模型配置。"
+			title = "正在连接本机 Mio 服务"
+			detail = ""
 		} else if snap.Status.LastError != "" {
 			tone = kitToneErr
-			detail = "连接失败：" + snap.Status.LastError
+			detail = "本机服务未响应或未授权。"
 		}
-		liveModelNoticeBox(tone, title+" · "+detail, "重新连接", func() {
+		if detail != "" {
+			title += " · " + detail
+		}
+		liveModelNoticeBox(tone, title, "重新连接", func() {
 			lc.Refresh()
 			st.refresh()
 		}, c)
-	} else if !snap.Status.Available || catalogCode == "UNAVAILABLE" {
-		reason := strings.TrimSpace(snap.Status.Reason)
-		if reason == "" {
-			reason = catalogErr
-		}
-		if reason == "" {
-			reason = "运行时离线，模型目录暂不可用"
-		}
-		liveModelNoticeBox(kitToneWarn, "无运行时 · "+reason+"（可继续查看与调整已保存策略和预算）", "刷新状态", func() {
+	} else if !snap.Status.Available {
+		liveModelNoticeBox(kitToneWarn, "无运行时 · Pi 或模型目录暂不可用。", "刷新状态", func() {
 			lc.Refresh()
 			st.refresh()
 		}, c)
 	} else if catalogErr != "" {
-		liveModelNoticeBox(kitToneErr, "读取模型目录失败："+catalogErr, "重试", func() {
+		message := "无法读取 Pi 模型目录"
+		if catalogCode == "UNAVAILABLE" {
+			message = "Pi 模型目录暂不可用"
+		}
+		liveModelNoticeBox(kitToneErr, message, "重试", func() {
 			st.refresh()
 		}, c)
 	} else if catalogLen == 0 {
-		liveModelNoticeBox(kitToneWarn, "无可用模型 · 运行时已连接，但当前未返回可用模型目录。", "刷新目录", func() {
+		liveModelNoticeBox(kitToneWarn, "无可用模型 · Pi 已连接，目录为空。", "刷新目录", func() {
 			st.refresh()
 		}, c)
 	}
 
+	if snap.Status.Connected && choicesErr != "" {
+		liveModelNoticeBox(kitToneErr, choicesErr, "重读模型配置", st.refresh, c)
+	}
 	if strings.TrimSpace(msg) != "" {
 		tone := kitToneOK
 		if msgErr {
@@ -994,10 +1122,8 @@ func livePage07Draw(a *App) {
 	if lc == nil {
 		return
 	}
-	if cur := ui.Current(); cur != nil {
-		lc.SetPostMain(cur.Post)
-	}
 	st := liveModelStateOf(a, lc)
+	st.watchClient()
 	c := palette(false)
 
 	ui.ScrollView().Style(
@@ -1031,7 +1157,7 @@ func liveP07Head(lc *liveClient, st *liveModelState, c Colors) {
 				s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text("按服务端目录为全局、项目、角色与会话分配模型，并核对实际继承来源。").Style(
+			ui.Text("从 Pi 选择模型，查看会话继承来源。").Style(
 				s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
@@ -1093,6 +1219,7 @@ func liveP07EffectiveBox(lc *liveClient, st *liveModelState, c Colors) {
 	pPol := st.projectPolicy
 	pChoices := append([]liveModelChoice(nil), st.projectChoices...)
 	gChoices := append([]liveModelChoice(nil), st.globalChoices...)
+	choicesReady := st.globalChoicesReady && (projID == "" || st.projectChoicesReady)
 	st.mu.Unlock()
 
 	allowed, hasAllowed := liveEffectiveAllowed(gPol, pPol)
@@ -1106,7 +1233,7 @@ func liveP07EffectiveBox(lc *liveClient, st *liveModelState, c Colors) {
 				ui.Text("会话实际生效与继承核对").Style(
 					s.FontSize(kitFont(13)), s.FontWeight(s.Semibold), s.TextColor(c.Ink),
 				)
-				ui.Text("优先级：会话指定 > 项目覆盖 > 全局默认").Style(
+				ui.Text("会话指定 → 项目覆盖 → 全局默认 → Pi 默认").Style(
 					s.FontSize(kitFont(12)), s.TextColor(c.Subtle), s.MarginTop(2),
 				)
 			})
@@ -1144,14 +1271,17 @@ func liveP07EffectiveBox(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 		if eff == nil {
-			ui.Text("正在核对当前会话生效模型...").Style(
+			ui.Text("正在读取会话模型……").Style(
 				s.FontSize(kitFont(12)), s.TextColor(c.Subtle),
 			)
 			return
 		}
 
 		srcLabel := liveModelSourceLabel(eff.Source)
-		modelLabel := "未指定（由服务默认或自动选型决定）"
+		modelLabel := "由 Pi 默认模型或执行者选型规则决定"
+		if eff.Model == nil {
+			srcLabel = "无显式覆盖"
+		}
 		availOK := true
 		availReason := ""
 		if eff.Model != nil {
@@ -1159,68 +1289,124 @@ func liveP07EffectiveBox(lc *liveClient, st *liveModelState, c Colors) {
 			if eff.Model.Thinking != "" {
 				modelLabel += " · 推理 " + liveModelThinkingLabel(eff.Model.Thinking)
 			}
-			if snap.Status.Available && len(catalog) > 0 {
+			if snap.Status.Available && catalog != nil {
 				availOK, availReason = liveCheckModelAvailable(eff.Model, catalog, allowed, hasAllowed)
-			} else if !snap.Status.Available {
-				availOK = false
-				availReason = "运行时离线，暂无法校验模型可用性"
 			}
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text("当前生效："+modelLabel).Style(
-					s.FontSize(kitFont(13)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			p07RowText("当前生效："+modelLabel, "继承来源："+srcLabel, c)
+			if !availOK && availReason != "" {
+				ui.Text("不可用模型："+availReason).Style(
+					s.FontSize(kitFont(12)), s.TextColor(kitToneText(false, kitToneWarn)),
 				)
-				ui.Text("继承来源："+srcLabel).Style(
-					s.FontSize(kitFont(12)), s.TextColor(c.Subtle),
-				)
-				if !availOK && availReason != "" {
-					ui.Text("不可用模型："+availReason).Style(
-						s.FontSize(kitFont(12)), s.TextColor(kitToneText(false, kitToneWarn)),
-					)
+			}
+		})
+		if !choicesReady {
+			return
+		}
+		var role string
+		for _, session := range sessions {
+			if session.ID == sessID {
+				role = session.Role
+				if role == "topic" {
+					role = "private"
 				}
-			})
+				break
+			}
+		}
+		if role == "" || (projID != "" && role == "private") {
+			return
+		}
+		choices := gChoices
+		if projID != "" {
+			choices = pChoices
+		}
+		choice := liveFindChoice(choices, role, sessID)
+		var configured *liveModelRef
+		var revision int64
+		if choice != nil {
+			configured, revision = choice.Model, choice.Revision
+		}
+		liveModelEditor("会话", configured, catalog, allowed, hasAllowed, snap.Status.Available, func(model *liveModelRef) {
+			st.setRoleModel(projID, role, sessID, model, revision)
+		}, c)
+	})
+}
 
-			// Session override controls
-			var curSessRole = "main"
-			for _, ss := range sessions {
-				if ss.ID == sessID && ss.Role != "" {
-					if ss.Role == "topic" || ss.Role == "private" {
-						curSessRole = "private"
-					} else {
-						curSessRole = ss.Role
+// An editor only changes local selection until Save. Inherit explicitly writes
+// null; closing the editor or changing scope never writes a configuration.
+func liveModelEditor(label string, configured *liveModelRef, catalog []liveModelOffer,
+	allowed []liveModelAllowed, hasAllowed, available bool, save func(*liveModelRef), c Colors) {
+	offers := make([]liveModelOffer, 0, len(catalog))
+	options := []p07Choice{{Value: "", Label: "选择 Pi 模型"}}
+	var initialModel, initialThinking string
+	if available {
+		for _, offer := range catalog {
+			ref := liveModelRef{Provider: offer.Provider, Model: offer.Model}
+			if ok, _ := liveCheckModelAvailable(&ref, catalog, allowed, hasAllowed); !ok {
+				continue
+			}
+			key := strconv.Itoa(len(offers))
+			offers = append(offers, offer)
+			options = append(options, p07Choice{Value: key, Label: offer.Provider + " / " + offer.Model})
+			if configured != nil && configured.Provider == offer.Provider && configured.Model == offer.Model {
+				initialModel = key
+				for _, level := range offer.Thinking {
+					if level == configured.Thinking {
+						initialThinking = level
 					}
-					break
 				}
 			}
-			choices := gChoices
-			if projID != "" {
-				choices = pChoices
-			}
-			sessChoice := liveFindChoice(choices, curSessRole, sessID)
-			var sessRev int64
-			if sessChoice != nil {
-				sessRev = sessChoice.Revision
-			}
-			if eff.Source == "session" {
-				kitButton(false, kitBtnSecondary, "清除会话覆盖", func() {
-					st.setRoleModel(projID, curSessRole, sessID, nil, sessRev)
-				})
-			} else if snap.Status.Available && len(catalog) > 0 {
-				first := catalog[0]
-				think := ""
-				if len(first.Thinking) > 0 {
-					think = first.Thinking[0]
+		}
+	}
+	open := ui.NewSignal(false)
+	ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+		if len(offers) != 0 {
+			kitButton(false, kitBtnSecondary, "修改"+label+"模型", func() { open.Set(true) }).Expanded(open)
+		}
+		if configured != nil {
+			kitButton(false, kitBtnSecondary, label+"恢复继承", func() {
+				open.Set(false)
+				save(nil)
+			})
+		}
+	})
+	ui.Show(open.Get, func() {
+		pick := ui.NewSignal(initialModel)
+		ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.PaddingTop(6)).Children(func() {
+			p07Select(pick, label+"模型", options, 168, c)
+			ui.Dynamic(func() {
+				selected := pick.Get()
+				index, err := strconv.Atoi(selected)
+				valid := err == nil && index >= 0 && index < len(offers)
+				thinking := ui.NewSignal("")
+				var offer liveModelOffer
+				if valid {
+					offer = offers[index]
+					if selected == initialModel {
+						thinking.Set(initialThinking)
+					}
+					levels := []p07Choice{{Value: "", Label: "默认"}}
+					for _, level := range offer.Thinking {
+						levels = append(levels, p07Choice{Value: level, Label: liveModelThinkingLabel(level)})
+					}
+					if len(levels) > 1 {
+						p07Select(thinking, label+"推理档位", levels, 108, c)
+					}
 				}
-				kitButton(false, kitBtnSecondary, "为当前会话单独指定", func() {
-					st.setRoleModel(projID, curSessRole, sessID, &liveModelRef{
-						Provider: first.Provider,
-						Model:    first.Model,
-						Thinking: think,
-					}, sessRev)
+				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+					kitButton(false, kitBtnSecondary, "取消", func() { open.Set(false) })
+					kitButton(false, kitBtnPrimary, "保存模型", func() {
+						if !valid {
+							return
+						}
+						model := &liveModelRef{Provider: offer.Provider, Model: offer.Model, Thinking: thinking.Peek()}
+						open.Set(false)
+						save(model)
+					}).Disabled(!valid)
 				})
-			}
+			})
 		})
 	})
 }
@@ -1229,13 +1415,14 @@ func liveP07RoleRows(lc *liveClient, st *liveModelState, c Colors) {
 	snap := lc.Snapshot()
 	st.mu.Lock()
 	projID := st.selectedProjID
-	catalog := append([]liveModelOffer(nil), st.catalog...)
-	gChoices := append([]liveModelChoice(nil), st.globalChoices...)
-	pChoices := append([]liveModelChoice(nil), st.projectChoices...)
-	gPol := st.globalPolicy
-	pPol := st.projectPolicy
+	catalog := st.catalog
+	gChoices, pChoices := st.globalChoices, st.projectChoices
+	gPol, pPol := st.globalPolicy, st.projectPolicy
+	choicesReady := st.globalChoicesReady && (projID == "" || st.projectChoicesReady)
 	st.mu.Unlock()
-
+	if !snap.Status.Connected || !choicesReady {
+		return
+	}
 	allowed, hasAllowed := liveEffectiveAllowed(gPol, pPol)
 	scopeChoices := gChoices
 	if projID != "" {
@@ -1245,158 +1432,40 @@ func liveP07RoleRows(lc *liveClient, st *liveModelState, c Colors) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
 		for _, role := range liveModelRoleOrder {
 			if projID != "" && role.Key == "private" {
-				// services/mio/models.mjs: 项目不能配置私人助手
 				continue
 			}
-			role := role
 			choice := liveFindChoice(scopeChoices, role.Key, "")
-			globalChoice := liveFindChoice(gChoices, role.Key, "")
-
-			var activeModel *liveModelRef
-			var rev int64
-			isOverride := false
+			var selected *liveModelRef
+			var revision int64
 			if choice != nil {
-				rev = choice.Revision
-				if choice.Model != nil {
-					activeModel = choice.Model
-					isOverride = true
+				selected, revision = choice.Model, choice.Revision
+			}
+			source, shown := "沿用 Pi 默认", selected
+			if selected != nil {
+				if projID == "" {
+					source = "全局默认"
+				} else {
+					source = "项目覆盖"
+				}
+			} else if projID != "" {
+				if global := liveFindChoice(gChoices, role.Key, ""); global != nil && global.Model != nil {
+					source, shown = "继承全局", global.Model
 				}
 			}
-
-			// Determine inherited model for display when no override exists at this scope.
-			var inheritedModel *liveModelRef
-			if projID != "" && !isOverride && globalChoice != nil && globalChoice.Model != nil {
-				inheritedModel = globalChoice.Model
-			}
-
-			displayRef := activeModel
-			if displayRef == nil {
-				displayRef = inheritedModel
-			}
-
-			modelOpts := make([]p07Choice, 0, len(catalog)+2)
-			inheritLabel := "未指定（继承全局/默认）"
-			if projID == "" {
-				inheritLabel = "未指定（由服务默认）"
-			}
-			modelOpts = append(modelOpts, p07Choice{Value: "", Label: inheritLabel})
-			seen := map[string]bool{}
-			for _, offer := range catalog {
-				id := offer.Provider + "/" + offer.Model
-				seen[id] = true
-				lbl := offer.Provider + " / " + offer.Model
-				if hasAllowed {
-					ok, _ := liveCheckModelAvailable(&liveModelRef{Provider: offer.Provider, Model: offer.Model}, catalog, allowed, true)
-					if !ok {
-						lbl += "（未在允许清单）"
-					}
-				}
-				modelOpts = append(modelOpts, p07Choice{Value: id, Label: lbl})
-			}
-			curModelID := liveModelID(activeModel)
-			if curModelID != "" && !seen[curModelID] {
-				modelOpts = append(modelOpts, p07Choice{Value: curModelID, Label: curModelID + "（不可用）"})
-			}
-
-			thinkLevels := liveModelThinkingLevels
-			if activeModel != nil {
-				for _, offer := range catalog {
-					if offer.Provider == activeModel.Provider && offer.Model == activeModel.Model && len(offer.Thinking) > 0 {
-						thinkLevels = offer.Thinking
-						break
-					}
-				}
-			}
-			thinkOpts := make([]p07Choice, 0, len(thinkLevels)+1)
-			thinkOpts = append(thinkOpts, p07Choice{Value: "", Label: "默认"})
-			for _, lv := range thinkLevels {
-				thinkOpts = append(thinkOpts, p07Choice{Value: lv, Label: liveModelThinkingLabel(lv)})
-			}
-
-			curThink := ""
-			if activeModel != nil {
-				curThink = activeModel.Thinking
-			}
-
-			modelSig := ui.NewSignal(curModelID)
-			thinkSig := ui.NewSignal(curThink)
-			lastModelID := curModelID
-			lastThink := curThink
-
-			ui.Watch(modelSig.Get, func(nextID, _ string) {
-				if nextID == lastModelID {
-					return
-				}
-				lastModelID = nextID
-				if !snap.Status.Connected {
-					st.setFeedback("服务未连接，无法修改模型配置", true)
-					return
-				}
-				if nextID == "" {
-					st.setRoleModel(projID, role.Key, "", nil, rev)
-					return
-				}
-				prov, mod, ok := liveParseModelID(nextID)
-				if !ok {
-					return
-				}
-				th := thinkSig.Peek()
-				st.setRoleModel(projID, role.Key, "", &liveModelRef{
-					Provider: prov,
-					Model:    mod,
-					Thinking: th,
-				}, rev)
-			})
-
-			ui.Watch(thinkSig.Get, func(nextThink, _ string) {
-				if nextThink == lastThink {
-					return
-				}
-				lastThink = nextThink
-				if !snap.Status.Connected {
-					return
-				}
-				mID := modelSig.Peek()
-				if mID == "" {
-					return
-				}
-				prov, mod, ok := liveParseModelID(mID)
-				if !ok {
-					return
-				}
-				st.setRoleModel(projID, role.Key, "", &liveModelRef{
-					Provider: prov,
-					Model:    mod,
-					Thinking: nextThink,
-				}, rev)
-			})
-
-			ui.Row().Style(p07RowStyle(c)).Children(func() {
-				ui.Column().Style(s.MinWidth(0)).Children(func() {
-					ui.Text(role.Title).Style(
-						s.FontSize(kitFont(14)), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
-					)
-					ui.Text(role.Desc).Style(
-						s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(3),
-					)
-					if projID != "" && !isOverride && inheritedModel != nil {
-						ui.Text("继承全局："+inheritedModel.Provider+" / "+inheritedModel.Model).Style(
-							s.FontSize(kitFont(12)), s.LineHeight(1.5), s.TextColor(c.Muted), s.MarginTop(3),
-						)
-					}
-					if displayRef != nil && snap.Status.Connected && snap.Status.Available && len(catalog) > 0 {
-						if ok, reason := liveCheckModelAvailable(displayRef, catalog, allowed, hasAllowed); !ok {
-							ui.Text("不可用模型："+reason).Style(
-								s.FontSize(kitFont(12)), s.LineHeight(1.5),
-								s.TextColor(kitToneText(false, kitToneWarn)), s.MarginTop(3),
-							)
+			ui.Column().Style(p07RowStyle(c), s.Direction(s.Vertical), s.Align(s.Start), s.Gap(7)).Children(func() {
+				p07RowText(role.Title, role.Desc, c)
+				if shown != nil {
+					source += "：" + shown.Provider + " / " + shown.Model + " · " + liveModelThinkingLabel(shown.Thinking)
+					if snap.Status.Available && catalog != nil {
+						if ok, why := liveCheckModelAvailable(shown, catalog, allowed, hasAllowed); !ok {
+							source += " · 不可用模型：" + why
 						}
 					}
-				})
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-					p07Select(modelSig, role.Title+"模型", modelOpts, 168, c)
-					p07Select(thinkSig, role.Title+"推理档位", thinkOpts, 82, c)
-				})
+				}
+				ui.Text(source).Style(s.FontSize(kitFont(12)), s.TextColor(c.Muted), s.LineHeight(1.5))
+				liveModelEditor(role.Title, selected, catalog, allowed, hasAllowed, snap.Status.Available, func(model *liveModelRef) {
+					st.setRoleModel(projID, role.Key, "", model, revision)
+				}, c)
 			})
 		}
 	})
@@ -1406,10 +1475,10 @@ func liveP07Foot(a *App, st *liveModelState, c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.PaddingTop(12),
 	).Children(func() {
-		kitButton(false, kitBtnSecondary, "刷新服务端目录", func() {
+		kitButton(false, kitBtnSecondary, "刷新模型", func() {
 			st.refresh()
 		})
-		budget := ui.ButtonBase().Label("用量与预算请前往左侧独立页管理")
+		budget := ui.ButtonBase().Label("查看用量与预算")
 		budget.Style(
 			s.Height(32), s.Padding(0), s.Cursor(s.CursorPointer),
 			s.Background(s.Transparent), s.FontSize(kitFont(12)), s.LineHeight(1.5),
@@ -1417,7 +1486,7 @@ func liveP07Foot(a *App, st *liveModelState, c Colors) {
 			s.Hover(s.TextColor(c.Muted), s.Underline(true)),
 		).OnClick(func() { a.GoTo(15) })
 		budget.Children(func() {
-			ui.Text("用量与预算请前往左侧独立页管理").Style(s.SingleLine(true))
+			ui.Text("查看用量与预算").Style(s.SingleLine(true))
 		})
 	})
 }
@@ -1429,10 +1498,8 @@ func livePage15Draw(a *App) {
 	if lc == nil {
 		return
 	}
-	if cur := ui.Current(); cur != nil {
-		lc.SetPostMain(cur.Post)
-	}
 	st := liveModelStateOf(a, lc)
+	st.watchClient()
 	c := palette(false)
 
 	ui.ScrollView().Style(
@@ -1467,18 +1534,19 @@ func liveP15Head(a *App, st *liveModelState, c Colors) {
 		s.PaddingBottom(16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Column().Style(s.MinWidth(0)).Children(func() {
-			ui.Text("服务目录、用量与预算").Style(
+			ui.Text("模型与用量").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(19)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.38), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text("查看服务端模型目录、真实计费与预算提醒，支持人工解除预算暂停。").Style(
+			ui.Text("查看 Pi 模型、项目用量与预算。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
 			if len(projects) > 0 {
-				opts := make([]p07Choice, 0, len(projects))
+				opts := make([]p07Choice, 0, len(projects)+1)
+				opts = append(opts, p07Choice{Value: "", Label: "私人/全局（未选项目）"})
 				for _, p := range projects {
 					lbl := strings.TrimSpace(p.Name)
 					if lbl == "" {
@@ -1489,7 +1557,7 @@ func liveP15Head(a *App, st *liveModelState, c Colors) {
 				projSig := ui.NewSignal(curProj)
 				lastProj := curProj
 				ui.Watch(projSig.Get, func(next, _ string) {
-					if next == "" || next == lastProj {
+					if next == lastProj {
 						return
 					}
 					lastProj = next
@@ -1497,7 +1565,7 @@ func liveP15Head(a *App, st *liveModelState, c Colors) {
 						st.selectProject(next)
 					}
 				})
-				p07Select(projSig, "选择项目", opts, 148, c)
+				p07Select(projSig, "选择项目", opts, 168, c)
 			}
 			kitButton(false, kitBtnSecondary, "角色设置", func() { a.GoTo(7) })
 		})
@@ -1514,11 +1582,11 @@ func liveP15CatalogAndPolicy(lc *liveClient, st *liveModelState, c Colors) {
 	st.mu.Unlock()
 
 	pol := gPol
-	if projID != "" && pPol != nil {
+	if projID != "" {
 		pol = pPol
 	}
 	var polRev int64
-	autoExec := false
+	autoExec := gPol != nil && gPol.Auto
 	if pol != nil {
 		polRev = pol.Revision
 		autoExec = pol.Auto
@@ -1526,7 +1594,7 @@ func liveP15CatalogAndPolicy(lc *liveClient, st *liveModelState, c Colors) {
 	allowed, hasAllowed := liveEffectiveAllowed(gPol, pPol)
 
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "服务端模型目录与选型规则").Style(s.LineHeight(1.5))
+		kitSectionTitle(false, "Pi 模型目录").Style(s.LineHeight(1.5))
 		if !snap.Status.Connected {
 			ui.Text("服务未连接，无法读取模型目录。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.Padding(12, 0),
@@ -1538,7 +1606,7 @@ func liveP15CatalogAndPolicy(lc *liveClient, st *liveModelState, c Colors) {
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)), s.Padding(12, 0),
 			)
 		} else if len(catalog) == 0 {
-			ui.Text("服务端当前无可用模型。").Style(
+			ui.Text("暂无可选模型。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(kitToneText(false, kitToneWarn)), s.Padding(12, 0),
 			)
 		} else {
@@ -1590,7 +1658,7 @@ func liveP15CatalogAndPolicy(lc *liveClient, st *liveModelState, c Colors) {
 
 		// Auto-selection switch for executor
 		autoSig := ui.NewSignal(autoExec)
-		p15ToggleRow("执行者自动选型 (auto)", "未显式指定执行者模型时，从允许清单中按最低报价自动选择", autoSig, func(next bool) {
+		p15ToggleRow("执行者自动选型", "未显式指定执行者模型时，从允许清单中按最低报价自动选择", autoSig, func(next bool) {
 			var nextAllowed []liveModelAllowed
 			if pol != nil {
 				nextAllowed = pol.Allowed
@@ -1606,6 +1674,7 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 	projID := st.selectedProjID
 	b := st.budget
 	bErr := st.budgetErr
+	writing := st.budgetWriting
 	st.mu.Unlock()
 
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
@@ -1617,7 +1686,7 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 		if projID == "" {
-			ui.Text("当前未选择项目，请在上方选择项目后管理预算与用量。").Style(
+			ui.Text("当前处于私人/全局作用域，请在上方明确选择项目后管理项目预算与用量。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.Padding(12, 0),
 			)
 			return
@@ -1627,7 +1696,15 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 
-		if b != nil && b.State != nil {
+		if writing || b == nil {
+			message := "正在读取当前项目预算……"
+			if writing {
+				message = "正在提交预算操作……"
+			}
+			p07RowText(message, "", c)
+			return
+		}
+		if b.State != nil {
 			bs := b.State
 			pct := 0
 			if bs.Limit > 0 {
@@ -1668,11 +1745,9 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 				holdText := fmt.Sprintf("已超出预算上限（已消费 %s / 上限 %s），当前策略：%s",
 					liveModelFormatUSD(bs.Spent), liveModelFormatUSD(bs.Limit), liveModelPolicyLabel(bs.Policy))
 				if bs.Policy == "block" {
-					holdText = "预算已超支并触发暂停：" + holdText
+					holdText = "超出预算，服务可能暂停执行。" + holdText
 				}
-				liveModelNoticeBox(kitToneErr, holdText, "解除暂停", func() {
-					st.releaseBudget()
-				}, c)
+				liveModelNoticeBox(kitToneErr, holdText, "", nil, c)
 			} else if b.Config != nil && bs.Limit > 0 && bs.Spent >= bs.Limit*float64(b.Config.Threshold)/100 {
 				liveModelNoticeBox(kitToneWarn, fmt.Sprintf("已达到 %d%% 预算提醒阈值（已消费 %s / 上限 %s）",
 					b.Config.Threshold, liveModelFormatUSD(bs.Spent), liveModelFormatUSD(bs.Limit)), "", nil, c)
@@ -1684,6 +1759,12 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 			ui.Text("当前项目尚未配置月度预算上限。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Subtle), s.Padding(12, 0),
 			)
+		}
+
+		// The API does not expose hold status. An earlier hold can remain even
+		// after the limit changes, so don't gate the action on Overspent.
+		if b.Config != nil {
+			kitButton(false, kitBtnSecondary, "解除暂停", func() { st.releaseBudget(projID) })
 		}
 
 		// Budget edit form
@@ -1718,10 +1799,19 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 					{Value: "record", Label: "仅记录"},
 					{Value: "block", Label: "超额暂停"},
 				}
-				p07Select(st.budgetPolicySig, "超额策略", polOpts, 108, c)
+				policyChoice := ui.NewSignal(st.budgetPolicySig.Peek())
+				ui.Watch(policyChoice.Get, func(next, _ string) {
+					if next != st.budgetPolicySig.Peek() {
+						st.mu.Lock()
+						st.budgetDirty = true
+						st.mu.Unlock()
+						st.budgetPolicySig.Set(next)
+					}
+				})
+				p07Select(policyChoice, "超额策略", polOpts, 108, c)
 			})
 			kitButton(false, kitBtnPrimary, "保存预算", func() {
-				st.saveBudget()
+				st.saveBudget(projID)
 			})
 		})
 	})
