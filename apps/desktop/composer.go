@@ -236,11 +236,7 @@ func composer(a *App, placeholder string) {
 			if composerOfflineFor(a, page).Get() {
 				ph = connectionOfflinePlaceholder
 			}
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
-				s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
-				s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
-			)).Children(func() {
+			composerCard(p, func() {
 				composerField(a, conv, light, ph)
 				composerBar(a, conv, page, light, model, effort, modelDisabled, usage)
 			})
@@ -283,9 +279,16 @@ func composerUsage(page int, sess *Session) int {
 // in it, Enter sends, Shift+Enter breaks the line, and while an input
 // method composes its keys stay its own (MyGo's TextArea keeps them from
 // OnTextKey).
-func composerField(a *App, conv *composerConv, light bool, placeholder string) {
-	p := palette(light)
-	field := ui.TextArea(conv.draft).Placeholder(placeholder)
+func composerCard(p Colors, children func()) {
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
+		s.Background(p.Elevated), s.BorderWidth(1), s.BorderColor(p.Strong), s.Radius(composerRadius),
+		s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
+	)).Children(children)
+}
+
+func composerTextArea[V ui.StringValue](draft *ui.Signal[string], p Colors, placeholder V, size float32) *ui.TextAreaElement {
+	field := ui.TextArea(draft).Placeholder(placeholder)
 	field.Label("消息")
 	field.Style(s.Of(
 		s.Width(s.Fill), s.Height(composerInputH), s.MinHeight(0), s.MinWidth(0), s.NoShrink(true),
@@ -293,9 +296,14 @@ func composerField(a *App, conv *composerConv, light bool, placeholder string) {
 		s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
 		s.Hover(s.BorderColor(s.Transparent)),
 		s.Focused(s.BorderColor(s.Transparent)),
-		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(p.Ink),
+		s.Font(kitFontSans), s.FontSize(size), s.LineHeight(1.5), s.TextColor(p.Ink),
 		s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
 	))
+	return field
+}
+
+func composerField(a *App, conv *composerConv, light bool, placeholder string) {
+	field := composerTextArea(conv.draft, palette(light), placeholder, kitFont(kitSizeBody))
 	field.OnChange(func() {
 		a.Demo().SetDraft(conv.session, conv.draft.Peek())
 	})
@@ -563,42 +571,47 @@ func ringArc(cx, cy, radius float32, start, sweep float64, steps int) [][2]float
 // fill at rest, a square on a 12% wash while Demo's session is running
 // (the stop state of the design).
 func composerSendButton(a *App, conv *composerConv, light bool) {
-	p := palette(light)
-	ui.Box().Style(s.Dynamic(func() s.Attr {
-		if conv.sending.Get() {
-			return s.Of(
-				s.Width(28), s.Height(28), s.Radius(999), s.NoShrink(true),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), kitButtonMotion,
-				s.Background(p.Veil(0.12)),
-				s.Hover(s.Background(p.Veil(0.18))),
-				s.Pressed(s.Background(p.Veil(0.22)), s.Scale(0.96)),
-			)
-		}
-		return s.Of(
-			s.Width(28), s.Height(28), s.Radius(999), s.NoShrink(true),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), kitButtonMotion,
-			s.Background(p.Ink),
-			s.Hover(s.Background(p.Ink.Alpha(0.9))),
-			s.Pressed(s.Background(p.Ink.Alpha(0.82)), s.Scale(0.96)),
-		)
-	})).Role(ui.RoleButton).Focusable().
-		Label(func() string {
-			if conv.sending.Get() {
-				return "停止生成"
-			}
-			return "发送"
-		}).OnClick(func() {
+	composerPrimary(palette(light), conv.sending.Get, func() bool { return true }, "停止生成", 28, func() {
 		if conv.sending.Peek() {
 			composerStop(a, conv)
 		} else {
 			composerSubmit(a, conv, conv.draft.Peek())
 		}
 		conv.focusDraft()
-	}).Children(func() {
-		ui.Show(func() bool { return conv.sending.Get() }, func() {
+	})
+}
+
+func composerPrimary(p Colors, running, enabled func() bool, stopLabel string, size float32, onClick func()) {
+	label := func() string {
+		if running() {
+			return stopLabel
+		}
+		return "发送"
+	}
+	ui.ButtonBase().Style(s.Of(s.Width(size), s.Height(size), s.Radius(999),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), kitButtonMotion,
+		s.Dynamic(func() s.Attr {
+			if running() {
+				return s.Of(s.Background(p.Veil(0.12)), s.Hover(s.Background(p.Veil(0.18))),
+					s.Pressed(s.Background(p.Veil(0.22)), s.Scale(0.96)))
+			}
+			if !enabled() {
+				return s.Background(p.Veil(0.08))
+			}
+			return s.Of(s.Background(p.Ink), s.Hover(s.Background(p.Ink.Alpha(0.9))),
+				s.Pressed(s.Background(p.Ink.Alpha(0.82)), s.Scale(0.96)))
+		}),
+	)).Label(label).Disabled(func() bool { return !enabled() }).OnClick(onClick).Children(func() {
+		ui.Show(running, func() {
 			icon("square", 11, p.Ink)
 		}, func() {
-			icon("arrow-up", 14, p.Card)
+			ui.Box().Style(s.Width(14), s.Height(14)).Draw(func(draw *ui.Painter, r ui.Rect) {
+				ink := p.Subtle
+				if enabled() {
+					ink = p.Card
+				}
+				draw.Icon(iconSVG("arrow-up"), r, ink)
+			})
 		})
 	})
 }
