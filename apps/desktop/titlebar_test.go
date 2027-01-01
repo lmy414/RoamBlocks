@@ -255,14 +255,12 @@ func TestTitleBarRoutingAndUISwitch(t *testing.T) {
 	}
 
 	// 在 20 页通过真实 UI 点按切换外观主题，标题栏同步响应。
-	tt.Click("浅色")
-	tt.Frame()
+	prefsTestChoose(t, tt, "主题模式", "浅色", 1440, 900)
 	r, g, b, _ := tt.Image().At(2, 2).RGBA()
 	if (uint32(r>>8)<<16)|(uint32(g>>8)<<8)|uint32(b>>8) != 0xF3F3F7 {
 		t.Errorf("UI click 浅色 did not update titlebar background")
 	}
-	tt.Click("深色")
-	tt.Frame()
+	prefsTestChoose(t, tt, "主题模式", "深色", 1440, 900)
 	r, g, b, _ = tt.Image().At(2, 2).RGBA()
 	if (uint32(r>>8)<<16)|(uint32(g>>8)<<8)|uint32(b>>8) != 0x0A0A0B {
 		t.Errorf("UI click 深色 did not update titlebar background")

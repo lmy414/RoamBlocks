@@ -74,7 +74,7 @@ func TestOwnerEntryAboutAndPrefs(t *testing.T) {
 	}
 	for _, want := range []string{
 		"工作台偏好", "外观", "快捷键", "演示数据",
-		"当前主题", "跟随系统（当前浅色）",
+		"主题模式", "跟随系统",
 		"折叠或展开侧栏", "Ctrl+\\", "命令面板", "Ctrl+K",
 		"管理本地演示存储",
 	} {
