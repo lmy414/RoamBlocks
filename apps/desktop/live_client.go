@@ -290,6 +290,10 @@ func (lc *liveClient) SetPostMain(post func(func())) {
 		return
 	}
 	lc.mu.Lock()
+	if lc.closed && post != nil {
+		lc.mu.Unlock()
+		return
+	}
 	lc.postMain = post
 	lc.mu.Unlock()
 }
@@ -306,7 +310,15 @@ func (lc *liveClient) dispatchUI(fn func()) {
 		return
 	}
 	if post != nil {
-		post(fn)
+		post(func() {
+			lc.mu.Lock()
+			closed := lc.closed
+			lc.mu.Unlock()
+			if closed {
+				return
+			}
+			fn()
+		})
 		return
 	}
 	fn()
@@ -475,6 +487,7 @@ func (lc *liveClient) Close() error {
 
 	lc.mu.Lock()
 	lc.closed = true
+	lc.postMain = nil
 	cancel := lc.cancel
 	rpc := lc.rpc
 	lc.mu.Unlock()
@@ -603,6 +616,13 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 }
 
 func (lc *liveClient) flushSpecificDraft(projID, sessID, text string, atts []string, rev int64) {
+	lc.mu.Lock()
+	if lc.closed || (lc.sendInFlight && lc.projectID == projID && lc.sessionID == sessID) {
+		lc.mu.Unlock()
+		return
+	}
+	lc.mu.Unlock()
+
 	var saved liveDraft
 	if err := lc.saveDraftSync(lc.ctx, projID, sessID, text, atts, rev, &saved); err == nil {
 		lc.dispatchUI(func() {
@@ -883,7 +903,7 @@ func (lc *liveClient) syncMissedEvents() {
 					lc.status.Attachments = stRes.Attachments
 				}
 				lc.status.LastError = ""
-				if lc.draftDirty {
+				if lc.draftDirty && !lc.sendInFlight && !lc.draftSaving {
 					projID := lc.projectID
 					sessID := lc.sessionID
 					text := lc.draftText
@@ -1099,7 +1119,10 @@ var errDraftConflict = errors.New("草稿已在其他窗口更新")
 func (lc *liveClient) saveDraftSync(ctx context.Context, projID, sessID, text string, atts []string, rev int64, out *liveDraft) error {
 	lc.draftSaveMu.Lock()
 	defer lc.draftSaveMu.Unlock()
+	return lc.saveDraftSyncLocked(ctx, projID, sessID, text, atts, rev, out)
+}
 
+func (lc *liveClient) saveDraftSyncLocked(ctx context.Context, projID, sessID, text string, atts []string, rev int64, out *liveDraft) error {
 	lc.mu.Lock()
 	if lc.projectID == projID && lc.sessionID == sessID && lc.draftRevision > rev {
 		rev = lc.draftRevision
@@ -1253,7 +1276,7 @@ func (lc *liveClient) flushDraft(projID, sessID string) {
 		return
 	}
 	lc.mu.Lock()
-	if lc.closed || !lc.draftDirty || lc.projectID != projID || lc.sessionID != sessID {
+	if lc.closed || !lc.draftDirty || lc.sendInFlight || lc.projectID != projID || lc.sessionID != sessID {
 		lc.mu.Unlock()
 		return
 	}
@@ -1357,9 +1380,11 @@ func (lc *liveClient) SendMessage(rawText string) {
 	lc.bumpUI()
 
 	go func() {
+		lc.draftSaveMu.Lock()
 		if dirty {
 			var saved liveDraft
-			if err := lc.saveDraftSync(lc.ctx, projID, sessID, rawText, atts, rev, &saved); err != nil {
+			if err := lc.saveDraftSyncLocked(lc.ctx, projID, sessID, rawText, atts, rev, &saved); err != nil {
+				lc.draftSaveMu.Unlock()
 				lc.dispatchUI(func() {
 					lc.mu.Lock()
 					lc.sendInFlight = false
@@ -1372,19 +1397,17 @@ func (lc *liveClient) SendMessage(rawText string) {
 				return
 			}
 			rev = saved.Revision
-			lc.dispatchUI(func() {
-				lc.mu.Lock()
-				if !lc.closed && lc.projectID == projID && lc.sessionID == sessID {
-					lc.draftRevision = saved.Revision
-					if lc.draftText == rawText && slices.Equal(lc.draftAttachments, atts) {
-						lc.draftDirty = false
-						scope := liveScopeKey(projID, sessID)
-						delete(lc.pendingDrafts, scope)
-						delete(lc.pendingDraftAtts, scope)
-					}
+			lc.mu.Lock()
+			if !lc.closed && lc.projectID == projID && lc.sessionID == sessID {
+				lc.draftRevision = saved.Revision
+				if lc.draftText == rawText && slices.Equal(lc.draftAttachments, atts) {
+					lc.draftDirty = false
+					scope := liveScopeKey(projID, sessID)
+					delete(lc.pendingDrafts, scope)
+					delete(lc.pendingDraftAtts, scope)
 				}
-				lc.mu.Unlock()
-			})
+			}
+			lc.mu.Unlock()
 		}
 
 		lc.dispatchUI(func() {
@@ -1414,6 +1437,7 @@ func (lc *liveClient) SendMessage(rawText string) {
 			"attachments":   sendAtts,
 			"draftRevision": rev,
 		}, key, &msg)
+		lc.draftSaveMu.Unlock()
 
 		lc.dispatchUI(func() {
 			lc.mu.Lock()

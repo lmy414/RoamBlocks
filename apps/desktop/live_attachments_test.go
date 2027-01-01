@@ -772,3 +772,39 @@ func TestLive226And233RestartScopeAttachmentIsolation(t *testing.T) {
 		t.Fatalf("after restart expected proj attachment %q, got %q", projAttID, got)
 	}
 }
+
+func TestLiveRapidSendWithLeadingTrailingSpacesAndDraftFlushRace(t *testing.T) {
+	a := NewApp()
+	ft := newFakeLive226Transport()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+	lc.Refresh()
+	waitUntil226(t, "connected", func() bool { return lc.Snapshot().Status.Connected })
+
+	// Upload an attachment, then immediately update draft with leading/trailing spaces
+	// and fire SendMessage while racing syncMissedEvents/flushSpecificDraft.
+	lc.UploadAttachment("race.txt", "text/plain", []byte("race"), nil)
+	waitUntil226(t, "attachment uploaded", func() bool { return len(lc.Snapshot().DraftAttachments) == 1 })
+
+	rapidText := "  第一条秒发消息  "
+	lc.UpdateDraftText(rapidText)
+	lc.SendMessage(rapidText)
+	// Simulate concurrent syncMissedEvents / flushSpecificDraft trying to flush during SendMessage.
+	lc.flushSpecificDraft("", "main", rapidText, lc.Snapshot().DraftAttachments, 0)
+	lc.flushDraft("", "main")
+
+	waitUntil226(t, "rapid send queued without conflict", func() bool {
+		s := lc.Snapshot()
+		return len(s.Messages) == 1 && !s.SendInFlight
+	})
+	snap := lc.Snapshot()
+	if snap.SendError != "" {
+		t.Fatalf("unexpected sendError: %s", snap.SendError)
+	}
+	if snap.Messages[0].Text != rapidText {
+		t.Fatalf("expected exact text %q, got %q", rapidText, snap.Messages[0].Text)
+	}
+	if len(snap.Messages[0].Attachments) != 1 {
+		t.Fatalf("expected 1 attachment on sent message, got %v", snap.Messages[0].Attachments)
+	}
+}
