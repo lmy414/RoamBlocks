@@ -418,8 +418,8 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 	a := NewApp()
 	ft := newFakeTaskTransport()
 	rep := "看板会保留上次选择的筛选项，返回时无需重新选择。"
-	ev := "宽窗和窄窗均已核对：切回看板后筛选结果一致。"
-	rev := "第 2 轮通过，补齐了窄窗返回看板的检查。"
+	ev := "原生请求 00000000-0000-4000-8000-000000000001，助手条目 12、16，提交 " + strings.Repeat("a", 40)
+	rev := "第 2 轮通过，补齐了窄窗返回看板的检查。\n关闭详情后，待验收筛选仍保持选中。"
 	ver := "pass"
 	branch := "mio/issue-216-s3tasks"
 	head := "0123456789abcdef0123456789abcdef01234567"
@@ -523,26 +523,54 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 			t.Fatalf("expected %q on page 11", want)
 		}
 	}
-	if capPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_255")); capPath != "" {
-		if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Create(capPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := png.Encode(f, tt11.Image()); err != nil {
-			_ = f.Close()
-			t.Fatal(err)
-		}
-		_ = f.Close()
+	if tt11.HasExactText(ev) || !tt11.HasText(rev) {
+		t.Fatal("详情默认隐藏证据，保留完整审查正文")
 	}
+	capture := func(env string, tt *ui.Tester) {
+		t.Helper()
+		if capPath := strings.TrimSpace(os.Getenv(env)); capPath != "" {
+			if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Create(capPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			closeErr := f.Close()
+			if err != nil || closeErr != nil {
+				t.Fatalf("capture: %v / %v", err, closeErr)
+			}
+		}
+	}
+	capture("MIO_CAPTURE_255", tt11)
 
-	// Narrow window check on Page 11
+	// Scroll the same detail on a short narrow window to reach the disclosure.
 	ttNarrow := ui.NewTester(a.View, 390, 480)
 	defer ttNarrow.Close()
 	if _, ok := ttNarrow.Find("返回看板"); !ok {
 		t.Fatal("expected 返回看板 on narrow page 11")
+	}
+	name := "证据：第 2 轮 · 步骤 3"
+	for i := 0; i < 10; i++ {
+		if node, ok := ttNarrow.AccessNamed(name); ok && node.Bounds.H >= 30 {
+			break
+		}
+		ttNarrow.Scroll(ui.Point{X: 200, Y: 320}, 0, 130)
+		ttNarrow.Frame()
+	}
+	if err := ttNarrow.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	if !ttNarrow.HasExactText(ev) {
+		t.Fatal("窄窗应能展开查看原始证据")
+	}
+	capture("MIO_CAPTURE_255_NARROW", ttNarrow)
+	if err := ttNarrow.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	if ttNarrow.HasExactText(ev) {
+		t.Fatal("窄窗应能重新收起证据")
 	}
 }
 
