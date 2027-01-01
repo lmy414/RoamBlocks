@@ -418,8 +418,8 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 	a := NewApp()
 	ft := newFakeTaskTransport()
 	rep := "看板会保留上次选择的筛选项，返回时无需重新选择。"
-	ev := "宽窗和窄窗均已核对：切回看板后筛选结果一致。"
-	rev := "第 2 轮通过，补齐了窄窗返回看板的检查。"
+	ev := "原生请求 00000000-0000-4000-8000-000000000001，助手条目 12、16，提交 " + strings.Repeat("a", 40)
+	rev := "第 2 轮通过，补齐了窄窗返回看板的检查。\n关闭详情后，待验收筛选仍保持选中。"
 	ver := "pass"
 	branch := "mio/issue-216-s3tasks"
 	head := "0123456789abcdef0123456789abcdef01234567"
@@ -469,80 +469,122 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
-	uiQueue := make(chan func(), 256)
-	lc.SetPostMain(func(fn func()) { uiQueue <- fn })
+	// Keep one queue across all mounts. RPC goroutines post work, and only
+	// this test goroutine drains the queue, renders, and closes the windows.
+	drain := setupLiveTestPost(lc)
+	var tt *ui.Tester
+	closeUI := func() {
+		_ = lc.Close()
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		drain()
+	}
+	defer closeUI()
+	show := func(page int, w, h float32) *ui.Tester {
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		a.GoTo(page)
+		tt = ui.NewTester(a.View, w, h)
+		return tt
+	}
+
 	lc.Refresh()
 	st := liveTasksFor(a)
 	st.OpenTask("proj-alpha", "task-1")
 
-	pump := func() {
-		for {
-			select {
-			case fn := <-uiQueue:
-				fn()
-			default:
-				return
-			}
-		}
-	}
-	waitTask255(t, "看板与详情就绪", pump, func() bool {
-		snap := st.Snapshot()
-		return len(snap.Tasks) == 2 && snap.ActiveTask != nil && len(snap.ActiveSteps) == 3
-	})
-
-	// Render Page 01 with PaneBoard open
+	// Render Page 01 with PaneBoard open before applying the board and detail replies.
 	lc.SetActivePanelTab(PaneBoard)
-	a.GoTo(1)
-	ttBoard := ui.NewTester(a.View, 1440, 900)
+	ttBoard := show(1, 1440, 900)
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
+		snap := st.Snapshot()
+		return len(snap.Tasks) == 2 && snap.ActiveTask != nil && snap.ActiveTask.ID == "task-1" && len(snap.ActiveSteps) == 3
+	}, "task board, detail and steps loaded")
+	ttBoard.Frame()
 	if _, ok := ttBoard.Find("任务看板"); !ok {
-		ttBoard.Close()
 		t.Fatal("expected 任务看板 in right panel on page 1")
 	}
-	ttBoard.Close()
+	if _, ok := ttBoard.Find("核实运行时中断状态"); !ok {
+		t.Fatal("expected refreshed task in right panel on page 1")
+	}
 
-	// Render Page 04 (Global Board)
-	a.GoTo(4)
-	tt04 := ui.NewTester(a.View, 1440, 900)
+	// Render Page 04 (Global Board).
+	tt04 := show(4, 1440, 900)
 	if _, ok := tt04.Find("全局看板"); !ok {
-		tt04.Close()
 		t.Fatal("expected 全局看板 on page 4")
 	}
 	if _, ok := tt04.Find("待核实"); !ok {
-		tt04.Close()
 		t.Fatal("expected 待核实 badge on page 4 for uncertain task")
 	}
-	tt04.Close()
 
-	// Render Page 11 (Task Detail) and capture screenshot
-	a.GoTo(11)
-	tt11 := ui.NewTester(a.View, 1440, 900)
-	defer tt11.Close()
+	// Render Page 11 (Task Detail) with the task and steps ready.
+	tt11 := show(11, 1440, 900)
 	for _, want := range []string{"返回看板", "打开执行会话", "验收结案", "退回原会话返工"} {
 		if _, ok := tt11.Find(want); !ok {
 			t.Fatalf("expected %q on page 11", want)
 		}
 	}
-	if capPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_255")); capPath != "" {
-		if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Create(capPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := png.Encode(f, tt11.Image()); err != nil {
-			_ = f.Close()
-			t.Fatal(err)
-		}
-		_ = f.Close()
+	if tt11.HasExactText(ev) || !tt11.HasText(rev) {
+		t.Fatal("详情默认隐藏证据，保留完整审查正文")
 	}
+	capture := func(env string, tt *ui.Tester) {
+		t.Helper()
+		if capPath := strings.TrimSpace(os.Getenv(env)); capPath != "" {
+			if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Create(capPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = png.Encode(f, tt.Image())
+			closeErr := f.Close()
+			if err != nil || closeErr != nil {
+				t.Fatalf("capture: %v / %v", err, closeErr)
+			}
+		}
+	}
+	capture("MIO_CAPTURE_216", tt11)
+	capture("MIO_CAPTURE_255", tt11)
 
-	// Narrow window check on Page 11
-	ttNarrow := ui.NewTester(a.View, 390, 480)
-	defer ttNarrow.Close()
+	// Scroll the same detail on a short narrow window to reach the disclosure.
+	ttNarrow := show(11, 390, 480)
 	if _, ok := ttNarrow.Find("返回看板"); !ok {
 		t.Fatal("expected 返回看板 on narrow page 11")
+	}
+	name := "证据：第 2 轮 · 步骤 3"
+	for i := 0; i < 10; i++ {
+		if node, ok := ttNarrow.AccessNamed(name); ok && node.Bounds.H >= 30 {
+			break
+		}
+		ttNarrow.Scroll(ui.Point{X: 200, Y: 320}, 0, 130)
+		ttNarrow.Frame()
+	}
+	if err := ttNarrow.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	if !ttNarrow.HasExactText(ev) {
+		t.Fatal("窄窗应能展开查看原始证据")
+	}
+	capture("MIO_CAPTURE_255_NARROW", ttNarrow)
+	if err := ttNarrow.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	if ttNarrow.HasExactText(ev) {
+		t.Fatal("窄窗应能重新收起证据")
+	}
+
+	// A queued UI update must neither run early nor survive window teardown.
+	lc.dispatchUI(func() { st.SetDetailMode("assign") })
+	if got := st.Snapshot().DetailMode; got != "detail" {
+		t.Fatalf("queued update applied before drain: mode %q", got)
+	}
+	closeUI()
+	if got := st.Snapshot().DetailMode; got != "detail" {
+		t.Fatalf("queued update applied after detail window close: mode %q", got)
 	}
 }
 
@@ -678,6 +720,7 @@ func TestLiveTasksWithRealNodeService(t *testing.T) {
 func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	a := NewApp()
 	ft := newFakeTaskTransport()
+	ft.projects[0].Permissions = append(ft.projects[0].Permissions, "workspace.files.read")
 	ev := "go test -count=1 ./..."
 	pass := "pass"
 	ft.tasks["task-acc"] = liveTask{
@@ -695,7 +738,17 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
+	drain := setupLiveTestPost(lc)
+	var tt *ui.Tester
+	closeUI := func() {
+		_ = lc.Close()
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		drain()
+	}
+	defer closeUI()
 	lc.Refresh()
 	st := liveTasksFor(a)
 	st.OpenTask("proj-alpha", "task-acc")
@@ -704,6 +757,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 		t.Helper()
 		dl := time.Now().Add(2 * time.Second)
 		for time.Now().Before(dl) {
+			drain()
 			if cond() {
 				return
 			}
@@ -755,33 +809,64 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 		t.Fatalf("expected empty AssignProjectID in private main chat, got %q", got)
 	}
 
-	// Render assign view in private main chat before project selection.
-	a.GoTo(11)
-	st.SetDetailMode("assign")
-	ttAssign := ui.NewTester(a.View, 1440, 900)
-	if _, ok := ttAssign.Find("请选择项目。"); !ok {
-		ttAssign.Close()
+	// Refresh the mounted board before opening the assign view in private main chat.
+	a.GoTo(4)
+	tt = ui.NewTester(a.View, 1440, 900)
+	const refreshedTitle = "已刷新验收任务"
+	ft.mu.Lock()
+	refreshed := ft.tasks["task-acc"]
+	refreshed.Title = refreshedTitle
+	ft.tasks["task-acc"] = refreshed
+	ft.mu.Unlock()
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText(refreshedTitle) {
+		t.Fatal("board refresh rendered before draining UI callbacks")
+	}
+	waitUntil("refreshed board rendered", func() bool {
+		tt.Frame()
+		return tt.HasText(refreshedTitle)
+	})
+	if err := tt.Click("新建交办"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.page.Peek(); got != 11 {
+		t.Fatalf("new assignment did not open page 11: got page %d", got)
+	}
+	if _, ok := tt.Find("请选择项目。"); !ok {
 		t.Fatal("expected explicit project selection prompt in private main chat")
 	}
-	ttAssign.Close()
+
+	if tt.HasExactText("选择写入文件") {
+		t.Fatal("未选项目时不应显示写入文件入口")
+	}
 
 	// Typing before selecting a project must NOT be lost when selecting proj-alpha.
 	formUnselected := liveTaskAssignFormFor(a, "")
 	formUnselected.title.Set("先写委托再选项目")
 	formUnselected.text.Set("委托内容")
 	formUnselected.criteria.Set("验收条件")
-	st.SetAssignProjectID("proj-alpha")
+	if err := tt.Click("RoamBlocks 桌面端"); err != nil {
+		t.Fatal(err)
+	}
+	drain() // SetAssignProjectID posts the migration of the unassigned draft.
+	tt.Frame()
+	if !tt.HasExactText("只读") || !tt.HasExactText("选择写入文件") {
+		t.Fatal("有授权目录的项目仍应默认只读，只提供可选的写入入口")
+	}
 
 	formAlpha := liveTaskAssignFormFor(a, "proj-alpha")
-	if formAlpha.title.Peek() != "先写委托再选项目" || formAlpha.write.Peek() {
+	if formAlpha.input() != [3]string{"先写委托再选项目", "委托内容", "验收条件"} ||
+		formAlpha.write.Peek() || len(formAlpha.files.Peek().selected) != 0 {
 		t.Fatalf("expected draft preserved after selecting proj-alpha, got title=%q write=%v",
 			formAlpha.title.Peek(), formAlpha.write.Peek())
 	}
 
-	// Switching to proj-beta must NOT inherit proj-alpha's write=true or title.
+	// Switching to proj-beta must NOT inherit proj-alpha's draft or file list.
 	st.SetAssignProjectID("proj-beta")
 	formBeta := liveTaskAssignFormFor(a, "proj-beta")
-	if formBeta.write.Peek() || formBeta.title.Peek() != "" {
+	if formBeta.write.Peek() || formBeta.title.Peek() != "" || len(formBeta.files.Peek().selected) != 0 {
 		t.Fatalf("expected fresh assign form for proj-beta, got write=%v title=%q", formBeta.write.Peek(), formBeta.title.Peek())
 	}
 	st.SetAssignProjectID("proj-alpha")
@@ -835,6 +920,13 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	st.SetDetailMode("assign")
 	if got := st.Snapshot().AssignProjectID; got != "" {
 		t.Fatalf("expected switching to private session to clear AssignProjectID, got %q", got)
+	}
+
+	// Leave a selection callback queued at teardown and check it is discarded.
+	lc.dispatchUI(func() { st.SetAssignProjectID("proj-alpha") })
+	closeUI()
+	if got := st.Snapshot().AssignProjectID; got != "" {
+		t.Fatalf("queued project selection applied at window teardown: %q", got)
 	}
 }
 

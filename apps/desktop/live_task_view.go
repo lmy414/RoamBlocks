@@ -229,7 +229,7 @@ func liveTaskDetailView(a *App, lc *liveClient, st *liveTaskStore, snap liveTask
 		liveTaskLine(c, "独立审查", text)
 	}
 	liveTaskDetailActions(a, st, c, t, blocked || snap.LoadingDetail)
-	liveTaskTimeline(c, t, snap.ActiveSteps)
+	liveTaskTimeline(a, c, t, snap.ActiveSteps)
 }
 
 func liveTaskStaleInput(a *App, t liveTask) (edits []*liveTaskFormSignals, notes []*ui.Signal[string]) {
@@ -328,7 +328,51 @@ func liveTaskDetailActions(a *App, st *liveTaskStore, c Colors, t liveTask, bloc
 	})
 }
 
-func liveTaskTimeline(c Colors, task liveTask, items []liveTaskStep) {
+type liveTaskEvidenceKey struct {
+	projectID, taskID, stepID string
+}
+
+func liveTaskEvidenceOpen(a *App, task liveTask, step liveTaskStep) *ui.Signal[bool] {
+	// Local display preferences survive event-driven re-renders, not app restarts.
+	state := a.Local("live.task.evidence", func() any {
+		return map[liveTaskEvidenceKey]*ui.Signal[bool]{}
+	}).(map[liveTaskEvidenceKey]*ui.Signal[bool])
+	key := liveTaskEvidenceKey{projectID: task.ProjectID, taskID: task.ID, stepID: step.ID}
+	if state[key] == nil {
+		state[key] = ui.NewSignal(false)
+	}
+	return state[key]
+}
+
+func liveTaskStepEvidence(a *App, c Colors, task liveTask, step liveTaskStep, index int) {
+	evidence := liveTaskValue(step.Evidence)
+	if evidence == "" {
+		return
+	}
+	open := liveTaskEvidenceOpen(a, task, step)
+	name := fmt.Sprintf("证据：第 %d 轮 · 步骤 %d", step.Round, index+1)
+	parts := ui.CollapsibleBase(open)
+	parts.Trigger.Label(name).Style(s.Of(
+		s.AlignSelf(s.Start), s.Align(s.Center), s.Gap(5), s.MinHeight(36), s.Padding(4, 8), s.Radius(kitRadiusInner),
+		s.Cursor(s.CursorPointer), s.Hover(s.Background(c.Elevated)),
+	)).Children(func() {
+		ui.Dynamic(func() {
+			if open.Get() {
+				icon("chevron-down", 14, c.Muted)
+			} else {
+				icon("chevron-right", 14, c.Muted)
+			}
+		})
+		ui.Text("证据").Style(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted))
+	})
+	parts.Panel(func(panel ui.Element) {
+		panel.Role(ui.RoleRegion).Label(name + "原文").Style(s.Of(s.Width(s.Fill), s.Padding(4, 8, 6)))
+		parts.Trigger.Controls(panel)
+		liveTaskText(c, evidence, c.Ink)
+	})
+}
+
+func liveTaskTimeline(a *App, c Colors, task liveTask, items []liveTaskStep) {
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
 		ui.Text("进度").Style(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted))
 		if len(items) == 0 {
@@ -336,23 +380,21 @@ func liveTaskTimeline(c Colors, task liveTask, items []liveTaskStep) {
 			return
 		}
 		// task.steps returns ledger order; latest entries are nearest the actions.
-		for _, item := range slices.Backward(items) {
+		for index, item := range slices.Backward(items) {
 			stamp := time.UnixMilli(item.CreatedAt).Format("01-02 15:04")
 			label := fmt.Sprintf("第 %d 轮 · %s · %s", item.Round, liveTaskStateLabel(item.State, false), stamp)
-			text := item.Text
-			if item.Round == 1 && item.State == "queued" && text == task.Text {
-				text = "已交办"
-			}
-			if ev := liveTaskValue(item.Evidence); ev != "" && ev != text {
-				if text != "" {
-					text += "\n"
+			ui.Column().Key(item.ID).Style(s.Of(s.Width(s.Fill), s.Padding(8, 0), s.Gap(4),
+				s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line))).Children(func() {
+				ui.Text(label).Style(s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted))
+				text := item.Text
+				if text == "" {
+					text = liveTaskVerdict(item.Verdict)
 				}
-				text += ev
-			}
-			if text == "" {
-				text = liveTaskVerdict(item.Verdict)
-			}
-			liveTaskLine(c, label, text)
+				if text != "" {
+					liveTaskText(c, text, c.Ink)
+				}
+				liveTaskStepEvidence(a, c, task, item, index)
+			})
 		}
 	})
 }
