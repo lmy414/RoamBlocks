@@ -151,6 +151,8 @@ func TestP14PanelMatchesDesignCopy(t *testing.T) {
 // TestP14RollbackConfirmInPlace 核对可就地确认回退：点按后出现定稿确认卡，
 // 取消不改状态；确认后只改本地演示状态，标题、快照与页面随之更新。
 func TestP14RollbackConfirmInPlace(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	a := NewApp()
 	d := a.Demo()
 	tr := p14TestPage(a, 1200, 900)

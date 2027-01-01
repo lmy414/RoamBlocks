@@ -20,16 +20,16 @@ type mockModelRPC struct {
 	available    bool
 	reason       string
 	catalog      []liveModelOffer
-	projects     []liveProject
+	projects     []liveModelProject
 	sessions     []liveSession
 	globalModels []liveModelChoice
 	projModels   []liveModelChoice
 	globalPolicy *liveModelPolicy
 	projPolicy   *liveModelPolicy
 	effective    *liveModelEffective
-	budget       *liveBudgetGetResult
-	usageSummary *liveUsageSummary
-	usageItems   []liveUsageItem
+	budget       *liveModelBudgetGetResult
+	usageSummary *liveModelUsageSummary
+	usageItems   []liveModelUsageItem
 	calls        []mockRPCCall
 	eventCh      chan json.RawMessage
 }
@@ -56,7 +56,7 @@ func newMockModelRPC() *mockModelRPC {
 			{Provider: "local", Model: "qwen-2.5", Thinking: []string{"off", "medium", "high"}, EstimateMicros: 2500},
 			{Provider: "openai", Model: "gpt-5-mini", Thinking: []string{"low", "high"}, EstimateMicros: 5000},
 		},
-		projects: []liveProject{{ID: pid, Name: "SyntheticApp"}},
+		projects: []liveModelProject{{ID: pid, Name: "SyntheticApp"}},
 		sessions: []liveSession{{ID: sid, ProjectID: &pid, Title: "主对话", Role: "main"}},
 		globalModels: []liveModelChoice{
 			{ID: "mc-g1", Revision: 1, Role: "main", Model: &liveModelRef{Provider: "local", Model: "qwen-2.5", Thinking: "medium"}},
@@ -68,20 +68,20 @@ func newMockModelRPC() *mockModelRPC {
 			Model:  &liveModelRef{Provider: "local", Model: "qwen-2.5", Thinking: "medium"},
 			Source: "global",
 		},
-		budget: &liveBudgetGetResult{
-			Config: &liveBudgetConfig{ID: "b-1", ProjectID: &pid, Revision: 1, LimitMicros: 10_000_000, Policy: "block", Threshold: 80},
-			State: &liveBudgetState{
+		budget: &liveModelBudgetGetResult{
+			Config: &liveModelBudgetConfig{ID: "b-1", ProjectID: &pid, Revision: 1, LimitMicros: 10_000_000, Policy: "block", Threshold: 80},
+			State: &liveModelBudgetState{
 				Limit: 10.0, Spent: 8.5, Reserved: 0.2, Remaining: 1.3,
 				UnknownCalls: 1, Overspent: false, Policy: "block", Scope: "project", Key: pid, Month: &month, Projected: 9.2,
 			},
 		},
-		usageSummary: &liveUsageSummary{
-			Cost:   liveUsageCost{Billed: 0.42, Estimated: 0.15, UnknownCalls: 1, Complete: false},
+		usageSummary: &liveModelUsageSummary{
+			Cost:   liveModelUsageCost{Billed: 0.42, Estimated: 0.15, UnknownCalls: 1, Complete: false},
 			Calls:  3,
 			Input:  4200,
 			Output: 1350,
 		},
-		usageItems: []liveUsageItem{
+		usageItems: []liveModelUsageItem{
 			{CallID: "c1", Role: "main", Provider: &prov, Model: &mod, Input: &inTok, Output: &outTok, Basis: "provider", CostTotal: &cost},
 			{CallID: "c2", Role: "executor", Provider: &prov, Model: &mod, Input: &inTok, Output: &outTok, Basis: "unknown", CostTotal: nil},
 		},

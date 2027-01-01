@@ -61,7 +61,7 @@ type liveModelEffective struct {
 	Source string        `json:"source"`
 }
 
-type liveBudgetConfig struct {
+type liveModelBudgetConfig struct {
 	ID          string  `json:"id"`
 	ProjectID   *string `json:"projectId"`
 	Revision    int64   `json:"revision"`
@@ -71,7 +71,7 @@ type liveBudgetConfig struct {
 	Threshold   int     `json:"threshold"`
 }
 
-type liveBudgetState struct {
+type liveModelBudgetState struct {
 	Limit        float64 `json:"limit"`
 	Spent        float64 `json:"spent"`
 	Reserved     float64 `json:"reserved"`
@@ -85,30 +85,30 @@ type liveBudgetState struct {
 	Projected    float64 `json:"projected"`
 }
 
-type liveBudgetGetResult struct {
-	Config *liveBudgetConfig `json:"config"`
-	State  *liveBudgetState  `json:"state"`
+type liveModelBudgetGetResult struct {
+	Config *liveModelBudgetConfig `json:"config"`
+	State  *liveModelBudgetState  `json:"state"`
 }
 
-type liveUsageCost struct {
+type liveModelUsageCost struct {
 	Billed       float64 `json:"billed"`
 	Estimated    float64 `json:"estimated"`
 	UnknownCalls int     `json:"unknownCalls"`
 	Complete     bool    `json:"complete"`
 }
 
-type liveUsageSummary struct {
-	Cost             liveUsageCost `json:"cost"`
-	Calls            int           `json:"calls"`
-	Input            int64         `json:"input"`
-	Output           int64         `json:"output"`
-	DurationMs       int64         `json:"durationMs"`
-	Reviews          int           `json:"reviews"`
-	ReworkRounds     []int         `json:"reworkRounds"`
-	RevisionRequests int           `json:"revisionRequests"`
+type liveModelUsageSummary struct {
+	Cost             liveModelUsageCost `json:"cost"`
+	Calls            int                `json:"calls"`
+	Input            int64              `json:"input"`
+	Output           int64              `json:"output"`
+	DurationMs       int64              `json:"durationMs"`
+	Reviews          int                `json:"reviews"`
+	ReworkRounds     []int              `json:"reworkRounds"`
+	RevisionRequests int                `json:"revisionRequests"`
 }
 
-type liveUsageItem struct {
+type liveModelUsageItem struct {
 	CallID        string   `json:"callId"`
 	At            int64    `json:"at"`
 	SessionID     *string  `json:"sessionId"`
@@ -126,18 +126,18 @@ type liveUsageItem struct {
 	ProjectID     *string  `json:"projectId"`
 }
 
-type liveProject struct {
+type liveModelProject struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-type liveRoleMeta struct {
+type liveModelRoleMeta struct {
 	Key   string
 	Title string
 	Desc  string
 }
 
-var liveRoleOrder = []liveRoleMeta{
+var liveModelRoleOrder = []liveModelRoleMeta{
 	{Key: "private", Title: "私人助手", Desc: "全局私人对话与日常事务"},
 	{Key: "main", Title: "日常主聊", Desc: "直接对话与常规协作"},
 	{Key: "listener", Title: "项目监听", Desc: "后台事件筛选与简短摘要"},
@@ -146,9 +146,9 @@ var liveRoleOrder = []liveRoleMeta{
 	{Key: "reviewer", Title: "独立审查", Desc: "与执行模型隔离的质量复核"},
 }
 
-var liveAllThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+var liveModelThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
 
-func liveThinkingLabel(level string) string {
+func liveModelThinkingLabel(level string) string {
 	switch level {
 	case "off":
 		return "关闭"
@@ -169,7 +169,7 @@ func liveThinkingLabel(level string) string {
 	}
 }
 
-func liveSourceLabel(source string) string {
+func liveModelSourceLabel(source string) string {
 	switch source {
 	case "session":
 		return "会话指定"
@@ -182,7 +182,7 @@ func liveSourceLabel(source string) string {
 	}
 }
 
-func livePolicyLabel(policy string) string {
+func liveModelPolicyLabel(policy string) string {
 	switch policy {
 	case "notify":
 		return "仅提醒 (notify)"
@@ -208,7 +208,7 @@ type liveModelState struct {
 	selectedProjID string
 	selectedSessID string
 
-	projects       []liveProject
+	projects       []liveModelProject
 	sessions       []liveSession
 	catalog        []liveModelOffer
 	catalogErr     string
@@ -220,10 +220,10 @@ type liveModelState struct {
 	effective      *liveModelEffective
 	effectiveErr   string
 
-	budget       *liveBudgetGetResult
+	budget       *liveModelBudgetGetResult
 	budgetErr    string
-	usageSummary *liveUsageSummary
-	usageItems   []liveUsageItem
+	usageSummary *liveModelUsageSummary
+	usageItems   []liveModelUsageItem
 	usageErr     string
 
 	actionMsg string
@@ -380,7 +380,7 @@ func (st *liveModelState) refresh() {
 			return
 		}
 		var res struct {
-			Items []liveProject `json:"items"`
+			Items []liveModelProject `json:"items"`
 		}
 		if json.Unmarshal(raw, &res) == nil {
 			st.mu.Lock()
@@ -590,7 +590,7 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 			st.budget = nil
 			st.budgetErr = err.Error()
 		} else {
-			var res liveBudgetGetResult
+			var res liveModelBudgetGetResult
 			if uErr := json.Unmarshal(raw, &res); uErr != nil {
 				st.budget = nil
 				st.budgetErr = uErr.Error()
@@ -619,7 +619,7 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 			st.usageSummary = nil
 			st.usageErr = err.Error()
 		} else {
-			var sum liveUsageSummary
+			var sum liveModelUsageSummary
 			if uErr := json.Unmarshal(raw, &sum); uErr != nil {
 				st.usageSummary = nil
 				st.usageErr = uErr.Error()
@@ -639,7 +639,7 @@ func (st *liveModelState) refreshProjectScoped(seq uint64, projID, sessID string
 			return
 		}
 		var res struct {
-			Items []liveUsageItem `json:"items"`
+			Items []liveModelUsageItem `json:"items"`
 		}
 		if json.Unmarshal(raw, &res) == nil {
 			st.mu.Lock()
@@ -902,7 +902,7 @@ func liveParseModelID(id string) (string, string, bool) {
 	return id[:idx], id[idx+1:], true
 }
 
-func liveFormatUSD(v float64) string {
+func liveModelFormatUSD(v float64) string {
 	if v == 0 {
 		return "$0.00"
 	}
@@ -912,7 +912,7 @@ func liveFormatUSD(v float64) string {
 	return fmt.Sprintf("$%.2f", v)
 }
 
-func liveConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
+func liveModelConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
 	snap := lc.Snapshot()
 	st.mu.Lock()
 	catalogErr := st.catalogErr
@@ -933,7 +933,7 @@ func liveConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
 			tone = kitToneErr
 			detail = "连接失败：" + snap.Status.LastError
 		}
-		liveNoticeBox(tone, title+" · "+detail, "重新连接", func() {
+		liveModelNoticeBox(tone, title+" · "+detail, "重新连接", func() {
 			lc.Refresh()
 			st.refresh()
 		}, c)
@@ -945,16 +945,16 @@ func liveConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
 		if reason == "" {
 			reason = "运行时离线，模型目录暂不可用"
 		}
-		liveNoticeBox(kitToneWarn, "无运行时 · "+reason+"（可继续查看与调整已保存策略和预算）", "刷新状态", func() {
+		liveModelNoticeBox(kitToneWarn, "无运行时 · "+reason+"（可继续查看与调整已保存策略和预算）", "刷新状态", func() {
 			lc.Refresh()
 			st.refresh()
 		}, c)
 	} else if catalogErr != "" {
-		liveNoticeBox(kitToneErr, "读取模型目录失败："+catalogErr, "重试", func() {
+		liveModelNoticeBox(kitToneErr, "读取模型目录失败："+catalogErr, "重试", func() {
 			st.refresh()
 		}, c)
 	} else if catalogLen == 0 {
-		liveNoticeBox(kitToneWarn, "无可用模型 · 运行时已连接，但当前未返回可用模型目录。", "刷新目录", func() {
+		liveModelNoticeBox(kitToneWarn, "无可用模型 · 运行时已连接，但当前未返回可用模型目录。", "刷新目录", func() {
 			st.refresh()
 		}, c)
 	}
@@ -964,11 +964,11 @@ func liveConnectionBanner(lc *liveClient, st *liveModelState, c Colors) {
 		if msgErr {
 			tone = kitToneErr
 		}
-		liveNoticeBox(tone, msg, "", nil, c)
+		liveModelNoticeBox(tone, msg, "", nil, c)
 	}
 }
 
-func liveNoticeBox(tone kitTone, text, btnLabel string, onBtn func(), c Colors) {
+func liveModelNoticeBox(tone kitTone, text, btnLabel string, onBtn func(), c Colors) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
 		s.Padding(10, 12), s.Radius(kitRadiusSmall), s.Background(c.Well),
@@ -1012,7 +1012,7 @@ func livePage07Draw(a *App) {
 				_ = lc.Watch()
 				_ = st.watch()
 				liveP07Head(lc, st, c)
-				liveConnectionBanner(lc, st, c)
+				liveModelConnectionBanner(lc, st, c)
 				liveP07EffectiveBox(lc, st, c)
 				liveP07RoleRows(lc, st, c)
 				liveP07Foot(a, st, c)
@@ -1040,7 +1040,7 @@ func liveP07Head(lc *liveClient, st *liveModelState, c Colors) {
 			s.NoShrink(true), s.Align(s.Center),
 		).Children(func() {
 			st.mu.Lock()
-			projects := append([]liveProject(nil), st.projects...)
+			projects := append([]liveModelProject(nil), st.projects...)
 			curProj := st.selectedProjID
 			st.mu.Unlock()
 
@@ -1150,14 +1150,14 @@ func liveP07EffectiveBox(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 
-		srcLabel := liveSourceLabel(eff.Source)
+		srcLabel := liveModelSourceLabel(eff.Source)
 		modelLabel := "未指定（由服务默认或自动选型决定）"
 		availOK := true
 		availReason := ""
 		if eff.Model != nil {
 			modelLabel = eff.Model.Provider + " / " + eff.Model.Model
 			if eff.Model.Thinking != "" {
-				modelLabel += " · 推理 " + liveThinkingLabel(eff.Model.Thinking)
+				modelLabel += " · 推理 " + liveModelThinkingLabel(eff.Model.Thinking)
 			}
 			if snap.Status.Available && len(catalog) > 0 {
 				availOK, availReason = liveCheckModelAvailable(eff.Model, catalog, allowed, hasAllowed)
@@ -1243,7 +1243,7 @@ func liveP07RoleRows(lc *liveClient, st *liveModelState, c Colors) {
 	}
 
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		for _, role := range liveRoleOrder {
+		for _, role := range liveModelRoleOrder {
 			if projID != "" && role.Key == "private" {
 				// services/mio/models.mjs: 项目不能配置私人助手
 				continue
@@ -1298,7 +1298,7 @@ func liveP07RoleRows(lc *liveClient, st *liveModelState, c Colors) {
 				modelOpts = append(modelOpts, p07Choice{Value: curModelID, Label: curModelID + "（不可用）"})
 			}
 
-			thinkLevels := liveAllThinkingLevels
+			thinkLevels := liveModelThinkingLevels
 			if activeModel != nil {
 				for _, offer := range catalog {
 					if offer.Provider == activeModel.Provider && offer.Model == activeModel.Model && len(offer.Thinking) > 0 {
@@ -1310,7 +1310,7 @@ func liveP07RoleRows(lc *liveClient, st *liveModelState, c Colors) {
 			thinkOpts := make([]p07Choice, 0, len(thinkLevels)+1)
 			thinkOpts = append(thinkOpts, p07Choice{Value: "", Label: "默认"})
 			for _, lv := range thinkLevels {
-				thinkOpts = append(thinkOpts, p07Choice{Value: lv, Label: liveThinkingLabel(lv)})
+				thinkOpts = append(thinkOpts, p07Choice{Value: lv, Label: liveModelThinkingLabel(lv)})
 			}
 
 			curThink := ""
@@ -1447,7 +1447,7 @@ func livePage15Draw(a *App) {
 				_ = lc.Watch()
 				_ = st.watch()
 				liveP15Head(a, st, c)
-				liveConnectionBanner(lc, st, c)
+				liveModelConnectionBanner(lc, st, c)
 				liveP15CatalogAndPolicy(lc, st, c)
 				liveP15BudgetSection(lc, st, c)
 				liveP15UsageSection(lc, st, c)
@@ -1458,7 +1458,7 @@ func livePage15Draw(a *App) {
 
 func liveP15Head(a *App, st *liveModelState, c Colors) {
 	st.mu.Lock()
-	projects := append([]liveProject(nil), st.projects...)
+	projects := append([]liveModelProject(nil), st.projects...)
 	curProj := st.selectedProjID
 	st.mu.Unlock()
 
@@ -1562,7 +1562,7 @@ func liveP15CatalogAndPolicy(lc *liveClient, st *liveModelState, c Colors) {
 				}
 				priceText := "未报价"
 				if offer.EstimateMicros > 0 {
-					priceText = fmt.Sprintf("估算 %s/次", liveFormatUSD(float64(offer.EstimateMicros)/1e6))
+					priceText = fmt.Sprintf("估算 %s/次", liveModelFormatUSD(float64(offer.EstimateMicros)/1e6))
 				}
 				thinkText := "无推理档位"
 				if len(offer.Thinking) > 0 {
@@ -1623,7 +1623,7 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 		if bErr != "" {
-			liveNoticeBox(kitToneErr, "读取预算失败："+bErr, "重试", func() { st.refresh() }, c)
+			liveModelNoticeBox(kitToneErr, "读取预算失败："+bErr, "重试", func() { st.refresh() }, c)
 			return
 		}
 
@@ -1647,14 +1647,14 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 					ui.Text("本月预算消耗").Style(
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium), s.TextColor(c.Ink),
 					)
-					ui.Text(fmt.Sprintf("%d%% · %s / %s", pct, liveFormatUSD(bs.Spent), liveFormatUSD(bs.Limit))).Style(
+					ui.Text(fmt.Sprintf("%d%% · %s / %s", pct, liveModelFormatUSD(bs.Spent), liveModelFormatUSD(bs.Limit))).Style(
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted), s.FontFeatures("tnum"),
 					)
 				})
 				meter := kitMeter(false, float32(pct)/100)
 				meter.Style(s.MarginTop(10)).Role(ui.RoleMeter).Label("本月预算消耗").Range(0, 100, meterNow)
 				meta := fmt.Sprintf("预留 %s · 剩余 %s · 预计 %s · 策略 %s",
-					liveFormatUSD(bs.Reserved), liveFormatUSD(bs.Remaining), liveFormatUSD(bs.Projected), livePolicyLabel(bs.Policy))
+					liveModelFormatUSD(bs.Reserved), liveModelFormatUSD(bs.Remaining), liveModelFormatUSD(bs.Projected), liveModelPolicyLabel(bs.Policy))
 				if bs.UnknownCalls > 0 {
 					meta += fmt.Sprintf(" · 含 %d 次未计费调用", bs.UnknownCalls)
 				}
@@ -1666,19 +1666,19 @@ func liveP15BudgetSection(lc *liveClient, st *liveModelState, c Colors) {
 
 			if bs.Overspent {
 				holdText := fmt.Sprintf("已超出预算上限（已消费 %s / 上限 %s），当前策略：%s",
-					liveFormatUSD(bs.Spent), liveFormatUSD(bs.Limit), livePolicyLabel(bs.Policy))
+					liveModelFormatUSD(bs.Spent), liveModelFormatUSD(bs.Limit), liveModelPolicyLabel(bs.Policy))
 				if bs.Policy == "block" {
 					holdText = "预算已超支并触发暂停：" + holdText
 				}
-				liveNoticeBox(kitToneErr, holdText, "解除暂停", func() {
+				liveModelNoticeBox(kitToneErr, holdText, "解除暂停", func() {
 					st.releaseBudget()
 				}, c)
 			} else if b.Config != nil && bs.Limit > 0 && bs.Spent >= bs.Limit*float64(b.Config.Threshold)/100 {
-				liveNoticeBox(kitToneWarn, fmt.Sprintf("已达到 %d%% 预算提醒阈值（已消费 %s / 上限 %s）",
-					b.Config.Threshold, liveFormatUSD(bs.Spent), liveFormatUSD(bs.Limit)), "", nil, c)
+				liveModelNoticeBox(kitToneWarn, fmt.Sprintf("已达到 %d%% 预算提醒阈值（已消费 %s / 上限 %s）",
+					b.Config.Threshold, liveModelFormatUSD(bs.Spent), liveModelFormatUSD(bs.Limit)), "", nil, c)
 			}
 			if bs.UnknownCalls > 0 {
-				liveNoticeBox(kitToneWarn, fmt.Sprintf("存在 %d 次未计费（未知费用）调用，请核对实际账单。", bs.UnknownCalls), "", nil, c)
+				liveModelNoticeBox(kitToneWarn, fmt.Sprintf("存在 %d 次未计费（未知费用）调用，请核对实际账单。", bs.UnknownCalls), "", nil, c)
 			}
 		} else {
 			ui.Text("当前项目尚未配置月度预算上限。").Style(
@@ -1732,7 +1732,7 @@ func liveP15UsageSection(lc *liveClient, st *liveModelState, c Colors) {
 	st.mu.Lock()
 	projID := st.selectedProjID
 	sum := st.usageSummary
-	items := append([]liveUsageItem(nil), st.usageItems...)
+	items := append([]liveModelUsageItem(nil), st.usageItems...)
 	uErr := st.usageErr
 	st.mu.Unlock()
 
@@ -1742,11 +1742,11 @@ func liveP15UsageSection(lc *liveClient, st *liveModelState, c Colors) {
 			return
 		}
 		if uErr != "" {
-			liveNoticeBox(kitToneErr, "读取用量失败："+uErr, "重试", func() { st.refresh() }, c)
+			liveModelNoticeBox(kitToneErr, "读取用量失败："+uErr, "重试", func() { st.refresh() }, c)
 			return
 		}
 		if sum != nil {
-			costDesc := fmt.Sprintf("实付 %s · 估算 %s", liveFormatUSD(sum.Cost.Billed), liveFormatUSD(sum.Cost.Estimated))
+			costDesc := fmt.Sprintf("实付 %s · 估算 %s", liveModelFormatUSD(sum.Cost.Billed), liveModelFormatUSD(sum.Cost.Estimated))
 			if sum.Cost.UnknownCalls > 0 || !sum.Cost.Complete {
 				costDesc += fmt.Sprintf(" · 未计费 %d 次", sum.Cost.UnknownCalls)
 			}
@@ -1793,7 +1793,7 @@ func liveP15UsageSection(lc *liveClient, st *liveModelState, c Colors) {
 				if it.Basis == "provider" {
 					prefix = "实付 "
 				}
-				costStr = prefix + liveFormatUSD(*it.CostTotal)
+				costStr = prefix + liveModelFormatUSD(*it.CostTotal)
 			}
 			ui.Row().Style(
 				s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
