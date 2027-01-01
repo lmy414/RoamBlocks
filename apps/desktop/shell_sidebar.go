@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -165,17 +166,7 @@ func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, o
 		mainID = s.ID
 	}
 	botID := bot.ID
-	toggleW := float32(22)
-	if rowH >= kitTouchHeight {
-		toggleW = 36
-	}
-	spacerW := toggleW - 6
-	if spacerW < 8 {
-		spacerW = 8
-	}
-	stack := ui.ZStack().Style(s.Of(
-		s.Width(s.Fill), s.Height(rowH), s.NoShrink(true),
-	)).Children(func() {
+	return shellBotBranch(a, th, rowH, botID, name, true, func(spacerW float32) {
 		row := shellRow(th, rowH, active, name, func() {
 			if mainID != "" {
 				open(mainID)
@@ -218,6 +209,26 @@ func shellBotRow(a *App, th shellColors, rowH float32, page int, bot *Contact, o
 				openMenu(botID, ev.Window.X, ev.Window.Y)
 			}
 		})
+	})
+}
+
+func shellBotBranch(a *App, th shellColors, rowH float32, botID, name string, hasChildren bool, draw func(float32)) ui.Element {
+	toggleW := float32(22)
+	if rowH >= kitTouchHeight {
+		toggleW = 36
+	}
+	spacerW := toggleW - 6
+	if spacerW < 8 {
+		spacerW = 8
+	}
+	stack := ui.ZStack().Style(s.Of(
+		s.Width(s.Fill), s.Height(rowH), s.NoShrink(true),
+	)).Children(func() {
+		if !hasChildren {
+			draw(0)
+			return
+		}
+		draw(spacerW)
 		expanded := botExpandedNow(a, botID)
 		iconName := "chevron-down"
 		tip := "收起 " + name
@@ -249,12 +260,7 @@ func shellBotTree(a *App, th shellColors, rowH float32, botID string, open func(
 		return
 	}
 	activeSess := workspaceActiveSessionID(a)
-	tree := ui.Column().Style(s.Of(
-		s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
-		s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-		s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
-	))
-	tree.Children(func() {
+	shellSessionTree(p, func() {
 		var workers []*Session
 		hasTop := false
 		for _, sess := range d.ActiveSessionsOfProject(botID) {
@@ -292,12 +298,7 @@ func shellBotTree(a *App, th shellColors, rowH float32, botID string, open func(
 			return
 		}
 		_ = hasTop
-		col := ui.Column().Style(s.Of(
-			s.MarginLeft(14), s.PaddingLeft(10),
-			s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
-			s.Direction(s.Vertical), s.Gap(2), s.NoShrink(true),
-		))
-		col.Children(func() {
+		shellSessionWorkers(p, func() {
 			for _, sess := range workers {
 				rowSess := sess
 				role := rowSess.Role
@@ -319,6 +320,22 @@ func shellBotTree(a *App, th shellColors, rowH float32, botID string, open func(
 			}
 		})
 	})
+}
+
+func shellSessionTree(p Colors, draw func()) {
+	ui.Column().Style(s.Of(
+		s.MarginLeft(21), s.PaddingLeft(10), s.MarginTop(2), s.MarginBottom(4),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+		s.Direction(s.Vertical), s.Gap(2), s.Overflow(s.Clip), s.NoShrink(true),
+	)).Children(draw)
+}
+
+func shellSessionWorkers(p Colors, draw func()) {
+	ui.Column().Style(s.Of(
+		s.MarginLeft(14), s.PaddingLeft(10),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Line),
+		s.Direction(s.Vertical), s.Gap(2), s.NoShrink(true),
+	)).Children(draw)
 }
 
 // drawSidebarBots renders every active project Bot (row + expandable tree),
@@ -515,7 +532,7 @@ func shellRailButton(th shellColors, active bool, label, iconName string, onClic
 // the owner chip).
 func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shellGeom) {
 	p := th.p
-	section := shellRailSection(page)
+	section := shellNavSection(a, page)
 	folded := func() bool { return geom().folded }
 	foldLabel := func() string {
 		if folded() {
@@ -552,12 +569,7 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 			s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4),
 		)).Children(func() {
 			shellRailButton(th, section == "chat", "对话", "message-square", func() {
-				if lc := liveFor(a); lc != nil {
-					lc.OpenSession("", liveDefaultSession)
-					a.GoTo(1)
-					return
-				}
-				workspaceOpenSession(a, SessionMioMain)
+				tabsActivate(a, SessionMioMain)
 			})
 			shellRailButton(th, section == "board", "看板", "kanban", func() { a.GoTo(4) })
 			shellRailButton(th, section == "schedule", "定时", "clock", func() { a.GoTo(6) })
@@ -585,15 +597,19 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 			)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(14) }).Tooltip("版本更新")
 			update.Children(func() {
 				icon("download", 18, updateCol)
-				ui.Box().Style(s.Of(
-					s.Position(s.Absolute), s.Right(6), s.Top(6),
-					s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
-					s.Background(kitLiveColor),
-				))
+				if liveFor(a) == nil {
+					ui.Box().Style(s.Of(
+						s.Position(s.Absolute), s.Right(6), s.Top(6),
+						s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
+						s.Background(kitLiveColor),
+					))
+				}
 			})
 
 			shellRailButton(th, section == "settings", "设置", "settings", func() { a.GoTo(7) })
-			drawOwnerButton(a, th, page)
+			if liveFor(a) == nil {
+				drawOwnerButton(a, th, page)
+			}
 		})
 	})
 }
@@ -671,7 +687,7 @@ func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 		))
 		inner.IgnoreInput(folded).AccessHidden(folded)
 		inner.Children(func() {
-			if isSettingsPage(page) {
+			if shellIsSettingsPage(a, page) {
 				drawSettingsSidebar(a, th, page)
 				return
 			}
@@ -684,69 +700,245 @@ func drawSidebar(a *App, th shellColors, page int, geom func() shellGeom) {
 	})
 }
 
-// drawLiveSidebar renders the real-mode session navigation without touching
-// Demo data.
+// registerLiveProjectEntry is called at init by the project UI. An empty ID
+// starts creation. The shell never edits the service record itself.
+var liveProjectEntry func(*App, string)
+
+func registerLiveProjectEntry(open func(*App, string)) { liveProjectEntry = open }
+
+func shellOpenLiveProject(a *App, id string) {
+	if liveProjectEntry != nil {
+		liveProjectEntry(a, id)
+	} else {
+		a.GoTo(12)
+	}
+}
+
+// The project settings state owns the catalog and its event refreshes. Warm
+// only the additional scopes that its initial selected-project load won't read.
+// Run at the shell root so changing page/layout never issues another request.
+func watchLiveSidebarProjects(a *App, lc *liveClient) {
+	st := liveProjectsStateOf(a, lc)
+	requested := a.Local("shell.liveSessionRequests", func() any { return map[string]bool{} }).(map[string]bool)
+	ui.Watch(func() uint64 { return st.watch() }, func(_, _ uint64) {
+		st.mu.Lock()
+		var missing []string
+		for _, proj := range st.projects {
+			_, cached := st.projectSessions[proj.ID]
+			if proj.ID != "" && proj.State != "archived" && proj.ID != st.selectedProjID && !cached && !requested[proj.ID] {
+				missing = append(missing, proj.ID)
+				requested[proj.ID] = true
+			}
+		}
+		st.mu.Unlock()
+		for _, id := range missing {
+			st.loadProjectSessions(id)
+		}
+	})
+}
+
+type liveNavSession struct {
+	projectID, id, title, role, avatar string
+}
+
+func (n liveNavSession) scope() string { return liveScopeKey(n.projectID, n.id) }
+
+func liveNavSessionOf(sess liveSession) liveNavSession {
+	n := liveNavSession{id: sess.ID, title: liveSessionDisplayTitle(sess), role: sess.Role}
+	if sess.ProjectID != nil {
+		n.projectID = *sess.ProjectID
+	}
+	return n
+}
+
+func shellLiveOpenSession(a *App, n liveNavSession) {
+	lc := liveFor(a)
+	if lc == nil || n.id == "" {
+		return
+	}
+	if lc.ProjectID() != n.projectID || lc.SessionID() != n.id {
+		lc.OpenSession(n.projectID, n.id)
+	}
+	a.GoTo(1)
+}
+
+func liveNavSessionIcon(th shellColors, n liveNavSession, size float32) {
+	name := "message-square"
+	switch n.role {
+	case "main":
+		p12Avatar(n.avatar, size)
+		return
+	case "listener":
+		name = "clock"
+	case "planner", "executor":
+		name = "git-branch"
+	case "reviewer":
+		name = "shield"
+	}
+	icon(name, size, th.p.Muted)
+}
+
+type liveNavProject struct {
+	id, title, avatar string
+	main              liveNavSession
+	children          []liveNavSession
+}
+
+type liveNavCatalog struct {
+	projects []liveNavProject
+	topics   []liveNavSession
+}
+
+func readLiveNavCatalog(st *liveProjectsState) liveNavCatalog {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var cat liveNavCatalog
+	for _, sess := range st.privateSessions {
+		if sess.Role == "topic" && !sess.Archived && sess.ID != "" && sess.ProjectID == nil {
+			cat.topics = append(cat.topics, liveNavSessionOf(sess))
+		}
+	}
+	for _, proj := range st.projects {
+		if proj.State == "archived" || proj.ID == "" {
+			continue
+		}
+		p := liveNavProject{id: proj.ID, title: proj.BotName, avatar: proj.Avatar}
+		if strings.TrimSpace(p.title) == "" {
+			p.title = proj.Name
+		}
+		for _, sess := range st.projectSessions[p.id] {
+			n := liveNavSessionOf(sess)
+			if n.id == "" || n.projectID != p.id || sess.Archived {
+				continue
+			}
+			if n.role == "main" {
+				n.title, n.avatar = p.title, p.avatar
+				p.main = n
+			} else {
+				p.children = append(p.children, n)
+			}
+		}
+		cat.projects = append(cat.projects, p)
+	}
+	return cat
+}
+
+func liveNavCatalogEqual(a, b liveNavCatalog) bool {
+	return slices.Equal(a.topics, b.topics) && slices.EqualFunc(a.projects, b.projects, func(p, q liveNavProject) bool {
+		return p.id == q.id && p.title == q.title && p.avatar == q.avatar && p.main == q.main && slices.Equal(p.children, q.children)
+	})
+}
+
+// Desktop sidebar and narrow drawer share the same catalog, row components,
+// and actions. Settings and search never switch the selected conversation.
 func drawLiveSidebar(a *App, lc *liveClient, th shellColors, page int) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(kitCardHeaderHeight), s.NoShrink(true),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(8, 12),
-	)).Children(func() {
-		ui.Text("Mio 实时工作台").Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Semibold), s.TextColor(th.p.Muted),
-		)
-		ui.Button("搜索").Style(s.Of(
-			s.Padding(4, 8), s.Radius(kitRadiusInner),
-			s.Background(th.p.Elevated), s.TextColor(th.p.Ink),
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-			s.Cursor(s.CursorPointer),
-		)).OnClick(func() { a.GoTo(8) })
-	})
-
-	scroll := ui.ScrollView().Style(s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(8, 10),
+	)).Children(func() { drawSearchRow(a, th) })
+	ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
 		s.Padding(0, 10, 12, 10), s.Gap(2),
-	))
-	scroll.Children(func() {
-		ui.Dynamic(func() {
-			_ = lc.Watch()
-			snap := lc.Snapshot()
-			shellRow(th, 36, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession, "Mio", func() {
-				lc.OpenSession("", liveDefaultSession)
-				a.GoTo(1)
-			}, func() {
-				shellIconSlot(18, func() { avatar(true, 18) })
-				shellRowLabel("Mio", nil)
-			})
-			shellGroupTitle(th.p, "服务端会话")
-			for _, sess := range snap.Sessions {
-				if sess.Archived || sess.ID == liveDefaultSession {
-					continue
-				}
-				sess := sess
-				title := liveSessionDisplayTitle(sess)
-				projID := ""
-				if sess.ProjectID != nil {
-					projID = *sess.ProjectID
-				}
-				active := page == 1 && snap.SessionID == sess.ID && snap.ProjectID == projID
-				shellRow(th, 36, active, title, func() {
-					lc.OpenSession(projID, sess.ID)
-					a.GoTo(1)
-				}, func() {
-					shellIconSlot(18, func() { icon("message-square", 15, th.p.Muted) })
-					shellRowLabel(title, nil)
-				})
+	)).Children(func() { drawLiveSessionRows(a, lc, th, page, 36, func() {}) })
+}
+
+func drawLiveSessionRows(a *App, lc *liveClient, th shellColors, page int, rowH float32, leave func()) {
+	st := liveProjectsStateOf(a, lc)
+	bots := botSidebarStateFor(a)
+	type sidebarView struct {
+		catalog   liveNavCatalog
+		scope     string
+		branchRev uint64
+	}
+	ui.DynamicOnFunc(func() sidebarView {
+		_ = st.watch()
+		scope := lc.WatchScope()
+		if page != 1 {
+			scope = ""
+		}
+		return sidebarView{readLiveNavCatalog(st), scope, bots.rev.Get()}
+	}, func(v sidebarView) {
+		open := func(n liveNavSession) {
+			leave()
+			if n.role == "topic" && (lc.ProjectID() != "" || lc.SessionID() != n.id) {
+				st.openVerifiedSession("", n.id)
+				return
 			}
-			shellGroupTitle(th.p, "项目与设置")
-			shellRow(th, 36, page == 12, "项目管理", func() { a.GoTo(12) }, func() {
-				shellIconSlot(18, func() { icon("folder", 15, th.p.Muted) })
-				shellRowLabel("项目管理", nil)
+			shellLiveOpenSession(a, n)
+		}
+		mio := liveNavSession{id: liveDefaultSession}
+		shellRow(th, rowH, v.scope == mio.scope(), "Mio", func() { open(mio) }, func() {
+			shellIconSlot(18, func() { avatar(true, 18) })
+			shellRowLabel("Mio", nil)
+		}).Checked(v.scope == mio.scope())
+		if len(v.catalog.topics) > 0 {
+			shellSessionTree(th.p, func() {
+				for _, n := range v.catalog.topics {
+					drawLiveSessionSubRow(th, rowH, v.scope, n, open)
+				}
 			})
-			shellRow(th, 36, page == prefsPage, "外观与快捷键", func() { a.GoTo(prefsPage) }, func() {
-				shellIconSlot(18, func() { icon("settings", 15, th.p.Muted) })
-				shellRowLabel("外观与快捷键", nil)
+		}
+		shellGroupTitle(th.p, "项目 Bots")
+		for _, proj := range v.catalog.projects {
+			edit := func() { leave(); shellOpenLiveProject(a, proj.id) }
+			shellBotBranch(a, th, rowH, proj.id, proj.title, len(proj.children) > 0, func(spacerW float32) {
+				var selectBot func()
+				if proj.main.id != "" {
+					selectBot = func() { open(proj.main) }
+				}
+				active := proj.main.id != "" && v.scope == proj.main.scope()
+				shellRow(th, rowH, active, proj.title, selectBot, func() {
+					shellIconSlot(18, func() { p12Avatar(proj.avatar, 18) })
+					shellRowLabel(proj.title, func() {
+						if spacerW > 0 {
+							ui.Box().Style(s.Width(spacerW), s.Height(1), s.NoShrink(true))
+						}
+					})
+				}).Checked(active).PopoverMenu(func(m *ui.Menu) { m.Item("编辑项目 Bot").OnClick(edit) })
 			})
+			if botExpandedNow(a, proj.id) && len(proj.children) > 0 {
+				drawLiveProjectTree(th, rowH, v.scope, proj.children, open)
+			}
+		}
+		shellRow(th, rowH, false, "新建项目 Bot", func() { leave(); shellOpenLiveProject(a, "") }, func() {
+			shellIconSlot(18, func() { icon("plus", 18, th.p.Muted) })
+			shellRowText("新建项目 Bot")
 		})
+	}, func(x, y sidebarView) bool {
+		return x.scope == y.scope && x.branchRev == y.branchRev && liveNavCatalogEqual(x.catalog, y.catalog)
+	})
+}
+
+func drawLiveSessionSubRow(th shellColors, rowH float32, scope string, n liveNavSession, open func(liveNavSession)) {
+	active := scope == n.scope()
+	shellSubRow(th, rowH, active, n.title, func() { open(n) }, func() {
+		liveNavSessionIcon(th, n, 14)
+		ui.Text(n.title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+	}).Checked(active)
+}
+
+func drawLiveProjectTree(th shellColors, rowH float32, scope string, children []liveNavSession, open func(liveNavSession)) {
+	shellSessionTree(th.p, func() {
+		var workers []liveNavSession
+		for _, role := range []string{"listener", "planner"} {
+			for _, n := range children {
+				if n.role == role {
+					drawLiveSessionSubRow(th, rowH, scope, n, open)
+				}
+			}
+		}
+		for _, n := range children {
+			if n.role != "listener" && n.role != "planner" {
+				workers = append(workers, n)
+			}
+		}
+		if len(workers) > 0 {
+			shellSessionWorkers(th.p, func() {
+				for _, n := range workers {
+					drawLiveSessionSubRow(th, rowH, scope, n, open)
+				}
+			})
+		}
 	})
 }
 
@@ -881,6 +1073,23 @@ var shellSettingsGroups = []shellSettingsGroup{
 	}},
 }
 
+var shellLiveSettingsGroups = []shellSettingsGroup{
+	{title: "通用", items: []shellSettingsItem{
+		{label: "外观与快捷键", icon: "sliders", page: prefsPage, target: prefsPage},
+		{label: "服务器与登录", icon: "terminal", page: ownerPage, target: ownerPage},
+		{label: "版本与更新", icon: "download", page: 14, target: 14},
+	}},
+	{title: "模型与额度", items: []shellSettingsItem{
+		{label: "模型供应商", icon: "cpu", page: 15, target: 15},
+		{label: "角色与推理", icon: "sliders", page: 7, target: 7},
+		{label: "用量与预算", icon: "activity", page: 15, target: 15},
+	}},
+	{title: "工作区", items: []shellSettingsItem{
+		{label: "Bot 与项目", icon: "shield", page: 12, target: 12},
+		{label: "节点与渠道", icon: "git-branch", page: 16, target: 16},
+	}},
+}
+
 // shellSettingsItemActive reports whether a settings row is the current page.
 func shellSettingsItemActive(page int, item shellSettingsItem) bool {
 	return item.page != 0 && item.page == page
@@ -892,7 +1101,7 @@ func drawSettingsSidebar(a *App, th shellColors, page int) {
 		s.Width(s.Fill), s.Height(kitCardHeaderHeight), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(8, 10),
 	)).Children(func() {
-		drawBackToWorkspaceRow(a, th, 36, a.GoTo)
+		drawBackToWorkspaceRow(a, th, 36, func() {})
 	})
 	scroll := ui.ScrollView().Style(s.Of(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Direction(s.Vertical),
@@ -926,34 +1135,64 @@ func drawUnavailableSettingsRow(th shellColors, rowH float32, item shellSettings
 	})
 }
 
-func drawBackToWorkspaceRow(a *App, th shellColors, rowH float32, nav func(int)) ui.Element {
-	_ = nav
-	return shellRow(th, rowH, false, "返回工作台", func() { workspaceOpenSession(a, SessionMioMain) }, func() {
+func shellReturnToWorkbench(a *App) {
+	if liveFor(a) != nil {
+		shellStateFor(a).liveFocusWorkbench = true
+		a.GoTo(1)
+		return
+	}
+	workspaceOpenSession(a, SessionMioMain)
+}
+
+func drawBackToWorkspaceRow(a *App, th shellColors, rowH float32, leave func()) ui.Element {
+	return shellRow(th, rowH, false, "返回工作台", func() { leave(); shellReturnToWorkbench(a) }, func() {
 		shellIconSlot(18, func() { icon("arrow-left", 18, th.p.Muted) })
 		shellRowText("返回工作台")
 	})
 }
 
 func drawSettingsGroups(a *App, th shellColors, page int, rowH float32, nav func(int)) {
-	p := th.p
-	for _, group := range shellSettingsGroups {
-		shellGroupTitle(p, group.title)
-		for _, item := range group.items {
-			it := item
-			if it.target == 0 {
-				drawUnavailableSettingsRow(th, rowH, it)
-				continue
+	groups := shellSettingsGroups
+	live := liveFor(a) != nil
+	if live {
+		groups = shellLiveSettingsGroups
+	}
+	draw := func(budgetSelected bool) {
+		for _, group := range groups {
+			shellGroupTitle(th.p, group.title)
+			for _, it := range group.items {
+				if it.target == 0 {
+					drawUnavailableSettingsRow(th, rowH, it)
+					continue
+				}
+				budget := it.label == "用量与预算"
+				active := shellSettingsItemActive(page, it)
+				if live && page == 15 && it.target == 15 {
+					active = active && budgetSelected == budget
+				}
+				col := th.p.Muted
+				if active {
+					col = th.p.Ink
+				}
+				row := shellRow(th, rowH, active, it.label, func() {
+					if live {
+						shellStateFor(a).liveBudgetSelected.Set(budget)
+					}
+					nav(it.target)
+				}, func() {
+					shellIconSlot(18, func() { icon(it.icon, 18, col) })
+					shellRowText(it.label)
+				})
+				if live && active {
+					row.Current(ui.CurrentPage)
+				}
 			}
-			active := shellSettingsItemActive(page, it)
-			col := p.Muted
-			if active {
-				col = p.Ink
-			}
-			shellRow(th, rowH, active, it.label, func() { nav(it.target) }, func() {
-				shellIconSlot(18, func() { icon(it.icon, 18, col) })
-				shellRowText(it.label)
-			})
 		}
+	}
+	if live && page == 15 {
+		ui.DynamicOn(shellStateFor(a).liveBudgetSelected.Get, draw)
+	} else {
+		draw(false)
 	}
 }
 
@@ -979,7 +1218,7 @@ var shellMobileTabs = []shellMobileTab{
 // (plus the bottom safe-area inset). Each tab is at least 44px tall.
 func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) {
 	p := th.p
-	section := shellRailSection(page)
+	section := shellNavSection(a, page)
 	bar := ui.Row().Style(s.Of(
 		s.Width(s.Fill),
 		s.Height(func() float32 { return shellMobileBarH + safe.Get().Bottom }),
@@ -999,14 +1238,7 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 			}
 			onClick := func() { a.GoTo(t.page) }
 			if t.section == "chat" {
-				onClick = func() {
-					if lc := liveFor(a); lc != nil {
-						lc.OpenSession("", liveDefaultSession)
-						a.GoTo(1)
-						return
-					}
-					workspaceOpenSession(a, SessionMioMain)
-				}
+				onClick = func() { tabsActivate(a, SessionMioMain) }
 			}
 			btn := ui.Column().Style(s.Of(
 				s.Grow(1), s.MinHeight(kitTouchHeight),
@@ -1102,22 +1334,32 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			return s.Padding(safe.Get().Top, 12, safe.Get().Bottom, 12)
 		}))
 		panel.Children(func() {
-			// Drawer head: Mio avatar + name on the left, 44px close button on
-			// the right.
+			// Live puts search (or back) beside the close button. Demo keeps
+			// the sample heading and its separate search row.
 			ui.Row().Style(s.Of(
 				s.Width(s.Fill), s.Height(kitCardHeaderHeight), s.NoShrink(true),
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 				s.Padding(0, 4),
 			)).Children(func() {
-				ui.Row().Style(s.Of(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-				)).Children(func() {
-					avatar(true, 20)
-					ui.Text("Mio").Style(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold),
-						s.TextColor(p.Ink), s.NoWrap(true),
-					)
-				})
+				if liveFor(a) != nil {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						if shellIsSettingsPage(a, page) {
+							drawBackToWorkspaceRow(a, th, kitTouchHeight, closeDrawer)
+						} else {
+							drawMobileDrawerSearchRow(a, th)
+						}
+					})
+				} else {
+					ui.Row().Style(s.Of(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+					)).Children(func() {
+						avatar(true, 20)
+						ui.Text("Mio").Style(
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeHeading)), s.FontWeight(s.Semibold),
+							s.TextColor(p.Ink), s.NoWrap(true),
+						)
+					})
+				}
 				closeBtn := ui.Row().Style(s.Of(
 					s.Width(kitTouchHeight), s.Height(kitTouchHeight),
 					s.Radius(kitRadiusInner), s.NoShrink(true),
@@ -1128,65 +1370,28 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 				closeBtn.Children(func() { icon("x", 18, p.Muted) })
 			})
 
-			drawMobileDrawerSearchRow(a, th)
-
-			ui.Dynamic(func() {
-				shellNarrowWatchTool(a)
-				if spec, ok := shellNarrowToolEntry(a, page); ok {
-					drawMobileDrawerToolEntry(a, st, page, th, spec)
+			if liveFor(a) == nil {
+				drawMobileDrawerSearchRow(a, th)
+			}
+			if !shellIsSettingsPage(a, page) || liveFor(a) == nil {
+				ui.Dynamic(func() {
+					shellNarrowWatchTool(a)
+					if spec, ok := shellNarrowToolEntry(a, page); ok {
+						drawMobileDrawerToolEntry(a, st, page, th, spec)
+					}
+				})
+			}
+			if shellIsSettingsPage(a, page) {
+				if liveFor(a) == nil {
+					drawBackToWorkspaceRow(a, th, kitTouchHeight, closeDrawer)
+					shellGroupTitle(p, "设置")
 				}
-			})
-
-			if isSettingsPage(page) {
-				drawBackToWorkspaceRow(a, th, kitTouchHeight, nav)
-				shellGroupTitle(p, "设置")
 				drawSettingsGroups(a, th, page, kitTouchHeight, nav)
 				return
 			}
 
 			if lc := liveFor(a); lc != nil {
-				ui.Dynamic(func() {
-					_ = lc.Watch()
-					snap := lc.Snapshot()
-					shellGroupTitle(p, "会话")
-					shellRow(th, kitTouchHeight, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession, "Mio", func() {
-						st.drawerOpen.Set(false)
-						lc.OpenSession("", liveDefaultSession)
-						a.GoTo(1)
-					}, func() {
-						shellIconSlot(18, func() { avatar(true, 18) })
-						shellRowLabel("Mio", nil)
-					})
-					for _, sess := range snap.Sessions {
-						if sess.Archived || sess.ID == liveDefaultSession {
-							continue
-						}
-						sess := sess
-						title := liveSessionDisplayTitle(sess)
-						projID := ""
-						if sess.ProjectID != nil {
-							projID = *sess.ProjectID
-						}
-						active := page == 1 && snap.SessionID == sess.ID && snap.ProjectID == projID
-						shellRow(th, kitTouchHeight, active, title, func() {
-							st.drawerOpen.Set(false)
-							lc.OpenSession(projID, sess.ID)
-							a.GoTo(1)
-						}, func() {
-							shellIconSlot(18, func() { icon("message-square", 15, p.Muted) })
-							shellRowLabel(title, nil)
-						})
-					}
-					shellGroupTitle(p, "项目与设置")
-					shellRow(th, kitTouchHeight, page == 12, "项目管理", func() { nav(12) }, func() {
-						shellIconSlot(18, func() { icon("folder", 15, p.Muted) })
-						shellRowLabel("项目管理", nil)
-					})
-					shellRow(th, kitTouchHeight, page == prefsPage, "外观与快捷键", func() { nav(prefsPage) }, func() {
-						shellIconSlot(18, func() { icon("settings", 15, p.Muted) })
-						shellRowLabel("外观与快捷键", nil)
-					})
-				})
+				drawLiveSessionRows(a, lc, th, page, kitTouchHeight, closeDrawer)
 				return
 			}
 
