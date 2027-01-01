@@ -502,7 +502,8 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 	if clearError {
 		st.lastError = ""
 	}
-	if st.activeTask == nil || st.activeTask.ID != taskID {
+	if st.activeTask == nil || st.activeTask.ID != taskID || st.activeTask.ProjectID != projectID {
+		st.activeTask = nil
 		st.activeSteps = nil
 		st.activeProgress = nil
 		st.activeDeliveries = nil
@@ -517,13 +518,21 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 			return
 		}
 		st.loadingDetail = false
+		var t liveTask
+		if err == nil {
+			err = json.Unmarshal(raw, &t)
+			if err == nil && (t.ID != taskID || t.ProjectID != projectID) {
+				err = fmt.Errorf("任务与请求的项目或编号不一致")
+			}
+		}
 		if err != nil {
+			st.activeTask = nil
+			st.activeSteps = nil
+			st.activeProgress = nil
+			st.activeDeliveries = nil
 			st.lastError = formatLiveError(err)
 		} else {
-			var t liveTask
-			if uErr := json.Unmarshal(raw, &t); uErr == nil {
-				st.activeTask = &t
-			}
+			st.activeTask = &t
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -549,7 +558,7 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 
 	sessID := lc.SessionID()
 	if sessID != "" {
-		lc.Call("task.progress", "", map[string]any{"sessionId": sessID, "taskId": taskID}, "", func(raw json.RawMessage, err error) {
+		lc.Call("task.progress", lc.ProjectID(), map[string]any{"sessionId": sessID, "taskId": taskID}, "", func(raw json.RawMessage, err error) {
 			st.mu.Lock()
 			if gen != st.detailGen {
 				st.mu.Unlock()
@@ -1511,6 +1520,12 @@ func liveTaskPageDraw(a *App) {
 						})
 					}
 
+					if snap.DetailMode == "detail" && snap.ActiveTask == nil {
+						if snap.LoadingDetail {
+							ui.Text("正在读取任务…").Style(s.Font(kitFontSans), s.TextColor(c.Muted))
+						}
+						return
+					}
 					if snap.DetailMode == "assign" || snap.ActiveTask == nil {
 						form := liveTaskAssignFormFor(a, snap.AssignProjectID)
 						liveTaskAssignView(a, lc, st, c, snap, form.title, form.text, form.criteria, form.write)

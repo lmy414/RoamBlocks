@@ -564,6 +564,12 @@ func (lc *liveClient) Refresh() {
 
 // OpenSession switches the active project/session and loads its history & draft.
 func (lc *liveClient) OpenSession(projectID, sessionID string) {
+	lc.openSession(projectID, sessionID, "")
+}
+
+// openSession can restore a search match outside the first chat page without
+// moving the ordinary history cursor or loading all intervening pages.
+func (lc *liveClient) openSession(projectID, sessionID, messageID string) {
 	if lc == nil {
 		return
 	}
@@ -646,7 +652,7 @@ func (lc *liveClient) OpenSession(projectID, sessionID string) {
 	lc.bumpUI()
 
 	if lc.rpc != nil {
-		go lc.loadConversationAsync(gen, projectID, sessionID)
+		go lc.loadConversationAsync(gen, projectID, sessionID, messageID)
 	}
 }
 
@@ -749,10 +755,10 @@ func (lc *liveClient) refreshAsync(gen uint64, projID, sessID string) {
 		lc.bumpUI()
 	})
 
-	lc.loadConversationAsync(gen, projID, sessID)
+	lc.loadConversationAsync(gen, projID, sessID, "")
 }
 
-func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
+func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID, messageID string) {
 	var sessRes struct {
 		Items []liveSession `json:"items"`
 		Next  *int64        `json:"next"`
@@ -768,6 +774,22 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 		Next  *int64        `json:"next"`
 	}
 	msgErr := lc.rpc.Call(lc.ctx, "message.list", projID, params, "", &msgRes)
+	var locateErr error
+	if msgErr == nil && messageID != "" && !slices.ContainsFunc(msgRes.Items, func(m liveMessage) bool {
+		return m.ID == messageID && !m.Hidden
+	}) {
+		var target liveMessage
+		locateErr = lc.rpc.Call(lc.ctx, "message.get", projID, map[string]any{
+			"sessionId": sessID, "id": messageID,
+		}, "", &target)
+		if locateErr == nil {
+			if target.ID != messageID || target.SessionID != sessID || target.Hidden || derefLiveStr(target.ProjectID) != projID {
+				locateErr = errors.New("消息不在当前会话或已隐藏")
+			} else {
+				msgRes.Items = append(msgRes.Items, target)
+			}
+		}
+	}
 
 	var draftRes json.RawMessage
 	draftErr := lc.rpc.Call(lc.ctx, "draft.get", projID, map[string]any{
@@ -798,6 +820,9 @@ func (lc *liveClient) loadConversationAsync(gen uint64, projID, sessID string) {
 		} else {
 			lc.messages = sortMessages(msgRes.Items)
 			lc.msgNext = msgRes.Next
+			if locateErr != nil {
+				lc.status.LastError = "定位消息失败：" + formatLiveError(locateErr)
+			}
 			for _, m := range lc.messages {
 				if m.State == "running" && m.JobID != nil && *m.JobID != "" {
 					jobID := *m.JobID

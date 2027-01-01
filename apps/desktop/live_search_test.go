@@ -82,12 +82,23 @@ func (f *searchTestTransport) Call(_ context.Context, method, projID string, par
 			"next": nil,
 		})
 	case "message.list":
-		return encode(map[string]any{
-			"items": []liveMessage{
-				{ID: "msg_1", ProjectID: strPtr("proj_1"), SessionID: "sess_1", Role: "assistant", Text: "目标消息正文", State: "done", Revision: 1, CreatedAt: 100},
-			},
-			"next": nil,
-		})
+		var items []liveMessage
+		var next *int64
+		if p["sessionId"] == "sess_1" {
+			for i := 0; i < 25; i++ {
+				items = append(items, liveMessage{ID: fmt.Sprintf("earlier_%d", i), ProjectID: strPtr("proj_1"),
+					SessionID: "sess_1", Role: "owner", Text: fmt.Sprintf("前序消息 %02d", i), State: "completed", Revision: 1, CreatedAt: int64(i + 1)})
+			}
+			cursor := int64(25)
+			next = &cursor
+		}
+		return encode(map[string]any{"items": items, "next": next})
+	case "message.get":
+		if projID != "proj_1" || p["id"] != "msg_1" || p["sessionId"] != "sess_1" {
+			return &miosvc.Error{Code: "NOT_FOUND", Message: "未找到指定消息"}
+		}
+		return encode(liveMessage{ID: "msg_1", ProjectID: strPtr(projID), SessionID: "sess_1", Role: "owner",
+			Text: "目标消息正文", State: "completed", Revision: 1, CreatedAt: 100})
 	case "project.list":
 		return encode(map[string]any{
 			"items": []map[string]any{
@@ -116,6 +127,9 @@ func (f *searchTestTransport) Call(_ context.Context, method, projID string, par
 	case "workspace.files.list":
 		return encode([]map[string]any{{"name": "target.go", "kind": "file", "size": 128, "version": "v1"}})
 	case "workspace.files.read":
+		if projID != "proj_1" || p["rootId"] != "root_1" || p["path"] != "src/target.go" {
+			return &miosvc.Error{Code: "FORBIDDEN", Message: "不是目标文件的授权根"}
+		}
 		return encode(map[string]any{"text": "package main\n// located target file\n", "version": "v1", "size": 36})
 	case "draft.get":
 		return encode(nil)
@@ -323,11 +337,16 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	}
 	liveSearchWaitUntil(t, "located message highlighted and scrolled", func() bool {
 		tt.Frame()
-		txt := strings.Join(tt.Texts(), "\n")
-		return strings.Contains(txt, "目标消息正文") && strings.Contains(txt, "已定位") && liveSearchFocusFor(a).ScrolledMessageID == "msg_1"
+		row, ok := tt.Find("目标消息正文")
+		composer, found := tt.Find("消息")
+		return ok && found && row.Y >= 52 && row.Y+row.H < composer.Y && tt.HasText("已定位")
 	})
 	if lc.SessionID() != "sess_1" || lc.ProjectID() != "proj_1" || a.Page() != 1 {
 		t.Fatalf("expected session sess_1 on page 1, got proj=%q sess=%q page=%d", lc.ProjectID(), lc.SessionID(), a.Page())
+	}
+
+	if !lc.Snapshot().HasMoreMessages {
+		t.Fatal("定位不应消耗聊天的普通分页游标")
 	}
 
 	// 4. 定位文件 -> 切到 PaneFiles 并在授权根打开目标文件
@@ -368,7 +387,9 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "加载更多结果")
 	})
-	_ = tt.Click("加载更多结果")
+	if err := tt.Click("加载更多结果"); err != nil {
+		t.Fatal(err)
+	}
 	liveSearchWaitUntil(t, "task hit visible", func() bool {
 		tt.Frame()
 		return strings.Contains(strings.Join(tt.Texts(), "\n"), "目标任务二")
@@ -378,7 +399,8 @@ func TestLiveSearchPaginationEmptyAndLocate(t *testing.T) {
 	}
 	liveSearchWaitUntil(t, "task detail loaded on page 11", func() bool {
 		tt.Frame()
-		return a.Page() == 11 && strings.Contains(strings.Join(tt.Texts(), "\n"), "目标任务二详情")
+		active := liveTasksFor(a).Snapshot().ActiveTask
+		return a.Page() == 11 && active != nil && active.ID == "task_2" && active.ProjectID == "proj_1" && tt.HasText("目标任务二详情")
 	})
 }
 
@@ -547,11 +569,19 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 		t.Fatalf("write synth file: %v", err)
 	}
 	clientDir := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "fixture.json")
+	config, err := json.Marshal(map[string]any{"trustedRoots": []string{projRoot}, "workspace": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, config, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "node", cliPath, dataDir)
+	cmd := exec.CommandContext(ctx, "node", cliPath, dataDir, cfg)
 	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -590,39 +620,88 @@ func TestLiveSearchRealNodeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("miosvc.New: %v", err)
 	}
+	rpc := func(method, project string, params any, out any) {
+		t.Helper()
+		key := ""
+		switch method {
+		case "project.create", "session.topic", "project.update":
+			key = miosvc.NewKey()
+		}
+		if err := client.Call(ctx, method, project, params, key, out); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+	}
+	var proj liveFileProject
+	rpc("project.create", "", map[string]any{
+		"name": "合成检索项目", "botName": "合成检索工程", "roots": []string{projRoot},
+		"permissions": []string{"workspace.files.read"},
+	}, &proj)
+	var sessions liveSessionListResp
+	rpc("session.list", proj.ID, nil, &sessions)
+	var mainID string
+	for _, item := range sessions.Items {
+		if item.Role == "main" {
+			mainID = item.ID
+		}
+	}
+	if mainID == "" {
+		t.Fatal("合成项目缺少主聊")
+	}
+	rpc("session.topic", "", map[string]any{"title": "合成检索私人专题"}, nil)
+
 	a := NewApp()
 	lc := attachLiveClient(a, client, clientDir)
-	defer lc.Close()
-	lc.SetPostMain(func(fn func()) { fn() })
-	lc.Refresh()
+	tt := newLiveTester(a, lc, 1440, 900)
+	defer func() { _ = lc.Close(); tt.Close() }()
+	lc.OpenSession(proj.ID, mainID)
 
-	// 创建合成项目与会话、消息，验证真实 search 与受限 search.files 互不阻塞
-	var proj struct {
-		ID string `json:"id"`
+	typeQuery := func(query, match string) {
+		t.Helper()
+		tt.Key(ui.Cmd, ui.KeyK)
+		tt.Frame()
+		tt.Advance(200 * time.Millisecond)
+		if !tt.Focused(p08SearchLabel) {
+			t.Fatal("Ctrl+K 未聚焦搜索框")
+		}
+		tt.Type(query)
+		liveSearchWaitUntil(t, match, func() bool {
+			tt.Frame()
+			if match == "README_SYNTH.md" {
+				st := livePaletteStateFor(a)
+				return len(st.files) == 1 && st.itemEls["file:"+st.files[0].RootID+":"+match].Valid()
+			}
+			return tt.HasText(match)
+		})
 	}
-	if err := client.Call(ctx, "project.create", "", map[string]any{
-		"name":    "合成检索项目",
-		"botName": "SynthBot",
-	}, lc.NewKey(), &proj); err != nil {
-		t.Fatalf("project.create: %v", err)
+	typeQuery("合成检索", "合成检索私人专题")
+	tt.KeyPress(0, ui.KeyEscape)
+	typeQuery("README_SYNTH", "README_SYNTH.md")
+	if err := tt.Click("README_SYNTH.md"); err != nil {
+		t.Fatal(err)
 	}
-	var sess struct {
-		ID string `json:"id"`
-	}
-	if err := client.Call(ctx, "session.topic", "", map[string]any{"title": "合成检索会话"}, lc.NewKey(), &sess); err != nil {
-		t.Fatalf("session.topic: %v", err)
-	}
-
-	lc.OpenSession(proj.ID, sess.ID)
-	st := livePaletteStateFor(a)
-	liveRunSearch(lc, st, "合成检索", "", 1, false)
-	liveSearchWaitUntil(t, "real node search hits", func() bool {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return len(st.hits) >= 2 && st.searchErr == ""
+	files := liveFilesStateFor(a, lc)
+	liveSearchWaitUntil(t, "授权文件读入预览", func() bool {
+		tt.Frame()
+		return files.baseText == "synthetic readme" && lc.ActivePanelTab() == PaneFiles
 	})
-	_ = projRoot
-	_ = fmt.Sprintf("verified real search & search.files on port %d", port)
+
+	// Revoke after a result is visible, before opening it again. The service
+	// must refuse even when the event stream hasn't delivered the change yet.
+	typeQuery("README_SYNTH", "README_SYNTH.md")
+	rpc("project.update", proj.ID, map[string]any{
+		"revision": proj.Revision, "changes": map[string]any{"permissions": []string{}},
+	}, nil)
+	if err := tt.Click("README_SYNTH.md"); err != nil {
+		t.Fatal(err)
+	}
+	liveSearchWaitUntil(t, "撤权后旧结果无法打开文件", func() bool {
+		tt.Frame()
+		return files.permLoaded && files.permError != "" && files.baseText == "" && files.selectedPath == ""
+	})
+	typeQuery("README_SYNTH", "[FORBIDDEN] FORBIDDEN: 缺少项目授权")
+	if tt.HasText("README_SYNTH.md") {
+		t.Fatal("撤权后搜索仍显示文件结果")
+	}
 }
 
 func TestLiveSearchCapture231(t *testing.T) {

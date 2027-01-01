@@ -88,6 +88,8 @@ type liveFilesState struct {
 	permError    string
 	projects     []liveFileProject
 
+	grantGen    uint64
+	locatePath  string
 	roots       []liveFileRoot
 	rootID      string
 	relPath     string
@@ -160,6 +162,7 @@ func (st *liveFilesState) bump() {
 }
 
 func (st *liveFilesState) clearContentLocked() {
+	st.locatePath = ""
 	st.entries = nil
 	st.selectedPath = ""
 	st.selectedKind = ""
@@ -205,39 +208,24 @@ func (st *liveFilesState) openLocatedFile(projID, rootID, fullPath string) {
 	if st == nil {
 		return
 	}
-	projID = strings.TrimSpace(projID)
-	rootID = strings.TrimSpace(rootID)
-	fullPath = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(fullPath), "\\", "/"), "/")
-	if fullPath == "" {
+	if projID == "" || rootID == "" || fullPath == "" {
 		return
 	}
 	dir := ""
-	if idx := strings.LastIndex(fullPath, "/"); idx > 0 {
+	if idx := strings.LastIndex(fullPath, "/"); idx >= 0 {
 		dir = fullPath[:idx]
 	}
 	st.mu.Lock()
-	if projID != "" {
-		st.projectID = projID
-		st.boundProjID = projID
-	}
-	st.initialized = true
-	if rootID != "" {
-		st.rootID = rootID
-	}
-	st.relPath = dir
+	st.projectID, st.boundProjID, st.initialized = projID, projID, true
+	st.rootID, st.relPath, st.roots = rootID, dir, nil
 	st.clearContentLocked()
-	st.permError = ""
-	st.statusMsg = ""
+	st.locatePath = fullPath
+	st.permLoaded, st.canRead, st.canWrite = false, false, false
+	st.permError, st.statusMsg = "", ""
 	st.mu.Unlock()
 	st.editText.Set("")
 	st.viewTab.Set(0)
-	st.bump()
-	if projID != "" {
-		st.loadProjectMetaAndRoots(projID)
-	}
-	if rootID != "" {
-		st.readFile(fullPath, false)
-	}
+	st.loadProjectMetaAndRoots(projID)
 }
 
 func (st *liveFilesState) selectProject(projectID string) {
@@ -334,7 +322,17 @@ func (st *liveFilesState) loadProjectMetaAndRoots(projID string) {
 	if lc == nil || projID == "" {
 		return
 	}
+	st.mu.Lock()
+	st.grantGen++
+	gen := st.grantGen
+	st.mu.Unlock()
 	lc.Call("project.get", projID, struct{}{}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		current := st.projectID == projID && st.grantGen == gen
+		st.mu.Unlock()
+		if !current {
+			return
+		}
 		if err != nil {
 			st.mu.Lock()
 			if st.projectID == projID {
@@ -399,17 +397,30 @@ func (st *liveFilesState) loadProjectMetaAndRoots(projID string) {
 		}
 		st.mu.Unlock()
 		st.bump()
-		st.loadRoots(projID)
+		st.loadVerifiedRoots(projID, gen)
 	})
 }
 
-func (st *liveFilesState) loadRoots(projID string) {
+func (st *liveFilesState) loadVerifiedRoots(projID string, gen uint64) {
 	lc := st.lc
 	if lc == nil || projID == "" {
 		return
 	}
 	lc.Call("workspace.roots", projID, struct{}{}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		current := st.projectID == projID && st.grantGen == gen
+		st.mu.Unlock()
+		if !current {
+			return
+		}
 		if err != nil {
+			st.mu.Lock()
+			st.locatePath = ""
+			st.mu.Unlock()
+			if isLiveAuthError(err) {
+				st.blockFileAccess(err)
+				return
+			}
 			st.handleRPCError(projID, err, true)
 			return
 		}
@@ -434,6 +445,8 @@ func (st *liveFilesState) loadRoots(projID string) {
 				break
 			}
 		}
+		locate := st.locatePath
+		st.locatePath = ""
 		if !validRoot {
 			if len(roots) > 0 {
 				st.rootID = roots[0].RootID
@@ -442,6 +455,10 @@ func (st *liveFilesState) loadRoots(projID string) {
 			}
 			st.relPath = ""
 			st.clearContentLocked()
+			if locate != "" {
+				st.statusMsg = "搜索命中的根目录不再授权，文件未打开。"
+				locate = ""
+			}
 		}
 		activeRoot := st.rootID
 		rel := st.relPath
@@ -449,6 +466,9 @@ func (st *liveFilesState) loadRoots(projID string) {
 		st.bump()
 		if activeRoot != "" {
 			st.loadDir(projID, activeRoot, rel)
+			if locate != "" {
+				st.readFile(locate, false)
+			}
 		}
 	})
 }
@@ -543,6 +563,7 @@ func (st *liveFilesState) readFile(relPath string, preserveCandidate bool) {
 	st.mu.Lock()
 	projID := st.projectID
 	rootID := st.rootID
+	gen := st.grantGen
 	st.selectedPath = relPath
 	st.selectedKind = "file"
 	st.isNewFile = false
@@ -563,6 +584,16 @@ func (st *liveFilesState) readFile(relPath string, preserveCandidate bool) {
 		"rootId": rootID,
 		"path":   relPath,
 	}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		current := st.projectID == projID && st.rootID == rootID && st.selectedPath == relPath && st.grantGen == gen
+		st.mu.Unlock()
+		if !current {
+			return
+		}
+		if isLiveAuthError(err) {
+			st.blockFileAccess(err)
+			return
+		}
 		if err != nil {
 			st.mu.Lock()
 			st.fileLoading = false
@@ -1266,6 +1297,19 @@ func (st *liveFilesState) uploadChunk(projID, rootID, target string, expected *s
 		st.bump()
 		st.loadDir(projID, rootID, rel)
 	})
+}
+
+func (st *liveFilesState) blockFileAccess(err error) {
+	st.mu.Lock()
+	st.grantGen++
+	st.clearContentLocked()
+	st.permLoaded, st.canRead, st.canWrite = true, false, false
+	st.fileLoading = false
+	st.permError = formatLiveError(err)
+	st.mu.Unlock()
+	st.editText.Set("")
+	st.viewTab.Set(0)
+	st.bump()
 }
 
 func (st *liveFilesState) handleRPCError(projID string, err error, setListErr bool) {
