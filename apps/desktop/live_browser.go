@@ -13,16 +13,20 @@ package main
 //   - 复用 v12 风格工具栏、地址栏、视口与状态栏，并支持全宽模态浮层。
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"math"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,12 +34,11 @@ import (
 )
 
 const (
-	liveBrowserLocalKey       = "live.browser"
-	liveBrowserDefaultWidth   = 1280
-	liveBrowserDefaultHeight  = 720
-	liveBrowserMobileWidth    = 390
-	liveBrowserMobileHeight   = 844
-	liveBrowserDefaultOpenURL = "http://127.0.0.1:5173/"
+	liveBrowserLocalKey      = "live.browser"
+	liveBrowserDefaultWidth  = 1280
+	liveBrowserDefaultHeight = 720
+	liveBrowserMobileWidth   = 390
+	liveBrowserMobileHeight  = 844
 )
 
 func init() {
@@ -79,7 +82,49 @@ type liveBrowserInputEvent struct {
 	End        int    `json:"end,omitempty"`
 }
 
+// MarshalJSON preserves required zero/empty fields without adding fields from
+// other variants of the workspace input union.
+func (ev liveBrowserInputEvent) MarshalJSON() ([]byte, error) {
+	type fields liveBrowserInputEvent
+	switch ev.Type {
+	case "move", "down", "up":
+		return json.Marshal(struct {
+			fields
+			X int `json:"x"`
+			Y int `json:"y"`
+		}{fields(ev), ev.X, ev.Y})
+	case "wheel":
+		return json.Marshal(struct {
+			fields
+			X      int `json:"x"`
+			Y      int `json:"y"`
+			DeltaX int `json:"deltaX"`
+			DeltaY int `json:"deltaY"`
+		}{fields(ev), ev.X, ev.Y, ev.DeltaX, ev.DeltaY})
+	case "composition":
+		return json.Marshal(struct {
+			fields
+			Text  string `json:"text"`
+			Start int    `json:"start"`
+			End   int    `json:"end"`
+		}{fields(ev), ev.Text, ev.Start, ev.End})
+	case "commit":
+		return json.Marshal(struct {
+			fields
+			Text string `json:"text"`
+		}{fields(ev), ev.Text})
+	case "keyDown", "keyUp":
+		return json.Marshal(struct {
+			fields
+			KeyCode int `json:"keyCode"`
+		}{fields(ev), ev.KeyCode})
+	default:
+		return json.Marshal(fields(ev))
+	}
+}
+
 type liveBrowserPendingFrame struct {
+	gen    uint64
 	tabID  string
 	seq    int64
 	url    string
@@ -88,11 +133,18 @@ type liveBrowserPendingFrame struct {
 	bmp    *ui.Bitmap
 }
 
+type liveBrowserOriginRequest struct {
+	projectID, tabID, address, url string
+	mount                          uint64
+}
+
 type liveBrowserState struct {
 	app *App
 
 	mu             sync.Mutex
 	mounted        bool
+	mountGen       uint64
+	listGen        uint64
 	unsubEvents    func()
 	lastProjectID  string
 	tabs           []liveBrowserTab
@@ -110,7 +162,6 @@ type liveBrowserState struct {
 	frameScheduled bool
 
 	inputMu      sync.Mutex
-	inputCond    *sync.Cond
 	inputQueue   []liveBrowserInputEvent
 	inputRunning bool
 	inputTabID   string
@@ -118,10 +169,11 @@ type liveBrowserState struct {
 	pressedBtns  int
 	composing    bool
 
-	rev      *ui.Signal[uint64]
-	urlInput *ui.Signal[string]
-	frameSig *ui.Signal[ui.ImageSource]
-	fullOpen *ui.Signal[bool]
+	rev           *ui.Signal[uint64]
+	urlInput      *ui.Signal[string]
+	frameSig      *ui.Signal[ui.ImageSource]
+	fullOpen      *ui.Signal[bool]
+	originRequest *ui.Signal[*liveBrowserOriginRequest]
 }
 
 func liveBrowserStateFor(a *App) *liveBrowserState {
@@ -139,14 +191,14 @@ func liveBrowserStateFor(a *App) *liveBrowserState {
 
 func newLiveBrowserState(a *App) *liveBrowserState {
 	st := &liveBrowserState{
-		app:          a,
-		streamStatus: "未连接",
-		rev:          ui.NewSignal(uint64(0)),
-		urlInput:     ui.NewSignal(""),
-		frameSig:     ui.NewSignal[ui.ImageSource](nil),
-		fullOpen:     ui.NewSignal(false),
+		app:           a,
+		streamStatus:  "未连接",
+		rev:           ui.NewSignal(uint64(0)),
+		urlInput:      ui.NewSignal(""),
+		frameSig:      ui.NewSignal[ui.ImageSource](nil),
+		fullOpen:      ui.NewSignal(false),
+		originRequest: ui.NewSignal[*liveBrowserOriginRequest](nil),
 	}
-	st.inputCond = sync.NewCond(&st.inputMu)
 	return st
 }
 
@@ -204,6 +256,7 @@ func (st *liveBrowserState) ensureMounted(lc *liveClient) {
 	prevProj := st.lastProjectID
 	if !alreadyMounted {
 		st.mounted = true
+		st.mountGen++
 		st.unsubEvents = lc.SubscribeEvents(func(raw json.RawMessage) {
 			st.handleServiceEvent(lc, raw)
 		})
@@ -220,10 +273,11 @@ func (st *liveBrowserState) ensureMounted(lc *liveClient) {
 		st.stopStreamLocked()
 		st.clearInputQueue(projID, "")
 		st.frameSig.Set(nil)
-		if projID == "" {
-			st.streamStatus = "未连接"
-			st.urlInput.Set("")
-		}
+		st.loading = false
+		st.streamStatus = "未连接"
+		st.urlInput.Set("")
+		st.fullOpen.Set(false)
+		st.originRequest.Set(nil)
 	}
 	st.mu.Unlock()
 
@@ -241,7 +295,12 @@ func (st *liveBrowserState) unmount() {
 	st.unsubEvents = nil
 	st.mounted = false
 	st.stopStreamLocked()
+	st.pendingFrame = nil
+	st.clearInputQueue("", "")
 	st.mu.Unlock()
+	st.frameSig.Set(nil)
+	st.fullOpen.Set(false)
+	st.originRequest.Set(nil)
 	if unsub != nil {
 		unsub()
 	}
@@ -263,7 +322,7 @@ func (st *liveBrowserState) handleServiceEvent(lc *liveClient, raw json.RawMessa
 	if projID == "" {
 		return
 	}
-	if env.ProjectID != nil && *env.ProjectID != projID {
+	if env.ProjectID == nil || *env.ProjectID != projID {
 		return
 	}
 	var data struct {
@@ -297,6 +356,13 @@ func (st *liveBrowserState) RefreshTabs(lc *liveClient) {
 	}
 
 	st.mu.Lock()
+	if !st.mounted || st.lastProjectID != projID {
+		st.mu.Unlock()
+		return
+	}
+	st.listGen++
+	gen := st.listGen
+	mount := st.mountGen
 	st.loading = true
 	st.errText = ""
 	st.mu.Unlock()
@@ -307,8 +373,16 @@ func (st *liveBrowserState) RefreshTabs(lc *liveClient) {
 			return
 		}
 		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount || st.listGen != gen {
+			st.mu.Unlock()
+			return
+		}
 		st.loading = false
 		if err != nil {
+			if liveBrowserAccessLost(err) {
+				st.tabs = nil
+				st.applySelectedTabLocked(lc, projID, "")
+			}
 			st.errText = formatLiveError(err)
 			st.mu.Unlock()
 			st.bumpUI()
@@ -360,6 +434,9 @@ func (st *liveBrowserState) SelectTab(lc *liveClient, tabID string) {
 
 func (st *liveBrowserState) applySelectedTabLocked(lc *liveClient, projID, tabID string) {
 	changed := st.activeTabID != tabID
+	if changed {
+		st.originRequest.Set(nil)
+	}
 	st.activeTabID = tabID
 	tab, ok := st.activeTabLocked()
 	if !ok {
@@ -391,6 +468,10 @@ func (st *liveBrowserState) applySelectedTabLocked(lc *liveClient, projID, tabID
 }
 
 func (st *liveBrowserState) OpenTab(lc *liveClient, rawURL string, width, height int) {
+	st.openTab(lc, rawURL, width, height, false)
+}
+
+func (st *liveBrowserState) openTab(lc *liveClient, rawURL string, width, height int, confirmed bool) {
 	if st == nil || lc == nil {
 		return
 	}
@@ -400,7 +481,8 @@ func (st *liveBrowserState) OpenTab(lc *liveClient, rawURL string, width, height
 	}
 	targetURL := normalizeBrowserURL(rawURL)
 	if targetURL == "" {
-		targetURL = liveBrowserDefaultOpenURL
+		st.setErr("请输入项目已授权的 127.0.0.1 HTTP 地址和端口")
+		return
 	}
 	if width <= 0 {
 		width = liveBrowserDefaultWidth
@@ -410,22 +492,36 @@ func (st *liveBrowserState) OpenTab(lc *liveClient, rawURL string, width, height
 	}
 
 	st.mu.Lock()
+	if !st.mounted || st.lastProjectID != projID || st.loading {
+		st.mu.Unlock()
+		return
+	}
+	mount := st.mountGen
+	active, _ := st.activeTabLocked()
+	st.originRequest.Set(nil)
 	st.loading = true
 	st.errText = ""
 	st.mu.Unlock()
 	st.bumpUI()
-
-	lc.Call("workspace.browser.open", projID, map[string]any{
-		"url":    targetURL,
-		"width":  width,
-		"height": height,
-	}, lc.NewKey(), func(raw json.RawMessage, err error) {
+	params := map[string]any{"url": targetURL, "width": width, "height": height}
+	if confirmed {
+		params["confirmOrigin"] = true
+	}
+	lc.Call("workspace.browser.open", projID, params, lc.NewKey(), func(raw json.RawMessage, err error) {
 		if lc.ProjectID() != projID {
 			return
 		}
 		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount {
+			st.mu.Unlock()
+			return
+		}
+		st.listGen++ // Any in-flight list predates the open result.
 		st.loading = false
 		if err != nil {
+			if !confirmed {
+				st.offerOriginLocked(lc, projID, active.ID, active.URL, rawURL, targetURL, err)
+			}
 			st.errText = formatLiveError(err)
 			st.mu.Unlock()
 			st.bumpUI()
@@ -457,12 +553,13 @@ func (st *liveBrowserState) Navigate(lc *liveClient, action, rawURL string) {
 		}
 		return
 	}
+	targetURL := ""
 	params := map[string]any{
 		"id":     tab.ID,
 		"action": action,
 	}
 	if action == "goto" {
-		targetURL := normalizeBrowserURL(rawURL)
+		targetURL = normalizeBrowserURL(rawURL)
 		if targetURL == "" {
 			st.setErr("请输入有效地址（仅支持 127.0.0.1 HTTP）")
 			return
@@ -471,6 +568,12 @@ func (st *liveBrowserState) Navigate(lc *liveClient, action, rawURL string) {
 	}
 
 	st.mu.Lock()
+	if !st.mounted || st.lastProjectID != projID {
+		st.mu.Unlock()
+		return
+	}
+	mount := st.mountGen
+	st.originRequest.Set(nil)
 	st.loading = true
 	st.errText = ""
 	st.mu.Unlock()
@@ -481,10 +584,18 @@ func (st *liveBrowserState) Navigate(lc *liveClient, action, rawURL string) {
 			return
 		}
 		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount {
+			st.mu.Unlock()
+			return
+		}
+		st.listGen++
 		st.loading = false
 		if err != nil {
 			if miosvc.Code(err) == "NOT_FOUND" {
 				st.removeTabLocked(lc, projID, tab.ID)
+			}
+			if action == "goto" && miosvc.Code(err) == "FORBIDDEN" {
+				st.offerOriginLocked(lc, projID, tab.ID, tab.URL, rawURL, targetURL, err)
 			}
 			st.errText = formatLiveError(err)
 			st.mu.Unlock()
@@ -501,6 +612,59 @@ func (st *liveBrowserState) Navigate(lc *liveClient, action, rawURL string) {
 		st.mu.Unlock()
 		st.bumpUI()
 	})
+}
+
+// Read the loaded v1 machine contract, not a version guess. The parameter
+// must explicitly allow the boolean true; older services reject unknown fields.
+func liveBrowserSupportsOriginConfirmation(lc *liveClient) bool {
+	lc.mu.Lock()
+	raw := lc.contract
+	lc.mu.Unlock()
+	var contract struct {
+		Methods map[string]struct {
+			Params struct {
+				Properties map[string]struct {
+					Enum []json.RawMessage `json:"enum"`
+				} `json:"properties"`
+			} `json:"params"`
+		} `json:"methods"`
+	}
+	if json.Unmarshal(raw, &contract) != nil {
+		return false
+	}
+	values := contract.Methods["workspace.browser.open"].Params.Properties["confirmOrigin"].Enum
+	return len(values) == 1 && string(values[0]) == "true"
+}
+
+// Only an explicit address submission can lead to a prompt. A label selected
+// from the server list or a reload/back/forward can never grant an origin.
+func (st *liveBrowserState) offerOriginLocked(lc *liveClient, projectID, tabID, oldURL, address, targetURL string, err error) {
+	code := miosvc.Code(err)
+	if code != "UNAVAILABLE" && code != "FORBIDDEN" {
+		return
+	}
+	if !strings.HasPrefix(strings.TrimSpace(address), "http://127.0.0.1:") || targetURL == "" ||
+		targetURL == oldURL || st.activeTabID != tabID || st.urlInput.Peek() != address || !liveBrowserSupportsOriginConfirmation(lc) {
+		return
+	}
+	st.originRequest.Set(&liveBrowserOriginRequest{projectID: projectID, tabID: tabID, address: address, url: targetURL, mount: st.mountGen})
+}
+
+func (st *liveBrowserState) confirmOrigin(lc *liveClient, request *liveBrowserOriginRequest) {
+	if request == nil || !liveBrowserSupportsOriginConfirmation(lc) {
+		return
+	}
+	st.mu.Lock()
+	valid := st.originRequest.Peek() == request && st.mounted && st.mountGen == request.mount &&
+		st.lastProjectID == request.projectID && lc.ProjectID() == request.projectID &&
+		st.activeTabID == request.tabID && st.urlInput.Peek() == request.address && !st.loading
+	if valid {
+		st.originRequest.Set(nil)
+	}
+	st.mu.Unlock()
+	if valid {
+		st.openTab(lc, request.url, liveBrowserDefaultWidth, liveBrowserDefaultHeight, true)
+	}
 }
 
 func (st *liveBrowserState) Resize(lc *liveClient, width, height int) {
@@ -524,6 +688,12 @@ func (st *liveBrowserState) Resize(lc *liveClient, width, height int) {
 	}
 
 	st.mu.Lock()
+	if !st.mounted || st.lastProjectID != projID {
+		st.mu.Unlock()
+		return
+	}
+	mount := st.mountGen
+	st.loading = true
 	st.errText = ""
 	st.mu.Unlock()
 
@@ -536,6 +706,12 @@ func (st *liveBrowserState) Resize(lc *liveClient, width, height int) {
 			return
 		}
 		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount {
+			st.mu.Unlock()
+			return
+		}
+		st.listGen++
+		st.loading = false
 		if err != nil {
 			if miosvc.Code(err) == "NOT_FOUND" {
 				st.removeTabLocked(lc, projID, tab.ID)
@@ -548,9 +724,11 @@ func (st *liveBrowserState) Resize(lc *liveClient, width, height int) {
 		var updated liveBrowserTab
 		if json.Unmarshal(raw, &updated) == nil && updated.ID != "" {
 			st.upsertTabLocked(updated)
-			if st.activeTabID == updated.ID {
-				st.frameWidth = updated.Width
-				st.frameHeight = updated.Height
+			if st.activeTabID == updated.ID && (st.frameWidth != updated.Width || st.frameHeight != updated.Height) {
+				st.frameWidth, st.frameHeight = 0, 0
+				st.latestSeq = max(st.latestSeq, updated.Seq)
+				st.pendingFrame = nil
+				st.frameSig.Set(nil)
 			}
 		}
 		st.mu.Unlock()
@@ -568,6 +746,11 @@ func (st *liveBrowserState) CloseTab(lc *liveClient, tabID string) {
 	}
 
 	st.mu.Lock()
+	if !st.mounted || st.lastProjectID != projID {
+		st.mu.Unlock()
+		return
+	}
+	mount := st.mountGen
 	st.loading = true
 	st.errText = ""
 	st.mu.Unlock()
@@ -580,6 +763,11 @@ func (st *liveBrowserState) CloseTab(lc *liveClient, tabID string) {
 			return
 		}
 		st.mu.Lock()
+		if !st.mounted || st.mountGen != mount {
+			st.mu.Unlock()
+			return
+		}
+		st.listGen++
 		st.loading = false
 		if err != nil && miosvc.Code(err) != "NOT_FOUND" {
 			st.errText = formatLiveError(err)
@@ -669,10 +857,25 @@ func (st *liveBrowserState) runFrameStream(ctx context.Context, lc *liveClient, 
 		if ctx.Err() != nil {
 			return
 		}
+		if liveBrowserAccessLost(err) {
+			st.dispatchUI(lc, func() {
+				st.mu.Lock()
+				if st.streamGen != gen || lc.ProjectID() != projID {
+					st.mu.Unlock()
+					return
+				}
+				st.tabs = nil
+				st.applySelectedTabLocked(lc, projID, "")
+				st.errText = formatLiveError(err)
+				st.mu.Unlock()
+				st.bumpUI()
+			})
+			return
+		}
 		if errors.Is(err, errLiveBrowserClosed) || miosvc.Code(err) == "NOT_FOUND" {
 			st.dispatchUI(lc, func() {
 				st.mu.Lock()
-				if st.streamGen != gen || st.activeTabID != tabID {
+				if st.streamGen != gen || st.activeTabID != tabID || lc.ProjectID() != projID {
 					st.mu.Unlock()
 					return
 				}
@@ -687,9 +890,6 @@ func (st *liveBrowserState) runFrameStream(ctx context.Context, lc *liveClient, 
 			st.mu.Lock()
 			if st.streamGen == gen {
 				st.streamStatus = "重连中"
-				if err != nil {
-					st.errText = formatLiveError(err)
-				}
 			}
 			st.mu.Unlock()
 			st.bumpUI()
@@ -710,25 +910,39 @@ func (st *liveBrowserState) runFrameStream(ctx context.Context, lc *liveClient, 
 
 var errLiveBrowserClosed = errors.New("browser tab closed")
 
+func liveBrowserAccessLost(err error) bool {
+	switch miosvc.Code(err) {
+	case "FORBIDDEN", "UNAUTHENTICATED":
+		return true
+	}
+	return false
+}
+
 func (st *liveBrowserState) handleFramePayload(lc *liveClient, gen uint64, projID, tabID string, raw json.RawMessage) error {
 	var ev liveBrowserFrameEvent
-	if err := json.Unmarshal(raw, &ev); err != nil {
+	if json.Unmarshal(raw, &ev) != nil || ev.ID != tabID {
 		return nil
 	}
 	if ev.Type == "closed" {
 		return errLiveBrowserClosed
 	}
-	if ev.Type != "frame" || ev.Data == "" {
+	if ev.Type != "frame" || ev.Format != "jpeg" || ev.Seq <= 0 || ev.Data == "" || ev.Width < 160 || ev.Width > 1920 || ev.Height < 100 || ev.Height > 1080 {
 		return nil
 	}
 	jpegBytes, err := base64.StdEncoding.DecodeString(ev.Data)
 	if err != nil {
 		return nil
 	}
-	bmp, err := ui.DecodeBitmap(jpegBytes)
+	// A resize can race with a screencast frame. Ignore mismatched geometry.
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpegBytes))
+	if err != nil || cfg.Width != ev.Width || cfg.Height != ev.Height {
+		return nil
+	}
+	img, err := jpeg.Decode(bytes.NewReader(jpegBytes))
 	if err != nil {
 		return nil
 	}
+	bmp := ui.NewBitmap(img)
 
 	st.mu.Lock()
 	if st.streamGen != gen || st.activeTabID != tabID {
@@ -744,6 +958,7 @@ func (st *liveBrowserState) handleFramePayload(lc *liveClient, gen uint64, projI
 	}
 	// 只保留最新一帧：覆盖尚未被 UI 线程消费的旧帧。
 	st.pendingFrame = &liveBrowserPendingFrame{
+		gen:    gen,
 		tabID:  tabID,
 		seq:    ev.Seq,
 		url:    ev.URL,
@@ -763,13 +978,12 @@ func (st *liveBrowserState) handleFramePayload(lc *liveClient, gen uint64, projI
 		st.frameScheduled = false
 		pf := st.pendingFrame
 		st.pendingFrame = nil
-		if pf == nil || st.streamGen != gen || st.activeTabID != pf.tabID || lc.ProjectID() != projID {
+		if pf == nil || st.streamGen != pf.gen || st.activeTabID != pf.tabID || lc.ProjectID() != st.lastProjectID {
 			st.mu.Unlock()
 			return
 		}
-		needBump := st.streamStatus != "已连接" || st.errText != ""
+		needBump := st.streamStatus != "已连接"
 		st.streamStatus = "已连接"
-		st.errText = ""
 		if pf.width > 0 && pf.height > 0 {
 			if st.frameWidth != pf.width || st.frameHeight != pf.height {
 				needBump = true
@@ -780,10 +994,10 @@ func (st *liveBrowserState) handleFramePayload(lc *liveClient, gen uint64, projI
 		for i := range st.tabs {
 			if st.tabs[i].ID == pf.tabID {
 				if pf.url != "" && st.tabs[i].URL != pf.url {
-					st.tabs[i].URL = pf.url
-					if st.urlInput != nil {
+					if st.urlInput.Peek() == st.tabs[i].URL {
 						st.urlInput.Set(pf.url)
 					}
+					st.tabs[i].URL = pf.url
 					needBump = true
 				}
 				if pf.width > 0 && pf.height > 0 {
@@ -813,7 +1027,7 @@ func (st *liveBrowserState) clearInputQueue(projID, tabID string) {
 	st.inputQueue = nil
 	st.pressedBtns = 0
 	st.composing = false
-	st.inputCond.Broadcast()
+
 	st.inputMu.Unlock()
 }
 
@@ -829,23 +1043,22 @@ func (st *liveBrowserState) enqueueInput(lc *liveClient, ev liveBrowserInputEven
 
 	st.inputMu.Lock()
 	if st.inputProjID != projID || st.inputTabID != tab.ID {
-		st.inputProjID = projID
-		st.inputTabID = tab.ID
-		st.inputQueue = nil
+		st.inputMu.Unlock()
+		return
 	}
 	n := len(st.inputQueue)
 	if n > 0 {
 		last := &st.inputQueue[n-1]
 		if ev.Type == "move" && last.Type == "move" {
 			*last = ev
-			st.inputCond.Signal()
+
 			st.inputMu.Unlock()
 			return
 		}
 		if ev.Type == "wheel" && last.Type == "wheel" && last.X == ev.X && last.Y == ev.Y && last.Modifiers == ev.Modifiers {
 			last.DeltaX = clampInt(last.DeltaX+ev.DeltaX, -5000, 5000)
 			last.DeltaY = clampInt(last.DeltaY+ev.DeltaY, -5000, 5000)
-			st.inputCond.Signal()
+
 			st.inputMu.Unlock()
 			return
 		}
@@ -855,7 +1068,7 @@ func (st *liveBrowserState) enqueueInput(lc *liveClient, ev liveBrowserInputEven
 	if startWorker {
 		st.inputRunning = true
 	}
-	st.inputCond.Signal()
+
 	st.inputMu.Unlock()
 
 	if startWorker {
@@ -866,13 +1079,11 @@ func (st *liveBrowserState) enqueueInput(lc *liveClient, ev liveBrowserInputEven
 func (st *liveBrowserState) runInputWorker(lc *liveClient) {
 	for {
 		st.inputMu.Lock()
-		for len(st.inputQueue) == 0 {
-			if lc == nil || lc.ctx.Err() != nil || st.inputTabID == "" {
-				st.inputRunning = false
-				st.inputMu.Unlock()
-				return
-			}
-			st.inputCond.Wait()
+		if len(st.inputQueue) == 0 || lc.ctx.Err() != nil {
+			st.inputRunning = false
+			st.inputQueue = nil
+			st.inputMu.Unlock()
+			return
 		}
 		ev := st.inputQueue[0]
 		st.inputQueue = st.inputQueue[1:]
@@ -880,7 +1091,7 @@ func (st *liveBrowserState) runInputWorker(lc *liveClient) {
 		tabID := st.inputTabID
 		st.inputMu.Unlock()
 
-		if projID == "" || tabID == "" || lc == nil || lc.rpc == nil {
+		if projID == "" || tabID == "" || lc.ProjectID() != projID || lc.rpc == nil {
 			continue
 		}
 		err := lc.rpc.Call(lc.ctx, "workspace.browser.input", projID, map[string]any{
@@ -890,7 +1101,9 @@ func (st *liveBrowserState) runInputWorker(lc *liveClient) {
 		if err != nil && miosvc.Code(err) == "NOT_FOUND" {
 			st.dispatchUI(lc, func() {
 				st.mu.Lock()
-				st.removeTabLocked(lc, projID, tabID)
+				if st.mounted && st.lastProjectID == projID && lc.ProjectID() == projID {
+					st.removeTabLocked(lc, projID, tabID)
+				}
 				st.mu.Unlock()
 				st.bumpUI()
 			})
@@ -1116,12 +1329,9 @@ func (tc *liveBrowserTextClient) Compose(s string, caret int, _ bool, _, _ int) 
 	if tc.st == nil || tc.lc == nil {
 		return
 	}
-	if caret < 0 {
-		caret = 0
-	}
-	if caret > len(s) {
-		caret = len(s)
-	}
+	// MyGo reports a rune index; Chromium uses UTF-16.
+	runes := []rune(s)
+	caret = len(utf16.Encode(runes[:clampInt(caret, 0, len(runes))]))
 	tc.st.inputMu.Lock()
 	tc.st.composing = s != ""
 	tc.st.inputMu.Unlock()
@@ -1178,11 +1388,22 @@ func normalizeBrowserURL(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if !strings.Contains(trimmed, "://") {
+	if strings.HasPrefix(trimmed, "127.0.0.1:") {
 		trimmed = "http://" + trimmed
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil {
+		return ""
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 || port == 80 {
+		return ""
+	}
+	u.Host = "127.0.0.1:" + strconv.Itoa(port)
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	if len(u.String()) > 2048 {
 		return ""
 	}
 	return u.String()
@@ -1246,9 +1467,14 @@ func liveBrowserBody(a *App, lc *liveClient, st *liveBrowserState, c Colors, ful
 	).Children(func() {
 		liveBrowserTabStrip(lc, st, c, tabs, activeID, loading)
 		liveBrowserBar(lc, st, c, tabs, activeID, full)
-		if errText != "" {
-			liveBrowserErrorBanner(c, errText)
-		}
+		ui.Dynamic(func() {
+			req := st.originRequest.Get()
+			if req != nil && st.urlInput.Get() == req.address {
+				liveBrowserOriginPrompt(lc, st, c, req)
+			} else if errText != "" {
+				liveBrowserErrorBanner(c, errText)
+			}
+		})
 		liveBrowserViewport(lc, st, c, activeID, loading)
 		liveBrowserStatusBar(lc, st, c, streamStatus)
 	})
@@ -1276,56 +1502,57 @@ func liveBrowserTabStrip(lc *liveClient, st *liveBrowserState, c Colors, tabs []
 		s.PaddingLeft(p05BarPadH), s.PaddingRight(p05BarPadH),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
-		ui.Row().Style(
-			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-			s.Overflow(s.Clip),
-		).Children(func() {
-			if len(tabs) == 0 {
-				ui.Text("暂无浏览器标签").Style(p05Type(kitSizeCaption, s.Regular, c.Subtle), s.NoWrap(true))
-				return
-			}
-			for i, tab := range tabs {
-				tab := tab
-				active := tab.ID == activeID
-				bg := s.Transparent
-				fg := c.Muted
-				hoverBg := c.Hover()
-				if active {
-					bg = c.Active()
-					fg = c.Ink
-					hoverBg = c.Active()
+		ui.ScrollView().Style(
+			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(30), s.Overflow(s.ScrollX),
+		).Scrollbars(false).Children(func() {
+			ui.Row().Style(s.Height(30), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4)).Role(ui.RoleTabList).Label("浏览器标签列表").Children(func() {
+				if len(tabs) == 0 {
+					ui.Text("暂无浏览器标签").Style(p05Type(kitSizeCaption, s.Regular, c.Subtle), s.NoWrap(true))
+					return
 				}
-				label := fmt.Sprintf("标签 %d", i+1)
-				if u, err := url.Parse(tab.URL); err == nil && u.Host != "" {
-					if u.Path != "" && u.Path != "/" {
-						label = u.Host + u.Path
-					} else {
-						label = u.Host
+				for i, tab := range tabs {
+					tab := tab
+					active := tab.ID == activeID
+					bg := s.Transparent
+					fg := c.Muted
+					hoverBg := c.Hover()
+					if active {
+						bg = c.Active()
+						fg = c.Ink
+						hoverBg = c.Active()
 					}
-				}
-				ui.Row().Style(s.Of(
-					s.Height(24), s.PaddingLeft(8), s.PaddingRight(6), s.Radius(6),
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true),
-					s.Background(bg), s.Cursor(s.CursorPointer), tabsHoverMotion,
-					s.Hover(s.Background(hoverBg)),
-				)).Role(ui.RoleTab).Focusable().Checked(active).Label(label).OnClick(func() {
-					st.SelectTab(lc, tab.ID)
-				}).Children(func() {
-					ui.Text(label).Style(
-						s.Font(kitFontMono), s.FontSize(kitFont(11)), s.TextColor(fg),
-						s.MaxWidth(120), s.MaxLines(1), s.Ellipsis("…"),
-					)
-					ui.Box().Style(
-						s.Width(16), s.Height(16), s.Radius(4),
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(c.Veil(0.12))),
-					).Role(ui.RoleButton).Focusable().Label("关闭标签 " + label).OnClick(func() {
-						st.CloseTab(lc, tab.ID)
+					label := fmt.Sprintf("标签 %d", i+1)
+					if u, err := url.Parse(tab.URL); err == nil && u.Host != "" {
+						if u.Path != "" && u.Path != "/" {
+							label = u.Host + u.Path
+						} else {
+							label = u.Host
+						}
+					}
+					ui.Row().Style(s.Of(
+						s.Height(24), s.PaddingLeft(8), s.PaddingRight(6), s.Radius(6),
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true),
+						s.Background(bg), s.Cursor(s.CursorPointer), tabsHoverMotion,
+						s.Hover(s.Background(hoverBg)),
+					)).Role(ui.RoleTab).Focusable().Checked(active).Label(label).OnClick(func() {
+						st.SelectTab(lc, tab.ID)
 					}).Children(func() {
-						icon("x", 11, c.Subtle)
+						ui.Text(label).Style(
+							s.Font(kitFontMono), s.FontSize(kitFont(11)), s.TextColor(fg),
+							s.MaxWidth(120), s.MaxLines(1), s.Ellipsis("…"),
+						)
+						ui.Box().Style(
+							s.Width(16), s.Height(16), s.Radius(4),
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+							s.Cursor(s.CursorPointer), s.Hover(s.Background(c.Veil(0.12))),
+						).Role(ui.RoleButton).Focusable().Label("关闭标签 " + label).OnClick(func() {
+							st.CloseTab(lc, tab.ID)
+						}).Children(func() {
+							icon("x", 11, c.Subtle)
+						})
 					})
-				})
-			}
+				}
+			})
 		})
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			p05ToolbarButton("新建标签", "plus", 13, false, loading, true, func() {
@@ -1387,15 +1614,26 @@ func liveBrowserBar(lc *liveClient, st *liveBrowserState, c Colors, tabs []liveB
 	})
 }
 
+func liveBrowserOriginPrompt(lc *liveClient, st *liveBrowserState, c Colors, request *liveBrowserOriginRequest) {
+	origin, _ := url.Parse(request.url)
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 10), s.Gap(6), s.Background(c.Well)).Children(func() {
+		ui.Text("允许访问 "+origin.Host+"？仅限本次新标签。").Style(p05Type(kitSizeCaption, s.Medium, c.Ink), s.Width(s.Fill))
+		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6)).Children(func() {
+			kitButton(c.IsLight(), kitBtnPrimary, "授权并打开", func() { st.confirmOrigin(lc, request) })
+			kitButton(c.IsLight(), kitBtnGhost, "取消", func() { st.originRequest.Set(nil) })
+		})
+	})
+}
+
 func liveBrowserErrorBanner(c Colors, errText string) {
 	ui.Row().Style(
 		s.Width(s.Fill), s.Padding(6, 10), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-		s.Background(kitToneColor(false, kitToneErr).Alpha(0.14)),
+		s.Background(kitToneColor(c.IsLight(), kitToneErr).Alpha(0.14)),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
 	).Children(func() {
 		ui.Text(errText).Style(
-			p05Type(kitSizeCaption, s.Regular, kitToneText(false, kitToneErr)),
+			p05Type(kitSizeCaption, s.Regular, kitToneText(c.IsLight(), kitToneErr)),
 			s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"),
 		)
 	})
@@ -1433,6 +1671,9 @@ func liveBrowserViewport(lc *liveClient, st *liveBrowserState, c Colors, activeI
 	boxSize = box.Size()
 
 	mapPoint := func(x, y float32, clamp bool) (int, int, bool) {
+		if st.frameSig.Peek() == nil {
+			return 0, 0, false
+		}
 		sz := boxSize.Get()
 		fw, fh := st.viewportDims()
 		return liveBrowserMapPoint(x, y, sz.Width, sz.Height, fw, fh, clamp)
@@ -1467,16 +1708,20 @@ func liveBrowserViewport(lc *liveClient, st *liveBrowserState, c Colors, activeI
 				Buttons:    &btns,
 				ClickCount: clicks,
 			})
-		case ui.PointerRelease:
+		case ui.PointerRelease, ui.PointerCancel:
+			mask := liveBrowserButtonMask(ev.Button)
+			st.inputMu.Lock()
+			if st.pressedBtns&mask == 0 {
+				st.inputMu.Unlock()
+				return
+			}
+			st.pressedBtns &^= mask
+			btns := st.pressedBtns
+			st.inputMu.Unlock()
 			rx, ry, ok := mapPoint(ev.X, ev.Y, true)
 			if !ok {
 				return
 			}
-			mask := liveBrowserButtonMask(ev.Button)
-			st.inputMu.Lock()
-			st.pressedBtns &^= mask
-			btns := st.pressedBtns
-			st.inputMu.Unlock()
 			st.enqueueInput(lc, liveBrowserInputEvent{
 				Type:       "up",
 				X:          rx,

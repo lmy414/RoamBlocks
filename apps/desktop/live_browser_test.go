@@ -52,18 +52,20 @@ func makeTestJPEGBase64(t *testing.T, w, h int, c color.RGBA) string {
 }
 
 type fakeBrowserTransport struct {
-	mu          sync.Mutex
-	calls       []string
-	inputs      []liveBrowserInputEvent
-	tabs        map[string]liveBrowserTab
-	order       []string
-	nextID      int
-	streamCalls atomic.Int32
-	streamCh    chan json.RawMessage
-	dropFirst   atomic.Bool
-	busyFail    bool
-	inFlight    atomic.Int32
-	eventsCh    chan json.RawMessage
+	mu                sync.Mutex
+	calls             []string
+	inputs            []liveBrowserInputEvent
+	tabs              map[string]liveBrowserTab
+	order             []string
+	nextID            int
+	streamCalls       atomic.Int32
+	streamCh          chan json.RawMessage
+	dropFirst         atomic.Bool
+	busyFail          bool
+	inFlight          atomic.Int32
+	eventsCh          chan json.RawMessage
+	requireOrigin     bool
+	openConfirmations []bool
 }
 
 func newFakeBrowserTransport() *fakeBrowserTransport {
@@ -140,6 +142,11 @@ func (f *fakeBrowserTransport) Call(_ context.Context, method, projectID string,
 		}
 		return encodeOut(list)
 	case "workspace.browser.open":
+		confirmed, _ := p["confirmOrigin"].(bool)
+		f.openConfirmations = append(f.openConfirmations, confirmed)
+		if f.requireOrigin && !confirmed {
+			return &miosvc.Error{Code: "UNAVAILABLE", Message: "browser not available"}
+		}
 		f.nextID++
 		id := fmt.Sprintf("tab-%d", f.nextID)
 		u, _ := p["url"].(string)
@@ -245,6 +252,13 @@ func TestLiveBrowserCoordinateAndKeyMapping(t *testing.T) {
 		t.Fatalf("expected clamped bottom-right (1279,719), got (%d,%d) ok=%v", x, y, ok)
 	}
 
+	for _, box := range []struct{ w, h float32 }{{328, 620}, {720, 620}, {1200, 530}} {
+		x, y, ok := liveBrowserMapPoint(box.w/2, box.h/2, box.w, box.h, 1280, 720, false)
+		if !ok || x != 640 || y != 360 {
+			t.Fatalf("viewport center for %+v maps to (%d,%d), ok=%v", box, x, y, ok)
+		}
+	}
+
 	if mods := liveBrowserModifiers(ui.Alt | ui.Ctrl | ui.Super | ui.Shift); mods != 15 {
 		t.Fatalf("expected modifiers=15, got %d", mods)
 	}
@@ -270,6 +284,8 @@ func TestLiveBrowserLatestFrameAndReconnect(t *testing.T) {
 	lc.OpenSession("proj-1", "sess-1")
 	st := liveBrowserStateFor(a)
 	st.ensureMounted(lc)
+	defer st.unmount()
+	waitBrowserList(t, st)
 
 	// Open a tab.
 	st.OpenTab(lc, "http://127.0.0.1:5173/", 800, 600)
@@ -353,10 +369,16 @@ func TestLiveBrowserPanelUIAndCapture(t *testing.T) {
 		t.Fatal("expected disabled browser notice in private session")
 	}
 
-	// Switch to authorized project and open a tab.
+	// #243 resets the tool to history when the project changes.
 	lc.OpenSession("proj-1", "sess-1")
+	tt.Frame()
+	if lc.ActivePanelTab() != PaneHistory {
+		t.Fatal("project switch did not reset right pane to history")
+	}
+	if err := tt.Click("浏览器"); err != nil {
+		t.Fatalf("click browser tool tab: %v", err)
+	}
 	st := liveBrowserStateFor(a)
-	st.OpenTab(lc, "http://127.0.0.1:5173/dashboard", 1280, 720)
 
 	waitUI := func(cond func() bool) {
 		t.Helper()
@@ -371,6 +393,16 @@ func TestLiveBrowserPanelUIAndCapture(t *testing.T) {
 		t.Fatal("timed out waiting for UI condition")
 	}
 
+	waitUI(func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.mounted && !st.loading
+	})
+	if err := tt.Focus("浏览器地址栏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("127.0.0.1:5173/dashboard")
+	tt.Key(0, ui.KeyEnter)
 	waitUI(func() bool {
 		_, ok := st.activeTab()
 		_, hasView := tt.AccessNamed("实时浏览器画面")
@@ -398,13 +430,25 @@ func TestLiveBrowserPanelUIAndCapture(t *testing.T) {
 		t.Fatalf("click viewport: %v", err)
 	}
 	tt.Type("hi")
+	tt.Compose("中𠮷", 2)
+	tt.Type("中文")
 	tt.Key(0, ui.KeyEnter)
 
 	waitUI(func() bool {
 		ft.mu.Lock()
 		defer ft.mu.Unlock()
-		return len(ft.inputs) >= 4
+		return len(ft.inputs) >= 7
 	})
+	ft.mu.Lock()
+	sawCompose, sawCommit := false, false
+	for _, ev := range ft.inputs {
+		sawCompose = sawCompose || ev.Type == "composition" && ev.Text == "中𠮷" && ev.Start == 3 && ev.End == 3
+		sawCommit = sawCommit || ev.Type == "commit" && ev.Text == "中文"
+	}
+	ft.mu.Unlock()
+	if !sawCompose || !sawCommit {
+		t.Fatalf("composition/commit missing: %v/%v", sawCompose, sawCommit)
+	}
 
 	// Optional native screenshot capture for PR documentation.
 	if outPath := os.Getenv("MIO_CAPTURE_225"); outPath != "" {
@@ -436,21 +480,25 @@ func TestLiveBrowserPanelUIAndCapture(t *testing.T) {
 	waitUI(func() bool { return tt.HasText("实时浏览器 · 全宽视图") })
 	tt.Key(0, ui.KeyEscape)
 	waitUI(func() bool { return !tt.HasText("实时浏览器 · 全宽视图") })
-}
 
-func findTestChromium() string {
-	if p := strings.TrimSpace(os.Getenv("MIO_BROWSER")); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	// Check out-of-scope state disappears and the next project starts with a clean address field.
+	lc.OpenSession("proj-2", "sess-2")
+	tt.Frame()
+	if lc.ActivePanelTab() != PaneHistory || st.frameSig.Peek() != nil {
+		t.Fatal("project switch left a previous-project browser frame or tool selected")
 	}
-	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
-		p := filepath.Join(cacheDir, "ms-playwright", "chromium_headless_shell-1255", "chrome-headless-shell-win64", "chrome-headless-shell.exe")
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	// This test transport has a flat tab store. Empty it to model the new scope's
+	// empty server-side workspace; project authorization is covered by the real API.
+	ft.mu.Lock()
+	clear(ft.tabs)
+	ft.mu.Unlock()
+	if err := tt.Click("浏览器"); err != nil {
+		t.Fatal(err)
 	}
-	return ""
+	waitUI(func() bool { return tt.HasText("暂无浏览器标签") })
+	if st.urlInput.Peek() != "" {
+		t.Fatal("previous-project URL leaked into the next project")
+	}
 }
 
 func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
@@ -461,9 +509,12 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	if !hasNodeWSDependency() {
 		t.Skip("ws dependency not found in services/mio/node_modules or NODE_PATH")
 	}
-	browserExe := findTestChromium()
+	browserExe := strings.TrimSpace(os.Getenv("MIO_BROWSER"))
 	if browserExe == "" {
-		t.Skip("isolated headless Chromium executable not found")
+		t.Skip("set MIO_BROWSER to an isolated headless Chromium executable")
+	}
+	if _, err := os.Stat(browserExe); err != nil {
+		t.Fatal("configured isolated Chromium executable unavailable")
 	}
 
 	// Local synthetic loopback HTTP server.
@@ -595,6 +646,7 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	st := liveBrowserStateFor(a)
 	st.ensureMounted(lc)
 	defer st.unmount()
+	waitBrowserList(t, st)
 
 	st.OpenTab(lc, srv.URL+"/", 640, 400)
 
@@ -614,11 +666,11 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 		return st.frameSig.Peek() != nil
 	})
 
-	// Send real click at (50, 30) on the 200x80 button.
+	// Send real click on the left edge of the 200x80 button.
 	btns := 1
 	st.enqueueInput(lc, liveBrowserInputEvent{
 		Type:       "down",
-		X:          50,
+		X:          0,
 		Y:          30,
 		Button:     "left",
 		Buttons:    &btns,
@@ -627,7 +679,7 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	btns0 := 0
 	st.enqueueInput(lc, liveBrowserInputEvent{
 		Type:       "up",
-		X:          50,
+		X:          0,
 		Y:          30,
 		Button:     "left",
 		Buttons:    &btns0,
@@ -639,8 +691,12 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 
 	// Resize viewport and close tab.
 	st.Resize(lc, 480, 320)
-	waitFor("viewport resize 480x320", func() bool {
-		w, h := st.viewportDims()
+	waitFor("resized Chromium JPEG 480x320", func() bool {
+		bmp, ok := st.frameSig.Peek().(*ui.Bitmap)
+		if !ok {
+			return false
+		}
+		w, h := bmp.Size()
 		return w == 480 && h == 320
 	})
 	tab, ok := st.activeTab()
@@ -652,4 +708,126 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 		_, ok := st.activeTab()
 		return !ok
 	})
+}
+
+func waitBrowserList(t *testing.T, st *liveBrowserState) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.Lock()
+		loading, msg := st.loading, st.errText
+		st.mu.Unlock()
+		if !loading {
+			if msg != "" {
+				t.Fatal(msg)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("browser list timed out")
+}
+
+func TestLiveBrowserInputRequiredFields(t *testing.T) {
+	for _, tc := range []struct {
+		ev   liveBrowserInputEvent
+		want string
+	}{
+		{liveBrowserInputEvent{Type: "move"}, `{"type":"move","x":0,"y":0}`},
+		{liveBrowserInputEvent{Type: "wheel", DeltaY: 180}, `{"type":"wheel","x":0,"y":0,"deltaX":0,"deltaY":180}`},
+		{liveBrowserInputEvent{Type: "composition"}, `{"type":"composition","text":"","start":0,"end":0}`},
+	} {
+		data, err := json.Marshal(tc.ev)
+		if err != nil || string(data) != tc.want {
+			t.Errorf("%s: %s (%v), want %s", tc.ev.Type, data, err, tc.want)
+		}
+	}
+}
+
+func TestLiveBrowserOriginConfirmation(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		t.Run(fmt.Sprint(supported), func(t *testing.T) {
+			ft := newFakeBrowserTransport()
+			ft.requireOrigin = true
+			a := NewApp()
+			lc := attachLiveClient(a, ft, t.TempDir())
+			defer lc.Close()
+			if supported {
+				lc.contract = json.RawMessage(`{"methods":{"workspace.browser.open":{"params":{"properties":{"confirmOrigin":{"enum":[true]}}}}}}`)
+			}
+			lc.OpenSession("project", "session")
+			lc.SetActivePanelTab(PaneBrowser)
+			tt := ui.NewTester(func() { lc.SetPostMain(ui.Current().Post); a.View() }, 1440, 900)
+			defer tt.Close()
+			st := liveBrowserStateFor(a)
+			wait := func(done func() bool) {
+				t.Helper()
+				deadline := time.Now().Add(4 * time.Second)
+				for time.Now().Before(deadline) {
+					tt.Frame()
+					if done() {
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Fatal("browser state timeout")
+			}
+			submit := func(address string) {
+				t.Helper()
+				if err := tt.Focus("浏览器地址栏"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Key(ui.Ctrl, ui.KeyA)
+				tt.Type(address)
+				tt.Key(0, ui.KeyEnter)
+			}
+			checkCalls := func(want ...bool) {
+				t.Helper()
+				ft.mu.Lock()
+				defer ft.mu.Unlock()
+				if fmt.Sprint(ft.openConfirmations) != fmt.Sprint(want) {
+					t.Fatalf("confirmOrigin flags %v, want %v", ft.openConfirmations, want)
+				}
+			}
+			wait(func() bool { return !st.loading })
+			for _, rejected := range []string{"http://192.0.2.1:5173/local", "http://user@127.0.0.1:5173/local"} {
+				submit(rejected)
+				checkCalls()
+				if _, ok := tt.AccessNamed("授权并打开"); ok {
+					t.Fatal("invalid loopback address offered for confirmation")
+				}
+			}
+			submit("http://127.0.0.1:5173/local")
+			wait(func() bool { return !st.loading && st.errText != "" })
+			checkCalls(false)
+			if !supported {
+				if _, ok := tt.AccessNamed("授权并打开"); ok {
+					t.Fatal("old service shouldn't show confirmation")
+				}
+				return
+			}
+			if err := tt.Click("取消"); err != nil {
+				t.Fatal(err)
+			}
+			checkCalls(false)
+			submit("http://127.0.0.1:5173/local")
+			wait(func() bool { _, ok := tt.AccessNamed("授权并打开"); return ok })
+			checkCalls(false, false)
+			if err := tt.Click("授权并打开"); err != nil {
+				t.Fatal(err)
+			}
+			wait(func() bool { tab, ok := st.activeTab(); return ok && tab.URL == "http://127.0.0.1:5173/local" })
+			checkCalls(false, false, true)
+			// Clicking new tab with the address copied from the selected tab must
+			// fail normally, without offering to broaden that tab's origin access.
+			if err := tt.Click("新建标签"); err != nil {
+				t.Fatal(err)
+			}
+			wait(func() bool { return !st.loading && st.errText != "" })
+			checkCalls(false, false, true, false)
+			if _, ok := tt.AccessNamed("授权并打开"); ok {
+				t.Fatal("existing address must not be offered for implicit authorization")
+			}
+		})
+	}
 }
