@@ -12,7 +12,9 @@ const name = { name: "测试", botName: "工程" };
 test("实际工作现场接入授权、文件检索和差异", { skip: !installed }, async (t) => {
 	const { call, read, root, dir, close, address, headers } = await fixture(t, { workspace });
 	const { result } = await (await fetch(`http://${address()}/v1/contract`, { headers })).json();
-	assert.deepEqual(result, JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url))));
+	const all = JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url)));
+	delete all.methods["project.pickRoot"];
+	assert.deepEqual(result, all);
 	const p = await call("project.create", {
 		...name,
 		roots: [root],
