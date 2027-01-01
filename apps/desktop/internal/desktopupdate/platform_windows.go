@@ -12,7 +12,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
@@ -82,6 +81,13 @@ func openSharedRead(p string) (*os.File, error) {
 }
 
 func replaceFile(from, to string) error {
+	// The first write has no reader to preserve. Use the standard rename path
+	// for immutable receipts and initial installation state.
+	if _, err := os.Lstat(to); errors.Is(err, os.ErrNotExist) {
+		return os.Rename(from, to)
+	} else if err != nil {
+		return err
+	}
 	src, err := windows.UTF16PtrFromString(`\\?\` + from)
 	if err != nil {
 		return err
@@ -94,10 +100,13 @@ func replaceFile(from, to string) error {
 	// FILE_RENAME_INFO (amd64): flags at 0, root HANDLE at 8, byte length
 	// at 16, inline UTF-16 name at 20. POSIX replacement lets old read
 	// handles finish reading the old state while new readers see the new one.
-	name := utf16.Encode([]rune(to))
-	buf := make([]byte, 20+2*len(name))
+	name, err := windows.UTF16FromString(to)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, max(24, 20+2*len(name)))
 	binary.LittleEndian.PutUint32(buf, 3) // REPLACE_IF_EXISTS | POSIX_SEMANTICS
-	binary.LittleEndian.PutUint32(buf[16:], uint32(2*len(name)))
+	binary.LittleEndian.PutUint32(buf[16:], uint32(2*(len(name)-1)))
 	for i, r := range name {
 		binary.LittleEndian.PutUint16(buf[20+2*i:], r)
 	}

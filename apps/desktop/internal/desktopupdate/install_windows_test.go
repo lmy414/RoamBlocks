@@ -191,10 +191,10 @@ func queue(t *testing.T, m *Manager, expected string) *Prepared {
 	}
 	p, err := m.Prepare(t.Context(), r)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("prepare: %v", err)
 	}
 	if err = m.RequestSwitch(t.Context(), p); err != nil {
-		t.Fatal(err)
+		t.Fatalf("request switch: %v", err)
 	}
 	return p
 }
