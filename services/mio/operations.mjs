@@ -126,7 +126,38 @@ const nodeSettings = {
 	action: enumeration("collect", "review", "dispatch"),
 	criteria: str(2000),
 };
-const node = obj({ ...fields, ...nodeSettings, reply: bool, lastAt: nullable(int()), count: int() });
+const nodeFields = { ...fields, ...nodeSettings, reply: bool, lastAt: nullable(int()), count: int() };
+const node = obj({ ...nodeFields, localCollection: enumeration(true) }, Object.keys(nodeFields));
+const nodeList = list(node);
+const localChannels = new Set(["manual", "feedback", "directory"]);
+
+function localNodeGrant(store, nodeId) {
+	return store.db.prepare("SELECT version FROM local_collection WHERE node=?").get(nodeId)?.version;
+}
+function setLocalNodeGrant(store, nodeId, version) {
+	store.db.prepare("INSERT OR REPLACE INTO local_collection VALUES(?,?)").run(nodeId, version);
+}
+export function canWatchNode(service, project, node) {
+	if (project.state !== "active") return false;
+	const grant = localNodeGrant(service.store, node.id);
+	if (grant !== undefined)
+		return (
+			!!service.desktop?.owns(project.id) &&
+			grant === project.grantVersion &&
+			!node.enabled &&
+			localChannels.has(node.channel) &&
+			node.action === "collect" &&
+			!node.reply
+		);
+	return node.enabled && project.loops.collection && project.permissions.includes("watch");
+}
+function viewNode(ctx, node) {
+	if (localNodeGrant(ctx.store, node.id) === undefined) return node;
+	return { ...node, localCollection: true, enabled: canWatchNode(ctx.service, ctx.project, node) };
+}
+export function revokeLocalNode(store, nodeId) {
+	if (localNodeGrant(store, nodeId) !== undefined) setLocalNodeGrant(store, nodeId, 0);
+}
 const signal = obj({
 	...fields,
 	nodeId: id,
@@ -152,7 +183,23 @@ function authorized(ctx) {
 }
 function checkNode(ctx, p) {
 	check(p.name.trim() && p.criteria.trim(), "缺少节点名称或验收条件");
-	if (p.enabled) authorized(ctx);
+	if (p.localCollection) {
+		check(
+			ctx.service.desktop?.owns(ctx.projectId) && ctx.project.state === "active",
+			"仅活动的本机桌面项目可配置本地收集",
+			"FORBIDDEN",
+		);
+		check(
+			localChannels.has(p.channel) && p.action === "collect" && !p.reply,
+			"本地收集不允许自动派发、审批或回访",
+			"FORBIDDEN",
+		);
+		if (p.enabled && p.channel === "directory") {
+			check(ctx.project.roots.length, "请先通过本机目录选择器授权项目目录");
+			for (const path of ctx.project.roots)
+				check(ctx.service.desktop.valid(ctx.projectId, path), "目录未获桌面授权", "FORBIDDEN");
+		}
+	} else if (p.enabled) authorized(ctx);
 	if (p.channel === "directory")
 		check(p.action === "collect" && ctx.project.roots.length, "目录节点只允许收集授权目录事件");
 	if (p.action === "dispatch")
@@ -166,26 +213,44 @@ register(
 	"node.list",
 	"查询项目监听节点及最近活动",
 	page(),
-	list(node),
-	(ctx) => ctx.store.page("node", ctx.projectId, ctx.params),
+	obj({ ...nodeList.properties, localCollectionAvailable: enumeration(true) }, nodeList.required),
+	(ctx) => {
+		const page = ctx.store.page("node", ctx.projectId, ctx.params);
+		return {
+			...page,
+			items: page.items.map((n) => viewNode(ctx, n)),
+			...(ctx.service.desktop?.owns(ctx.projectId) && { localCollectionAvailable: true }),
+		};
+	},
 	project,
 );
 register(
 	"node.create",
 	"设置监听渠道和缺陷派发规则",
-	obj({ ...nodeSettings, reply: bool }, Object.keys(nodeSettings)),
+	obj({ ...nodeSettings, reply: bool, localCollection: enumeration(true) }, Object.keys(nodeSettings)),
 	node,
 	(ctx) => {
 		checkNode(ctx, ctx.params);
 		ctx.afterCommit(() => ctx.service.watchers.refresh());
-		return ctx.store.add("node", ctx.projectId, { reply: false, ...ctx.params, lastAt: null, count: 0 });
+		const { localCollection, ...settings } = ctx.params;
+		const node = ctx.store.add("node", ctx.projectId, {
+			reply: false,
+			...settings,
+			// Older services must see local nodes as disabled, even with legacy watch permission.
+			enabled: !localCollection && settings.enabled,
+			lastAt: null,
+			count: 0,
+		});
+		if (localCollection)
+			setLocalNodeGrant(ctx.store, node.id, settings.enabled ? ctx.project.grantVersion : 0);
+		return viewNode(ctx, node);
 	},
 	projectChange,
 );
 register(
 	"node.update",
 	"编辑或暂停指定监听节点",
-	obj({ ...revision, ...nodeSettings, reply: bool }, [
+	obj({ ...revision, ...nodeSettings, reply: bool, localCollection: enumeration(true) }, [
 		...Object.keys(revision),
 		...Object.keys(nodeSettings),
 	]),
@@ -194,7 +259,23 @@ register(
 		const n = ctx.store.get("node", ctx.params.id, ctx.projectId);
 		checkNode(ctx, ctx.params);
 		ctx.afterCommit(() => ctx.service.watchers.refresh());
-		const next = ctx.store.update("node", n, ctx.params, ctx.params.revision);
+		const { localCollection, ...settings } = ctx.params;
+		check(
+			!!localCollection === (localNodeGrant(ctx.store, n.id) !== undefined),
+			"不能更改节点的授权方式",
+			"FORBIDDEN",
+		);
+		const next = ctx.store.update(
+			"node",
+			n,
+			{ ...settings, enabled: !localCollection && settings.enabled },
+			settings.revision,
+		);
+		if (localCollection) {
+			const version = settings.enabled ? ctx.project.grantVersion : 0;
+			setLocalNodeGrant(ctx.store, n.id, version);
+			return viewNode(ctx, next);
+		}
 		if (n.reply !== next.reply || n.channel !== next.channel || n.enabled !== next.enabled) {
 			for (const source of ctx.store.all(
 				"source",
@@ -250,9 +331,13 @@ register(
 	signal,
 	(ctx) => {
 		const { store, projectId, params: p } = ctx;
-		authorized(ctx);
 		const n = store.get("node", p.nodeId, projectId);
-		check(n.enabled && n.channel !== "directory", "节点已暂停或仅接受本机事件", "FORBIDDEN");
+		const localCollection = localNodeGrant(store, n.id) !== undefined;
+		check(
+			canWatchNode(ctx.service, ctx.project, n) && n.channel !== "directory",
+			"节点未获授权、已停用或仅接受目录事件",
+			"FORBIDDEN",
+		);
 		check(p.text.trim() && p.title.trim(), "缺少反馈内容");
 		const key = digest(JSON.stringify([projectId, n.id, p.source]));
 		const previous = store.db.prepare("SELECT hash,signal FROM intake WHERE id=?").get(key);
@@ -268,7 +353,11 @@ register(
 		const related = store.all(
 			"signal",
 			projectId,
-			(s) => s.subject === p.subject && s.kind === p.kind && s.state !== "rejected",
+			(s) =>
+				s.subject === p.subject &&
+				s.kind === p.kind &&
+				s.state !== "rejected" &&
+				(localNodeGrant(store, s.nodeId) !== undefined) === localCollection,
 		)[0];
 		let result;
 		if (related) {
@@ -284,8 +373,8 @@ register(
 				taskId: null,
 				approvalId: null,
 			});
-			if (p.kind === "defect" && n.action === "dispatch") result = dispatch(ctx, result);
-			else if (n.action !== "collect" && p.kind !== "question") {
+			if (!localCollection && p.kind === "defect" && n.action === "dispatch") result = dispatch(ctx, result);
+			else if (!localCollection && n.action !== "collect" && p.kind !== "question") {
 				const a = approvalFor(store, projectId, {
 					kind: "task",
 					target: result.id,
@@ -474,7 +563,8 @@ export function initOperations(service, release) {
 	service.release = release;
 	service.store.transaction(() => {
 		service.store.db.exec(
-			"CREATE TABLE IF NOT EXISTS intake(id TEXT PRIMARY KEY,hash TEXT NOT NULL,signal TEXT NOT NULL)",
+			`CREATE TABLE IF NOT EXISTS intake(id TEXT PRIMARY KEY,hash TEXT NOT NULL,signal TEXT NOT NULL);
+			CREATE TABLE IF NOT EXISTS local_collection(node TEXT PRIMARY KEY,version INTEGER NOT NULL);`,
 		);
 		for (const a of service.store.all("approval", null, (a) => a.state === "running"))
 			service.store.update("approval", a, { state: "uncertain", reason: "服务中断，待核对版本回执" });
