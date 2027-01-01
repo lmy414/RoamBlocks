@@ -30,6 +30,7 @@ type fakeInboxTransport struct {
 	releaseErr    error
 	notifications []liveServiceNotification
 	approvals     []liveServiceApproval
+	projects      []liveProject
 	nextRev       int64
 	eventCh       chan json.RawMessage
 	listProjects  []string
@@ -274,7 +275,9 @@ func (f *fakeInboxTransport) Call(ctx context.Context, method, projectID string,
 			"source":        nil,
 			"deliveryState": "none",
 		})
-	case "task.steps", "task.progress", "delivery.list", "project.list":
+	case "project.list":
+		return encode(map[string]any{"items": f.projects, "next": nil})
+	case "task.steps", "task.progress", "delivery.list":
 		return encode(map[string]any{"items": []any{}, "next": nil})
 	default:
 		return encode(map[string]any{})
@@ -424,9 +427,26 @@ func TestLiveInboxNoDemoFallbackOnServiceError(t *testing.T) {
 	}
 }
 
+func TestLiveInboxServiceErrorUsesReadableCopy(t *testing.T) {
+	tr := newFakeInboxTransport()
+	id := "29df8ab4-76a6-4693-b2c1-4d662c87e815"
+	tr.releaseErr = &miosvc.Error{Code: "FORBIDDEN", Message: "release.status " + id}
+	a, lc, tt := setupLiveInboxApp(t, tr, 1440, 900)
+	t.Cleanup(liveInboxStateFor(a, lc).Close)
+	waitInboxUntil(t, tt, "version page renders readable permission error", func() bool {
+		return tt.HasText("无法读取版本状态") && tt.HasText("你没有权限执行此操作。")
+	})
+	assertInboxDisplay(t, tt, "FORBIDDEN", "release.status", id)
+}
+
 func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	tr := newFakeInboxTransport()
 	proj := "proj-alpha"
+	unnamed := "241f3808-35ac-4877-b75d-d3be2cd20ec2"
+	tr.projects = []liveProject{
+		{ID: proj, Name: "登录维护", BotName: "开发助手", State: "active"},
+		{ID: "proj-other", BotName: "文档助手", State: "active"},
+	}
 	tr.notifications = []liveServiceNotification{
 		{
 			ID:       "n-global",
@@ -457,6 +477,10 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 			Target:    "task-99",
 			Text:      "任务等待验收：修复登录竞态",
 			Read:      false,
+		},
+		{
+			ID: "n-unknown", ProjectID: &unnamed, Revision: 1, Kind: "task", Target: "c86fcb35-0d18-43a6-8790-47d1d71afdc3",
+			Text: "整理记录 c86fcb35-0d18-43a6-8790-47d1d71afdc3 · reviewReady", Read: true,
 		},
 	}
 	tr.approvals = []liveServiceApproval{
@@ -491,12 +515,14 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	tt.Frame()
 
 	waitInboxUntil(t, tt, "service notifications rendered", func() bool {
-		return tt.HasText("实时服务收件箱（notification.inbox）") &&
-			tt.HasText("待审批：授权修复登录竞态")
+		return tt.HasText("全部通知") && tt.HasText("登录维护") && tt.HasExactText("项目") &&
+			tt.HasText("已回报，待审查") && tt.HasText("待审批：授权修复登录竞态")
 	})
 
+	assertInboxDisplay(t, tt, "notification.inbox", "notification.list", "proj-alpha", "n-ap-1", "ap-task-1", "task-99", unnamed, "c86fcb35-0d18-43a6-8790-47d1d71afdc3")
+
 	// Mark single notification read.
-	if err := tt.Click("标为已读：n-ap-1"); err != nil {
+	if err := tt.Click("标为已读：待审批：授权修复登录竞态"); err != nil {
 		t.Fatalf("click mark read: %v", err)
 	}
 	waitInboxUntil(t, tt, "n-ap-1 marked read", func() bool {
@@ -517,11 +543,13 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	tt.Frame()
 
 	// Locate the original approval without navigating away from chat.
-	inboxClick(t, tt, "定位通知目标：n-ap-1")
+	inboxClick(t, tt, "定位来源：待审批：授权修复登录竞态")
 	waitInboxUntil(t, tt, "focused task approval in the standalone queue", func() bool {
 		return a.Page() == 1 && st.focusApprovalID.Peek() == "ap-task-1" && tt.HasText("审批队列") && tt.HasText("授权修复登录竞态")
 	})
-	inboxClick(t, tt, "批准 ap-task-1")
+	assertInboxDisplay(t, tt, "proj-alpha", "ap-task-1", "sig-1", "授权版本")
+
+	inboxClick(t, tt, "批准 授权修复登录竞态")
 	waitInboxUntil(t, tt, "decision accepted", func() bool { return tt.HasText("已批准：授权修复登录竞态") })
 	inboxClick(t, tt, "关闭审批")
 
@@ -533,7 +561,7 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 		if err := tt.Click("通知"); err != nil {
 			t.Fatalf("re-open notification center: %v", err)
 		}
-		if err := tt.Click("定位通知目标：n-task-1"); err != nil {
+		if err := tt.Click("定位来源：任务等待验收：修复登录竞态"); err != nil {
 			t.Fatalf("click locate n-task-1: %v", err)
 		}
 	}
@@ -612,7 +640,7 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 		tr.mu.Lock()
 		listed := len(tr.listProjects) == 1 && tr.listProjects[0] == "proj-alpha"
 		tr.mu.Unlock()
-		return listed && tt.HasText("当前项目通知（notification.list · proj-alpha）") &&
+		return listed && tt.HasText("当前项目 · 登录维护") &&
 			tt.HasText("待审批：授权修复登录竞态") && !tt.HasText("全局通知样例")
 	})
 
@@ -621,7 +649,7 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 		tr.mu.Lock()
 		listed := len(tr.listProjects) == 2 && tr.listProjects[1] == "proj-other"
 		tr.mu.Unlock()
-		return listed && tt.HasText("当前项目通知（notification.list · proj-other）") &&
+		return listed && tt.HasText("当前项目 · 文档助手") &&
 			tt.HasText(notificationEmptyTitle) && !tt.HasText("待审批：授权修复登录竞态")
 	})
 	if err := tt.Click("关闭通知"); err != nil {
@@ -657,7 +685,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	apID := tr.approvals[0].ID
 	tr.mu.Unlock()
 	inboxClick(t, tt, "查看此审批")
-	if err := tt.Click("批准 " + apID); err != nil {
+	if err := tt.Click("批准 升级至 v1.1.0"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	waitInboxUntil(t, tt, "approval running state", func() bool {
@@ -677,12 +705,12 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	tr.eventCh <- json.RawMessage(`{"seq":1,"projectId":null,"type":"approval.changed","at":1735689601000,"data":{"id":"` + apID + `"}}`)
 
 	waitInboxUntil(t, tt, "uncertain state and reconcile button", func() bool {
-		_, ok := tt.Find("重新核实回执 " + apID)
+		_, ok := tt.Find("重新核实回执 升级至 v1.1.0")
 		return ok
 	})
 
 	// 4. Reconcile and close the standalone queue to check the version page.
-	if err := tt.Click("重新核实回执 " + apID); err != nil {
+	if err := tt.Click("重新核实回执 升级至 v1.1.0"); err != nil {
 		t.Fatalf("click reconcile: %v", err)
 	}
 	waitInboxUntil(t, tt, "reconciled to v1.1.0", func() bool {
@@ -724,11 +752,8 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 		_, ok := tt.Find("查看此审批")
 		return ok && tt.HasText("回退至 v1.0.0 · 待审批")
 	})
-	tr.mu.Lock()
-	rbID := tr.approvals[1].ID
-	tr.mu.Unlock()
 	inboxClick(t, tt, "查看此审批")
-	if err := tt.Click("拒绝 " + rbID); err != nil {
+	if err := tt.Click("拒绝 回退至 v1.0.0"); err != nil {
 		t.Fatalf("click reject rollback: %v", err)
 	}
 	waitInboxUntil(t, tt, "rollback rejected", func() bool {
@@ -760,7 +785,7 @@ func TestLiveInboxNarrowLayout(t *testing.T) {
 	inboxClick(t, tt, "通知")
 	inboxClick(t, tt, "审批队列")
 	waitInboxUntil(t, tt, "narrow approvals dialog", func() bool {
-		_, ok := tt.Find("批准 ap-narrow-1")
+		_, ok := tt.Find("批准 窄窗待批事项")
 		return tt.HasText("窄窗待批事项") && ok
 	})
 }
@@ -881,11 +906,11 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 
 	// Approve -> transitions to running then uncertain (because no receipt file exists yet).
 	inboxClick(t, tt, "查看此审批")
-	if err := tt.Click("批准 " + apID); err != nil {
+	if err := tt.Click("批准 升级至 v2"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	waitInboxUntil(t, tt, "approval reaches uncertain awaiting receipt", func() bool {
-		_, ok := tt.Find("重新核实回执 " + apID)
+		_, ok := tt.Find("重新核实回执 升级至 v2")
 		return ok
 	})
 
@@ -901,12 +926,26 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	}
 
 	// Reconcile -> verifies receipt and updates UI to v2.
-	if err := tt.Click("重新核实回执 " + apID); err != nil {
+	if err := tt.Click("重新核实回执 升级至 v2"); err != nil {
 		t.Fatalf("click reconcile: %v", err)
 	}
 	waitInboxUntil(t, tt, "real service reconciled to v2", func() bool {
 		return tt.HasText("回执核实生效：当前版本已切换至 v2")
 	})
+}
+
+func assertInboxDisplay(t *testing.T, tt *inboxTester, forbidden ...string) {
+	t.Helper()
+	for _, text := range forbidden {
+		if tt.HasText(text) {
+			t.Fatalf("technical text %q visible in %v", text, tt.Texts())
+		}
+		for _, node := range tt.AccessAll() {
+			if strings.Contains(node.Name, text) {
+				t.Fatalf("technical text %q exposed in accessible name %q", text, node.Name)
+			}
+		}
+	}
 }
 
 func TestLiveInboxCapture(t *testing.T) {
@@ -925,7 +964,8 @@ func TestLiveInboxCapture(t *testing.T) {
 	}
 	reason := "已受理并写入交接请求，等待受控回执核对"
 	orig := "0.3.19"
-	proj := "roamblocks"
+	proj := "8b70d721-01ea-4f4b-be6e-d762dd3e8759"
+	tr.projects = []liveProject{{ID: proj, Name: "示例项目", BotName: "维护助手", State: "active"}}
 	tr.approvals = []liveServiceApproval{
 		{
 			ID:        "ap-rel-220",
@@ -947,12 +987,16 @@ func TestLiveInboxCapture(t *testing.T) {
 			UpdatedAt:    1735689540000,
 			Kind:         "task",
 			Target:       "sig-220",
-			Title:        "授权执行：补齐收件箱回执校验",
+			Title:        "授权执行：整理归档说明",
 			State:        "pending",
 			GrantVersion: 3,
 		},
 	}
 	tr.notifications = []liveServiceNotification{
+		{
+			ID: "n-task-capture", ProjectID: &proj, Revision: 1, CreatedAt: 1735689540000,
+			Kind: "approval", Target: "ap-task-220", Text: "待审批：整理归档说明",
+		},
 		{
 			ID:        "n-220-1",
 			Revision:  1,
@@ -974,18 +1018,35 @@ func TestLiveInboxCapture(t *testing.T) {
 		return tt.HasText("可用更新 0.3.20") && tt.HasText("重新核实回执")
 	})
 
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		t.Fatal(err)
+	save := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encodeErr := png.Encode(f, tt.Image())
+		if closeErr := f.Close(); encodeErr != nil || closeErr != nil {
+			t.Fatalf("write capture: encode=%v close=%v", encodeErr, closeErr)
+		}
 	}
-	f, err := os.Create(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, tt.Image()); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	assertInboxDisplay(t, tt, "release.status", "ap-rel-220")
+	save(outPath)
+	a.GoTo(1)
+	tt.Frame()
+	inboxClick(t, tt, "通知")
+	waitInboxUntil(t, tt, "actual notification dialog with project name", func() bool {
+		return tt.HasText("全部通知") && tt.HasText("示例项目") && tt.HasText("待审批：整理归档说明")
+	})
+	assertInboxDisplay(t, tt, proj, "notification.inbox", "n-task-capture", "ap-task-220")
+	base := strings.TrimSuffix(outPath, filepath.Ext(outPath))
+	save(base + "-notifications.png")
+	inboxClick(t, tt, "定位来源：待审批：整理归档说明")
+	waitInboxUntil(t, tt, "actual standalone approval queue", func() bool {
+		return tt.HasText("关闭审批") && tt.HasText("授权执行：整理归档说明") && tt.HasText("示例项目")
+	})
+	assertInboxDisplay(t, tt, proj, "ap-task-220", "sig-220", "授权版本")
+	save(base + "-approvals.png")
 }
