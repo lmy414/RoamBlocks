@@ -123,6 +123,12 @@
 | `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 联测 |
 | `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 联测 |
 
+## 聊天记录分页
+
+`message.list` 默认从最早记录开始，按加入顺序返回。传入 `newest: true` 则从最新开始倒序返回。下一页沿用相同方向，将 `next` 作为 `after`。`next` 为 `null` 时停止。
+
+只在倒序首屏传入 `anchorId`，可从当前会话中一条可见消息开始向前读。该页包含目标消息。目标不可见时返回 `NOT_FOUND`。
+
 ## 附件与投递状态
 
 先查 `service.status` 的 `attachments`。普通存储限制见 `storage`，原生提及限制见 `runtime`。没有相应声明时返回 `null`。单件上限取 `maxBytesPerItem` 和 `maxBytesTotal` 除以附件数后向下取整的较小值。

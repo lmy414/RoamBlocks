@@ -238,11 +238,15 @@ register(
 register(
 	"message.list",
 	"读取原会话消息和发送状态",
-	page(sessionRef),
+	page({ ...sessionRef, newest: bool, anchorId: id }),
 	list(message),
 	(ctx) => {
 		const s = getSession(ctx);
-		return ctx.store.page("message", ctx.projectId, ctx.params, (m) => m.sessionId === s.id && !m.hidden);
+		const { newest, anchorId, after, limit = 50 } = ctx.params;
+		check(!anchorId || (newest && after === undefined), "定位只用于倒序首屏");
+		if (!newest)
+			return ctx.store.page("message", ctx.projectId, ctx.params, (m) => m.sessionId === s.id && !m.hidden);
+		return ctx.store.recentMessages(ctx.projectId, s.id, limit, after, anchorId);
 	},
 	scoped,
 );
