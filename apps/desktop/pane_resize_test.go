@@ -1,12 +1,12 @@
 package main
 
-// #212 · 右侧工具栏拖动调整宽度回归测试。
+// #212 / #252 · 右侧工具栏拖动调整宽度回归测试。
 //
 // 典型复现：Windows 1920×1080 工程 Bot 终端右栏边界。
 // 覆盖：
 //   - 可发现手柄与悬停光标（s.CursorResizeEW）；
 //   - 按下、移动、释放调整右栏宽度，跨边界向右/向左钳位；
-//   - 主区最小宽度（560px）约束；
+//   - 右栏可延展到工作区约八成，跨过会话栏自动折叠阈值时保持跟手；
 //   - 看板、历史、浏览器、终端和文件五个右栏工具共用与保持宽度；
 //   - 兼顾折叠、浮层、窄窗（<=768px）、界面缩放（125%）和全宽浮层；
 //   - 双击分隔线重置为默认 328px；
@@ -104,26 +104,52 @@ func TestPaneResizeDragMoveReleaseAndBounds(t *testing.T) {
 		t.Fatalf("clamped min pane width = %.1f, want %d", a.PaneWidth(), shellPaneMinWidth)
 	}
 
-	// 5. 跨边界向左大步拖动超出最大宽度，1920×1080 下钳位到 shellPaneMaxWidth (720)。
-	paneResizeDrag(t, tt, -900)
-	if !paneResizeNear(a.PaneWidth(), shellPaneMaxWidth) {
-		t.Fatalf("clamped max pane width at 1920 = %.1f, want %d", a.PaneWidth(), shellPaneMaxWidth)
+	// 5. 左拖过上限，右栏取工作区八成，仍与主区并排。
+	paneResizeDrag(t, tt, -1600)
+	wantMax := float32((1920 - kitRailWidth - 2*kitInsetGap) * 0.8)
+	g := shellStateFor(a).geomNow(a, a.Page())
+	if !paneResizeNear(a.PaneWidth(), wantMax) || !g.folded || g.paneOverlay {
+		t.Fatalf("wide drag: saved width=%.1f geometry=%+v, want %.1f folded and docked", a.PaneWidth(), g, wantMax)
+	}
+	assertPaneTracksHandle(t, tt, a, 1920, "安全终端输出", wantMax)
+	if err := tt.Click("消息"); err != nil || !tt.Focused("消息") {
+		t.Fatalf("main composer lost pointer access at maximum width: %v", err)
+	}
+	if err := tt.Click("浏览器"); err != nil || workspaceActiveToolNow(a, a.Page()) != PaneBrowser {
+		t.Fatalf("wide pane lost tool switching: %v", err)
+	}
+	if err := tt.Click("终端"); err != nil || workspaceActiveToolNow(a, a.Page()) != PaneTerminal {
+		t.Fatalf("switch back to terminal: %v", err)
 	}
 
-	// 6. 1280×800 展开侧栏时从默认宽度拖动向左，必须约束主区 >= 560px。
-	//    最大允许 = 1280 - 52 - 240 - 16 - 560 = 412。
+	// 6. 在 1280×800 下用一次拖动跨过会话栏折叠阈值，再原路拖回。
 	a.ResetPaneWidth()
 	tt.Resize(1280, 800)
 	shellAdvance(t, tt)
-	paneResizeDrag(t, tt, -600)
-	want1280Max := float32(1280 - kitRailWidth - kitSidebarWidth - 2*kitInsetGap - shellMainMinWidth)
-	g := shellStateFor(a).geomNow(a, a.Page())
-	if !paneResizeNear(g.paneWidth, want1280Max) {
-		t.Fatalf("1280x800 pane width = %.1f, want %.1f", g.paneWidth, want1280Max)
+	start := paneResizeCenter(paneResizeHandleRect(t, tt))
+	tt.PressButton(start, 0, 1)
+	for _, dx := range []float32{-60, -95, -180, -475, -800, -180, -60, 0} {
+		point := ui.Point{X: start.X + dx, Y: start.Y}
+		tt.MoveTo(point)
+		tt.Frame()
+		want := min(328-dx, (1280-kitRailWidth-2*kitInsetGap)*0.8)
+		assertPaneTracksHandle(t, tt, a, 1280, "安全终端输出", want)
+		g := shellStateFor(a).geomNow(a, a.Page())
+		if g.paneOverlay || g.folded != (want > 412) {
+			t.Fatalf("drag %.1f: layout=%+v, want docked and fold only past 412", dx, g)
+		}
 	}
-	mainW := 1280 - kitRailWidth - g.sidebarWidth - 2*kitInsetGap - g.paneWidth
-	if mainW < shellMainMinWidth-0.5 {
-		t.Fatalf("main width at 1280x800 = %.1f, want >= %d", mainW, shellMainMinWidth)
+	tt.ReleaseButton(start, 0)
+	shellAdvance(t, tt)
+}
+
+func assertPaneTracksHandle(t *testing.T, tt *ui.Tester, a *App, winWidth float32, panel string, width float32) {
+	t.Helper()
+	hr := paneResizeHandleRect(t, tt)
+	pr := shellMustFind(t, tt, panel)
+	if !paneResizeNear(pr.W, width) || !paneResizeNear(a.EffectivePaneWidth(winWidth), width) ||
+		!paneResizeNear(hr.X+hr.W, pr.X) || !paneResizeNear(pr.X+pr.W, winWidth-kitInsetGap) {
+		t.Fatalf("panel=%+v handle=%+v effective=%.1f, want width %.1f and adjoining handle", pr, hr, a.EffectivePaneWidth(winWidth), width)
 	}
 }
 
@@ -241,8 +267,8 @@ func TestPaneResizePersistAndRestartWithClientDir(t *testing.T) {
 	tt1 := ui.NewTester(a1.View, 1920, 1080)
 	tt1.Frame()
 
-	paneResizeDrag(t, tt1, -112)
-	want := float32(kitPaneWidth + 112)
+	paneResizeDrag(t, tt1, -560)
+	want := float32(kitPaneWidth + 560)
 	if !paneResizeNear(a1.PaneWidth(), want) {
 		t.Fatalf("a1 pane width = %.1f, want %.1f", a1.PaneWidth(), want)
 	}
@@ -261,6 +287,18 @@ func TestPaneResizePersistAndRestartWithClientDir(t *testing.T) {
 	tt2.Frame()
 	if !paneResizeNear(a2.PaneWidth(), want) {
 		t.Fatalf("a2 restarted pane width = %.1f, want %.1f", a2.PaneWidth(), want)
+	}
+
+	// 窗口变窄只钳位当前布局，不覆盖重启后恢复的宽度偏好。
+	tt2.Resize(900, 800)
+	shellAdvance(t, tt2)
+	if w := a2.EffectivePaneWidth(900); !paneResizeNear(w, (900-52-16)*0.8-2) {
+		t.Fatalf("floating content width = %.1f", w)
+	}
+	tt2.Resize(1920, 1080)
+	shellAdvance(t, tt2)
+	if !paneResizeNear(a2.EffectivePaneWidth(1920), want) {
+		t.Fatal("wide preference not restored after returning to the wider window")
 	}
 
 	// 真实模式：MIO_CLIENT_DIR 优先于旧 UserConfigDir，且不落入旧 Demo 偏好。
