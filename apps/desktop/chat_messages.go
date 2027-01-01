@@ -653,6 +653,32 @@ func chatMessageCopyAction(light bool, conv *composerConv, m *Message) {
 // 以及内容、引用、状态、操作和行内编辑重发。站长消息与回复消息都保留
 // 「复制」。来源定位高亮与消息自身业务类型同为「记忆来源」时只画一枚同名
 // 徽标，避免同一行重复。
+func chatUserBubble(p Colors, children func()) {
+	ui.Column().Style(s.Of(
+		s.MaxWidth(composerBubbleMax), s.Background(p.Elevated),
+		s.Padding(10, 14), s.Radius(12),
+	)).Children(children)
+}
+
+func chatAuthorLine(p Colors, author, at string, drawAvatar, badges func()) {
+	ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
+		drawAvatar()
+		ui.Text(author).Style(s.Of(
+			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
+			s.LineHeight(1.5), s.TextColor(p.Ink), s.MinWidth(0), s.SingleLine(true),
+		))
+		if at != "" {
+			ui.Text(at).Style(s.Of(
+				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
+				s.TextColor(p.Subtle), s.FontFeatures("tnum"), s.NoShrink(true),
+			))
+		}
+		if badges != nil {
+			badges()
+		}
+	})
+}
+
 func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused bool) {
 	if a == nil || conv == nil || m == nil {
 		return
@@ -673,10 +699,7 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 					chatEditBox(a, conv, light, m, st)
 					return
 				}
-				ui.Column().Style(s.Of(
-					s.MaxWidth(composerBubbleMax), s.Background(p.Elevated),
-					s.Padding(10, 14), s.Radius(12),
-				)).Children(func() {
+				chatUserBubble(p, func() {
 					chatMessageContent(a, conv, light, m)
 				})
 				ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6))).Children(func() {
@@ -703,16 +726,7 @@ func chatMessageItem(a *App, conv *composerConv, light bool, m *Message, focused
 		return
 	}
 	col := ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(10))).Children(func() {
-		ui.Row().Style(s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))).Children(func() {
-			composerAuthorAvatar(a, conv.session, m, 24)
-			ui.Text(m.Author).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
-				s.LineHeight(1.5), s.TextColor(p.Ink),
-			))
-			ui.Text(m.Time).Style(s.Of(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
-				s.TextColor(p.Subtle), s.FontFeatures("tnum"),
-			))
+		chatAuthorLine(p, m.Author, m.Time, func() { composerAuthorAvatar(a, conv.session, m, 24) }, func() {
 			if focused && kindLabel != "记忆来源" {
 				memorySourceBadge(light)
 			}
