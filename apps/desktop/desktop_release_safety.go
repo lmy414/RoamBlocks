@@ -11,6 +11,11 @@ import (
 const releaseDraftBlock = "有草稿或未保存的编辑。请先保存或取消编辑，再重试。"
 const releaseServiceUnknown = "暂时无法确认当前工作状态。请恢复本机服务连接后重试。"
 
+// Initialized live modules stored in App.Local can protect unsaved work
+// without wiring the updater to their types. This method runs on the UI
+// thread and only reads state; it must not start an RPC or change a signal.
+type desktopRestartGuard interface{ desktopRestartBlock() string }
+
 func (lc *liveClient) desktopReleaseHandshake() bool {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
@@ -63,6 +68,19 @@ func desktopReleaseLocalBlock(a *App, lc *liveClient) string {
 	}
 	if dirty {
 		return releaseDraftBlock
+	}
+	// Sort keys so two blockers report consistently in either entry point.
+	var keys []string
+	for key, state := range a.locals {
+		if _, ok := state.(desktopRestartGuard); ok {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if reason := a.locals[key].(desktopRestartGuard).desktopRestartBlock(); reason != "" {
+			return reason
+		}
 	}
 	if st, _ := a.locals[liveTermLocalKey].(*liveTerminalState); st != nil {
 		st.mu.Lock()

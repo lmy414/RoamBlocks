@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/lmy414/RoamBlocks/apps/desktop/internal/desktopupdate"
 	"github.com/lmy414/RoamBlocks/apps/desktop/internal/miosvc"
 )
 
@@ -181,7 +182,9 @@ func runWindow(a *App, o desktopOptions) error {
 					lc.SetPostMain(ui.Current().Post)
 					if !liveRefreshed {
 						liveRefreshed = true
-						bindDesktopReleaseWindow(a, lc, func() { w.Close() })
+						if os.Getenv(desktopupdate.InstallRootEnv) != "" && os.Getenv(desktopupdate.StartIDEnv) != "" {
+							bindDesktopReleaseWindow(a, lc, func() { w.Close() })
+						}
 						lc.Refresh()
 					}
 				} else if st := workspaceStoreIfPresent(a); st != nil {
