@@ -2,7 +2,7 @@
 
 本机客户端通过 HTTP 读写业务数据，通过 WebSocket 接收变更。服务独立保存项目、会话、草稿、附件、任务、记忆和计划。默认启动只提供本地数据服务。未配置原生运行时或连接暂时中断时，消息以 `queued` 状态留在原会话，等待运行时可用。站长可继续查看历史、管理项目或取消排队。
 
-[前端接线与八条流程](acceptance/README.md)给出调用顺序和隔离实测范围。[中文接口清单](API.md)按方法列出验证状态。
+Windows 正式应用启动本机 Mio 服务和托管 Pi，入口与使用范围见[第三阶段试用指南](../../apps/desktop/docs/第三阶段试用指南.md)。下面的手工启动用于独立开发和隔离验证。
 
 ## 隔离启动
 
@@ -24,7 +24,7 @@ export MIO_TOKEN=$(node -p "require('node:crypto').randomBytes(32).toString('hex
 node cli.mjs "$data"
 ```
 
-Windows 原生客户端连接控制台打印的端口。HTTP 和 WebSocket 握手使用 `Host: 127.0.0.1:<端口>` 和 `Authorization: Bearer <MIO_TOKEN 的值>`。使用本机直连，省略 `Origin` 和转发头。服务会拒绝 `localhost`、带 `Origin` 或 `X-Forwarded-For` 的请求。凭据只交给本机服务和客户端。Windows 启动步骤见[接线说明](acceptance/README.md)。
+隔离客户端连接控制台打印的端口。HTTP 和 WebSocket 握手使用 `Host: 127.0.0.1:<端口>` 和 `Authorization: Bearer <MIO_TOKEN 的值>`。使用本机直连，省略 `Origin` 和转发头。服务会拒绝 `localhost`、带 `Origin` 或 `X-Forwarded-For` 的请求。凭据只交给本机服务和客户端。Windows 启动步骤见[接线说明](acceptance/README.md)。
 
 客户端先读 `GET /v1/contract`，再调用 `service.status`。以 `available` 判断运行时连接，以 `workspace` 判断工作现场是否加载。运行时可用后调用 `model.catalog` 查看可选模型，再用 `model.effective` 核对会话配置。服务能响应请求时，模型仍可能离线。
 
@@ -70,7 +70,13 @@ Windows 原生客户端连接控制台打印的端口。HTTP 和 WebSocket 握�
 
 在服务配置中加入 `runtime`，指定 `piRoot`、`dataDir`、`dir`、`origin` 和 `owner`。项目任务还需在 `runtime.projects` 中按项目编号限定仓库和文件。原生权限取服务授权与运行时配置的交集。可选托管入口由 `MIO_BRIDGE_START` 显式启用，使用固定端口。模型范围由 Pi 配置和 `MIO_NATIVE_MODELS` 控制。
 
+Windows 的托管入口由 `scripts/mio-desktop-launcher.mjs` 和 `scripts/mio-desktop-pi.mjs` 配置。前面的手工配置适用于独立运行，不能代替正式桌面的启动方式。
+
 连接暂时失败时，独立服务继续运行并重试连接。恢复后自动处理合法的排队项。投递结果未知时只核对原请求。
+
+`runtime/index.mjs` 只给执行和审查请求传入授权文件。桥接插件的 `worker.ts` 按本轮授权过滤模型工具。日常主聊的工具列表为空。执行和审查只能用获准的 `mio_list`、`mio_read`，仅可写执行轮可用 `mio_replace`。
+
+`project.create`、`task.assign`、`plan.create` 和 `memory.add` 是客户端 RPC，未作为主聊模型工具暴露。工作现场的浏览器、终端和文件也是单独的客户端接口。按钮可用或 RPC 联测通过，不能证明主聊会代站长操作。
 
 ### 附件与投递状态
 
@@ -95,7 +101,7 @@ Windows 原生客户端连接控制台打印的端口。HTTP 和 WebSocket 握�
 
 项目方法额外传顶层 `projectId`。列表分页把上页的 `next` 传给 `after`。
 
-完整契约有 102 个 RPC、2 个工作现场订阅和 44 种业务事件。调用证据覆盖前两项共 104 个入口。业务事件类型见 `websocket.events.event.properties.type.enum`，按类型查阅[接口清单](API.md)。
+当前方法和成功调用记录分别见静态契约与 `api-evidence.json`。业务事件类型见 `websocket.events.event.properties.type.enum`，按类型查阅[接口清单](API.md)。
 
 以下是私人主聊的发送请求。写操作同时携带 `Idempotency-Key`。
 
@@ -188,6 +194,8 @@ console.log(status.available, current.state)
 
 ### 本机版本交接
 
+以下是服务的可选回执契约。Windows 正式安装、更新和回退另走[安装器契约](../../apps/desktop/docs/Windows安装与版本切换.md)。
+
 配置文件可指定 `release.directory` 和 `release.manifests`。前者是服务端专用绝对路径，后者以版本号为键，值为同目录 `<版本>.manifest.json` 的 SHA-256 摘要。执行方维护 `state.json`，字段为 `current`、`previous` 和 `next`。未准备的目标用 `null`。
 
 站长批准后，服务只创建一次 `<审批编号>.request.json`。独立执行方核实来源和目标，完成操作并更新实际状态，再由本机受信任的执行方调用下列工具。
@@ -223,7 +231,7 @@ node receipt.mjs "$config" "$approvalId" success
 
 ### 任务和记忆
 
-从私人主聊或项目主聊调用 `task.progress`，传 `sessionId` 和 `taskId`。项目主聊另传顶层 `projectId`。响应的 `stepId` 指向 `task.steps` 的记录。站长能从任务详情读取执行和审查证据。
+客户端调用 `task.progress` 时，传入主聊的 `sessionId` 和 `taskId`。项目主聊另传顶层 `projectId`。响应的 `stepId` 指向 `task.steps` 的记录。站长能从任务详情读取执行和审查证据。
 
 每次进度变化，服务在同一事务中向交办会话和项目主聊写入阶段、轮次、阻塞原因和依据编号。两个入口相同时只回传一次。普通聊天可读取最近 20 项进度，专题只读取自己交办的任务。进度摘要不包含执行和审查正文。运行时恢复只查询原请求身份。
 
@@ -248,10 +256,10 @@ node receipt.mjs "$config" "$approvalId" success
 | 场景 | 隔离结果 |
 | --- | --- |
 | 两个项目、不同授权、独立主聊与专题 | 真实 HTTP 读写，重启可恢复。断线重连可按同一游标接续。 |
-| 交办、原会话返工和复审 | 独立客户端和隔离 Pi 联测通过，使用本机受控模型。 |
+| 任务写入、原会话返工和复审 | 独立客户端调用任务 RPC，隔离 Pi 使用受控模型执行。未验证主聊模型自行派发。 |
 | 多会话草稿、文件、终端和浏览器 | 独立数据库和临时目录，真实 ConPTY 和无头 Chromium。 |
 | 记忆、计划、预算、审批、重连 | 可控时钟、受控模型和本机文件回执，未连接实际供应商。 |
 
-在[整合提交](https://github.com/lmy414/RoamBlocks/commit/470c06669569770acd7d7a25f7d5e91ddbe3d211) 验证主服务 41 组、工作现场 8 组、独立客户端八条流程和原生运行时 9 组。原生 Pi 联测与受控回执的验证范围见[验收记录](acceptance/README.md)。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布和原渠道实际发送另行接入。桌面和手机接线、跨设备连接、正式安装及站长验收仍待后续。
+在[整合提交](https://github.com/lmy414/RoamBlocks/commit/470c06669569770acd7d7a25f7d5e91ddbe3d211) 验证主服务 41 组、工作现场 8 组、独立客户端八条流程和原生运行时 9 组。原生 Pi 联测与受控回执的验证范围见[验收记录](acceptance/README.md)。项目授权可自动派发缺陷和限次返工。外部渠道采集、合并发布和原渠道实际发送另行接入。上述整合提交的结果只覆盖服务和隔离运行时。Windows 接线及独立预检见[第三阶段验收清单](../../docs/Mio桌面端第三阶段验收清单.md)。这些结果不代替站长验收。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

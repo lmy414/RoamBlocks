@@ -1,5 +1,7 @@
 # RoamBlocks 自迭代
 
+本文记录旧协调账本的 RB-001 兼容性。服务端业务数据与 Windows 运行时见[独立 Mio 服务](../services/mio/README.md)。
+
 一笔从 0.3.0 保留的只读任务在升级后收到补证要求。账本必须找到原执行者，核实委托身份，再把任务推进到下一轮。
 
 `36218a1` 的对应实现是 [ledger.ts](../coordinator/ledger.ts) 的 `engineerName`、`Ticket`、`ensureProject`、`checkProject`、`match`、`activity`、`Ledger.accept`、`settle` 和 `flush`。任务从交办到回收的流程见[任务会话](任务会话.md#从交办到回报)。
@@ -60,10 +62,7 @@
 
 ## RB-001 早期候选的试用路径
 
-1. 在本机 Pi 的原工作台核实专用私人会话，按[工程 Bot 档案](RoamBlocks工程Bot.md#身份核对)标记。先核对已有项目是否指向当前仓库，匹配就复用。缺少时通过 Pi 的项目入口选取已有仓库目录，保留原仓库和历史。
-2. 首页展开文件夹须有站长本人对应的主会话、Pi 项目标识和已批准的本机目录，见[本机身份与授权](../plugins/roamblocks-home/README.md#本机身份与授权)。0.3.0 首页只读这份关联。旧总管的「创建事项」只会写入旧账本。联系人和独立协调服务尚无经过核实的身份映射，不能按同名自动绑定。
-3. 在隔离候选中先普通发送「这个项目的进度如何」，再用「交办」只读提交「核对 TASKS.md 第一项，列出尚未验证的内容和出处」。确认普通聊天不建单，交办只出现一次，展开执行步骤可见负责人。
-4. 重开隔离服务，再只读交办「核对本机发布文档中的回退基线，附出处」。两单应有相同的项目和负责人编号、不同的执行会话。对第一单退回补证，核对仍由第一单原会话执行。不得自行点击验收。
+候选用两笔只读委托检查同一项目和负责人是否复用，并核对两笔任务是否有独立执行会话。第一笔补证仍走原会话。旧页面步骤保留在[历史快照](https://github.com/lmy414/RoamBlocks/blob/bbaede8368aefaab3af7c11c996634aa4ff5113d/docs/RoamBlocks自迭代.md#rb-001-早期候选的试用路径)。
 
 ## 源码依据与检查范围
 
@@ -74,7 +73,7 @@
 | [ledger.ts](../coordinator/ledger.ts) 的 `engineerName`、`Project`、`Ticket`、`Book`、`ensureProject`、`Ledger.accept`、`match`、`activity` 和 `view` | [Bunny 0.2.0 的 Workspaces.spaceCreate](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/state.ts#L105-L143) 在事务中核对请求、复用已建记录。[link](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/state.ts#L190-L209) 拒绝把一个会话绑到别处。[Queue.create](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/queue.ts#L295-L346) 分开保存事项、目标和执行身份。本站复用现有账本事务及请求校验，只登记一个项目及其工程 Bot，保留每单独立的 `worker`。 | 旧单保留原归属，首单与身份同时写入或回滚，重放不重复，错误身份不能回报。 |
 | [service.ts](../coordinator/service.ts) 的 `Service` 构造、`command`、`run`，[ledger.ts](../coordinator/ledger.ts) 的 `ProjectUnavailable`、`directoryIdentity`、`checkProject`、`Ledger.executing` 和 [project.ts](../coordinator/project.ts) 的 `projectAction` | [TaskTrees.prepare](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/worktree.ts#L268-L309) 重开时核对原目录。[identity 和 verify](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/worktree.ts#L152-L178) 核对目录的设备和文件编号。沿用[现有本机项目配置](../scripts/release.mjs#L180-L219)，不创建 Git 工作树，不向页面传递本机路径。 | 目录更换后拒绝跨目录沿用，授权仍逐单核对。 |
 | `coordinator/agent.ts` 的 `openActor` | [messageFor](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/transport.ts#L29-L46) 仅为当前任务组合角色、目标和标准。复用 [0.3.0 的独立工具表](本机发布.md#总管和安装器的依据)和按执行者分库的 Pi Durable 会话。新增固定项目角色说明，保留总管的只读查询。 | 两单不串上下文，补证沿用原会话，私人会话内容不进入任务。 |
-| `coordinator/ledger.ts` 的 `Ledger.flush`、`coordinator/core.test.ts` 的连续回报用例 | [Bunny 0.2.0 的 collect 和 record](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/transport.ts#L259-L325) 按来源和轮次登记一批回报，跳过已消费的回复。[Queue.report](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/queue.ts#L401-L420) 按事件去重。本站沿用 0.3.0 存好的结算记录，按顺序推进到第一个需要核对的回报，继续由 [Service.wake](../coordinator/service.ts#L37-L61) 串行处理。 | 暂存受阻、成功、受阻三份回报。重启后在原聊天结束前不插入，之后三份各出现一次，只给成功项发起核对。 |
+| `coordinator/ledger.ts` 的 `Ledger.flush`、`coordinator/core.test.ts` 的连续回报用例 | [Bunny 0.2.0 的 collect 和 record](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/transport.ts#L259-L321) 按来源和轮次登记一批回报，跳过已消费的回复。[Queue.report](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/queue.ts#L401-L420) 按事件去重。本站沿用 0.3.0 存好的结算记录，按顺序推进到第一个需要核对的回报，继续由 [Service.wake](../coordinator/service.ts#L37-L61) 串行处理。 | 暂存受阻、成功、受阻三份回报。重启后在原聊天结束前不插入，之后三份各出现一次，只给成功项发起核对。 |
 | `coordinator/core.test.ts` | 沿用 [0.3.0 的隔离用例](../coordinator/core.test.ts#L14-L97)、[事项重开和冲突测试](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/state.test.mjs#L121-L161) 和[目录替换测试](https://github.com/lmy414/RoamBlocks/blob/63891f7247314ee7e4d8c32302ca15f6bcad1ba2/plugins/roamblocks-bunny/worktree.test.mjs#L106-L129)。只用临时目录、虚构输入和本机模拟模型。 | 核对身份、重放、授权隔离、拒绝错投及旧单兼容。 |
 
 在获准的隔离环境按[本机发布的验证方法](本机发布.md#隔离验证)检查。以下为待运行命令。

@@ -1,6 +1,6 @@
 # 聊天阅读区
 
-`dev.roamblocks.conversation` 默认启用。布局 A 按聊天分栏的可用宽度排版。默认字号下，输入框左右各留 30 px，回答再向内缩进 13 px。自己的消息靠右，气泡右缘与输入框对齐。正文为 13/21 px，代码为 12.5/19 px。窄分屏按分栏宽度缩小边距。布局 B 采用紧凑间距，布局 C 沿用 Pi 的列宽和舒展行距。
+在 Pi 宿主加载并启用 `dev.roamblocks.conversation` 的页面扩展时，聊天阅读区使用下述行为。此扩展不用在 Windows 独立应用中。布局 A 按聊天分栏的可用宽度排版。默认字号下，输入框左右各留 30 px，回答再向内缩进 13 px。自己的消息靠右，气泡右缘与输入框对齐。正文为 13/21 px，代码为 12.5/19 px。窄分屏按分栏宽度缩小边距。布局 B 采用紧凑间距，布局 C 沿用 Pi 的列宽和舒展行距。
 
 ## 按轮定位
 
@@ -29,3 +29,5 @@
 Pi 提供发送者身份和会话打开动作，负责编辑、草稿、滚动、选区和原生代码复制。插件为消息、引用区、表格和代码添加 Tone 样式，按当前节点挂载操作行。停用后移除操作行和本次添加的类。
 
 在仓库根目录运行 `node --test plugins/roamblocks-ui/conversation/table.test.ts plugins/roamblocks-ui/conversation/turns.test.ts`，检查导出格式和轮次计算。页面用例在 `plugins/roamblocks-ui/conversation/` 下，覆盖发送者与权限、表格操作、分栏定位、键盘、焦点、行回收和卸载恢复。
+
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

@@ -1,12 +1,14 @@
 # Bunny 总管源码对照与差距审计
 
-## 站长要决定的路线
+本文是 Bunny 第一期的历史源码审计，保留当时的取舍和证据。文中“现用”指该次审计的旧插件。现行 Windows 边界见[服务说明](../services/mio/README.md)。
 
-2026 年 12 月 29 日的审计发现，**现用总管还可以直接执行项目操作，派单后也缺少统一的轮次回报机制**。继续给普通 Pi 主对话增加工具会保留这两个问题。先暂停这条路线。此前试写的进度查询、主动询问和派单增强已撤回。
+## 当时比较的路线
 
-建议由 RoamBlocks 管理独立、可恢复的 Bunny 根会话、任务、授权和回报。Pi Roam 负责运行会话，桥接插件传递受控请求和事件。先在隔离环境验证 Pi 能否限制工具、可靠送回结算结果。若任一项做不到，就由 RoamBlocks 接管相应的会话创建或执行调度。两条路径都保留 Pi 基座，验收标准相同。
+早期审计发现，旧总管主对话可以直接执行项目操作，派单也缺少统一的轮次回报。在普通 Pi 主对话继续加工具无法解决这两个问题。当时暂停了这条路线，并撤回了试写的进度查询、主动询问和派单增强。
 
-本轮只交审计。文中的目标尚未实现。先由站长验收总管，再开发其他子 Bot。本轮没有升级正式窗口。
+审计提出两种分工。优先方案由 RoamBlocks 管理总管会话的绑定、任务、授权和回报，由 Pi 运行会话，桥接插件传递请求和事件。备选方案是在 Pi 无法可靠限制工具或返回结算时，由 RoamBlocks 接管相应的会话创建或执行调度。两种方案都不改 Pi 基座。
+
+审计只对照了当时的实现，未验证新方案，也未升级正式窗口。文中的试用步骤是当时拟定的验收用例。
 
 ### 用同一件事看差距
 
@@ -21,7 +23,7 @@
 
 ### 核对基准
 
-- 本地以 `lmy414/RoamBlocks@63891f7247314ee7e4d8c32302ca15f6bcad1ba2` 的 `plugins/roamblocks-bunny/` 为准。审计时 `main@218e239` 的该目录无差异。正式安装联接指向 0.2.0 固定副本，两边各 50 个文件，只有 `README.md` 不同。下文相对链接指向本工作树。
+- 本地以 `lmy414/RoamBlocks@63891f7247314ee7e4d8c32302ca15f6bcad1ba2` 的 `plugins/roamblocks-bunny/` 为准。审计时 `main@218e239` 的该目录无差异。正式安装联接指向 0.2.0 固定副本，两边各 50 个文件，只有 `README.md` 不同。相对代码链接用于回查，历史行号以该固定提交为准。
 - 机制以 `MiniMax-AI/minimax-code@83d6ef829e74471eef2ab0adfac9fad361c71967` 为准。已核对本机完整检出目录的提交和干净状态。下文用固定提交链接，桌面观察另列。
 - 运行接口以[依赖锁文件](../plugins/roamblocks-starter/package-lock.json#L988-L1068)中的 Pi Roam 和 Pi Durable 1.11.0 为准，源码定位到 `earendil-works/pi@968e93846beaa5c881d32ed95dd8b7be072e323f`。核对了发布包中的 Roam 插件和 Durable 源映射。正式安装与开发依赖中抽查的 10 个 Roam 文件及 4 个 Durable 文件一致。
 - 本轮对照机制，没有复制或集成第三方代码。MiniMax 第一方默认采用 [MIT 许可](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/LICENSE#L1-L21)。直接复用前须核对[文件级例外](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/LICENSE-STATUS.md#L1-L15)和 [NOTICE](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/NOTICE#L1-L6)，保留版权与许可文本。现有声明见 [THIRD_PARTY_NOTICES.md](../plugins/roamblocks-bunny/THIRD_PARTY_NOTICES.md)。
@@ -30,7 +32,7 @@
 
 ### 正式主会话的只读抽样
 
-按北京时间 2026 年 12 月 29 日 00:00 至 06:00 取样，含起点、不含终点。只读核对 Bunny 库、Pi 服务端和工作进程的存储。Bunny 游标、Durable 唯一根对话和 Pi 记录的当前主对话三方一致。核查时 Bunny 处于启用状态。仅归类这条主对话的工具元数据，未把执行者的对话算进来。
+在当时启用 Bunny 的环境中只读抽样。只读核对 Bunny 库、Pi 服务端和工作进程的存储。Bunny 游标、Durable 唯一根对话和 Pi 记录的当前主对话三方一致。仅归类这条主对话的工具元数据，未把执行者的对话算进来。
 
 按 `pi.tool` 的 `startedAt` 取样。依据 [ToolTaskInput](https://github.com/earendil-works/pi/blob/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/src/harness/tool.ts#L76-L100) 和 [readCall](https://github.com/earendil-works/pi/blob/968e93846beaa5c881d32ed95dd8b7be072e323f/packages/durable/src/harness/tool.ts#L617-L640)，对 `input.kind=model` 用 `assistant` 和 `callId` 匹配助手发起的工具。对 `input.kind=nested` 取 `call.name`，沿 `parent` 核实直接调用者。样本中没有缺失的父调用。
 
@@ -128,7 +130,7 @@ MiniMax 的 [BunnyService.ensure](https://github.com/MiniMax-AI/minimax-code/blo
 
 [openInSpace](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/drizzle.ts#L220-L232) 和 [transition / run](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/drizzle.ts#L500-L553) 在 Bunny 库事务内写任务、事项关联和相应历史。[assignmentTransitions](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/transitions.ts#L25-L53) 定义状态变化，[事件类型](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/events.ts#L8-L31)与 [diffTaskEvents](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/events.ts#L72-L88) 描述历史。独立观察者用 [appendEvent](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/session-system/assignment-tasks/repo/drizzle.ts#L315-L350) 追加事件，[唯一索引](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/infra/db/schema/bunny-store.ts#L169-L185)约束去重键。共享会话库另查存在性并刷新时间，删除竞态有补偿，不存在覆盖两库和消息投递的单一事务。
 
-[旧方案](方案-兔子.md#L21)把任务报告误指向了诊断反馈文件。[reviewedReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment/text-review/report-reply.ts#L48-L65) 处理回复和摘要，[renderTaskReportBody](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment/text-review/report-reply.ts#L156-L184) 组织标准和证据，[coordinator-text 的 renderTaskReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/coordinator-text/events.ts#L85-L119) 渲染正文。[createBunnyFeedbackReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/bunny/feedback-report.ts#L122-L147) 采集诊断反馈，有[七天窗口](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/bunny/feedback-report.ts#L26-L33)。最终面向站长的答复另走 [send_to_user 展示逻辑](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts#L121-L140)。
+[旧方案](https://github.com/lmy414/RoamBlocks/blob/bbaede8368aefaab3af7c11c996634aa4ff5113d/docs/方案-兔子.md#L21)把任务报告误指向了诊断反馈文件。[reviewedReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment/text-review/report-reply.ts#L48-L65) 处理回复和摘要，[renderTaskReportBody](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/assignment/text-review/report-reply.ts#L156-L184) 组织标准和证据，[coordinator-text 的 renderTaskReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/coordinator-text/events.ts#L85-L119) 渲染正文。[createBunnyFeedbackReport](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/bunny/feedback-report.ts#L122-L147) 采集诊断反馈，有[七天窗口](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/bunny/feedback-report.ts#L26-L33)。最终面向站长的答复另走 [send_to_user 展示逻辑](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/runner/output/send-to-user-display-projection.ts#L121-L140)。
 
 ### 查询、核验与结案
 
@@ -174,7 +176,7 @@ MiniMax 的 [createAssignmentFacts](https://github.com/MiniMax-AI/minimax-code/b
 
 ## 收发消息和执行者生命周期
 
-[桌面调研](调研-兔子.md#L50-L52)和[旧方案](方案-兔子.md#L27-L29)记录了 `bunny_inbox`、`bunny_outbox`、`executor_tasks`、`assignment_executor_*` 和 `assignment_peer_*`。在固定提交全树检索表名及对应驼峰写法，未找到这些表的公开实现。[queuesPeerDelivery](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/shared/src/agent-coordination.ts#L135-L138) 只判断排队配置，[peerSessionEnvelope](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/assembly/payload/peer-session-envelope.ts#L21-L41) 封装来源，[协调者回复提示](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/assembly/payload/peer-session-envelope.ts#L57-L71)说明回信限制。迁移中的 [telemetry outbox](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/infra/db/bunny-store-migrations.ts#L310-L340) 用于埋点，随后已删除。上述证据无法推出桌面进程间协议、确认时机和恢复保证。
+[桌面调研](https://github.com/lmy414/RoamBlocks/blob/bbaede8368aefaab3af7c11c996634aa4ff5113d/docs/调研-兔子.md#L50-L52)和[旧方案](https://github.com/lmy414/RoamBlocks/blob/bbaede8368aefaab3af7c11c996634aa4ff5113d/docs/方案-兔子.md#L27-L29)记录了 `bunny_inbox`、`bunny_outbox`、`executor_tasks`、`assignment_executor_*` 和 `assignment_peer_*`。在固定提交全树检索表名及对应驼峰写法，未找到这些表的公开实现。[queuesPeerDelivery](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/shared/src/agent-coordination.ts#L135-L138) 只判断排队配置，[peerSessionEnvelope](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/assembly/payload/peer-session-envelope.ts#L21-L41) 封装来源，[协调者回复提示](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/harness/src/agent-host/assembly/payload/peer-session-envelope.ts#L57-L71)说明回信限制。迁移中的 [telemetry outbox](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/infra/db/bunny-store-migrations.ts#L310-L340) 用于埋点，随后已删除。上述证据无法推出桌面进程间协议、确认时机和恢复保证。
 
 下表列出 RoamBlocks 需要验证的职责。收件箱和发件箱在这里指可恢复的接收、待送和确认记录，不预设表名或进程数量。
 
@@ -221,6 +223,6 @@ MiniMax 的 [createAssignmentFacts](https://github.com/MiniMax-AI/minimax-code/b
 
 旧路线曾在隔离 Pi 和脚本模型下试跑。忙碌联测未取得预期的 `working`，对应改动已撤回。未运行新架构、上游桌面客户端、真实外部模型、故障注入或站长试用。上述验收用例均待实施。
 
-**待站长决定的是运行时由谁负责到哪一步。** 建议先尽量复用 Pi 的受限会话、任务和结算信号，由 RoamBlocks 掌握授权、任务归属、收报恢复和明确验收。若无法证明隔离或恢复可靠，再由 RoamBlocks 接管相应会话的创建与调度。另一条路线是从第一步就由 RoamBlocks 自管协调和执行调度，Pi 仅作运行适配器。后一条路线需要自行承担更多会话恢复、停止和兼容测试。路线确定前保持暂停。
+审计时尚未确定执行调度的归属。若由 RoamBlocks 接管调度，也需承担更多会话恢复、停止和兼容测试。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

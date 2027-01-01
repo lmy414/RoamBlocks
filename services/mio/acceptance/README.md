@@ -1,6 +1,8 @@
 # Mio 前端接线与隔离验收
 
-客户端只需连接独立服务。先读[接口清单](../API.md)和[机器契约](../api.v1.json)。每次启动用 `GET /v1/contract` 确认加载的模块。运行时和工作现场可用性由 `service.status` 返回。所有连接使用 `127.0.0.1`。
+本篇保存独立服务与隔离客户端的验收记录。正式 Windows 接线与试用范围见[第三阶段验收清单](../../../docs/Mio桌面端第三阶段验收清单.md)。
+
+独立客户端只需连接 Mio 服务。当前接口见[接口清单](../API.md)和[机器契约](../api.v1.json)。每次启动用 `GET /v1/contract` 确认加载的模块。运行时和工作现场可用性由 `service.status` 返回。所有连接使用 `127.0.0.1`。
 
 ## 最短启动
 
@@ -30,15 +32,15 @@ node cli.mjs $data.FullName
 
 ## 八条流程
 
-以下调用顺序对应[第二阶段验收清单](../../../docs/Mio桌面端第二阶段验收清单.md#八条验收流程)。独立客户端只经 HTTP 和 WebSocket 通信，服务在另一进程运行。服务端使用受控 Agent，主机工具使用真实文件、无头 Chromium 和 Windows ConPTY。
+这组独立客户端联测借用[第二阶段验收清单](../../../docs/Mio桌面端第二阶段验收清单.md#八条验收流程)组织测试场景，经 HTTP 和 WebSocket 调用另一进程中的 Mio 服务。服务端使用受控 Agent，工作现场测试使用临时文件、无头 Chromium 和 Windows ConPTY。这组结果不覆盖第二阶段离线 Demo 的界面试用，也不代替 Windows 正式应用验收。
 
 | 场景 | 从客户端调用 | 隔离结果 |
 | --- | --- | --- |
 | 新建项目 | `project.create`、`session.list`、`message.send` | 重启后项目只出现一次，原会话编号与消息保留 |
-| 主聊交办 | `message.send`、`task.assign`、`task.progress` | 日常聊天零任务，交办后两处查询返回相同进度和证据索引 |
+| 会话发送与任务 RPC | `message.send`、`task.assign`、`task.progress` | 普通聊天不建单。客户端单独建单后，两处查询返回同一任务进度及证据索引 |
 | 差异与返工 | `workspace.files.diff`、`task.review`、`task.rework`、`task.accept` | 原执行会话、分支和工作树一致，第二轮复审通过后验收 |
 | 多会话与工具 | `draft.save`、`draft.get`、`workspace.browser.frames`、`workspace.terminal.output` | 两份草稿独立，浏览器和终端各有一条订阅，收到 JPEG 和控制台输出 |
-| 记忆和计划 | `memory.add`、`memory.change`、`plan.create`、`plan.runs` | 确认候选后创建一次性任务，回传原专题，重启只有一次记录 |
+| 记忆和计划 | `memory.add`、`memory.change`、`plan.create`、`plan.runs` | 测试分别调用记忆和计划接口。一次性计划回传原专题，重启只有一次记录 |
 | 模型和预算 | `model.set`、`model.effective`、`budget.set`、`notification.list` | 全局、项目和会话覆盖依次生效，阈值触发通知 |
 | 重连 | `service.status`、`events.read`、`message.send` | 复用原编号只有一条发送和一条回复，草稿仍在 |
 | 升级与回退 | `release.request`、`approval.decide`、`release.reconcile` | 独立目录回执先失败，再成功，最后回退。原任务、草稿和项目文件仍在 |
@@ -55,11 +57,11 @@ node contract.mjs --check
 npm test
 ```
 
-本次复测使用[整合提交](https://github.com/lmy414/RoamBlocks/commit/470c06669569770acd7d7a25f7d5e91ddbe3d211)，主服务 41 组、工作现场 8 组均通过，无跳过。独立客户端的 8 条流程全部通过。测试报告另计 1 个外层测试。
+历史复测使用[整合提交](https://github.com/lmy414/RoamBlocks/commit/470c06669569770acd7d7a25f7d5e91ddbe3d211)，主服务 41 组、工作现场 8 组均通过，无跳过。独立客户端的 8 条流程全部通过。测试报告另计 1 个外层测试。
 
-完整加载时，`GET /v1/contract` 的 `result` 与[静态契约](../api.v1.json)一致。102 个 RPC 和 2 个工作现场订阅均有[成功调用记录](../api-evidence.json)。44 种业务事件逐项核对[接口清单](../API.md)，单独统计。实测业务事件就绪、补读、重复首帧断开，以及终端输出和浏览器 JPEG 订阅。
+在该提交上，完整加载时 `GET /v1/contract` 的 `result` 与[当时的机器契约](https://github.com/lmy414/RoamBlocks/blob/470c06669569770acd7d7a25f7d5e91ddbe3d211/services/mio/api.v1.json)一致。102 个 RPC 和 2 个工作现场订阅均有[同提交的成功调用记录](https://github.com/lmy414/RoamBlocks/blob/470c06669569770acd7d7a25f7d5e91ddbe3d211/services/mio/api-evidence.json)。44 种业务事件按[同提交的接口清单](https://github.com/lmy414/RoamBlocks/blob/470c06669569770acd7d7a25f7d5e91ddbe3d211/services/mio/API.md)单独统计。实测业务事件就绪、补读、重复首帧断开，以及终端输出和浏览器 JPEG 订阅。
 
-受控模型按任务轮次返回固定结论，版本切换由独立临时目录中的受控回执验证。工具切换、滚动位置和界面显示由前端接线后验收。
+受控模型按任务轮次返回固定结论，版本切换由独立临时目录中的受控回执验证。这组接口联测未验证正式界面的工具切换、滚动位置和显示。
 
 在 `services/mio/workspace` 目录另行运行 `node --test --test-concurrency=1`，核对文件、终端、浏览器与授权。主服务的 `npm test` 单独核验调用证据。
 
@@ -83,6 +85,6 @@ node --test acceptance/pi.test.mjs
 
 独立 CLI 联测另在临时副本中观察模型输入。同一会话续聊时，最新输入包含只读任务编号、步骤编号、轮次、`acceptance` 状态和 `pass` 结论。这些字段由临时观测逐项核对。常驻续聊测试检查进度标识和附件正文，独立 CLI 测试另查任务状态、轮次和审查结论。临时副本已清理。
 
-模型对进度的理解、正式数据、桌面和手机接线、外部发布及站长验收另行验证。
+该记录只验证接口、受控执行和恢复。模型收到任务快照，不证明模型理解了进度。客户端直接调用 `task.assign` 或 `plan.create`，也不证明聊天助手会办理这些操作。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
