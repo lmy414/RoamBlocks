@@ -178,6 +178,16 @@ func TestLiveNavigationSettingsWideAndNarrowPreserveScope(t *testing.T) {
 			lc.OpenSession("atlas", "atlas-plan")
 			switchWaitCondDrain(t, 2*time.Second, drain, func() bool { return len(lc.Snapshot().Messages) == 2 }, "initial conversation history")
 			tr.Frame()
+			if width > 768 {
+				// Wait for the visible history pane's first page before counting
+				// requests caused by settings navigation.
+				switchWaitCondDrain(t, 2*time.Second, func() { tr.Frame(); drain() }, func() bool {
+					st := liveHistoryStateFor(a)
+					st.mu.Lock()
+					defer st.mu.Unlock()
+					return st.lastProjectID == "atlas" && !st.loading && len(st.sessions) > 0
+				}, "initial history panel page")
+			}
 			lc.UpdateDraftText("留在原会话的草稿")
 			tr.Frame()
 			f.mu.Lock()
