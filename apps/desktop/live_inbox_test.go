@@ -307,10 +307,15 @@ type inboxTester struct {
 }
 
 func setupLiveInboxApp(t *testing.T, tr liveTransport, width, height float32) (*App, *liveClient, *inboxTester) {
+	return setupInboxAppWithReleasePage(t, tr, width, height, nil)
+}
+
+func setupInboxAppWithReleasePage(t *testing.T, tr liveTransport, width, height float32, draw func(*App)) (*App, *liveClient, *inboxTester) {
 	t.Helper()
 	appearanceResetActive()
 	t.Cleanup(appearanceResetActive)
 	a := NewApp()
+	a.routes.desktopReleasePage = draw
 	lc := attachLiveClient(a, tr, t.TempDir())
 	a.GoTo(p14Page)
 	posted := make(chan struct{}, 1)
@@ -350,6 +355,56 @@ func waitInboxUntil(t *testing.T, tt *inboxTester, desc string, cond func() bool
 	}
 }
 
+func inboxClick(t *testing.T, tt *inboxTester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		t.Fatalf("click %q: %v; texts=%v", label, err, tt.Texts())
+	}
+}
+
+func TestLiveInboxRegisteredDesktopReleaseOwnsSettingsBody(t *testing.T) {
+	desktopRegistryMu.Lock()
+	previous := desktopRegistry.desktopReleasePage
+	desktopRegistry.desktopReleasePage = nil
+	desktopRegistryMu.Unlock()
+	t.Cleanup(func() {
+		desktopRegistryMu.Lock()
+		desktopRegistry.desktopReleasePage = previous
+		desktopRegistryMu.Unlock()
+	})
+	registerDesktopReleasePage(func(*App) { ui.Text("桌面安装更新测试页") })
+	tr := newFakeInboxTransport()
+	draw := NewApp().routes.desktopReleasePage
+	a, lc, tt := setupInboxAppWithReleasePage(t, tr, 1440, 900, draw)
+	t.Cleanup(liveInboxStateFor(a, lc).Close)
+	a.GoTo(prefsPage)
+	tt.Frame()
+	if _, ok := tt.Find("版本更新"); ok {
+		t.Fatal("live rail duplicates the settings entry for desktop updates")
+	}
+	inboxClick(t, tt, "版本与更新")
+	if a.Page() != p14Page {
+		t.Fatalf("settings update entry opened page %d, want 14", a.Page())
+	}
+	if a.HasPanel() || !shellIsSettingsPage(a, p14Page) || !tt.HasText("桌面安装更新测试页") || tt.HasText("受控版本与回执状态") {
+		t.Fatalf("installation updater must own page 14 without approvals; texts=%v", tt.Texts())
+	}
+	inboxClick(t, tt, "通知")
+	inboxClick(t, tt, "审批队列")
+	waitInboxUntil(t, tt, "standalone approvals still available", func() bool { return tt.HasText("暂无待批事项") })
+	inboxClick(t, tt, "关闭审批")
+	if !tt.HasText("桌面安装更新测试页") || tt.HasText("待批事项") {
+		t.Fatalf("closing approvals must return to the unchanged page; texts=%v", tt.Texts())
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for _, call := range tr.calls {
+		if strings.HasPrefix(call, "release.") {
+			t.Fatalf("desktop update hook requested a service release method: %v", tr.calls)
+		}
+	}
+}
+
 func TestLiveInboxNoDemoFallbackOnServiceError(t *testing.T) {
 	tr := newFakeInboxTransport()
 	tr.releaseErr = &miosvc.Error{Code: "UNAVAILABLE", Message: "未配置版本适配器"}
@@ -357,12 +412,12 @@ func TestLiveInboxNoDemoFallbackOnServiceError(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitInboxUntil(t, tt, "release error displayed", func() bool {
-		return tt.HasText("无法读取版本状态（UNAVAILABLE）")
+	waitInboxUntil(t, tt, "unconfigured adapter does not show a service release entry", func() bool {
+		return tt.HasText("此版本尚未接入桌面安装更新。")
 	})
 
 	// Must never show Demo versions or Demo approvals in Live mode.
-	for _, forbidden := range []string{"v0.3.16", "v0.3.17", "hot-update-14", "dependency-xterm", "升级并热更新"} {
+	for _, forbidden := range []string{"v0.3.16", "v0.3.17", "hot-update-14", "dependency-xterm", "升级并热更新", "发起升级请求", "重新读取版本状态", "待批事项"} {
 		if tt.HasText(forbidden) {
 			t.Fatalf("demo text %q leaked into live mode page 14", forbidden)
 		}
@@ -461,17 +516,14 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Locate approval notification -> navigates to page 14 and focuses ap-task-1.
-	if err := tt.Click("定位通知目标：n-ap-1"); err != nil {
-		t.Fatalf("click locate n-ap-1: %v", err)
-	}
-	tt.Frame()
-	if a.Page() != 14 {
-		t.Fatalf("expected locate approval to go to page 14, got %d", a.Page())
-	}
-	if got := st.focusApprovalID.Peek(); got != "ap-task-1" {
-		t.Fatalf("expected focusApprovalID=ap-task-1, got %q", got)
-	}
+	// Locate the original approval without navigating away from chat.
+	inboxClick(t, tt, "定位通知目标：n-ap-1")
+	waitInboxUntil(t, tt, "focused task approval in the standalone queue", func() bool {
+		return a.Page() == 1 && st.focusApprovalID.Peek() == "ap-task-1" && tt.HasText("审批队列") && tt.HasText("授权修复登录竞态")
+	})
+	inboxClick(t, tt, "批准 ap-task-1")
+	waitInboxUntil(t, tt, "decision accepted", func() bool { return tt.HasText("已批准：授权修复登录竞态") })
+	inboxClick(t, tt, "关闭审批")
 
 	// Deliberately browse another project: task.get must use the notification's project.
 	lc.OpenSession("proj-other", "main")
@@ -525,6 +577,11 @@ func TestLiveInboxNotificationCenterAndLocate(t *testing.T) {
 	navigateTask()
 	waitTaskDetail()
 	assertTaskRead(3)
+	inboxClick(t, tt, "审批队列")
+	waitInboxUntil(t, tt, "project approvals open from task detail", func() bool {
+		return a.Page() == 11 && tt.HasText("授权修复登录竞态") && tt.HasText("关闭审批")
+	})
+	inboxClick(t, tt, "关闭审批")
 
 	// Hold a global refresh in flight. The project read must finish before it is released.
 	waitInboxUntil(t, tt, "previous global inbox refresh complete", func() bool {
@@ -588,7 +645,8 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 		t.Fatalf("click request update: %v", err)
 	}
 	waitInboxUntil(t, tt, "pending approval created", func() bool {
-		return tt.HasText("升级至 v1.1.0") && tt.HasText("待审批")
+		_, ok := tt.Find("查看此审批")
+		return ok && tt.HasText("待审批")
 	})
 	if tr.release.Current != "v1.0.0" {
 		t.Fatalf("request alone must not change current version, got %s", tr.release.Current)
@@ -598,6 +656,7 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 	tr.mu.Lock()
 	apID := tr.approvals[0].ID
 	tr.mu.Unlock()
+	inboxClick(t, tt, "查看此审批")
 	if err := tt.Click("批准 " + apID); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
@@ -622,12 +681,17 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 		return ok
 	})
 
-	// 4. Reconcile -> verifies receipt, transitions to approved & current=v1.1.0.
+	// 4. Reconcile and close the standalone queue to check the version page.
 	if err := tt.Click("重新核实回执 " + apID); err != nil {
 		t.Fatalf("click reconcile: %v", err)
 	}
 	waitInboxUntil(t, tt, "reconciled to v1.1.0", func() bool {
-		return tt.HasText("已是最新 v1.1.0") && tt.HasText("已生效")
+		return tt.HasText("回执核实生效：当前版本已切换至 v1.1.0")
+	})
+
+	inboxClick(t, tt, "关闭审批")
+	waitInboxUntil(t, tt, "verified version appears after release.status refresh", func() bool {
+		return tt.HasText("已是最新 v1.1.0")
 	})
 
 	// 5. Rollback popover -> cancel does nothing, confirm creates rollback request, reject keeps v1.1.0.
@@ -657,11 +721,13 @@ func TestLiveInboxReleaseRequestApproveReconcileAndReject(t *testing.T) {
 		t.Fatalf("click confirm rollback: %v", err)
 	}
 	waitInboxUntil(t, tt, "rollback approval created", func() bool {
-		return tt.HasText("回退至 v1.0.0")
+		_, ok := tt.Find("查看此审批")
+		return ok && tt.HasText("回退至 v1.0.0 · 待审批")
 	})
 	tr.mu.Lock()
 	rbID := tr.approvals[1].ID
 	tr.mu.Unlock()
+	inboxClick(t, tt, "查看此审批")
 	if err := tt.Click("拒绝 " + rbID); err != nil {
 		t.Fatalf("click reject rollback: %v", err)
 	}
@@ -691,7 +757,9 @@ func TestLiveInboxNarrowLayout(t *testing.T) {
 	st := liveInboxStateFor(a, lc)
 	t.Cleanup(st.Close)
 
-	waitInboxUntil(t, tt, "narrow approvals inline", func() bool {
+	inboxClick(t, tt, "通知")
+	inboxClick(t, tt, "审批队列")
+	waitInboxUntil(t, tt, "narrow approvals dialog", func() bool {
 		_, ok := tt.Find("批准 ap-narrow-1")
 		return tt.HasText("窄窗待批事项") && ok
 	})
@@ -812,6 +880,7 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 	st.mu.Unlock()
 
 	// Approve -> transitions to running then uncertain (because no receipt file exists yet).
+	inboxClick(t, tt, "查看此审批")
 	if err := tt.Click("批准 " + apID); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
@@ -836,7 +905,7 @@ func TestLiveInboxRealNodeService(t *testing.T) {
 		t.Fatalf("click reconcile: %v", err)
 	}
 	waitInboxUntil(t, tt, "real service reconciled to v2", func() bool {
-		return tt.HasText("已是最新 v2") && tt.HasText("已生效")
+		return tt.HasText("回执核实生效：当前版本已切换至 v2")
 	})
 }
 
@@ -902,8 +971,7 @@ func TestLiveInboxCapture(t *testing.T) {
 	lc.Refresh()
 
 	waitInboxUntil(t, tt, "capture view ready", func() bool {
-		_, ok := tt.Find("重新核实回执 ap-rel-220")
-		return tt.HasText("可用更新 0.3.20") && ok && tt.HasText("授权执行：补齐收件箱回执校验")
+		return tt.HasText("可用更新 0.3.20") && tt.HasText("重新核实回执")
 	})
 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {

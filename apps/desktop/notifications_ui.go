@@ -92,7 +92,11 @@ func notificationToggle(a *App) {
 	if a == nil {
 		return
 	}
-	notificationCenterFor(a).ToggleOpen()
+	c := notificationCenterFor(a)
+	if lc := liveFor(a); lc != nil && !c.IsOpen() {
+		liveInboxStateFor(a, lc).showApprovals.Set(false)
+	}
+	c.ToggleOpen()
 }
 
 // notificationBellButton 是顶栏的通知入口按钮，右上角显示未读角标。
@@ -150,7 +154,16 @@ func notificationDialog(a *App, light bool) {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
 			s.Background(s.RGBA(0, 0, 0, 0.46)),
 		))
-		panel.Role(ui.RoleDialog).Label(notificationTitle).Style(s.Of(
+		var live *liveInboxState
+		if lc := liveFor(a); lc != nil {
+			live = liveInboxStateFor(a, lc)
+		}
+		panel.Role(ui.RoleDialog).Label(func() string {
+			if live != nil && live.showApprovals.Get() {
+				return "审批队列"
+			}
+			return notificationTitle
+		}).Style(s.Of(
 			s.Width(func() float32 {
 				w := size.Get().Width - 24
 				if w > 420 {
@@ -178,7 +191,11 @@ func notificationDialog(a *App, light bool) {
 		))
 		ui.Dynamic(func() {
 			if lc := liveFor(a); lc != nil {
-				liveNotificationDialogContent(a, lc, c, light, p)
+				if live.showApprovals.Get() {
+					liveApprovalDialogContent(lc, live, c, light, p)
+				} else {
+					liveNotificationDialogContent(a, lc, c, light, p)
+				}
 				return
 			}
 			_ = c.Version().Get()

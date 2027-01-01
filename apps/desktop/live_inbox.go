@@ -1,17 +1,17 @@
 package main
 
-// #220 · 实时模式第 14 页（更新与审批队列）与通知中心接线.
+// #220 · 实时通知、审批队列和服务版本回执。
 //
 // 连接本机 services/mio 的 notification.*、approval.* 与 release.* 接口，
-// 沿用 v12 深色页面与右侧「待批事项」面板风格，严格以服务返回值为准，
+// 审批由通知右侧浮层承载，版本与更新保留在设置中。
 // 区分请求受理（pending/running）与实际生效（approved/failed/uncertain），
 // 绝不混入演示数据或触碰正式安装。
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +22,6 @@ import (
 
 func init() {
 	registerLivePage(p14Page, liveInboxDraw)
-	registerLivePagePanel(p14Page, liveInboxPanelDraw)
 }
 
 type liveServiceNotification struct {
@@ -67,6 +66,7 @@ type liveInboxState struct {
 
 	rev               *ui.Signal[uint64]
 	confirm           map[string]*ui.Signal[bool]
+	showApprovals     *ui.Signal[bool]
 	focusApprovalID   *ui.Signal[string]
 	revealApprovalSeq *ui.Signal[uint64]
 	revealApprovalID  string
@@ -83,24 +83,27 @@ type liveInboxState struct {
 	readAllInFlight bool
 
 	approvals       []liveServiceApproval
+	approvalProject string
+	approvalAgain   bool
 	approvalLoading bool
 	approvalLoaded  bool
 	approvalError   string
 
-	release          *liveReleaseStatus
-	releaseLoading   bool
-	releaseLoaded    bool
-	releaseError     string
-	releaseErrorCode string
+	release             *liveReleaseStatus
+	releaseLoading      bool
+	releaseLoaded       bool
+	releaseError        string
+	releaseErrorCode    string
+	releaseUnconfigured bool
 
-	actionInFlight bool
-	actionError    string
-	actionNotice   string
+	actionInFlight   bool
+	actionForVersion bool
+	actionError      string
+	actionNotice     string
 
 	lastLocatedKind    string
 	lastLocatedTarget  string
 	lastLocatedProject string
-	lastRefreshProj    string
 }
 
 func liveInboxStateFor(a *App, lc *liveClient) *liveInboxState {
@@ -112,6 +115,7 @@ func liveInboxStateFor(a *App, lc *liveClient) *liveInboxState {
 			app:               a,
 			rev:               ui.NewSignal(uint64(0)),
 			confirm:           map[string]*ui.Signal[bool]{},
+			showApprovals:     ui.NewSignal(false),
 			focusApprovalID:   ui.NewSignal(""),
 			revealApprovalSeq: ui.NewSignal(uint64(0)),
 		}
@@ -202,7 +206,7 @@ func (st *liveInboxState) confirmFor(version string) *ui.Signal[bool] {
 }
 
 func (st *liveInboxState) focusApproval(approvalID string) {
-	if st == nil || strings.TrimSpace(approvalID) == "" {
+	if st == nil {
 		return
 	}
 	st.focusApprovalID.Set(approvalID)
@@ -255,22 +259,28 @@ func (st *liveInboxState) ensureNotificationsLoaded(lc *liveClient) {
 	}
 }
 
-func (st *liveInboxState) ensurePage14Loaded(lc *liveClient) {
-	if st == nil || lc == nil {
-		return
-	}
-	proj := lc.ProjectID()
+func (st *liveInboxState) ensureApprovalsLoaded(lc *liveClient) {
 	st.mu.Lock()
-	needApproval := (!st.approvalLoaded || st.lastRefreshProj != proj) && !st.approvalLoading
-	needRelease := !st.releaseLoaded && !st.releaseLoading
-	st.lastRefreshProj = proj
+	need := !st.approvalLoaded && !st.approvalLoading
 	st.mu.Unlock()
-	if needApproval {
+	if need {
 		st.refreshApprovals(lc)
 	}
-	if needRelease {
-		st.refreshRelease(lc)
+}
+
+func openLiveApprovalQueue(a *App, projectID, approvalID string) {
+	lc := liveFor(a)
+	if lc == nil {
+		return
 	}
+	st := liveInboxStateFor(a, lc)
+	st.mu.Lock()
+	st.approvalProject = projectID
+	st.mu.Unlock()
+	st.focusApproval(approvalID)
+	st.showApprovals.Set(true)
+	st.refreshApprovals(lc)
+	notificationCenterFor(a).Open()
 }
 
 func (st *liveInboxState) refreshAll(lc *liveClient) {
@@ -422,11 +432,12 @@ func (st *liveInboxState) refreshApprovals(lc *liveClient) {
 	}
 	st.mu.Lock()
 	if st.approvalLoading {
+		st.approvalAgain = true
 		st.mu.Unlock()
 		return
 	}
 	st.approvalLoading = true
-	projID := lc.ProjectID()
+	projID := st.approvalProject
 	st.mu.Unlock()
 
 	var inboxItems []liveServiceApproval
@@ -477,6 +488,8 @@ func (st *liveInboxState) refreshApprovals(lc *liveClient) {
 		st.mu.Lock()
 		st.approvalLoading = false
 		st.approvalLoaded = true
+		again := st.approvalAgain
+		st.approvalAgain = false
 		if firstErr != nil && len(list) == 0 {
 			st.approvalError = liveErrorText(firstErr)
 		} else {
@@ -488,6 +501,9 @@ func (st *liveInboxState) refreshApprovals(lc *liveClient) {
 			}
 		}
 		st.mu.Unlock()
+		if again {
+			st.refreshApprovals(lc)
+		}
 		st.bump()
 	}
 
@@ -529,21 +545,23 @@ func (st *liveInboxState) refreshApprovals(lc *liveClient) {
 
 	if projID != "" {
 		lc.Call("approval.list", projID, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
-			if err == nil {
-				var res struct {
-					Items []liveServiceApproval `json:"items"`
-				}
-				if uerr := json.Unmarshal(raw, &res); uerr == nil {
-					projItems = res.Items
-				}
+			var res struct {
+				Items []liveServiceApproval `json:"items"`
 			}
+			if err == nil {
+				err = json.Unmarshal(raw, &res)
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			projItems = res.Items
 			finish()
 		})
 	}
 }
 
 func (st *liveInboxState) refreshRelease(lc *liveClient) {
-	if st == nil || lc == nil {
+	if st == nil || lc == nil || st.app.routes.desktopReleasePage != nil {
 		return
 	}
 	st.mu.Lock()
@@ -558,6 +576,10 @@ func (st *liveInboxState) refreshRelease(lc *liveClient) {
 		st.mu.Lock()
 		st.releaseLoading = false
 		st.releaseLoaded = true
+		var fault *miosvc.Error
+		// v1 has no release capability flag. The service uses this specific
+		// response when there is no configured adapter (operations.mjs).
+		st.releaseUnconfigured = errors.As(err, &fault) && fault.Code == "UNAVAILABLE" && fault.Message == "未配置版本适配器"
 		if err != nil {
 			st.release = nil
 			st.releaseError = liveErrorText(err)
@@ -673,6 +695,10 @@ func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *Notifica
 		st.bump()
 		return
 	}
+	if n.Kind == "approval" {
+		openLiveApprovalQueue(a, projID, n.Target)
+		return
+	}
 	if c != nil {
 		c.Close()
 	}
@@ -683,21 +709,6 @@ func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *Notifica
 	st.mu.Unlock()
 
 	switch n.Kind {
-	case "approval":
-		st.focusApproval(n.Target)
-		if projID != "" && lc != nil {
-			lc.Call("approval.list", projID, map[string]any{"limit": 100}, "", func(raw json.RawMessage, err error) {
-				if err == nil {
-					var res struct {
-						Items []liveServiceApproval `json:"items"`
-					}
-					if json.Unmarshal(raw, &res) == nil {
-						st.mergeApprovals(res.Items)
-					}
-				}
-			})
-		}
-		a.GoTo(p14Page)
 	case "task":
 		if ts := liveTasksFor(a); ts != nil {
 			ts.OpenTask(projID, n.Target)
@@ -718,7 +729,7 @@ func (st *liveInboxState) locateNotification(a *App, lc *liveClient, c *Notifica
 		if projID != "" {
 			a.GoTo(12)
 		} else {
-			a.GoTo(p14Page)
+			a.GoTo(1)
 		}
 	}
 }
@@ -767,6 +778,7 @@ func (st *liveInboxState) requestRelease(lc *liveClient, kind, target string) {
 		return
 	}
 	st.actionInFlight = true
+	st.actionForVersion = true
 	st.actionError = ""
 	st.actionNotice = ""
 	st.mu.Unlock()
@@ -809,6 +821,7 @@ func (st *liveInboxState) decideApproval(lc *liveClient, ap liveServiceApproval,
 		return
 	}
 	st.actionInFlight = true
+	st.actionForVersion = ap.Kind == "update" || ap.Kind == "rollback"
 	st.actionError = ""
 	st.actionNotice = ""
 	st.mu.Unlock()
@@ -874,6 +887,7 @@ func (st *liveInboxState) reconcileRelease(lc *liveClient, ap liveServiceApprova
 		return
 	}
 	st.actionInFlight = true
+	st.actionForVersion = true
 	st.actionError = ""
 	st.actionNotice = ""
 	st.mu.Unlock()
@@ -938,7 +952,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 	st.Watch()
 	_ = lc.Watch() // 当前项目切换时核对列表的作用域。
 	st.ensureNotificationsLoaded(lc)
-	st.ensurePage14Loaded(lc)
+	st.ensureApprovalsLoaded(lc)
 
 	st.mu.Lock()
 	notifs := append([]liveServiceNotification(nil), st.notifications...)
@@ -995,6 +1009,7 @@ func liveNotificationDialogContent(a *App, lc *liveClient, c *NotificationCenter
 				s.TextColor(p.Ink), s.NoWrap(true),
 			))
 			ui.Spacer()
+			kitButton(light, kitBtnGhost, "审批队列", func() { openLiveApprovalQueue(a, "", "") })
 			readAll := kitButtonWith(light, kitBtnGhost, notificationReadAllLabel, func() {
 				st.markAllNotificationsRead(lc)
 			}, func() {
@@ -1171,9 +1186,13 @@ func liveNotificationRow(a *App, lc *liveClient, st *liveInboxState, c *Notifica
 }
 
 // ---------------------------------------------------------------------------
-// Page 14 (Live Mode): Updates, Controlled Receipts & Approvals Queue
+// Page 14 (Live Mode): Desktop Updates or Legacy Service Receipts
 
 func liveInboxDraw(a *App) {
+	if draw := a.routes.desktopReleasePage; draw != nil {
+		draw(a)
+		return
+	}
 	lc := liveFor(a)
 	if lc == nil {
 		return
@@ -1182,22 +1201,17 @@ func liveInboxDraw(a *App) {
 	ui.Dynamic(func() {
 		_ = lc.Watch()
 		st.Watch()
-		st.ensurePage14Loaded(lc)
+		st.mu.Lock()
+		needRelease := !st.releaseLoaded && !st.releaseLoading
+		configured := st.release != nil
+		st.mu.Unlock()
+		if needRelease {
+			st.refreshRelease(lc)
+		}
+		if configured {
+			st.ensureApprovalsLoaded(lc)
+		}
 		liveInboxMain(a, lc, st)
-	})
-}
-
-func liveInboxPanelDraw(a *App) {
-	lc := liveFor(a)
-	if lc == nil {
-		return
-	}
-	st := liveInboxStateFor(a, lc)
-	ui.Dynamic(func() {
-		_ = lc.Watch()
-		st.Watch()
-		st.ensurePage14Loaded(lc)
-		liveInboxPanel(lc, st)
 	})
 }
 
@@ -1210,13 +1224,27 @@ func liveInboxMain(a *App, lc *liveClient, st *liveInboxState) {
 	rel := st.release
 	relErr := st.releaseError
 	relErrCode := st.releaseErrorCode
-	relLoading := st.releaseLoading && !st.releaseLoaded
+	relLoading := !st.releaseLoaded
+	relUnconfigured := st.releaseUnconfigured
 	approvals := append([]liveServiceApproval(nil), st.approvals...)
-	approvalErr := st.approvalError
 	actionBusy := st.actionInFlight
-	actionErr := st.actionError
-	actionNotice := st.actionNotice
+	actionErr, actionNotice := "", ""
+	if st.actionForVersion {
+		actionErr, actionNotice = st.actionError, st.actionNotice
+	}
 	st.mu.Unlock()
+
+	if rel == nil && (relLoading || relUnconfigured) {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(p14HeadPadV, p14HeadPadH), s.Gap(8)).Children(func() {
+			p14HeadTitle(light, p, "版本与更新")
+			msg := "此版本尚未接入桌面安装更新。"
+			if relLoading {
+				msg = "正在检查本机服务是否提供版本回执…"
+			}
+			ui.Text(msg).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+		})
+		return
+	}
 
 	activeRel := liveActiveReleaseApproval(approvals)
 
@@ -1237,22 +1265,13 @@ func liveInboxMain(a *App, lc *liveClient, st *liveInboxState) {
 					liveInboxBanner(light, p, kitToneLive, actionNotice, nil)
 				}
 
-				if relLoading && rel == nil && relErr == "" {
-					ui.Column().Style(kitWellStyle(light), s.Width(s.Fill), s.MaxWidth(p14DocWidth), s.Padding(p14WellPadV, p14WellPadH)).Children(func() {
-						ui.Text("正在从本机服务读取版本状态…").Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
-					})
-				} else if relErr != "" {
+				if relErr != "" {
 					liveInboxReleaseError(lc, st, light, p, relErrCode, relErr)
 				} else if rel != nil {
-					liveInboxReleaseStatusSection(lc, st, light, p, rel, activeRel, actionBusy, narrow)
-				}
-
-				if latestRel := liveLatestReleaseApproval(approvals); latestRel != nil {
-					liveInboxReleaseApprovalWell(lc, st, light, p, rel, *latestRel, actionBusy)
-				}
-
-				if narrow {
-					liveInboxApprovalsSection(lc, st, light, p, approvals, approvalErr, actionBusy)
+					liveInboxReleaseStatusSection(lc, st, light, p, rel, activeRel, actionBusy)
+					if latestRel := liveLatestReleaseApproval(approvals); latestRel != nil {
+						liveInboxReleaseApprovalWell(a, lc, st, light, p, rel, *latestRel, actionBusy)
+					}
 				}
 			})
 		})
@@ -1331,9 +1350,9 @@ func liveInboxHeadline(rel *liveReleaseStatus, relErr string) (string, string) {
 		return "已是最新 " + rel.Current, "当前运行 " + rel.Current + " · 无待升级版本"
 	}
 	if relErr != "" {
-		return p14Title, "版本状态暂不可用 · 仅按服务返回值显示"
+		return "版本与更新", "服务版本状态暂不可用"
 	}
-	return p14Title, "正在核对本机服务版本状态"
+	return "版本与更新", "正在核对本机服务版本状态"
 }
 
 func liveInboxBanner(light bool, p Colors, tone kitTone, msg string, onRefresh func()) {
@@ -1376,12 +1395,8 @@ func liveInboxReleaseError(lc *liveClient, st *liveInboxState, light bool, p Col
 	})
 }
 
-func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, activeRel *liveServiceApproval, actionBusy, narrow bool) {
-	reserve := float32(p14SnapReserve)
-	if narrow {
-		reserve = 0
-	}
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth), s.PaddingBottom(reserve)).Children(func() {
+func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, activeRel *liveServiceApproval, actionBusy bool) {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth)).Children(func() {
 		p14SectionTitle(light, "受控版本与回执状态")
 
 		// Current version row
@@ -1392,21 +1407,7 @@ func liveInboxReleaseStatusSection(lc *liveClient, st *liveInboxState, light boo
 		// Next available version row
 		if rel.Next != nil && *rel.Next != "" {
 			nextVer := *rel.Next
-			liveInboxVersionRow(light, p, nextVer, "可升级", kitToneText(light, kitToneLive), "发起请求后需经批准并核实受控回执才会生效", func() {
-				if activeRel != nil {
-					ui.Text(liveApprovalStateLabel(activeRel.State)).Style(p14Type(kitSizeCaption, s.Regular, p.Muted), s.NoShrink(true))
-					return
-				}
-				btn := kitButtonWith(light, kitBtnSecondary, "发起升级请求 "+nextVer, func() {
-					st.requestRelease(lc, "update", nextVer)
-				}, func() {
-					icon("download", 12, p.Muted)
-					ui.Text("发起升级请求")
-				})
-				if actionBusy {
-					btn.Disabled(true)
-				}
-			})
+			liveInboxVersionRow(light, p, nextVer, "可升级", kitToneText(light, kitToneLive), "发起请求后需经批准并核实受控回执才会生效", nil)
 		}
 
 		// Previous rollback version row
@@ -1471,7 +1472,7 @@ func liveInboxVersionRow(light bool, p Colors, version, tag string, tagColor s.C
 	})
 }
 
-func liveInboxReleaseApprovalWell(lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, ap liveServiceApproval, actionBusy bool) {
+func liveInboxReleaseApprovalWell(a *App, lc *liveClient, st *liveInboxState, light bool, p Colors, rel *liveReleaseStatus, ap liveServiceApproval, actionBusy bool) {
 	tone := liveApprovalStateTone(ap.State)
 	statusText := liveReleasePhaseDetail(rel, ap)
 
@@ -1495,7 +1496,9 @@ func liveInboxReleaseApprovalWell(lc *liveClient, st *liveInboxState, light bool
 		if ap.Reason != nil && *ap.Reason != "" {
 			ui.Text("服务说明：" + *ap.Reason).Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
 		}
-		if ap.State == "uncertain" {
+		if ap.State == "pending" || ap.State == "deferred" {
+			kitButton(light, kitBtnSecondary, "查看此审批", func() { openLiveApprovalQueue(a, "", ap.ID) })
+		} else if ap.State == "uncertain" {
 			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.MarginTop(2)).Children(func() {
 				btn := kitButtonWith(light, kitBtnPrimary, "重新核实回执", func() {
 					st.reconcileRelease(lc, ap)
@@ -1520,64 +1523,69 @@ func liveInboxReleaseApprovalWell(lc *liveClient, st *liveInboxState, light bool
 	})
 }
 
-func liveInboxPanel(lc *liveClient, st *liveInboxState) {
-	const light = false
-	p := palette(light)
-
+func liveApprovalDialogContent(lc *liveClient, st *liveInboxState, c *NotificationCenter, light bool, p Colors) {
+	st.Watch()
+	st.ensureApprovalsLoaded(lc)
 	st.mu.Lock()
-	approvals := append([]liveServiceApproval(nil), st.approvals...)
-	approvalErr := st.approvalError
-	loading := st.approvalLoading && !st.approvalLoaded
-	actionBusy := st.actionInFlight
-	st.mu.Unlock()
-
-	pending := livePendingApprovalCount(approvals)
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		p14PanelHead(light, p, pending)
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(
-				s.Width(s.Fill), s.Padding(p14PaneBodyPadV, p14PaneBodyPadH), s.Direction(s.Vertical), s.Gap(p14PaneGap),
-			).Children(func() {
-				if approvalErr != "" {
-					ui.Text("审批读取失败：" + approvalErr).Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneErr)))
-				}
-				if loading && len(approvals) == 0 {
-					ui.Text("正在加载待批事项…").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(8, 0))
-					return
-				}
-				for _, ap := range approvals {
-					liveInboxApprovalItem(lc, st, light, p, ap, actionBusy)
-				}
-				if len(approvals) == 0 {
-					ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(8, 0))
-				}
-			})
-		})
-	})
-}
-
-func liveInboxApprovalsSection(lc *liveClient, st *liveInboxState, light bool, p Colors, approvals []liveServiceApproval, approvalErr string, actionBusy bool) {
-	pending := livePendingApprovalCount(approvals)
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p14DocWidth)).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Gap(8), s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
-		).Children(func() {
-			ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
-				icon("shield", 14, p.Ink)
-				ui.Text("待批事项").Style(p14Type(kitSizeBody, s.Semibold, p.Ink))
-			})
-			p14PendingBadge(light, p, pending)
-		})
-		if approvalErr != "" {
-			ui.Text("审批读取失败："+approvalErr).Style(p14Type(kitSizeCaption, s.Regular, kitToneText(light, kitToneErr)), s.Padding(8, 0))
+	needVersion := !st.releaseLoaded && !st.releaseLoading
+	var approvals []liveServiceApproval
+	for _, ap := range st.approvals {
+		if st.approvalProject != "" && liveDeref(ap.ProjectID) != st.approvalProject {
+			continue
 		}
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		if ap.Kind != "task" && (st.app.routes.desktopReleasePage != nil || st.release == nil) {
+			continue
+		}
+		approvals = append(approvals, ap)
+	}
+	approvalErr := st.approvalError
+	loading := st.approvalLoading
+	actionBusy := st.actionInFlight
+	actionErr, actionNotice := st.actionError, st.actionNotice
+	st.mu.Unlock()
+	if needVersion {
+		st.refreshRelease(lc)
+	}
+
+	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.NoShrink(true), s.Wrap(true), s.Align(s.Center), s.Gap(6),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line)).Children(func() {
+		icon("shield", 14, p.Ink)
+		p14HeadTitle(light, p, "审批队列")
+		ui.Spacer()
+		kitButton(light, kitBtnGhost, "返回通知", func() { st.showApprovals.Set(false) })
+		kitButton(light, kitBtnGhost, "关闭审批", c.Close)
+	})
+	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12, p14PaneBodyPadH), s.Gap(p14PaneGap)).Children(func() {
+			if actionErr != "" {
+				liveInboxBanner(light, p, kitToneErr, "操作未完成："+actionErr, func() { st.refreshApprovals(lc) })
+			} else if actionNotice != "" {
+				liveInboxBanner(light, p, kitToneLive, actionNotice, nil)
+			}
+			if approvalErr != "" {
+				liveInboxBanner(light, p, kitToneErr, "审批读取失败："+approvalErr, func() { st.refreshApprovals(lc) })
+			}
+			if loading && len(approvals) == 0 {
+				ui.Text("正在加载待批事项…").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
+				return
+			}
+			if id := st.focusApprovalID.Peek(); id != "" && !loading && approvalErr == "" {
+				found := false
+				for _, ap := range approvals {
+					if ap.ID == id {
+						found = true
+						break
+					}
+				}
+				if !found {
+					ui.Text("未找到该审批，或已无权读取。").Style(p14Type(kitSizeCaption, s.Regular, p.Muted))
+				}
+			}
 			for _, ap := range approvals {
 				liveInboxApprovalItem(lc, st, light, p, ap, actionBusy)
 			}
-			if len(approvals) == 0 {
-				ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle), s.Padding(14, 0))
+			if len(approvals) == 0 && approvalErr == "" {
+				ui.Text("暂无待批事项").Style(p14Type(kitSizeCaption, s.Regular, p.Subtle))
 			}
 		})
 	})

@@ -1711,6 +1711,7 @@ func liveTaskDetailView(
 					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 				)
 			})
+			kitButton(false, kitBtnGhost, "审批队列", func() { openLiveApprovalQueue(a, t.ProjectID, "") })
 			ui.Button("刷新").Style(s.Of(
 				s.Padding(4, 10), s.Radius(kitRadiusInner),
 				s.Background(c.Card), s.TextColor(c.Ink),
