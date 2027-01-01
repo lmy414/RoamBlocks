@@ -4,6 +4,7 @@ import { resolve, join, relative, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TaskTrees, git } from "../../../plugins/roamblocks-bunny/worktree.ts";
 import { mioTrailer } from "../../../coordinator/attribution.ts";
+import { taskPaths } from "../task-paths.mjs";
 
 export function failure(code = "FORBIDDEN") {
 	throw Object.assign(Error("原生运行时未通过授权或状态校验"), { code });
@@ -67,14 +68,26 @@ function policy(options, job, readonly) {
 		);
 		return {};
 	}
-	ensure(id(job.projectId) && id(job.botId) && Object.hasOwn(options.projects, job.projectId));
-	const config = options.projects[job.projectId];
-	ensure(
-		(!job.taskId || job.grant.roots.includes(config.root)) &&
-			config.root !== options.dir &&
-			!overlaps(config.root, options.dir) &&
-			!overlaps(options.dir, config.root),
-	);
+	ensure(id(job.projectId) && id(job.botId));
+	const pinned = Object.hasOwn(options.projects, job.projectId);
+	let config;
+	if (pinned) {
+		config = options.projects[job.projectId];
+		ensure(!job.taskId || job.grant.roots.includes(config.root));
+	} else {
+		ensure(typeof options.desktopScope === "function");
+		if (job.taskId) {
+			const roots = options.desktopScope(job.projectId);
+			ensure(JSON.stringify(roots) === JSON.stringify(job.grant.roots));
+			const root = roots[0];
+			const paths = job.grant.paths;
+			if (paths !== undefined || job.grant.write) ensure(roots.length === 1);
+			if (!readonly && paths !== undefined) taskPaths(root, paths);
+			config = { root, paths, write: !!paths?.length, desktop: true };
+		} else config = {};
+	}
+	if (config.root)
+		ensure(!overlaps(config.root, options.dir) && !overlaps(options.dir, config.root));
 	if (["review", "execute"].includes(job.kind)) {
 		ensure(id(job.taskId) && job.round > 0 && (readonly || job.grant.permissions.includes(job.kind)));
 	} else
@@ -144,7 +157,7 @@ export function storage(options) {
 		if (requiresTree) {
 			ensure(job.taskId && ["review", "execute"].includes(job.kind));
 			if (!readonly && job.grant.write && !trees.get(treeId))
-				await trees.prepare(treeId, config.root, "refs/heads/main");
+				await trees.prepare(treeId, config.root, config.desktop ? "HEAD" : "refs/heads/main");
 			checkout = await trees.inspect(treeId);
 			ensure(checkout.repo === config.root && !checkout.dirty, "CONFLICT");
 			if (job.tree || job.branch || job.kind === "review" || (readonly && job.kind === "execute"))
@@ -165,6 +178,10 @@ export function storage(options) {
 			if (!existsSync(folder) && !readonly) mkdirSync(folder, { mode: 0o700 });
 		}
 		identity(folder);
+		if (config.desktop) {
+			check(job, readonly);
+			if (!readonly && config.paths) taskPaths(folder, config.paths);
+		}
 		const binding = {
 			folder,
 			scope,
@@ -191,6 +208,7 @@ export function storage(options) {
 	}
 	async function commit(job, binding, changed) {
 		const { treeId, checkout, config } = binding;
+		if (config.desktop) ensure(policy(options, job, false).root === config.root);
 		const tree = await trees.inspect(treeId);
 		ensure(
 			tree.head === checkout.head &&
@@ -202,7 +220,7 @@ export function storage(options) {
 				tree.changes.every((line) => line.startsWith(" M ") && changed.includes(line.slice(3))),
 			"CONFLICT",
 		);
-		await git(tree.folder, "diff", "--check", "--", ...changed);
+		await git(tree.folder, "diff", "--no-ext-diff", "--no-textconv", "--check", "--", ...changed);
 		await git(tree.folder, "add", "--", ...changed);
 		await git(
 			tree.folder,

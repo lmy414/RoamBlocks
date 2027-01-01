@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { attachmentCapabilities, attachmentSchema } from "./attachments.mjs";
+import { desktopRoots } from "./desktop-roots.mjs";
 import { expireApprovals, initOperations } from "./operations.mjs";
-import { rootsFor, trustedRoots } from "./projects.mjs";
+import { pickRootMethod, rootsFor, trustedRoots } from "./projects.mjs";
 import { Runner } from "./runner.mjs";
 import {
 	arr,
@@ -114,14 +115,16 @@ export class Gateway {
 		browser,
 		terminal,
 		protectedPaths = [],
+		desktop,
 	}) {
-		this.trustedRoots = trustedRoots(roots, [
+		const protectedItems = [
 			dirname(file),
 			fileURLToPath(new URL(".", import.meta.url)),
 			browser?.executable,
 			terminal?.executable,
 			...protectedPaths,
-		]);
+		];
+		this.trustedRoots = trustedRoots(roots, protectedItems, !!desktop);
 		this.store = new Store(file, clock);
 		this.runtime = runtime;
 		this.receipts = receipts;
@@ -132,6 +135,11 @@ export class Gateway {
 		this.pending = new Set();
 		this.revoking = new Map();
 		try {
+			if (desktop) {
+				this.desktop = desktopRoots(this.store, desktop.pickRoot, protectedItems);
+				this.desktopRuntime = desktop.runtime !== false;
+				this.legacyRuntimeProjects = new Set(desktop.legacyRuntimeProjects);
+			} else delete this.methods[pickRootMethod];
 			this.runner = new Runner(this);
 			initOperations(this, release);
 			this.watchers = new Watchers(this);
@@ -147,6 +155,7 @@ export class Gateway {
 				this.workspace = workspace.createWorkspace({
 					browser,
 					terminal,
+					blockedBrowserOrigins: desktop?.blockedBrowserOrigins,
 					roots: (pid) => rootsFor(this, pid),
 					emit: (pid, type, data) => {
 						check(type === "workspace.changed", "工作现场事件无效");
@@ -213,12 +222,16 @@ export class Gateway {
 		validate(spec.params, input.params);
 		return project;
 	}
+	dynamicRuntime(projectId) {
+		return this.desktopRuntime && !this.legacyRuntimeProjects.has(projectId);
+	}
 	context(project, signal, requestId) {
 		const projectId = project.id;
 		return {
 			projectId,
 			actorId: "owner",
 			roots: rootsFor(this, projectId),
+			desktopProject: !!this.desktop && project.roots.length > 0,
 			permissions: [...project.permissions],
 			signal,
 			requestId,
@@ -233,6 +246,12 @@ export class Gateway {
 		if (spec.write) validate(id, key, "Idempotency-Key");
 		else check(!key, "读取请求无需幂等编号");
 		check(!signal.aborted, "请求已取消", "CANCELLED");
+		if (input.method === pickRootMethod) {
+			check(!this.switching, "版本切换中", "UNAVAILABLE");
+			const result = await this.desktop.pick(signal);
+			validate(spec.result, result, "result");
+			return result;
+		}
 		const store = this.store;
 		if (/^(approval|release|watch)\./.test(input.method)) expireApprovals(this.store);
 		const after = [];

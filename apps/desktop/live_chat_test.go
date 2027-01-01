@@ -326,14 +326,12 @@ func TestLiveUnwiredPageAndRenderScreenshot(t *testing.T) {
 
 	lc := attachLiveClient(a, ft, t.TempDir())
 	defer lc.Close()
+	drain := setupLiveTestPost(lc)
 	lc.Refresh()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(lc.Snapshot().Messages) == 3 && lc.Snapshot().Status.ContractLoaded {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
+		snap := lc.Snapshot()
+		return len(snap.Messages) == 3 && snap.Status.ContractLoaded
+	}, "live chat ready for rendering")
 
 	// Verify composer bottom row ("交办" and "发送") is never clipped at
 	// 1440x900, 390x480, and 125% scale.

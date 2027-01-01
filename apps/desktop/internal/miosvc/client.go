@@ -27,7 +27,9 @@ const (
 	// matching services/mio/server.mjs.
 	MaxWSFrameBytes = 4 * 1024 * 1024
 
-	defaultRPCTimeout = 30 * time.Second
+	defaultRPCTimeout  = 30 * time.Second
+	pickRootRPCTimeout = 5 * time.Minute
+	methodPickRoot     = "project.pickRoot"
 )
 
 // ErrClosed is returned when an operation is attempted on a closed Client.
@@ -126,11 +128,12 @@ func FromEnv() (*Client, error) {
 
 // Client communicates with a local Mio v1 service bound exclusively to 127.0.0.1.
 type Client struct {
-	port   int
-	host   string
-	token  string
-	http   *http.Client
-	dialer *net.Dialer
+	port       int
+	host       string
+	token      string
+	http       *http.Client
+	pickerHTTP *http.Client
+	dialer     *net.Dialer
 
 	mu     sync.Mutex
 	closed bool
@@ -184,13 +187,21 @@ func New(port int, token string) (*Client, error) {
 			return http.ErrUseLastResponse
 		},
 	}
+	// The picker waits for a human before it can return headers. Use the same
+	// loopback-only transport policy, but let the bounded request context
+	// govern its wait instead of the ordinary 15-second header timeout.
+	pickerTransport := transport.Clone()
+	pickerTransport.ResponseHeaderTimeout = 0
+	pickerHTTP := *httpClient
+	pickerHTTP.Transport = pickerTransport
 	return &Client{
-		port:   port,
-		host:   host,
-		token:  token,
-		http:   httpClient,
-		dialer: dialer,
-		cancel: make(map[uint64]context.CancelFunc),
+		pickerHTTP: &pickerHTTP,
+		port:       port,
+		host:       host,
+		token:      token,
+		http:       httpClient,
+		dialer:     dialer,
+		cancel:     make(map[uint64]context.CancelFunc),
 	}, nil
 }
 
@@ -242,6 +253,9 @@ func (c *Client) Close() error {
 	}
 	if c.http != nil {
 		c.http.CloseIdleConnections()
+	}
+	if c.pickerHTTP != nil {
+		c.pickerHTTP.CloseIdleConnections()
 	}
 	return nil
 }
@@ -306,7 +320,7 @@ func (c *Client) Contract(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.doEnvelope(req)
+	return c.doEnvelope(c.http, req)
 }
 
 // Call invokes POST /v1/rpc for the given method, optional projectID, params, and
@@ -324,7 +338,13 @@ func (c *Client) Call(ctx context.Context, method, projectID string, params any,
 		return err
 	}
 	defer cleanup()
-	if _, hasDeadline := subCtx.Deadline(); !hasDeadline {
+	httpClient := c.http
+	if method == methodPickRoot {
+		var timeoutCancel context.CancelFunc
+		subCtx, timeoutCancel = context.WithTimeout(subCtx, pickRootRPCTimeout)
+		defer timeoutCancel()
+		httpClient = c.pickerHTTP
+	} else if _, hasDeadline := subCtx.Deadline(); !hasDeadline {
 		var timeoutCancel context.CancelFunc
 		subCtx, timeoutCancel = context.WithTimeout(subCtx, defaultRPCTimeout)
 		defer timeoutCancel()
@@ -351,7 +371,7 @@ func (c *Client) Call(ctx context.Context, method, projectID string, params any,
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	result, err := c.doEnvelope(req)
+	result, err := c.doEnvelope(httpClient, req)
 	if err != nil {
 		return err
 	}
@@ -384,8 +404,8 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	return req, nil
 }
 
-func (c *Client) doEnvelope(req *http.Request) (json.RawMessage, error) {
-	resp, err := c.http.Do(req)
+func (c *Client) doEnvelope(client *http.Client, req *http.Request) (json.RawMessage, error) {
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, sanitizeNetError(err, c.token)
 	}
