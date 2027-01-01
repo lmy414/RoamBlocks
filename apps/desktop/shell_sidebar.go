@@ -1131,7 +1131,7 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 			drawMobileDrawerSearchRow(a, th)
 
 			ui.Dynamic(func() {
-				workspaceWatch(a)
+				shellNarrowWatchTool(a)
 				if spec, ok := shellNarrowToolEntry(a, page); ok {
 					drawMobileDrawerToolEntry(a, st, page, th, spec)
 				}

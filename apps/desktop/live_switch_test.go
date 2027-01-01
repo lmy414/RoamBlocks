@@ -250,15 +250,20 @@ func TestLiveSwitchTopMioAfterRestartAndDraftIsolation(t *testing.T) {
 	// Phase 2: restart on the same clientDir; should restore project session without raw UUID.
 	a2 := NewApp()
 	lc2 := attachLiveClient(a2, ft, clientDir)
-	defer lc2.Close()
+	drain2 := setupLiveTestPost(lc2)
+	tt := ui.NewTester(a2.View, 1440, 900)
+	defer func() {
+		_ = lc2.Close()
+		lc2.SetPostMain(nil)
+		tt.Close()
+	}()
+	tt.Frame()
+
 	lc2.Refresh()
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain2, func() bool {
 		snap := lc2.Snapshot()
 		return snap.Status.ContractLoaded && len(snap.Sessions) == 2 && len(snap.Messages) == 1
 	}, "app2 restored project session")
-
-	tt := ui.NewTester(a2.View, 1440, 900)
-	defer tt.Close()
 	tt.Frame()
 
 	if tt.HasText(projMainID) {
@@ -274,7 +279,7 @@ func TestLiveSwitchTopMioAfterRestartAndDraftIsolation(t *testing.T) {
 	// Click the top Mio home button (not sidebar).
 	clickTopMioButton(t, tt, "RoamBlocks 工程 Bot")
 
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain2, func() bool {
 		snap := lc2.Snapshot()
 		return snap.ProjectID == "" && snap.SessionID == "main" && len(snap.Messages) == 1 && len(snap.Sessions) == 2 && snap.Sessions[0].ID == "main"
 	}, "switched to main and refreshed private sessions")
@@ -311,7 +316,7 @@ func TestLiveSwitchTopMioAfterRestartAndDraftIsolation(t *testing.T) {
 	}
 
 	lc2.OpenSession(projID, projMainID)
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain2, func() bool {
 		snap := lc2.Snapshot()
 		return snap.ProjectID == projID && snap.SessionID == projMainID && len(snap.Messages) == 1
 	}, "re-entered project")
@@ -322,7 +327,7 @@ func TestLiveSwitchTopMioAfterRestartAndDraftIsolation(t *testing.T) {
 
 	// Switch back to main via top Mio again; main has pendingDraft "私人待发新草稿".
 	clickTopMioButton(t, tt, "RoamBlocks 工程 Bot")
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain2, func() bool {
 		snap := lc2.Snapshot()
 		return snap.ProjectID == "" && snap.SessionID == "main" && len(snap.Messages) == 1
 	}, "returned to main second time")
@@ -333,7 +338,7 @@ func TestLiveSwitchTopMioAfterRestartAndDraftIsolation(t *testing.T) {
 
 	// Send from main and verify it goes to ("", "main"), not project.
 	lc2.SendMessage(draftSig.Peek())
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain2, func() bool {
 		ft.mu.Lock()
 		defer ft.mu.Unlock()
 		return len(ft.sentCalls) == 1
@@ -419,11 +424,14 @@ func TestLiveSwitchNarrowAndShortcutsAndHistoryEntry(t *testing.T) {
 
 	a := NewApp()
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
 	drain := setupLiveTestPost(lc)
 
 	tt := ui.NewTester(a.View, 390, 796)
-	defer tt.Close()
+	defer func() {
+		_ = lc.Close()
+		lc.SetPostMain(nil)
+		tt.Close()
+	}()
 	tt.Frame()
 
 	// Test narrow bottom bar "对话" returns to main from project.
@@ -503,16 +511,24 @@ func TestLiveSwitchShowcase(t *testing.T) {
 
 	a := NewApp()
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
-	lc.OpenSession(projID, projSess)
-	switchWaitCond(t, 2*time.Second, func() bool { return lc.ProjectID() == projID }, "project open")
-
+	drain := setupLiveTestPost(lc)
 	tt := ui.NewTester(a.View, 1440, 900)
-	defer tt.Close()
+	defer func() {
+		_ = lc.Close()
+		lc.SetPostMain(nil)
+		tt.Close()
+	}()
+	tt.Frame()
+
+	lc.OpenSession(projID, projSess)
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
+		snap := lc.Snapshot()
+		return snap.ProjectID == projID && len(snap.Sessions) == 1
+	}, "project open")
 	tt.Frame()
 
 	clickTopMioButton(t, tt, "RoamBlocks 工程 Bot")
-	switchWaitCond(t, 2*time.Second, func() bool {
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
 		snap := lc.Snapshot()
 		return snap.ProjectID == "" && snap.SessionID == "main" && len(snap.Messages) == 2
 	}, "switched to main")
