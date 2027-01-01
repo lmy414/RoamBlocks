@@ -1,8 +1,8 @@
 # Mio Windows 原生客户端
 
-`apps/desktop` 是 Mio Windows 原生前端的 Go 模块，主包为 `main`。界面全部由 MyGo Native UI 绘制，只使用本地模拟数据，不接入真实 Pi 会话、协调服务、模型、终端、文件或外部渠道。第一阶段公共模块与 18 页均已合入主线。第二阶段 Windows 本地完整交互原型共 30 项交付范围：#151 为本次文档交付（验收记录与试用指南），其余 29 项均已合入并完成模块技术实测，全部待站长试用验收。
+`apps/desktop` 是 Mio Windows 原生前端的 Go 模块，主包为 `main`。界面全部由 MyGo Native UI 绘制，支持通过环境变量或一键启动器接入本机 `services/mio` 独立服务（第三阶段真实模式），同时完整保留第一、第二阶段的本地模拟演示模式与 `-page` / `-capture` 回归。
 
-第二阶段范围、功能域、30 项交付核对、29 项已合入记录、试用入口、八条验收流程和未验证项见[Mio Windows 第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。面向站长的最短试用步骤见[试用指南](docs/试用指南.md)。桌面二期验收无需实际连接真实服务、运行时或后端。第一阶段逐页合并状态、入口、PR、应用模块说明、原生截图和验证边界见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)，其记录和未验收结论保持不变。
+第三阶段客户端接线范围、#208 至 #236 模块队列与截至 `8b54e21` 的合入状态见[Mio Windows 第三阶段验收清单](../../docs/Mio桌面端第三阶段验收清单.md)，启动、配置、授权与试用步骤见[第三阶段试用指南](docs/第三阶段试用指南.md)。第二阶段范围、30 项交付核对与八条验收流程见[Mio Windows 第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)，演示试用步骤见[试用指南](docs/试用指南.md)。第一阶段逐页合并状态、入口、PR、应用模块说明、原生截图和验证边界见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)。三个阶段均待站长试用验收。
 
 ## 编译
 
@@ -151,6 +151,14 @@ go mod verify
 | `page01.go` 至 `page18.go`、`pageNN_test.go`、`docs/NN.md` | 第一、第二阶段 18 页界面、页面测试和应用模块说明，逐页合并状态见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md) | #65 至 #82 |
 | `journey_test.go`：`TestJourney18PagesSameWindow` | 同一原生窗口连续走完 18 页和跨页状态回归 | #115 |
 | `docs/试用指南.md`、`docs/中文功能名.md` | 第二阶段分功能试用步骤和各模块说明，由[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)统一索引 | #127 至 #150 |
+| `internal/miosvc/`、`docs/Mio服务客户端.md` | 本机 `127.0.0.1` HTTP 契约/RPC 与 WebSocket 事件/流客户端 | #208 |
+| `live_client.go`、`live_chat.go`、`docs/实时主聊接入.md` | 真实模式主聊与专题、串行草稿、离线排队、恢复与事件补读去重 | #209 |
+| `appearance.go`、`docs/主题与显示偏好.md` | 启动、会话与各页统一明暗主题，`MIO_CLIENT_DIR/appearance.json` 隔离 | #210 |
+| `scripts/start-mio-desktop.cmd`、`scripts/mio-desktop-launcher.mjs`、`docs/一键启动与服务管理.md` | Windows 一键启动、自管或外接本机服务生命周期与凭据剥离 | #211 |
+| `shell.go`、`pane_resize_test.go`、`docs/右栏宽度调整.md` | 右侧工具栏分隔线拖动调宽（`280..720px`）与独立偏好保存 | #212 |
+| `live_projects.go`、`docs/实时项目与会话.md` | 第 12 页实时项目 Bot、多目录与能力授权、私人/项目会话路由 | #213 |
+| `gen_icon.go`、`rsrc_windows_*.syso`、`docs/应用图标.md` | Windows 可执行文件、任务栏与窗口多尺寸 Mio 应用图标 | #214 |
+| `docs/第三阶段试用指南.md` | 第三阶段一键启动、`MIO_PORT`/`MIO_TOKEN`、`MIO_CONFIG` 与试用流程 | #236 |
 | `go.mod`、`go.sum`、`docs/` | 模块声明、同仓 MyGo 替换、页面与公共说明 | #57 至 #82 |
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
