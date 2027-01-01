@@ -687,3 +687,253 @@ func TestLiveTasksWithRealNodeService(t *testing.T) {
 		return s.ActiveTask != nil && !s.ActiveTask.Paused
 	})
 }
+
+func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
+	a := NewApp()
+	ft := newFakeTaskTransport()
+	ev := "go test -count=1 ./..."
+	pass := "pass"
+	ft.tasks["task-acc"] = liveTask{
+		ID:        "task-acc",
+		ProjectID: "proj-alpha",
+		Revision:  1,
+		Title:     "验收任务",
+		Text:      "内容",
+		Criteria:  "条件",
+		SessionID: "exec-1",
+		Round:     1,
+		State:     "acceptance",
+		Verdict:   &pass,
+		Evidence:  &ev,
+	}
+
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+	lc.Refresh()
+	st := liveTasksFor(a)
+	st.OpenTask("proj-alpha", "task-acc")
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timeout waiting for %s; snap=%+v", desc, st.Snapshot())
+	}
+
+	waitUntil("task-acc loaded", func() bool {
+		return st.Snapshot().ActiveTask != nil && st.Snapshot().ActiveTask.ID == "task-acc"
+	})
+
+	// 1. Acceptance note must NOT leak into Reopen note after state becomes closed,
+	//    while failure preserves the typed acceptance note.
+	accTask := *st.Snapshot().ActiveTask
+	accSig := liveTaskActionNoteSig(a, accTask)
+	accSig.Set("已核对隔离样例和第二次独立审查记录")
+
+	ft.mu.Lock()
+	ft.failNext = errors.New("network timeout")
+	ft.mu.Unlock()
+	st.AcceptTask(accTask, accSig.Peek())
+	waitUntil("accept failed", func() bool {
+		return !st.Snapshot().OpInFlight && st.Snapshot().Error != ""
+	})
+	if got := liveTaskActionNoteSig(a, *st.Snapshot().ActiveTask).Peek(); got != "已核对隔离样例和第二次独立审查记录" {
+		t.Fatalf("expected acceptance note preserved on failure, got %q", got)
+	}
+
+	st.RetryPendingOp()
+	waitUntil("task closed", func() bool {
+		return st.Snapshot().ActiveTask != nil && st.Snapshot().ActiveTask.State == "closed"
+	})
+	closedTask := *st.Snapshot().ActiveTask
+	if got := liveTaskActionNoteSig(a, closedTask).Peek(); got != "" {
+		t.Fatalf("expected empty reopen note after acceptance->closed, got %q", got)
+	}
+
+	// 2. Edit form signals are isolated from New Assign form signals.
+	queuedTask := liveTask{
+		ID: "task-q", ProjectID: "proj-alpha", Revision: 1,
+		Title: "原委托标题", Text: "原内容", Criteria: "原条件", State: "queued", Round: 1,
+	}
+	editForm := liveTaskEditFormFor(a, queuedTask)
+	editForm.title.Set("修改后编辑标题")
+
+	// 3. New Assign form is isolated per project, preserves on failure, and resets write=false on success.
+	st.SetDetailMode("assign")
+	st.SetAssignProjectID("proj-alpha")
+	formAlpha := liveTaskAssignFormFor(a, "proj-alpha", st.Snapshot().AssignResetSeq, st.Snapshot().LastAssignedProj)
+	formAlpha.title.Set("新交办任务")
+	formAlpha.text.Set("委托内容")
+	formAlpha.criteria.Set("验收条件")
+	formAlpha.write.Set(true)
+
+	// Switching to proj-beta must NOT inherit proj-alpha's write=true or title.
+	formBeta := liveTaskAssignFormFor(a, "proj-beta", st.Snapshot().AssignResetSeq, st.Snapshot().LastAssignedProj)
+	if formBeta.write.Peek() || formBeta.title.Peek() != "" {
+		t.Fatalf("expected fresh assign form for proj-beta, got write=%v title=%q", formBeta.write.Peek(), formBeta.title.Peek())
+	}
+
+	// Fail assign -> inputs and write=true must remain preserved.
+	ft.mu.Lock()
+	ft.failNext = &miosvc.Error{Code: "FORBIDDEN", Message: "缺少授权"}
+	ft.mu.Unlock()
+	st.AssignTask("proj-alpha", formAlpha.title.Peek(), formAlpha.text.Peek(), formAlpha.criteria.Peek(), formAlpha.write.Peek())
+	waitUntil("assign failed", func() bool {
+		return !st.Snapshot().OpInFlight && st.Snapshot().Error != ""
+	})
+	if !formAlpha.write.Peek() || formAlpha.title.Peek() != "新交办任务" || st.Snapshot().AssignProjectID != "proj-alpha" {
+		t.Fatalf("expected assign inputs preserved on failure, got write=%v title=%q proj=%q",
+			formAlpha.write.Peek(), formAlpha.title.Peek(), st.Snapshot().AssignProjectID)
+	}
+
+	// Succeed assign -> form resets (write=false, title="") and AssignProjectID resets to lc.ProjectID().
+	st.AssignTask("proj-alpha", formAlpha.title.Peek(), formAlpha.text.Peek(), formAlpha.criteria.Peek(), formAlpha.write.Peek())
+	waitUntil("assign succeeded", func() bool {
+		return !st.Snapshot().OpInFlight && st.Snapshot().ActiveTask != nil && st.Snapshot().ActiveTask.ID == "task-1"
+	})
+	snapAfter := st.Snapshot()
+	formAlphaAfter := liveTaskAssignFormFor(a, "proj-alpha", snapAfter.AssignResetSeq, snapAfter.LastAssignedProj)
+	if formAlphaAfter.write.Peek() || formAlphaAfter.title.Peek() != "" {
+		t.Fatalf("expected assign form reset after success, got write=%v title=%q", formAlphaAfter.write.Peek(), formAlphaAfter.title.Peek())
+	}
+	if snapAfter.AssignProjectID != lc.ProjectID() {
+		t.Fatalf("expected AssignProjectID reset to %q, got %q", lc.ProjectID(), snapAfter.AssignProjectID)
+	}
+}
+
+type pagedBoardTransport struct {
+	*fakeTaskTransport
+	mu         sync.Mutex
+	boardCalls []map[string]any
+}
+
+func (p *pagedBoardTransport) Call(ctx context.Context, method, projectID string, params any, key string, out any) error {
+	if method == "task.board" {
+		raw, _ := json.Marshal(params)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		p.mu.Lock()
+		p.boardCalls = append(p.boardCalls, m)
+		p.mu.Unlock()
+
+		var resp map[string]any
+		if _, hasAfter := m["after"]; !hasAfter {
+			next := int64(2)
+			resp = map[string]any{
+				"items": []liveTask{
+					{ID: "t1", ProjectID: "proj-alpha", Title: "任务1", State: "queued", Round: 1},
+					{ID: "t2", ProjectID: "proj-alpha", Title: "任务2-旧", State: "running", Round: 1},
+				},
+				"next": next,
+			}
+		} else {
+			resp = map[string]any{
+				"items": []liveTask{
+					{ID: "t2", ProjectID: "proj-alpha", Title: "任务2-更新", State: "reviewReady", Round: 1},
+					{ID: "t3", ProjectID: "proj-alpha", Title: "任务3", State: "closed", Round: 1},
+				},
+				"next": nil,
+			}
+		}
+		b, _ := json.Marshal(resp)
+		return json.Unmarshal(b, out)
+	}
+	return p.fakeTaskTransport.Call(ctx, method, projectID, params, key, out)
+}
+
+func TestLiveTaskBoardPaginationAndDedup(t *testing.T) {
+	a := NewApp()
+	pt := &pagedBoardTransport{fakeTaskTransport: newFakeTaskTransport()}
+	lc := attachLiveClient(a, pt, t.TempDir())
+	defer lc.Close()
+	lc.Refresh()
+	st := liveTasksFor(a)
+
+	waitUntil := func(desc string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timeout waiting for %s; snap=%+v", desc, st.Snapshot())
+	}
+
+	waitUntil("first page loaded", func() bool {
+		s := st.Snapshot()
+		return len(s.Tasks) == 2 && s.BoardHasMore
+	})
+
+	st.LoadMoreBoard()
+	waitUntil("second page loaded", func() bool {
+		s := st.Snapshot()
+		return !s.LoadingMore && !s.BoardHasMore && len(s.Tasks) == 3
+	})
+
+	s := st.Snapshot()
+	if s.Tasks[1].Title != "任务2-更新" || s.Tasks[1].State != "reviewReady" {
+		t.Fatalf("expected deduplicated t2 updated in place, got %+v", s.Tasks[1])
+	}
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	if len(pt.boardCalls) < 2 || pt.boardCalls[1]["after"] != float64(2) {
+		t.Fatalf("expected second task.board call with after=2, got %+v", pt.boardCalls)
+	}
+}
+
+func TestLiveTaskNoCrossThreadUIUpdate(t *testing.T) {
+	a := NewApp()
+	ft := newFakeTaskTransport()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+
+	uiCh := make(chan func(), 64)
+	doneCh := make(chan struct{})
+	defer close(doneCh)
+	var postCount sync.Mutex
+	posted := 0
+	go func() {
+		for {
+			select {
+			case fn := <-uiCh:
+				fn()
+			case <-doneCh:
+				return
+			}
+		}
+	}()
+	lc.SetPostMain(func(fn func()) {
+		postCount.Lock()
+		posted++
+		postCount.Unlock()
+		select {
+		case uiCh <- fn:
+		case <-doneCh:
+		}
+	})
+
+	st := liveTasksFor(a)
+	lc.Refresh()
+	st.RefreshBoard()
+
+	dl := time.Now().Add(2 * time.Second)
+	for time.Now().Before(dl) {
+		if len(st.Snapshot().Projects) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	postCount.Lock()
+	n := posted
+	postCount.Unlock()
+	if n == 0 {
+		t.Fatal("expected UI updates to route through SetPostMain dispatcher")
+	}
+}

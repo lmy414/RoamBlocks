@@ -120,6 +120,8 @@ type livePendingTaskOp struct {
 type liveTaskSnapshot struct {
 	Projects         []liveTaskProject
 	Tasks            []liveTask
+	BoardHasMore     bool
+	LoadingMore      bool
 	ActiveTask       *liveTask
 	ActiveSteps      []liveTaskStep
 	ActiveProgress   *liveTaskProgress
@@ -128,6 +130,8 @@ type liveTaskSnapshot struct {
 	BoardPage        int
 	DetailMode       string // "detail" | "assign"
 	AssignProjectID  string
+	AssignResetSeq   uint64
+	LastAssignedProj string
 	LoadingBoard     bool
 	LoadingDetail    bool
 	OpInFlight       bool
@@ -145,6 +149,8 @@ type liveTaskStore struct {
 	unsub            func()
 	projects         []liveTaskProject
 	tasks            []liveTask
+	boardNext        *int64
+	loadingMore      bool
 	activeTask       *liveTask
 	activeSteps      []liveTaskStep
 	activeProgress   *liveTaskProgress
@@ -153,6 +159,8 @@ type liveTaskStore struct {
 	boardPage        int
 	detailMode       string
 	assignProjectID  string
+	assignResetSeq   uint64
+	lastAssignedProj string
 	loadingBoard     bool
 	loadingDetail    bool
 	opInFlight       bool
@@ -192,9 +200,16 @@ func (st *liveTaskStore) Watch() uint64 {
 }
 
 func (st *liveTaskStore) bump() {
-	if st != nil && st.rev != nil {
-		st.rev.Set(st.rev.Peek() + 1)
+	if st == nil || st.rev == nil {
+		return
 	}
+	if lc := liveFor(st.app); lc != nil {
+		lc.dispatchUI(func() {
+			st.rev.Set(st.rev.Peek() + 1)
+		})
+		return
+	}
+	st.rev.Set(st.rev.Peek() + 1)
 }
 
 func (st *liveTaskStore) ensureSubscribed() {
@@ -264,6 +279,8 @@ func (st *liveTaskStore) Snapshot() liveTaskSnapshot {
 	return liveTaskSnapshot{
 		Projects:         append([]liveTaskProject(nil), st.projects...),
 		Tasks:            append([]liveTask(nil), st.tasks...),
+		BoardHasMore:     st.boardNext != nil,
+		LoadingMore:      st.loadingMore,
 		ActiveTask:       activeCopy,
 		ActiveSteps:      append([]liveTaskStep(nil), st.activeSteps...),
 		ActiveProgress:   progCopy,
@@ -272,6 +289,8 @@ func (st *liveTaskStore) Snapshot() liveTaskSnapshot {
 		BoardPage:        st.boardPage,
 		DetailMode:       st.detailMode,
 		AssignProjectID:  st.assignProjectID,
+		AssignResetSeq:   st.assignResetSeq,
+		LastAssignedProj: st.lastAssignedProj,
 		LoadingBoard:     st.loadingBoard,
 		LoadingDetail:    st.loadingDetail,
 		OpInFlight:       st.opInFlight,
@@ -342,7 +361,7 @@ func (st *liveTaskStore) RefreshBoard() {
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
 				st.projects = res.Items
-				if st.assignProjectID == "" {
+				if st.assignProjectID == "" && st.assignResetSeq == 0 {
 					if curProj := lc.ProjectID(); curProj != "" {
 						st.assignProjectID = curProj
 					} else {
@@ -367,14 +386,85 @@ func (st *liveTaskStore) RefreshBoard() {
 			return
 		}
 		st.loadingBoard = false
+		st.loadingMore = false
 		if err != nil {
 			st.lastError = formatLiveError(err)
 		} else {
 			var res struct {
 				Items []liveTask `json:"items"`
+				Next  *int64     `json:"next"`
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
-				st.tasks = res.Items
+				st.tasks = mergeDedupTasks(nil, res.Items)
+				st.boardNext = res.Next
+			}
+		}
+		st.mu.Unlock()
+		st.bump()
+	})
+}
+
+func mergeDedupTasks(existing, incoming []liveTask) []liveTask {
+	out := make([]liveTask, 0, len(existing)+len(incoming))
+	idxByID := make(map[string]int, len(existing)+len(incoming))
+	for _, t := range existing {
+		if t.ID == "" {
+			continue
+		}
+		if idx, ok := idxByID[t.ID]; ok {
+			out[idx] = t
+			continue
+		}
+		idxByID[t.ID] = len(out)
+		out = append(out, t)
+	}
+	for _, t := range incoming {
+		if t.ID == "" {
+			continue
+		}
+		if idx, ok := idxByID[t.ID]; ok {
+			out[idx] = t
+			continue
+		}
+		idxByID[t.ID] = len(out)
+		out = append(out, t)
+	}
+	return out
+}
+
+func (st *liveTaskStore) LoadMoreBoard() {
+	lc := liveFor(st.app)
+	if lc == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.boardNext == nil || st.loadingMore || st.loadingBoard {
+		st.mu.Unlock()
+		return
+	}
+	gen := st.boardGen
+	after := *st.boardNext
+	st.loadingMore = true
+	st.mu.Unlock()
+	st.bump()
+
+	lc.Call("task.board", "", map[string]any{"limit": 100, "after": after}, "", func(raw json.RawMessage, err error) {
+		st.mu.Lock()
+		if gen != st.boardGen {
+			st.mu.Unlock()
+			return
+		}
+		st.loadingMore = false
+		if err != nil {
+			st.lastError = formatLiveError(err)
+		} else {
+			var res struct {
+				Items []liveTask `json:"items"`
+				Next  *int64     `json:"next"`
+			}
+			if uErr := json.Unmarshal(raw, &res); uErr == nil {
+				st.tasks = mergeDedupTasks(st.tasks, res.Items)
+				st.boardNext = res.Next
 			}
 		}
 		st.mu.Unlock()
@@ -537,6 +627,11 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 		if uErr := json.Unmarshal(raw, &t); uErr == nil && t.ID != "" {
 			st.activeTask = &t
 			st.detailMode = "detail"
+		}
+		if op.Method == "task.assign" {
+			st.assignResetSeq++
+			st.lastAssignedProj = op.ProjectID
+			st.assignProjectID = lc.ProjectID()
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -945,6 +1040,15 @@ func liveBoardPanelDraw(a *App) {
 							})
 						})
 					}
+					if snap.BoardHasMore {
+						ui.Button("加载更多").Disabled(snap.LoadingMore).Style(s.Of(
+							s.Width(s.Fill), s.Padding(8, 12), s.Radius(kitRadiusInner),
+							s.Background(p.Elevated), s.TextColor(p.Ink),
+							s.BorderWidth(1), s.BorderColor(p.Line),
+							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+							s.Cursor(s.CursorPointer),
+						)).OnClick(st.LoadMoreBoard)
+					}
 				})
 			})
 		})
@@ -1170,9 +1274,89 @@ func liveBoardPageDraw(a *App) {
 					s.Background(c.Elevated), s.TextColor(c.Ink),
 					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 				)).OnClick(func() { st.SetBoardPage(cur + 1) })
+				if snap.BoardHasMore {
+					ui.Button("加载更多").Disabled(snap.LoadingMore).Style(s.Of(
+						s.Padding(4, 10), s.Radius(kitRadiusInner),
+						s.Background(c.Elevated), s.TextColor(c.Ink),
+						s.BorderWidth(1), s.BorderColor(c.Line),
+						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+						s.Cursor(s.CursorPointer),
+					)).OnClick(st.LoadMoreBoard)
+				}
 			})
 		})
 	})
+}
+
+type liveTaskFormSignals struct {
+	title    *ui.Signal[string]
+	text     *ui.Signal[string]
+	criteria *ui.Signal[string]
+	write    *ui.Signal[bool]
+	open     *ui.Signal[bool]
+}
+
+func liveTaskAssignFormFor(a *App, projectID string, resetSeq uint64, lastAssignedProj string) *liveTaskFormSignals {
+	forms := a.Local("live.task.assignForms", func() any {
+		return map[string]*liveTaskFormSignals{}
+	}).(map[string]*liveTaskFormSignals)
+	lastReset := a.Local("live.task.assignResetSeq", func() any {
+		return ui.NewSignal(uint64(0))
+	}).(*ui.Signal[uint64])
+	if resetSeq > lastReset.Peek() {
+		lastReset.Set(resetSeq)
+		if f, ok := forms[lastAssignedProj]; ok && f != nil {
+			f.title.Set("")
+			f.text.Set("")
+			f.criteria.Set("")
+			f.write.Set(false)
+		}
+	}
+	key := strings.TrimSpace(projectID)
+	f, ok := forms[key]
+	if !ok || f == nil {
+		f = &liveTaskFormSignals{
+			title:    ui.NewSignal(""),
+			text:     ui.NewSignal(""),
+			criteria: ui.NewSignal(""),
+			write:    ui.NewSignal(false),
+			open:     ui.NewSignal(false),
+		}
+		forms[key] = f
+	}
+	return f
+}
+
+func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
+	notes := a.Local("live.task.notes", func() any {
+		return map[string]*ui.Signal[string]{}
+	}).(map[string]*ui.Signal[string])
+	key := fmt.Sprintf("%s|%s|%d", t.ID, t.State, t.Round)
+	sig, ok := notes[key]
+	if !ok || sig == nil {
+		sig = ui.NewSignal("")
+		notes[key] = sig
+	}
+	return sig
+}
+
+func liveTaskEditFormFor(a *App, t liveTask) *liveTaskFormSignals {
+	edits := a.Local("live.task.editForms", func() any {
+		return map[string]*liveTaskFormSignals{}
+	}).(map[string]*liveTaskFormSignals)
+	key := fmt.Sprintf("%s|%d", t.ID, t.Revision)
+	f, ok := edits[key]
+	if !ok || f == nil {
+		f = &liveTaskFormSignals{
+			title:    ui.NewSignal(t.Title),
+			text:     ui.NewSignal(t.Text),
+			criteria: ui.NewSignal(t.Criteria),
+			write:    ui.NewSignal(t.Write),
+			open:     ui.NewSignal(false),
+		}
+		edits[key] = f
+	}
+	return f
 }
 
 func liveTaskPageDraw(a *App) {
@@ -1182,13 +1366,6 @@ func liveTaskPageDraw(a *App) {
 		return
 	}
 	c := palette(false)
-
-	titleSig := a.Local("live.task.title", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
-	textSig := a.Local("live.task.text", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
-	criteriaSig := a.Local("live.task.criteria", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
-	writeSig := a.Local("live.task.write", func() any { return ui.NewSignal(false) }).(*ui.Signal[bool])
-	actionNoteSig := a.Local("live.task.note", func() any { return ui.NewSignal("") }).(*ui.Signal[string])
-	editOpenSig := a.Local("live.task.editOpen", func() any { return ui.NewSignal(false) }).(*ui.Signal[bool])
 
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Card),
@@ -1276,10 +1453,14 @@ func liveTaskPageDraw(a *App) {
 					}
 
 					if snap.DetailMode == "assign" || snap.ActiveTask == nil {
-						liveTaskAssignView(a, lc, st, c, snap, titleSig, textSig, criteriaSig, writeSig)
+						form := liveTaskAssignFormFor(a, snap.AssignProjectID, snap.AssignResetSeq, snap.LastAssignedProj)
+						liveTaskAssignView(a, lc, st, c, snap, form.title, form.text, form.criteria, form.write)
 						return
 					}
-					liveTaskDetailView(a, lc, st, c, snap, *snap.ActiveTask, actionNoteSig, editOpenSig, titleSig, textSig, criteriaSig)
+					t := *snap.ActiveTask
+					actionNoteSig := liveTaskActionNoteSig(a, t)
+					editForm := liveTaskEditFormFor(a, t)
+					liveTaskDetailView(a, lc, st, c, snap, t, actionNoteSig, editForm.open, editForm.title, editForm.text, editForm.criteria)
 				})
 			})
 		})
