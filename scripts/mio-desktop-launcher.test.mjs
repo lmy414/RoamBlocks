@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -415,4 +417,136 @@ test("正常启动交接 Pi 独立数据、浏览器和终端，样例不启动�
 	);
 	assert.equal(piStarted, 1);
 	assert.equal(closed, 1);
+});
+
+test("安装启动退出码取决于桌面和托管进程是否安全退出", async (t) => {
+	for (const { name, serviceTail, desktopCode, piFails, expected, message } of [
+		{ name: "正常关停保留成功", desktopCode: 0, expected: 0 },
+		{
+			name: "服务拒绝关闭使成功退出变为失败",
+			serviceTail: 'throw Error("合成异常细节");',
+			desktopCode: 0,
+			expected: 1,
+			message: /数据服务关闭失败/,
+		},
+		{
+			name: "服务关闭超时使成功退出变为失败",
+			serviceTail: "await new Promise(() => {});",
+			desktopCode: 0,
+			expected: 1,
+			message: /数据服务关闭超时/,
+		},
+		{ name: "Pi 拒绝关闭同样禁止切版", desktopCode: 0, piFails: true, expected: 1, message: /专用 Pi 关闭失败/ },
+		{
+			name: "清理失败不掩盖桌面的非零码",
+			serviceTail: 'throw Error("合成异常细节");',
+			desktopCode: 2,
+			expected: 2,
+			message: /数据服务关闭失败/,
+		},
+	]) {
+		await t.test(name, async (t) => {
+			const rootDir = makeTempDir("mio-launch-exit-");
+			t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+			const serviceDir = path.join(rootDir, "services", "mio");
+			mkdirSync(serviceDir, { recursive: true });
+			writeFileSync(path.join(rootDir, "mio-desktop.exe"), "stub");
+			const { entry, stateFile } = createMockServiceModule(serviceDir, { available: true });
+			writeFileSync(
+				path.join(serviceDir, "configured.mjs"),
+				readFileSync(entry, "utf8").replace(
+					"JSON.stringify({ started: true, closed: true, port }));",
+					`JSON.stringify({ started: true, closed: true, port }));
+			${serviceTail ?? ""}`,
+				),
+			);
+			const lock = path.join(rootDir, "Mio", "service-pi-v1", "launcher.lock.json");
+			const errors = [];
+			let piClosed = 0;
+			let serviceClosedBeforePi = false;
+			let lockHeldDuringPiClose = false;
+			let killed = false;
+			const code = await runLauncher([], {
+				rootDir,
+				env: { LOCALAPPDATA: rootDir, MIO_DESKTOP_INSTALL_ROOT: rootDir, MIO_DESKTOP_START_ID: "fixture-start" },
+				skipSignals: true,
+				serviceCloseTimeoutMs: message?.test("数据服务关闭超时") ? 150 : undefined,
+				log() {},
+				error: (line) => errors.push(line),
+				async startPi() {
+					return {
+						async close() {
+							piClosed++;
+							lockHeldDuringPiClose = existsSync(lock);
+							serviceClosedBeforePi = JSON.parse(readFileSync(stateFile, "utf8")).closed;
+							if (piFails) throw new Error("合成异常细节");
+						},
+					};
+				},
+				spawn() {
+					return {
+						once(event, callback) {
+							if (event === "exit") queueMicrotask(() => callback(desktopCode));
+						},
+						kill() {
+							killed = true;
+						},
+					};
+				},
+			});
+			assert.equal(code, expected);
+			assert.equal(piClosed, 1);
+			assert.equal(serviceClosedBeforePi, true);
+			assert.equal(lockHeldDuringPiClose, true);
+			assert.equal(existsSync(lock), false);
+			assert.equal(killed, false);
+			if (message) {
+				assert.equal(errors.length, 1);
+				assert.match(errors[0], message);
+				assert.doesNotMatch(errors[0], /合成异常细节/);
+			} else assert.deepEqual(errors, []);
+		});
+	}
+});
+
+test("安装器可从 Node 进程退出码识别服务关闭失败", { timeout: 15_000 }, async (t) => {
+	const dir = makeTempDir("mio-launch-exit-code-");
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const { entry } = createMockServiceModule(dir);
+	const service = readFileSync(entry, "utf8").replace(
+		"JSON.stringify({ started: true, closed: true, port }));",
+		'JSON.stringify({ started: true, closed: true, port }));\nthrow Error("合成异常细节");',
+	);
+	writeFileSync(entry, service);
+	const launcher = path.join(import.meta.dirname, "mio-desktop-launcher.mjs");
+	const dataDir = path.join(dir, "data");
+	const child = spawn(
+		process.execPath,
+		[
+			launcher,
+			"--desktop",
+			process.execPath,
+			"--service-entry",
+			entry,
+			"--data-dir",
+			dataDir,
+			"--client-dir",
+			path.join(dir, "client"),
+			"--",
+			"-e",
+			"process.exit(0)",
+		],
+		{
+			env: { SystemRoot: process.env.SystemRoot, MIO_DESKTOP_INSTALL_ROOT: dir, MIO_DESKTOP_START_ID: "fixture-start" },
+			windowsHide: true,
+			stdio: ["ignore", "ignore", "pipe"],
+			signal: t.signal,
+		},
+	);
+	let stderr = "";
+	child.stderr.setEncoding("utf8").on("data", (line) => (stderr += line));
+	assert.deepEqual(await once(child, "close"), [1, null]);
+	assert.match(stderr, /数据服务关闭失败，不能安全切换版本/);
+	assert.doesNotMatch(stderr, /合成异常细节/);
+	assert.equal(existsSync(path.join(dataDir, "launcher.lock.json")), false);
 });

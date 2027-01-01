@@ -13,6 +13,7 @@ import { canonicalPath } from "./mio-pi-models.mjs";
 
 const LOCK_FILE = "launcher.lock.json";
 const TOKEN_RE = /^[\w-]{32,128}$/;
+const SERVICE_CLOSE_TIMEOUT_MS = 12_000;
 
 export function resolveRootDir(metaUrl = import.meta.url) {
 	const dir = path.dirname(fileURLToPath(metaUrl));
@@ -273,6 +274,26 @@ function validateConfigFile(configFile) {
 	}
 }
 
+// A clean desktop exit only permits an update if the owned service also acknowledges shutdown.
+async function closeOwnedService(service, timeoutMs, errorLog) {
+	const timer = new AbortController();
+	try {
+		const closed = await Promise.race([
+			Promise.resolve()
+				.then(() => service.close())
+				.then(() => true),
+			delay(timeoutMs, false, { signal: timer.signal }),
+		]);
+		if (closed) return true;
+		errorLog("Mio 数据服务关闭超时，不能安全切换版本");
+	} catch {
+		errorLog("Mio 数据服务关闭失败，不能安全切换版本");
+	} finally {
+		timer.abort();
+	}
+	return false;
+}
+
 export async function runLauncher(argv = process.argv.slice(2), io = {}) {
 	const log = io.log || ((msg) => console.log(msg));
 	const errorLog = io.error || ((msg) => console.error(msg));
@@ -312,6 +333,8 @@ export async function runLauncher(argv = process.argv.slice(2), io = {}) {
 	if (!existsSync(paths.desktopExe)) throw new Error("找不到桌面客户端程序");
 	mkdirSync(paths.clientDir, { recursive: true });
 	let port, token, lockPath, service, pi, child;
+	let exitCode = 1;
+	let clean = true;
 	const controller = new AbortController();
 	const onSignal = () => {
 		controller.abort();
@@ -403,24 +426,36 @@ export async function runLauncher(argv = process.argv.slice(2), io = {}) {
 			stdio: "inherit",
 			windowsHide: false,
 		});
-		const code = await new Promise((resolve, reject) => {
+		exitCode = await new Promise((resolve, reject) => {
 			child.once("error", reject);
 			child.once("exit", (exitCode, signal) => resolve(signal ? 1 : (exitCode ?? 1)));
 		});
-		return controller.signal.aborted ? 130 : code;
 	} catch (err) {
-		if (controller.signal.aborted) return 130;
-		errorLog("Mio 启动未完成");
-		throw err;
+		if (!controller.signal.aborted) {
+			errorLog("Mio 启动未完成");
+			throw err;
+		}
 	} finally {
-		if (service) await Promise.race([service.close().catch(() => {}), delay(12000, undefined, { ref: false })]);
 		try {
-			await pi?.close();
+			if (service)
+				clean = await closeOwnedService(service, io.serviceCloseTimeoutMs ?? SERVICE_CLOSE_TIMEOUT_MS, errorLog);
 		} finally {
-			releaseLock(lockPath);
-			if (!io.skipSignals) for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, onSignal);
+			try {
+				await pi?.close();
+			} catch {
+				clean = false;
+				errorLog("Mio 专用 Pi 关闭失败，不能安全切换版本");
+			} finally {
+				try {
+					releaseLock(lockPath);
+				} finally {
+					if (!io.skipSignals) for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, onSignal);
+				}
+			}
 		}
 	}
+	if (controller.signal.aborted) return 130;
+	return !clean && exitCode === 0 ? 1 : exitCode;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
