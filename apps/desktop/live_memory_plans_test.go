@@ -47,13 +47,12 @@ func startIsolatedMioNodeFor219(t *testing.T) (port int, token string, cleanup f
 	if _, err := os.Stat(cliPath); err != nil {
 		t.Skipf("services/mio/cli.mjs not found: %v", err)
 	}
-	wsPath := filepath.Join("..", "..", "services", "mio", "node_modules", "ws")
-	if _, err := os.Stat(wsPath); err != nil {
-		t.Skipf("services/mio/node_modules/ws not installed in worktree: %v", err)
-	}
 	nodeBin := "node"
 	if _, err := exec.LookPath(nodeBin); err != nil {
 		t.Skipf("node not found in PATH: %v", err)
+	}
+	if err := exec.Command(nodeBin, "-e", "require.resolve('ws')").Run(); err != nil {
+		t.Skipf("ws module not resolvable via NODE_PATH or local node_modules: %v", err)
 	}
 
 	raw := make([]byte, 24)
@@ -514,6 +513,14 @@ func (f *fake219Transport) Call(_ context.Context, method, _ string, params any,
 		return encode(map[string]any{"items": hist, "next": nil})
 	case "plan.list":
 		return encode(map[string]any{"items": f.plans, "next": nil})
+	case "plan.get":
+		id := fmt.Sprint(p["id"])
+		for _, pl := range f.plans {
+			if pl.ID == id {
+				return encode(pl)
+			}
+		}
+		return &miosvc.Error{Code: "NOT_FOUND", Message: "未找到计划"}
 	case "plan.create":
 		f.nextID++
 		id := fmt.Sprintf("plan_new_%d", f.nextID)
@@ -666,6 +673,88 @@ func TestLiveMemoryAndPlanBehavioralFlow(t *testing.T) {
 	}
 }
 
+func TestLiveMessageActionAndPlanGetStaleGuard(t *testing.T) {
+	ft := &fake219Transport{
+		sessions: []liveSession{
+			{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
+		},
+		plans: []livePlanRecord{
+			{ID: "plan_a", Text: "计划 A", At: time.Now().Add(time.Hour).UnixMilli(), Action: "reminder", SessionID: "main", State: "active", Revision: 1},
+			{ID: "plan_b", Text: "计划 B", At: time.Now().Add(2 * time.Hour).UnixMilli(), Action: "reminder", SessionID: "main", State: "active", Revision: 3},
+		},
+		eventCh: make(chan json.RawMessage, 8),
+	}
+	a := NewApp()
+	lc := attachLiveClient(a, ft, t.TempDir())
+	defer lc.Close()
+
+	// Seed a real message in liveClient and verify chat row renders "提出记忆候选" and clicking opens Page 13 dialog without deadlock.
+	lc.mu.Lock()
+	lc.messages = []liveMessage{
+		{ID: "msg_chat_9", SessionID: "main", Role: "owner", Text: "发布前务必核对版本与来源", State: "completed", Revision: 1},
+	}
+	lc.mu.Unlock()
+
+	a.GoTo(1)
+	chatTester := ui.NewTester(a.View, 1280, 800)
+	if _, ok := chatTester.Find("提出记忆候选"); !ok {
+		chatTester.Close()
+		t.Fatalf("expected live chat message row to render 提出记忆候选 action")
+	}
+	chatTester.Click("提出记忆候选")
+	if a.Page() != 13 {
+		chatTester.Close()
+		t.Fatalf("expected clicking 提出记忆候选 to navigate to page 13, got %d", a.Page())
+	}
+	st := liveMemoryPlanStoreFor(a)
+	if !st.proposeOpen.Peek() || st.proposeMsgID != "msg_chat_9" || st.proposeText.Peek() != "发布前务必核对版本与来源" {
+		chatTester.Close()
+		t.Fatalf("expected propose dialog open with message source and text, got open=%v id=%q text=%q", st.proposeOpen.Peek(), st.proposeMsgID, st.proposeText.Peek())
+	}
+	st.proposeOpen.Set(false)
+	st.Close()
+	_ = lc.Close()
+	chatTester.Close()
+
+	// Verify plan.get updates latest record and stale planSelectGen guards late responses on a fresh App without a closed Tester.
+	a2 := NewApp()
+	lc2 := attachLiveClient(a2, ft, t.TempDir())
+	defer lc2.Close()
+	st2 := liveMemoryPlanStoreFor(a2)
+	st2.ensureLoaded()
+	waitUntil219(t, 2*time.Second, func() bool {
+		st2.mu.Lock()
+		defer st2.mu.Unlock()
+		return len(st2.plans) == 2
+	}, "plans loaded")
+
+	ft.mu.Lock()
+	ft.plans[1].Text = "计划 B（服务端最新）"
+	ft.plans[1].Revision = 4
+	ft.mu.Unlock()
+
+	st2.selectPlan("plan_b")
+	waitUntil219(t, 2*time.Second, func() bool {
+		st2.mu.Lock()
+		defer st2.mu.Unlock()
+		for _, p := range st2.plans {
+			if p.ID == "plan_b" && p.Revision == 4 && p.Text == "计划 B（服务端最新）" {
+				return true
+			}
+		}
+		return false
+	}, "plan.get refreshed selected plan")
+
+	// Rapidly switch to plan_a and verify selectedPlanID stays plan_a.
+	st2.selectPlan("plan_a")
+	st2.mu.Lock()
+	sel := st2.selectedPlanID
+	st2.mu.Unlock()
+	if sel != "plan_a" {
+		t.Fatalf("expected selectedPlanID=plan_a, got %q", sel)
+	}
+}
+
 func TestLiveMemoryAndPlansRenderAndCapture(t *testing.T) {
 	srcID := "msg_1"
 	iv := int64(3600000)
@@ -702,37 +791,40 @@ func TestLiveMemoryAndPlansRenderAndCapture(t *testing.T) {
 	// Render Page 13 (1440x900)
 	a.GoTo(13)
 	t13 := ui.NewTester(a.View, 1440, 900)
-	defer t13.Close()
 	for _, want := range []string{"记忆中心", "构建前静态检查", "前往来源会话"} {
 		if _, ok := t13.Find(want); !ok {
+			t13.Close()
 			t.Fatalf("expected live page 13 to render %q", want)
 		}
 	}
+	t13.Close()
 
 	// Render Page 6 (1440x900)
 	a.GoTo(6)
 	t6 := ui.NewTester(a.View, 1440, 900)
-	defer t6.Close()
 	for _, want := range []string{"定时计划", "每日构建与门禁巡检", "打开指定回传会话"} {
 		if _, ok := t6.Find(want); !ok {
+			t6.Close()
 			t.Fatalf("expected live page 6 to render %q", want)
 		}
 	}
+	t6.Close()
 
 	// Narrow 390x480 check on Page 13 & Page 6
 	a.GoTo(13)
 	tNarrow := ui.NewTester(a.View, 390, 480)
-	defer tNarrow.Close()
 	if _, ok := tNarrow.Find("记忆中心"); !ok {
+		tNarrow.Close()
 		t.Fatalf("expected narrow live page 13 to render")
 	}
+	tNarrow.Close()
 
 	// Capture screenshot when requested or to docs/images/desktop/issue-219.png
 	if out := os.Getenv("MIO_CAPTURE_219"); out != "" {
 		a.GoTo(13)
 		tCap := ui.NewTester(a.View, 1440, 900)
-		defer tCap.Close()
 		img := tCap.Image()
+		tCap.Close()
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			t.Fatalf("mkdir capture dir: %v", err)
 		}

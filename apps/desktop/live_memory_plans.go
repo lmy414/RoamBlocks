@@ -15,6 +15,25 @@ import (
 func init() {
 	registerLivePage(13, liveMemoryPageDraw)
 	registerLivePage(6, livePlansPageDraw)
+	registerLiveMessageAction(func(a *App, lc *liveClient, light bool, p Colors, m liveMessage) {
+		if m.Hidden || strings.TrimSpace(m.Text) == "" {
+			return
+		}
+		liveInlineAction(p, "提出记忆候选", func() {
+			projID := ""
+			if m.ProjectID != nil {
+				projID = *m.ProjectID
+			} else if lc != nil {
+				projID = lc.ProjectID()
+			}
+			sessID := m.SessionID
+			if sessID == "" && lc != nil {
+				sessID = lc.SessionID()
+			}
+			liveMemoryProposeFromMessage(a, projID, sessID, m.ID, m.Text)
+			a.GoTo(13)
+		})
+	})
 }
 
 const (
@@ -137,6 +156,7 @@ type liveMemoryPlanStore struct {
 	planErr         string
 	planNotice      string
 	selectedPlanID  string
+	planSelectGen   uint64
 	planRuns        []livePlanRunRecord
 	planRunsLoading bool
 	planRunsErr     string
@@ -221,6 +241,12 @@ func (st *liveMemoryPlanStore) bump() {
 	if st == nil || st.rev == nil {
 		return
 	}
+	st.mu.Lock()
+	closed := st.closed
+	st.mu.Unlock()
+	if closed {
+		return
+	}
 	st.rev.Set(st.rev.Peek() + 1)
 }
 
@@ -261,6 +287,7 @@ func (st *liveMemoryPlanStore) setScope(projectID string) {
 	st.memForgetArmedID = ""
 	st.memMergeTargetID = ""
 	st.selectedPlanID = ""
+	st.planSelectGen++
 	st.planRuns = nil
 	st.planCancelArmID = ""
 	st.mu.Unlock()
@@ -338,6 +365,7 @@ func (st *liveMemoryPlanStore) handleEvent(raw json.RawMessage) {
 	case strings.HasPrefix(ev.Type, "plan.") || strings.HasPrefix(ev.Type, "planRun."):
 		st.loadPlans()
 		if selPlan != "" {
+			st.loadPlanDetail(selPlan)
 			st.loadPlanRuns(selPlan)
 		}
 	}
@@ -418,16 +446,21 @@ func (st *liveMemoryPlanStore) loadMemories() {
 		} else if sel == nil {
 			st.selectedMemID = ""
 		}
-		if sel != nil {
-			st.memEditTitle.Set(sel.Title)
-			st.memEditText.Set(sel.Text)
-		}
 		selID := st.selectedMemID
-		var srcID string
-		if sel != nil && sel.Source != nil {
-			srcID = *sel.Source
+		var selTitle, selText, srcID string
+		hasSel := sel != nil
+		if hasSel {
+			selTitle = sel.Title
+			selText = sel.Text
+			if sel.Source != nil {
+				srcID = *sel.Source
+			}
 		}
 		st.mu.Unlock()
+		if hasSel {
+			st.memEditTitle.Set(selTitle)
+			st.memEditText.Set(selText)
+		}
 		st.bump()
 		if selID != "" {
 			st.loadMemoryHistory(selID)
@@ -445,14 +478,14 @@ func (st *liveMemoryPlanStore) selectMemory(m liveMemoryRecord) {
 	st.memMergeTargetID = ""
 	st.memSourceMsg = nil
 	st.memSourceErr = ""
-	st.memEditTitle.Set(m.Title)
-	st.memEditText.Set(m.Text)
 	proj := st.scopeProjectID
 	var srcID string
 	if m.Source != nil {
 		srcID = *m.Source
 	}
 	st.mu.Unlock()
+	st.memEditTitle.Set(m.Title)
+	st.memEditText.Set(m.Text)
 	st.bump()
 	st.loadMemoryHistory(m.ID)
 	if srcID != "" {
@@ -621,11 +654,11 @@ func liveMemoryProposeFromMessage(a *App, projectID, sessionID, messageID, defau
 	if len([]rune(title)) > 24 {
 		title = string([]rune(title)[:24])
 	}
+	st.mu.Unlock()
 	st.proposeTitle.Set(title)
 	st.proposeText.Set(trimmed)
 	st.proposeConfirm.Set(false)
 	st.proposeOpen.Set(true)
-	st.mu.Unlock()
 	st.bump()
 	st.loadProposeMessages(sessionID)
 }
@@ -709,13 +742,13 @@ func (st *liveMemoryPlanStore) submitPropose() {
 		if json.Unmarshal(raw, &created) == nil && created.ID != "" {
 			st.selectedMemID = created.ID
 		}
-		st.proposeOpen.Set(false)
 		if confirm {
 			st.memNotice = "已直接录入并确认记忆"
 		} else {
 			st.memNotice = "已从消息提出记忆候选"
 		}
 		st.mu.Unlock()
+		st.proposeOpen.Set(false)
 		st.bump()
 		st.loadMemories()
 	})
@@ -763,11 +796,13 @@ func (st *liveMemoryPlanStore) loadPlans() {
 			} else {
 				st.selectedPlanID = ""
 			}
+			st.planSelectGen++
 		}
 		selID := st.selectedPlanID
 		st.mu.Unlock()
 		st.bump()
 		if selID != "" {
+			st.loadPlanDetail(selID)
 			st.loadPlanRuns(selID)
 		}
 	})
@@ -776,15 +811,57 @@ func (st *liveMemoryPlanStore) loadPlans() {
 func (st *liveMemoryPlanStore) selectPlan(planID string) {
 	st.mu.Lock()
 	st.selectedPlanID = planID
+	st.planSelectGen++
+	st.planRuns = nil
 	st.planCancelArmID = ""
 	st.mu.Unlock()
 	st.bump()
+	st.loadPlanDetail(planID)
 	st.loadPlanRuns(planID)
 }
 
-func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
-	proj := st.scope()
+func (st *liveMemoryPlanStore) loadPlanDetail(planID string) {
+	if planID == "" {
+		return
+	}
 	st.mu.Lock()
+	proj := st.scopeProjectID
+	gen := st.planSelectGen
+	st.mu.Unlock()
+
+	st.lc.Call("plan.get", proj, map[string]any{"id": planID}, "", func(raw json.RawMessage, err error) {
+		if err != nil {
+			return
+		}
+		var latest livePlanRecord
+		if json.Unmarshal(raw, &latest) != nil || latest.ID == "" {
+			return
+		}
+		st.mu.Lock()
+		if st.scopeProjectID != proj || st.selectedPlanID != planID || st.planSelectGen != gen {
+			st.mu.Unlock()
+			return
+		}
+		replaced := false
+		for i := range st.plans {
+			if st.plans[i].ID == latest.ID {
+				st.plans[i] = latest
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			st.plans = append([]livePlanRecord{latest}, st.plans...)
+		}
+		st.mu.Unlock()
+		st.bump()
+	})
+}
+
+func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
+	st.mu.Lock()
+	proj := st.scopeProjectID
+	gen := st.planSelectGen
 	st.planRunsLoading = true
 	st.planRunsErr = ""
 	st.mu.Unlock()
@@ -792,7 +869,7 @@ func (st *liveMemoryPlanStore) loadPlanRuns(planID string) {
 
 	st.lc.Call("plan.runs", proj, map[string]any{"id": planID, "limit": 100}, "", func(raw json.RawMessage, err error) {
 		st.mu.Lock()
-		if st.scopeProjectID != proj || st.selectedPlanID != planID {
+		if st.scopeProjectID != proj || st.selectedPlanID != planID || st.planSelectGen != gen {
 			st.mu.Unlock()
 			return
 		}
@@ -817,10 +894,6 @@ func (st *liveMemoryPlanStore) openPlanCreateModal() {
 	st.planModalMode = "create"
 	st.planEditID = ""
 	st.planEditRev = 0
-	st.planFormText.Set("")
-	st.planFormAt.Set(time.Now().Add(10 * time.Minute).Format("2006-01-02 15:04"))
-	st.planFormInterval.Set("")
-	st.planFormActionIdx.Set(0)
 	st.planFormSessionID = ""
 	for _, sess := range st.sessions {
 		if !sess.Archived {
@@ -833,8 +906,12 @@ func (st *liveMemoryPlanStore) openPlanCreateModal() {
 	}
 	st.planFormErr = ""
 	st.planFormBusy = false
-	st.planModalOpen.Set(true)
 	st.mu.Unlock()
+	st.planFormText.Set("")
+	st.planFormAt.Set(time.Now().Add(10 * time.Minute).Format("2006-01-02 15:04"))
+	st.planFormInterval.Set("")
+	st.planFormActionIdx.Set(0)
+	st.planModalOpen.Set(true)
 	st.bump()
 }
 
@@ -843,7 +920,6 @@ func (st *liveMemoryPlanStore) openPlanEditModal(p livePlanRecord, mode string) 
 	st.planModalMode = mode
 	st.planEditID = p.ID
 	st.planEditRev = p.Revision
-	st.planFormText.Set(p.Text)
 	targetAt := p.At
 	if mode == "once" {
 		if p.Override != nil {
@@ -852,22 +928,23 @@ func (st *liveMemoryPlanStore) openPlanEditModal(p livePlanRecord, mode string) 
 			targetAt = *p.NextAt
 		}
 	}
-	st.planFormAt.Set(time.UnixMilli(targetAt).Local().Format("2006-01-02 15:04"))
+	intervalStr := ""
 	if p.IntervalMs != nil && *p.IntervalMs > 0 {
-		st.planFormInterval.Set(strconv.FormatInt(*p.IntervalMs/60000, 10))
-	} else {
-		st.planFormInterval.Set("")
+		intervalStr = strconv.FormatInt(*p.IntervalMs/60000, 10)
 	}
+	actionIdx := 0
 	if p.Action == "agent" {
-		st.planFormActionIdx.Set(1)
-	} else {
-		st.planFormActionIdx.Set(0)
+		actionIdx = 1
 	}
 	st.planFormSessionID = p.SessionID
 	st.planFormErr = ""
 	st.planFormBusy = false
-	st.planModalOpen.Set(true)
 	st.mu.Unlock()
+	st.planFormText.Set(p.Text)
+	st.planFormAt.Set(time.UnixMilli(targetAt).Local().Format("2006-01-02 15:04"))
+	st.planFormInterval.Set(intervalStr)
+	st.planFormActionIdx.Set(actionIdx)
+	st.planModalOpen.Set(true)
 	st.bump()
 }
 
@@ -985,10 +1062,11 @@ func (st *liveMemoryPlanStore) submitPlanModal() {
 		var saved livePlanRecord
 		if json.Unmarshal(raw, &saved) == nil && saved.ID != "" {
 			st.selectedPlanID = saved.ID
+			st.planSelectGen++
 		}
-		st.planModalOpen.Set(false)
 		st.planNotice = "计划已保存"
 		st.mu.Unlock()
+		st.planModalOpen.Set(false)
 		st.bump()
 		st.loadPlans()
 	})
@@ -1072,7 +1150,8 @@ func liveMemoryPageDraw(a *App) {
 		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
 		s.Background(p.Card), s.Font(kitFontSans),
 	)).Children(func() {
-		ui.Watch(st.rev.Get, func(_, _ uint64) {
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
 			liveMemoryPageBody(a, st, p)
 		})
 	})
@@ -1436,7 +1515,8 @@ func liveMemoryProposeDialog(st *liveMemoryPlanStore, p Colors) {
 			s.Font(kitFontSans),
 		).Children(func() {
 			kitTitle(false, "从真实消息提出记忆候选")
-			ui.Watch(st.rev.Get, func(_, _ uint64) {
+			ui.Dynamic(func() {
+				_ = st.rev.Get()
 				st.mu.Lock()
 				sessions := append([]liveSession(nil), st.sessions...)
 				sessID := st.proposeSessionID
@@ -1483,6 +1563,7 @@ func liveMemoryProposeDialog(st *liveMemoryPlanStore, p Colors) {
 								liveScopeChip(p, fmt.Sprintf("[%s] %s", msg.Role, preview), msg.ID == msgID, func() {
 									st.mu.Lock()
 									st.proposeMsgID = msg.ID
+									st.mu.Unlock()
 									if strings.TrimSpace(st.proposeText.Peek()) == "" {
 										st.proposeText.Set(msg.Text)
 									}
@@ -1493,7 +1574,6 @@ func liveMemoryProposeDialog(st *liveMemoryPlanStore, p Colors) {
 										}
 										st.proposeTitle.Set(t)
 									}
-									st.mu.Unlock()
 									st.bump()
 								})
 							}
@@ -1538,7 +1618,8 @@ func livePlansPageDraw(a *App) {
 		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
 		s.Background(p.Card), s.Font(kitFontSans),
 	)).Children(func() {
-		ui.Watch(st.rev.Get, func(_, _ uint64) {
+		ui.Dynamic(func() {
+			_ = st.rev.Get()
 			livePlansPageBody(a, st, p)
 		})
 	})
@@ -1750,7 +1831,8 @@ func livePlanModalDialog(st *liveMemoryPlanStore, p Colors) {
 			s.Background(p.Card), s.BorderWidth(1), s.BorderColor(p.Strong),
 			s.Font(kitFontSans),
 		).Children(func() {
-			ui.Watch(st.rev.Get, func(_, _ uint64) {
+			ui.Dynamic(func() {
+				_ = st.rev.Get()
 				st.mu.Lock()
 				mode := st.planModalMode
 				sessions := append([]liveSession(nil), st.sessions...)

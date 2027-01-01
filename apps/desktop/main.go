@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/lmy414/RoamBlocks/apps/desktop/internal/miosvc"
 )
 
 const (
@@ -89,8 +91,31 @@ func run(args []string, stderr io.Writer) error {
 	}
 	a := NewApp()
 	if o.capture != "" {
+		applySampleAppearance(a)
 		a.startAt(o.page)
 		return captureApp(a, o.width, o.height, o.capture)
+	}
+	if !o.pageSet && !shellIsTestBinary() {
+		if cfg, liveEnabled, liveErr := liveModeEnv(); liveEnabled {
+			if liveErr != nil {
+				return liveErr
+			}
+			client, err := miosvc.New(cfg.Port, cfg.Token)
+			if err != nil {
+				return err
+			}
+			if err := attachClientAppearance(a, cfg.ClientDir); err != nil {
+				fmt.Fprintln(stderr, "mio: appearance:", err)
+			}
+			lc := attachLiveClient(a, client, cfg.ClientDir)
+			lc.Refresh()
+			return runWindow(a, o)
+		}
+	}
+	if clientDir := strings.TrimSpace(os.Getenv("MIO_CLIENT_DIR")); clientDir != "" {
+		if err := attachClientAppearance(a, clientDir); err != nil {
+			fmt.Fprintln(stderr, "mio: appearance:", err)
+		}
 	}
 	restored := false
 	if path := workspaceDataPath(args); path != "" {
@@ -107,6 +132,9 @@ func run(args []string, stderr io.Writer) error {
 		// existing sample page entry.
 		openRestoredWorkspacePage(a)
 	} else {
+		if o.pageSet {
+			applySampleAppearance(a)
+		}
 		a.startAt(o.page)
 	}
 	return runWindow(a, o)
@@ -120,6 +148,11 @@ func runWindow(a *App, o desktopOptions) error {
 	flushed := false
 	flush := func() {
 		if flushed {
+			return
+		}
+		if lc := liveFor(a); lc != nil {
+			_ = lc.Close()
+			flushed = true
 			return
 		}
 		if err := flushWorkspaceOnExit(a); err != nil {
@@ -139,7 +172,9 @@ func runWindow(a *App, o desktopOptions) error {
 			MinHeight: 480,
 			StateKey:  windowStateKey(o),
 			Content: ui.View(func() {
-				if st := workspaceStoreIfPresent(a); st != nil {
+				if lc := liveFor(a); lc != nil {
+					lc.SetPostMain(ui.Current().Post)
+				} else if st := workspaceStoreIfPresent(a); st != nil {
 					st.setMainPost(ui.Current().Post)
 				}
 				a.View()

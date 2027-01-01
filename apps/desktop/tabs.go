@@ -265,7 +265,17 @@ func tabsTitleNow(a *App, sessionID, fallback string) string {
 // session's design page without resetting its remembered right-pane tool or
 // draft (#127). Switching back to a session therefore restores its tool.
 func tabsActivate(a *App, sessionID string) {
-	if a == nil || a.Demo() == nil || a.Demo().Session(sessionID) == nil {
+	if a == nil {
+		return
+	}
+	if lc := liveFor(a); lc != nil {
+		if sessionID == SessionMioMain || sessionID == liveDefaultSession {
+			lc.OpenSession("", liveDefaultSession)
+			a.GoTo(1)
+		}
+		return
+	}
+	if a.Demo() == nil || a.Demo().Session(sessionID) == nil {
 		return
 	}
 	workspaceOpenSession(a, sessionID)
@@ -322,6 +332,13 @@ func init() {
 // page and the tab state signals in a Dynamic so closing a tab or arriving
 // at a closed tab's page (sidebar, Ctrl+K, tool tab) updates the strip.
 func tabsTopChrome(a *App) {
+	if lc := liveFor(a); lc != nil {
+		ui.Dynamic(func() {
+			_ = lc.Watch()
+			tabsDrawLiveTop(a, a.Page(), lc)
+		})
+		return
+	}
 	sessionManageDialogs(a)
 	ui.DynamicOn(func() string {
 		page := a.Page()
@@ -372,6 +389,74 @@ func tabsToolsChrome(a *App) {
 
 // ---------------------------------------------------------------------------
 // Main-card header
+
+func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
+	light := page == 1
+	p := palette(light)
+	size := ui.Current().Size()
+	narrow := func() bool { return size.Get().Width <= tabsNarrowMax }
+	snap := lc.Snapshot()
+
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+		s.Padding(8, 12), s.MinWidth(0),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	)).Children(func() {
+		ui.Show(narrow, func() {
+			tabsMenuButton(a, p)
+		})
+		ui.Show(func() bool { return !narrow() }, func() {
+			ui.Row().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				s.Grow(1), s.MinWidth(0),
+			)).Children(func() {
+				tabsHomeTab(a, p, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession)
+				if snap.ProjectID != "" || (snap.SessionID != "" && snap.SessionID != liveDefaultSession) {
+					tabsTabSeparator(p)
+					activeTitle := liveActiveSessionTitle(snap)
+					ui.Row().Style(tabsTabPillStyle(p, page == 1, false)).
+						Role(ui.RoleTab).Label(activeTitle).Checked(page == 1).Focusable().
+						OnClick(func() { a.GoTo(1) }).
+						Children(func() {
+							ui.Text(activeTitle).Style(
+								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+								s.FontWeight(s.Medium), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"),
+							)
+						})
+				}
+			})
+		})
+
+		ui.Row().Style(s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
+		)).Children(func() {
+			statusLabel := "未连接"
+			statusCol := kitToneColor(light, kitToneErr)
+			if snap.Status.Connected && snap.Status.Available {
+				statusLabel = "已连接"
+				statusCol = kitToneColor(light, kitToneLive)
+			} else if snap.Status.Connected {
+				statusLabel = "运行时未连接"
+				statusCol = kitToneColor(light, kitToneWarn)
+			}
+			ui.Row().Style(s.Of(
+				s.Padding(4, 10), s.Radius(kitRadiusPill), s.Background(p.Elevated),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+			)).Children(func() {
+				ui.Box().Style(s.Of(
+					s.Width(6), s.Height(6), s.Radius(kitRadiusPill), s.Background(statusCol),
+				))
+				ui.Text(statusLabel).Style(
+					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
+				)
+			})
+			ui.Show(func() bool { return !narrow() && a.HasPanel() }, func() {
+				tabsPaneToggle(a, p)
+			})
+		})
+	})
+}
 
 func tabsDrawTop(a *App, page int, st *tabsState) {
 	light := page == 1
@@ -774,6 +859,32 @@ func tabsPaneToggle(a *App, p Colors) {
 func tabsDrawTools(a *App, page int) {
 	light := page == 1
 	p := palette(light)
+	if lc := liveFor(a); lc != nil {
+		ui.Dynamic(func() {
+			_ = lc.Watch()
+			active := lc.ActivePanelTab()
+			ui.Row().Style(s.Of(
+				s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(2),
+				s.Padding(8, 10), s.MinWidth(0),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+			)).Children(func() {
+				ui.Row().Style(s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(1),
+					s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+				)).Role(ui.RoleTabList).Label("Bot 面板").Children(func() {
+					for _, spec := range tabsToolSpecs {
+						spec := spec
+						tabsToolTabWith(p, spec, active == spec.pane, func() {
+							lc.SetActivePanelTab(spec.pane)
+						})
+					}
+				})
+				tabsPaneClose(a, p)
+			})
+		})
+		return
+	}
 	active := workspaceActiveToolNow(a, page)
 
 	ui.Row().Style(s.Of(
@@ -798,6 +909,10 @@ func tabsDrawTools(a *App, page int) {
 // tabsToolTab is one .rp-tab: 30px high, 9px corners, 3px gap, 12px medium
 // text with a 12px Kubai Line icon.
 func tabsToolTab(a *App, p Colors, spec tabsToolSpec, active bool) {
+	tabsToolTabWith(p, spec, active, func() { tabsOpenTool(a, spec.pane) })
+}
+
+func tabsToolTabWith(p Colors, spec tabsToolSpec, active bool, onClick func()) {
 	bg := s.Transparent
 	fg := p.Subtle
 	hoverBg := p.Hover()
@@ -819,7 +934,7 @@ func tabsToolTab(a *App, p Colors, spec tabsToolSpec, active bool) {
 		s.Cursor(s.CursorPointer), tabsHoverMotion,
 		s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
 	)).Role(ui.RoleTab).Label(spec.label).Checked(active).Focusable().
-		OnClick(func() { tabsOpenTool(a, spec.pane) })
+		OnClick(onClick)
 	el.Children(func() {
 		icon(spec.icon, 12, iconCol)
 		ui.Text(spec.label).Style(s.NoWrap(true), s.MaxLines(1))

@@ -685,6 +685,15 @@ func shortcutRunCommand(a *App, id string) {
 	if a == nil {
 		return
 	}
+	if liveFor(a) != nil {
+		switch id {
+		case "cmd:new-bot":
+			a.GoTo(12)
+		case "cmd:settings":
+			a.GoTo(7)
+		}
+		return
+	}
 	if cmd, ok := commandByID(id); ok && cmd.Run != nil {
 		cmd.Run(a)
 	}
@@ -694,6 +703,13 @@ func shortcutRunCommand(a *App, id string) {
 // 草稿；若全宽安全终端正打开则先收起。
 func shortcutToggleBrowser(a *App) {
 	if a == nil {
+		return
+	}
+	if lc := liveFor(a); lc != nil {
+		lc.SetActivePanelTab(PaneBrowser)
+		if a.HasPanel() && !a.PanelOpen() {
+			a.TogglePanel()
+		}
 		return
 	}
 	if st := p09StateOf(a); st != nil && st.expanded != nil && st.expanded.Peek() {
