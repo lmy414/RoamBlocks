@@ -887,9 +887,10 @@ func viewportTermSize(width, height float32) (int, int) {
 	if width <= 0 || height <= 0 {
 		return liveTermDefaultCols, liveTermDefaultRows
 	}
-	cols := int(math.Floor(float64(width-28) / 7.2))
+	// Reserve the left padding and a matching gutter for the scrollbar.
+	cols := int(math.Floor(float64(width-28) / float64(kitFont(12)*0.6)))
 	rows := int(math.Floor(float64(height-32) / p09LineHeight))
-	return clampTermSize(cols, rows)
+	return clampTermSize(max(1, cols), max(1, rows))
 }
 
 func (st *liveTerminalState) scheduleResizeColsRows(cols, rows int) {
@@ -905,25 +906,31 @@ func (st *liveTerminalState) scheduleResizeColsRows(cols, rows int) {
 	}
 	st.lastViewportCols = cols
 	st.lastViewportRows = rows
+	if st.resizeTimer != nil {
+		st.resizeTimer.Stop()
+		st.resizeTimer = nil
+	}
 	sess := st.activeSessionLocked()
 	projID := st.selectedProjID
-	if sess == nil || projID == "" || sess.info.Status != "running" {
-		st.mu.Unlock()
-		return
-	}
-	if sess.info.Cols == cols && sess.info.Rows == rows {
+	if sess == nil || projID == "" || sess.info.Status != "running" || (sess.info.Cols == cols && sess.info.Rows == rows) {
 		st.mu.Unlock()
 		return
 	}
 	termID := sess.info.ID
-	if st.resizeTimer != nil {
-		st.resizeTimer.Stop()
-	}
-	st.resizeTimer = time.AfterFunc(liveTermResizeDelay, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(liveTermResizeDelay, func() {
 		st.lc.dispatchUI(func() {
-			st.sendResize(projID, termID, cols, rows)
+			st.mu.Lock()
+			// The pointer may have returned to the original width, or the
+			// active terminal may have changed while the timer was queued.
+			current := st.resizeTimer == timer && st.activeID == termID && st.selectedProjID == projID
+			st.mu.Unlock()
+			if current {
+				st.sendResize(projID, termID, cols, rows)
+			}
 		})
 	})
+	st.resizeTimer = timer
 	st.mu.Unlock()
 }
 
@@ -1680,23 +1687,35 @@ func liveTermScreen(st *liveTerminalState, p Colors, blink *ui.Animated, full bo
 	if full {
 		el.AutoFocus()
 	}
-	winSize := ui.Current().Size()
-	ui.Watch(func() [2]int {
-		sz := winSize.Get()
-		w := float32(328)
-		if full {
-			w = sz.Width - 2*kitInsetGap - 2
-		} else if sz.Width <= shellNarrowMax {
-			w = sz.Width * 0.84
-			if w > shellDrawerMaxW {
-				w = shellDrawerMaxW
-			}
+	winSize, viewport := ui.Current().Size(), el.Size()
+	type termLayout struct {
+		cols, rows               int
+		projectID, termID        string
+		appliedCols, appliedRows int
+		running                  bool
+	}
+	ui.Watch(func() termLayout {
+		if st.expanded.Get() != full || (!full && st.app.EffectivePaneWidth(winSize.Get().Width) == 0) {
+			return termLayout{}
 		}
-		h := sz.Height - 2*kitInsetGap - tabsHeaderH - 40 - 32 - 32
-		cols, rows := viewportTermSize(w, h)
-		return [2]int{cols, rows}
-	}, func(_, cur [2]int) {
-		st.scheduleResizeColsRows(cur[0], cur[1])
+		sz := viewport.Get()
+		if sz.Width <= 0 || sz.Height <= 0 {
+			return termLayout{} // wait for the native element's first layout
+		}
+		cols, rows := viewportTermSize(sz.Width, sz.Height)
+		_ = st.rev.Get()
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		layout := termLayout{cols: cols, rows: rows, projectID: st.selectedProjID, termID: st.activeID}
+		if sess := st.activeSessionLocked(); sess != nil {
+			layout.appliedCols, layout.appliedRows = sess.info.Cols, sess.info.Rows
+			layout.running = sess.info.Status == "running"
+		}
+		return layout
+	}, func(cur, _ termLayout) {
+		if cur.cols > 0 {
+			st.scheduleResizeColsRows(cur.cols, cur.rows)
+		}
 	})
 	el.Children(func() {
 		ui.Dynamic(func() {

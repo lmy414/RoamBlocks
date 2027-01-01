@@ -201,13 +201,7 @@ func drawMobileToolSheet(a *App, st *shellState, page int, th shellColors, size 
 			return shellNarrowToolEntryText(spec)
 		})
 		panel.Style(s.Of(
-			s.Width(func() float32 {
-				w := size.Get().Width * 0.84
-				if w > shellDrawerMaxW {
-					w = shellDrawerMaxW
-				}
-				return w
-			}),
+			s.Width(func() float32 { return shellToolSheetWidth(size.Get().Width) }),
 			s.Height(s.Fill), s.Direction(s.Vertical), s.Overflow(s.Clip),
 			s.Background(p.Card), s.Radius(0),
 			s.Shadow(s.BoxShadow{X: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.4)}),
