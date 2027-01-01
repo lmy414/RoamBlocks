@@ -57,9 +57,21 @@ export function validateAttachments(items) {
 	}
 }
 
-export async function connect(options) {
+export function connect(options) {
+	return openConnection(options);
+}
+
+// Only the desktop launcher uses a freshly redeemed owner sign-in on its own isolated Pi.
+export function connectOwnedPi(options) {
+	return openConnection(options, true);
+}
+
+async function openConnection(options, discoverOwner = false) {
 	const { api, server, sessions, files } = await loadPi(options.piRoot);
 	const { origin } = options;
+	const within = (ms) => options.signal
+		? AbortSignal.any([options.signal, AbortSignal.timeout(ms)])
+		: AbortSignal.timeout(ms);
 	const token = options.token ?? process.env.MIO_PI_TOKEN;
 	const key = options.key ?? process.env.MIO_BRIDGE_KEY;
 	if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) || !token || !key || key.length < 32)
@@ -77,10 +89,10 @@ export async function connect(options) {
 		await client.close(api.BACKGROUND_CONTEXT).catch(() => {});
 	};
 	try {
-		const opened = once(socket, "open", { signal: AbortSignal.timeout(12000) });
+		const opened = once(socket, "open", { signal: within(12000) });
 		client.connect(api.webSocketLink(socket), { principal: { kind: "server" } }, api.BACKGROUND_CONTEXT);
 		await opened;
-		await client.load([], api.withAbortSignal(AbortSignal.timeout(10000), api.BACKGROUND_CONTEXT));
+		await client.load([], api.withAbortSignal(within(10000), api.BACKGROUND_CONTEXT));
 		const delegate = api.plugin("dev.roamblocks.bridge").remote("bridge", {
 			version: 1,
 			params: {},
@@ -103,9 +115,14 @@ export async function connect(options) {
 				const ref = await ctx.get(delegate, {}, { readyTimeout: 4000 });
 				return ref.invoke({ key, op, body }, ctx);
 			});
-		const probe = await invoke("probe", {}, AbortSignal.timeout(6000));
-		if (probe.owner !== options.owner || !probe.machine || !Array.isArray(probe.offers))
+		const refresh = async () => {
+			const probe = await invoke("probe", {}, within(6000));
+			if (typeof probe.owner !== "string" || !probe.owner || (!discoverOwner && probe.owner !== options.owner) ||
+			!probe.machine || !Array.isArray(probe.offers))
 			throw Error("Pi 身份不符");
+			return probe;
+		};
+		const probe = await refresh();
 		async function conversation(session, signal, fn) {
 			return root(signal, async (ctx) => {
 				const feed = await ctx.get(sessions.AgentConversation, {
@@ -144,6 +161,7 @@ export async function connect(options) {
 		}
 		return {
 			probe,
+			refresh,
 			invoke,
 			close,
 			available: () => socket.readyState === 1,

@@ -17,11 +17,11 @@ import (
 )
 
 type testInstallation struct {
-	root, repo, business string
-	paths                Paths
-	pub                  ed25519.PublicKey
-	secret               ed25519.PrivateKey
-	m                    *Manager
+	root, legacyQueue, managedData string
+	paths                          Paths
+	pub                            ed25519.PublicKey
+	secret                         ed25519.PrivateKey
+	m                              *Manager
 }
 
 func writeFixture(t *testing.T, p, text string) {
@@ -31,6 +31,20 @@ func writeFixture(t *testing.T, p, text string) {
 	}
 	if err := os.WriteFile(p, []byte(text), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+const queuedTrialMessage = `{"id":"legacy-fixture","status":"queued","text":"synthetic trial message"}`
+
+func (x testInstallation) checkLegacyQueue(t *testing.T) {
+	t.Helper()
+	contents, err := os.ReadFile(x.legacyQueue)
+	if err != nil || string(contents) != queuedTrialMessage {
+		t.Fatalf("旧版排队消息被修改：%v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(x.legacyQueue))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("旧档目录发生变化：%v", err)
 	}
 }
 
@@ -49,8 +63,9 @@ func newTestInstallation(t *testing.T) testInstallation {
 	if paths.PiModels != model || filepath.Base(paths.Source) != "latest" {
 		t.Fatal("unexpected recorded paths")
 	}
-	business := filepath.Join(base, "Mio", "service-data", "records.json")
-	writeFixture(t, business, "existing session")
+	legacy := filepath.Join(base, "Mio", "service-data", "queue-fixture.json")
+	managed := filepath.Join(base, "Mio", "service-pi-v1")
+	writeFixture(t, legacy, queuedTrialMessage)
 	pub, secret := fixtureKey(t)
 	r, a := fixtureRelease(t, "1.0.0", secret)
 	root := filepath.Join(base, "Programs", "Mio")
@@ -64,7 +79,12 @@ func newTestInstallation(t *testing.T) testInstallation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testInstallation{root, repo, business, paths, pub, secret, m}
+	x := testInstallation{root, legacy, managed, paths, pub, secret, m}
+	x.checkLegacyQueue(t)
+	if _, err = os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("安装器不应创建、迁移或打开业务档案：%v", err)
+	}
+	return x
 }
 
 func (x testInstallation) publish(t *testing.T, v string) Release {
@@ -84,8 +104,8 @@ func (x testInstallation) publish(t *testing.T, v string) Release {
 }
 
 type testChild struct {
-	done        chan error
-	id, version string
+	done                 chan error
+	id, version, dataDir string
 }
 
 func (c testChild) PID() int    { return os.Getpid() }
@@ -121,13 +141,20 @@ func (x testInstallation) run(t *testing.T, budget time.Duration) (chan testChil
 			if !strings.HasPrefix(dir, x.root+string(filepath.Separator)) {
 				return nil, ErrInstall
 			}
-			id := ""
+			var id, dataDir string
 			for _, v := range env {
-				if k, val, _ := strings.Cut(v, "="); k == StartIDEnv {
+				k, val, _ := strings.Cut(v, "=")
+				switch strings.ToUpper(k) {
+				case StartIDEnv:
 					id = val
+				case "MIO_DATA_DIR":
+					if dataDir != "" {
+						return nil, errors.New("重复的服务数据目录变量")
+					}
+					dataDir = val
 				}
 			}
-			c := testChild{make(chan error, 1), id, strings.Split(filepath.Base(dir), "-")[0]}
+			c := testChild{make(chan error, 1), id, strings.Split(filepath.Base(dir), "-")[0], dataDir}
 			mu.Lock()
 			active = c.done
 			mu.Unlock()
@@ -164,6 +191,13 @@ func (x testInstallation) next(t *testing.T, launch <-chan testChild, want strin
 	if child.version != want {
 		t.Fatalf("started %s, expected %s", child.version, want)
 	}
+	if child.dataDir != x.managedData {
+		t.Fatalf("版本 %s 未使用独立托管档案 service-pi-v1", want)
+	}
+	if _, err := os.Stat(filepath.Join(child.dataDir, filepath.Base(x.legacyQueue))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("版本 %s 看到了旧档的排队消息：%v", want, err)
+	}
+	x.checkLegacyQueue(t)
 	m, err := readManager(x.root, child.id, x.pub)
 	if err != nil {
 		t.Fatal(err)
@@ -211,9 +245,21 @@ func queue(t *testing.T, m *Manager, expected string) *Prepared {
 
 func TestInstallSwitchAndExplicitRollback(t *testing.T) {
 	x := newTestInstallation(t)
+	// An inherited override pointing at trial data cannot redirect the stable launcher.
+	t.Setenv("MIO_DATA_DIR", filepath.Dir(x.legacyQueue))
 	x.publish(t, "1.1.0")
 	launches, done := x.run(t, startBudget)
 	old, child := x.next(t, launches, "1.0.0")
+	const sessionName = "session-fixture.json"
+	const session = "session created on the managed data path"
+	writeFixture(t, filepath.Join(child.dataDir, sessionName), session)
+	checkSession := func(launched testChild) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(launched.dataDir, sessionName))
+		if err != nil || string(got) != session {
+			t.Fatalf("版本 %s 没有接续同一份新档：%v", launched.version, err)
+		}
+	}
 	r, err := old.Check(t.Context())
 	if err != nil || r == nil {
 		t.Fatalf("check: %v", err)
@@ -245,6 +291,7 @@ func TestInstallSwitchAndExplicitRollback(t *testing.T) {
 	checkStatus(t, old, "1.0.0", "", "")
 	child.done <- nil
 	now, updated := x.next(t, launches, "1.1.0")
+	checkSession(updated)
 	if err = now.ConfirmStart(); err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +304,7 @@ func TestInstallSwitchAndExplicitRollback(t *testing.T) {
 	}
 	updated.done <- nil
 	m, rolled := x.next(t, launches, "1.0.0")
+	checkSession(rolled)
 	if err = m.ConfirmStart(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +327,9 @@ func TestInstallSwitchAndExplicitRollback(t *testing.T) {
 	if err = Uninstall(x.root, x.pub, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{x.business, x.paths.PiModels, filepath.Join(x.paths.Source, ArchiveName), foreign, changed} {
+	x.checkLegacyQueue(t)
+	checkSession(rolled)
+	for _, p := range []string{x.paths.PiModels, filepath.Join(x.paths.Source, ArchiveName), foreign, changed} {
 		if _, e := os.Stat(p); e != nil {
 			t.Fatal("卸载删除了用户文件", e)
 		}
