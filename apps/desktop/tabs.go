@@ -861,8 +861,7 @@ func tabsDrawTools(a *App, page int) {
 	p := palette(light)
 	if lc := liveFor(a); lc != nil {
 		ui.Dynamic(func() {
-			_ = lc.Watch()
-			active := lc.ActivePanelTab()
+			active := lc.WatchPanelTab()
 			ui.Row().Style(s.Of(
 				s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(2),

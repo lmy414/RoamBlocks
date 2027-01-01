@@ -1112,12 +1112,9 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 			if shellPageHasTools(page) {
 				// #62 draws the 52px tools row; the body and selected tab
 				// follow the current session's tool and rerender only when
-				// that tool or the active session identity changes (#127/#133).
+				// that tool or the active session identity changes (#127/#133/#243).
 				ui.DynamicOn(func() string {
-					workspaceWatch(a)
-					_ = a.DemoVersion().Get()
-					tool := workspaceActiveToolNow(a, page)
-					return workspaceCurrentSessionID(a) + "|" + tool
+					return shellRightPaneKey(a, page)
 				}, func(string) {
 					if tools := shellToolsFn(); tools != nil {
 						tools(a)
@@ -1133,6 +1130,30 @@ func drawPaneCard(a *App, st *shellState, page int, th shellColors, size ui.Read
 			}
 		})
 	})
+}
+
+// shellRightPaneKey returns the dependency key for the right-pane tools header
+// and body. In live mode it tracks only the active project/session scope and
+// active panel tab so unrelated lc.bumpUI refreshes (such as draft receipts)
+// do not rebuild the panel or drop button press/focus.
+func shellRightPaneKey(a *App, page int) string {
+	if lc := liveFor(a); lc != nil {
+		return lc.WatchScope() + "|" + lc.WatchPanelTab()
+	}
+	workspaceWatch(a)
+	_ = a.DemoVersion().Get()
+	tool := workspaceActiveToolNow(a, page)
+	return workspaceCurrentSessionID(a) + "|" + tool
+}
+
+// shellNarrowWatchTool subscribes the calling binding to active tool changes
+// for the narrow drawer entry and sheet label in both live and demo modes.
+func shellNarrowWatchTool(a *App) {
+	if lc := liveFor(a); lc != nil {
+		_ = lc.WatchPanelTab()
+		return
+	}
+	workspaceWatch(a)
 }
 
 // drawMobileShell is the <= 768px layout: the main card fills the window, the
