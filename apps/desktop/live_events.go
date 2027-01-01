@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -40,19 +39,20 @@ type liveEventProject struct {
 }
 
 type liveWatchNode struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"projectId"`
-	Revision  int64  `json:"revision"`
-	CreatedAt int64  `json:"createdAt"`
-	UpdatedAt int64  `json:"updatedAt"`
-	Name      string `json:"name"`
-	Channel   string `json:"channel"`
-	Enabled   bool   `json:"enabled"`
-	Action    string `json:"action"`
-	Criteria  string `json:"criteria"`
-	Reply     bool   `json:"reply"`
-	LastAt    *int64 `json:"lastAt"`
-	Count     int64  `json:"count"`
+	LocalCollection bool   `json:"localCollection"`
+	ID              string `json:"id"`
+	ProjectID       string `json:"projectId"`
+	Revision        int64  `json:"revision"`
+	CreatedAt       int64  `json:"createdAt"`
+	UpdatedAt       int64  `json:"updatedAt"`
+	Name            string `json:"name"`
+	Channel         string `json:"channel"`
+	Enabled         bool   `json:"enabled"`
+	Action          string `json:"action"`
+	Criteria        string `json:"criteria"`
+	Reply           bool   `json:"reply"`
+	LastAt          *int64 `json:"lastAt"`
+	Count           int64  `json:"count"`
 }
 
 type liveWatchSignal struct {
@@ -139,15 +139,16 @@ type liveEventsState struct {
 
 	rev *ui.Signal[uint64]
 
-	loading      bool
-	busy         bool
-	errMsg       string
-	noticeMsg    string
-	loadedOnce   bool
-	loadSeq      uint64
-	selectedProj string
-	filterNodeID string
-	filterTaskID string
+	localAvailable bool
+	loading        bool
+	busy           bool
+	errMsg         string
+	noticeMsg      string
+	loadedOnce     bool
+	loadSeq        uint64
+	selectedProj   string
+	filterNodeID   string
+	filterTaskID   string
 
 	projects   []liveEventProject
 	nodes      []liveWatchNode
@@ -163,12 +164,10 @@ type liveEventsState struct {
 	nodeDlgEditRev  int64
 	nodeDlgName     *ui.Signal[string]
 	nodeDlgChannel  *ui.Signal[string]
-	nodeDlgAction   *ui.Signal[string]
 	nodeDlgCriteria *ui.Signal[string]
 	nodeDlgEnabled  *ui.Signal[bool]
-	nodeDlgReply    *ui.Signal[bool]
 
-	// 录入测试反馈事件弹层
+	// 录入反馈事件弹层
 	ingestOpen    *ui.Signal[bool]
 	ingestTried   *ui.Signal[bool]
 	ingestNodeID  *ui.Signal[string]
@@ -189,10 +188,8 @@ func liveEventsStateOf(a *App, lc *liveClient) *liveEventsState {
 			nodeDlgTried:    ui.NewSignal(false),
 			nodeDlgName:     ui.NewSignal(""),
 			nodeDlgChannel:  ui.NewSignal("feedback"),
-			nodeDlgAction:   ui.NewSignal("collect"),
 			nodeDlgCriteria: ui.NewSignal(""),
-			nodeDlgEnabled:  ui.NewSignal(true),
-			nodeDlgReply:    ui.NewSignal(false),
+			nodeDlgEnabled:  ui.NewSignal(false),
 			ingestOpen:      ui.NewSignal(false),
 			ingestTried:     ui.NewSignal(false),
 			ingestNodeID:    ui.NewSignal(""),
@@ -234,9 +231,36 @@ func (st *liveEventsState) hasPerm(perm string) bool {
 	return false
 }
 
-func (st *liveEventsState) watchAuthorized() bool {
+func (st *liveEventsState) canManageNodes() bool {
 	p := st.project()
-	return p != nil && p.State == "active" && p.Loops.Collection && st.hasPerm("watch")
+	return !st.loading && !st.busy && p != nil && p.State == "active" && st.localAvailable
+}
+
+func (st *liveEventsState) canIngest(n liveWatchNode) bool {
+	p := st.project()
+	return p != nil && p.State == "active" && n.ProjectID == p.ID && n.Enabled &&
+		(n.Channel == "feedback" || n.Channel == "manual") && n.Action == "collect" && !n.Reply &&
+		n.LocalCollection && st.localAvailable
+}
+
+func (st *liveEventsState) canRecordFeedback() bool {
+	if st.loading || st.busy {
+		return false
+	}
+	for _, n := range st.nodes {
+		if st.canIngest(n) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *liveEventsState) clearProjectData() {
+	st.localAvailable = false
+	st.filterNodeID, st.filterTaskID = "", ""
+	st.nodes, st.signals, st.sources, st.deliveries, st.tasks = nil, nil, nil, nil, nil
+	st.nodeDlgOpen.Set(false)
+	st.ingestOpen.Set(false)
 }
 
 func (st *liveEventsState) deliverAuthorized() bool {
@@ -273,13 +297,19 @@ func (st *liveEventsState) loadProjects(preserveProject bool) {
 		return
 	}
 	st.loadedOnce = true
+	st.loadSeq++
+	seq := st.loadSeq
 	st.loading = true
 	st.errMsg = ""
 	st.bump()
 
 	st.lc.Call("project.list", "", map[string]any{"limit": 50}, "", func(raw json.RawMessage, err error) {
+		if seq != st.loadSeq {
+			return
+		}
 		if err != nil {
 			st.loading = false
+			st.localAvailable = false
 			st.errMsg = formatLiveError(err)
 			st.bump()
 			return
@@ -289,18 +319,16 @@ func (st *liveEventsState) loadProjects(preserveProject bool) {
 		}
 		if err := json.Unmarshal(raw, &res); err != nil {
 			st.loading = false
+			st.localAvailable = false
 			st.errMsg = "解析项目列表失败：" + err.Error()
 			st.bump()
 			return
 		}
+		oldProject := st.selectedProj
 		st.projects = res.Items
 		if len(st.projects) == 0 {
 			st.selectedProj = ""
-			st.nodes = nil
-			st.signals = nil
-			st.sources = nil
-			st.deliveries = nil
-			st.tasks = nil
+			st.clearProjectData()
 			st.loading = false
 			st.bump()
 			return
@@ -328,17 +356,19 @@ func (st *liveEventsState) loadProjects(preserveProject bool) {
 		if !found {
 			st.selectedProj = st.projects[0].ID
 		}
+		if oldProject != st.selectedProj {
+			st.clearProjectData()
+		}
 		st.loadProjectData(st.selectedProj)
 	})
 }
 
 func (st *liveEventsState) selectProject(projectID string) {
-	if projectID == "" || projectID == st.selectedProj {
+	if st.busy || projectID == "" || projectID == st.selectedProj {
 		return
 	}
 	st.selectedProj = projectID
-	st.filterNodeID = ""
-	st.filterTaskID = ""
+	st.clearProjectData()
 	st.noticeMsg = ""
 	st.errMsg = ""
 	st.loadProjectData(projectID)
@@ -359,6 +389,7 @@ func (st *liveEventsState) loadProjectData(projectID string) {
 	pending := 5
 	var firstErr string
 	var nodes []liveWatchNode
+	var localAvailable bool
 	var signals []liveWatchSignal
 	var sources []liveWatchSource
 	var deliveries []liveDeliveryRecord
@@ -374,8 +405,10 @@ func (st *liveEventsState) loadProjectData(projectID string) {
 		}
 		st.loading = false
 		if firstErr != "" {
+			st.localAvailable = false
 			st.errMsg = firstErr
 		} else {
+			st.localAvailable = localAvailable
 			st.nodes = nodes
 			st.signals = signals
 			st.sources = sources
@@ -392,10 +425,14 @@ func (st *liveEventsState) loadProjectData(projectID string) {
 			}
 		} else {
 			var res struct {
-				Items []liveWatchNode `json:"items"`
+				Items          []liveWatchNode `json:"items"`
+				LocalAvailable bool            `json:"localCollectionAvailable"`
 			}
 			if uErr := json.Unmarshal(raw, &res); uErr == nil {
 				nodes = res.Items
+				localAvailable = res.LocalAvailable
+			} else if firstErr == "" {
+				firstErr = "无法读取监听节点"
 			}
 		}
 		finish()
@@ -497,27 +534,29 @@ func (st *liveEventsState) handleEvent(raw json.RawMessage) {
 }
 
 func (st *liveEventsState) openCreateNode() {
+	if !st.canManageNodes() {
+		return
+	}
 	st.nodeDlgEditID = ""
 	st.nodeDlgEditRev = 0
 	st.nodeDlgName.Set("")
 	st.nodeDlgChannel.Set("feedback")
-	st.nodeDlgAction.Set("collect")
 	st.nodeDlgCriteria.Set("")
-	st.nodeDlgEnabled.Set(st.watchAuthorized())
-	st.nodeDlgReply.Set(false)
+	st.nodeDlgEnabled.Set(false)
 	st.nodeDlgTried.Set(false)
 	st.nodeDlgOpen.Set(true)
 }
 
 func (st *liveEventsState) openEditNode(n liveWatchNode) {
+	if !st.canManageNodes() || n.ProjectID != st.selectedProj || !n.LocalCollection {
+		return
+	}
 	st.nodeDlgEditID = n.ID
 	st.nodeDlgEditRev = n.Revision
 	st.nodeDlgName.Set(n.Name)
 	st.nodeDlgChannel.Set(n.Channel)
-	st.nodeDlgAction.Set(n.Action)
 	st.nodeDlgCriteria.Set(n.Criteria)
 	st.nodeDlgEnabled.Set(n.Enabled)
-	st.nodeDlgReply.Set(n.Reply)
 	st.nodeDlgTried.Set(false)
 	st.nodeDlgOpen.Set(true)
 }
@@ -543,30 +582,19 @@ func (st *liveEventsState) nodeFormProblem() string {
 	if nodesContainsCredential(criteria) {
 		return "验收条件不得包含密码、令牌或私钥"
 	}
-	enabled := st.nodeDlgEnabled.Get()
 	channel := st.nodeDlgChannel.Get()
-	action := st.nodeDlgAction.Get()
-	if enabled && !st.watchAuthorized() {
-		return "当前项目未启用监听授权（需 active + collection + watch），请先停用或调整项目授权"
+	if channel != "feedback" && channel != "manual" && channel != "directory" {
+		return "请选择本机收集渠道"
 	}
-	if channel == "directory" {
-		p := st.project()
-		if action != "collect" || p == nil || len(p.Roots) == 0 {
-			return "目录节点仅支持 collect 动作且项目需配置授权根目录"
-		}
-	}
-	if action == "dispatch" {
-		p := st.project()
-		if p == nil || !p.Loops.Development || !st.hasPerm("execute") {
-			return "自动派发动作需要项目启用 development 循环与 execute 权限"
-		}
+	if channel == "directory" && (st.project() == nil || len(st.project().Roots) == 0) {
+		return "请先通过项目设置授权本机目录"
 	}
 	return ""
 }
 
 func (st *liveEventsState) submitNode() {
 	st.nodeDlgTried.Set(true)
-	if st.nodeFormProblem() != "" || st.busy || st.selectedProj == "" {
+	if st.nodeFormProblem() != "" || !st.canManageNodes() {
 		return
 	}
 	st.busy = true
@@ -577,44 +605,18 @@ func (st *liveEventsState) submitNode() {
 	name := strings.TrimSpace(st.nodeDlgName.Get())
 	criteria := strings.TrimSpace(st.nodeDlgCriteria.Get())
 	channel := st.nodeDlgChannel.Get()
-	action := st.nodeDlgAction.Get()
 	enabled := st.nodeDlgEnabled.Get()
-	reply := st.nodeDlgReply.Get()
-
-	if st.nodeDlgEditID == "" {
-		params := map[string]any{
-			"name":     name,
-			"channel":  channel,
-			"enabled":  enabled,
-			"action":   action,
-			"criteria": criteria,
-			"reply":    reply,
-		}
-		st.lc.Call("node.create", st.selectedProj, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
-			st.busy = false
-			if err != nil {
-				st.errMsg = formatLiveError(err)
-				st.bump()
-				return
-			}
-			st.nodeDlgOpen.Set(false)
-			st.noticeMsg = "已创建监听节点「" + name + "」"
-			st.loadProjectData(st.selectedProj)
-		})
-		return
-	}
 
 	params := map[string]any{
-		"id":       st.nodeDlgEditID,
-		"revision": st.nodeDlgEditRev,
-		"name":     name,
-		"channel":  channel,
-		"enabled":  enabled,
-		"action":   action,
-		"criteria": criteria,
-		"reply":    reply,
+		"name": name, "channel": channel, "enabled": enabled,
+		"action": "collect", "criteria": criteria, "localCollection": true,
 	}
-	st.lc.Call("node.update", st.selectedProj, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
+	method, notice := "node.create", "已创建监听节点"
+	if st.nodeDlgEditID != "" {
+		method, notice = "node.update", "已更新监听节点"
+		params["id"], params["revision"] = st.nodeDlgEditID, st.nodeDlgEditRev
+	}
+	st.lc.Call(method, st.selectedProj, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
 		st.busy = false
 		if err != nil {
 			st.errMsg = formatLiveError(err)
@@ -622,34 +624,29 @@ func (st *liveEventsState) submitNode() {
 			return
 		}
 		st.nodeDlgOpen.Set(false)
-		st.noticeMsg = "已更新监听节点「" + name + "」"
+		st.noticeMsg = notice + "「" + name + "」"
 		st.loadProjectData(st.selectedProj)
 	})
 }
 
 func (st *liveEventsState) toggleNodeEnabled(n liveWatchNode) {
-	if st.busy || st.selectedProj == "" {
+	if !st.canManageNodes() || n.ProjectID != st.selectedProj || !n.LocalCollection {
 		return
 	}
 	nextEnabled := !n.Enabled
-	if nextEnabled && !st.watchAuthorized() {
-		st.errMsg = "当前项目未启用监听授权，无法开启节点"
-		st.bump()
-		return
-	}
 	st.busy = true
 	st.errMsg = ""
 	st.noticeMsg = ""
 	st.bump()
 	params := map[string]any{
-		"id":       n.ID,
-		"revision": n.Revision,
-		"name":     n.Name,
-		"channel":  n.Channel,
-		"enabled":  nextEnabled,
-		"action":   n.Action,
-		"criteria": n.Criteria,
-		"reply":    n.Reply,
+		"id":              n.ID,
+		"revision":        n.Revision,
+		"name":            n.Name,
+		"channel":         n.Channel,
+		"enabled":         nextEnabled,
+		"action":          "collect",
+		"criteria":        n.Criteria,
+		"localCollection": true,
 	}
 	st.lc.Call("node.update", st.selectedProj, params, st.lc.NewKey(), func(_ json.RawMessage, err error) {
 		st.busy = false
@@ -659,28 +656,28 @@ func (st *liveEventsState) toggleNodeEnabled(n liveWatchNode) {
 			return
 		}
 		if nextEnabled {
-			st.noticeMsg = "已恢复节点「" + n.Name + "」"
+			st.noticeMsg = "已启用节点「" + n.Name + "」"
 		} else {
-			st.noticeMsg = "已暂停节点「" + n.Name + "」"
+			st.noticeMsg = "已停用节点「" + n.Name + "」"
 		}
 		st.loadProjectData(st.selectedProj)
 	})
 }
 
 func (st *liveEventsState) openIngest() {
+	if !st.canRecordFeedback() {
+		return
+	}
 	defaultNode := ""
 	for _, n := range st.nodes {
-		if n.Enabled && n.Channel != "directory" {
+		if st.canIngest(n) {
 			defaultNode = n.ID
 			break
 		}
 	}
-	if defaultNode == "" && len(st.nodes) > 0 {
-		defaultNode = st.nodes[0].ID
-	}
 	st.ingestNodeID.Set(defaultNode)
-	st.ingestSource.Set("src-" + fmt.Sprintf("%d", time.Now().Unix()%100000))
-	st.ingestSubject.Set("sub-" + fmt.Sprintf("%d", time.Now().Unix()%100000))
+	st.ingestSource.Set("")
+	st.ingestSubject.Set("")
 	st.ingestKind.Set("defect")
 	st.ingestTitle.Set("")
 	st.ingestText.Set("")
@@ -689,15 +686,12 @@ func (st *liveEventsState) openIngest() {
 }
 
 func (st *liveEventsState) ingestFormProblem() string {
-	if !st.watchAuthorized() {
-		return "当前项目未启用监听授权"
-	}
 	nid := strings.TrimSpace(st.ingestNodeID.Get())
 	if nid == "" {
 		return "请选择已启用的非目录监听节点"
 	}
 	n := st.findNode(nid)
-	if n == nil || !n.Enabled || n.Channel == "directory" {
+	if n == nil || !st.canIngest(*n) {
 		return "所选节点已暂停或为目录节点（仅接受本机目录事件）"
 	}
 	if strings.TrimSpace(st.ingestSource.Get()) == "" {
@@ -719,7 +713,7 @@ func (st *liveEventsState) ingestFormProblem() string {
 
 func (st *liveEventsState) submitIngest() {
 	st.ingestTried.Set(true)
-	if st.ingestFormProblem() != "" || st.busy || st.selectedProj == "" {
+	if st.ingestFormProblem() != "" || !st.canRecordFeedback() {
 		return
 	}
 	st.busy = true
@@ -749,7 +743,7 @@ func (st *liveEventsState) submitIngest() {
 }
 
 func (st *liveEventsState) requestTaskDelivery(t liveEventTask) {
-	if st.busy || st.selectedProj == "" || !st.deliverAuthorized() {
+	if st.busy || st.loading || st.selectedProj == "" || !st.deliverAuthorized() {
 		return
 	}
 	st.busy = true
@@ -774,7 +768,7 @@ func (st *liveEventsState) requestTaskDelivery(t liveEventTask) {
 }
 
 func (st *liveEventsState) requestFollowup(src liveWatchSource) {
-	if st.busy || st.selectedProj == "" || !st.followupAuthorized() {
+	if st.busy || st.loading || !st.canPrepareFollowup(src) {
 		return
 	}
 	st.busy = true
@@ -797,8 +791,33 @@ func (st *liveEventsState) requestFollowup(src liveWatchSource) {
 	})
 }
 
+func (st *liveEventsState) canPrepareFollowup(src liveWatchSource) bool {
+	if src.ProjectID != st.selectedProj || src.TaskID == nil || !st.followupAuthorized() ||
+		(src.Followup != "waiting" && src.Followup != "failed") {
+		return false
+	}
+	node := st.findNode(src.NodeID)
+	task := st.findTask(*src.TaskID)
+	if node == nil || node.LocalCollection || !node.Enabled || !node.Reply || node.Channel != src.Channel || task == nil || task.State != "closed" {
+		return false
+	}
+	for _, d := range st.deliveries {
+		if d.TaskID == task.ID && d.Round == task.Round && d.SourceID == nil && d.State == "verified" &&
+			d.GrantVersion == st.project().GrantVersion {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *liveEventsState) canVerifyDelivery(d liveDeliveryRecord) bool {
+	return st.deliverAuthorized() && d.ProjectID == st.selectedProj && d.State == "pending" &&
+		d.GrantVersion == st.project().GrantVersion &&
+		((d.Mode == "deliver" && d.SourceID == nil) || (d.Mode == "followup" && d.SourceID != nil && st.followupAuthorized()))
+}
+
 func (st *liveEventsState) verifyDelivery(d liveDeliveryRecord) {
-	if st.busy || st.selectedProj == "" || !st.deliverAuthorized() {
+	if st.busy || st.loading || !st.canVerifyDelivery(d) {
 		return
 	}
 	st.busy = true
@@ -826,14 +845,12 @@ func (st *liveEventsState) verifyDelivery(d liveDeliveryRecord) {
 	})
 }
 
-func (st *liveEventsState) locateTask(taskID string, page int) {
-	if st.app == nil {
+func (st *liveEventsState) locateTask(taskID string) {
+	if taskID == "" || st.selectedProj == "" {
 		return
 	}
-	if st.lc != nil && st.selectedProj != "" {
-		st.lc.OpenSession(st.selectedProj, liveDefaultSession)
-	}
-	st.app.GoTo(page)
+	st.app.GoTo(11)
+	liveTasksFor(st.app).OpenTask(st.selectedProj, taskID)
 }
 
 func liveChannelLabel(ch string) string {
@@ -963,9 +980,7 @@ func liveEventsDraw(a *App) {
 	})
 	ui.OnCleanup(unsub)
 
-	if !st.loadedOnce {
-		st.loadProjects(false)
-	}
+	st.loadProjects(st.loadedOnce)
 
 	c := palette(false)
 	ui.Dynamic(func() {
@@ -1004,7 +1019,7 @@ func liveEventsHead(st *liveEventsState, c Colors, narrow bool) {
 				s.Font(kitFontSans), s.FontSize(kitFont(20)), s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.4), s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text("按项目读取和调整监听节点，定位事件与任务来源，在授权范围核对本机交付与回访凭据（不外发消息、不执行发布）。").Style(
+			ui.Text("配置本机收集节点，查看监听事件、任务来源和交付回执。不外发消息，不执行发布。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(13)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
@@ -1012,8 +1027,9 @@ func liveEventsHead(st *liveEventsState, c Colors, narrow bool) {
 	}
 	actions := func() {
 		refreshBtn := kitButton(false, kitBtnSecondary, "刷新", func() { st.loadProjects(true) })
+		refreshBtn.Disabled(func() bool { return st.busy })
 		p16ActionStyle(refreshBtn, narrow)
-		if st.project() != nil {
+		if st.canManageNodes() {
 			addBtn := kitButtonWith(false, kitBtnPrimary, "添加节点", func() { st.openCreateNode() }, func() {
 				icon("plus", 13, c.OnAccent())
 				ui.Text("添加节点")
@@ -1123,13 +1139,15 @@ func liveEventsProjectsSection(st *liveEventsState, c Colors, narrow bool) {
 
 func liveEventsNodesSection(st *liveEventsState, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "监听节点（node.*）")
+		kitSectionTitle(false, "监听节点")
+		if !st.loading && !st.localAvailable {
+			ui.Text("当前项目不支持本机收集配置。已有节点仅供查看。").Style(p16DescStyle(c))
+		}
 		if len(st.nodes) == 0 {
 			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text("当前项目暂无监听节点").Style(p16DescStyle(c))
 				})
-				p16ActionStyle(kitButton(false, kitBtnSecondary, "添加节点", func() { st.openCreateNode() }), narrow)
 			})
 			return
 		}
@@ -1148,6 +1166,9 @@ func liveEventsNodesSection(st *liveEventsState, c Colors, narrow bool) {
 						p16Title(n.Name, c)
 						kitTag(false, liveChannelLabel(n.Channel))
 						kitTag(false, liveActionLabel(n.Action))
+						if n.LocalCollection {
+							kitTag(false, "仅本机")
+						}
 						if n.Reply {
 							kitTag(false, "允许回访")
 						}
@@ -1173,9 +1194,12 @@ func liveEventsNodesSection(st *liveEventsState, c Colors, narrow bool) {
 							ui.Text("定位事件")
 						}
 					}), narrow)
+					if !st.canManageNodes() || !n.LocalCollection {
+						return
+					}
 					toggleLabel := "启用"
 					if n.Enabled {
-						toggleLabel = "暂停"
+						toggleLabel = "停用"
 					}
 					p16ActionStyle(kitButtonWith(false, kitBtnGhost, toggleLabel+" "+n.Name, func() {
 						st.toggleNodeEnabled(n)
@@ -1200,15 +1224,15 @@ func liveEventsNodesSection(st *liveEventsState, c Colors, narrow bool) {
 
 func liveEventsSignalsSection(st *liveEventsState, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "监听事件与信号（watch.list / watch.ingest）")
+		kitSectionTitle(false, "监听事件")
 		ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				desc := "显示服务端记录的监听信号与关联任务。"
 				if st.filterNodeID != "" {
 					desc = "当前仅显示节点 " + st.filterNodeID + " 的事件。"
 				}
-				if !st.watchAuthorized() {
-					desc += " 当前项目未开启 watch 授权，禁止录入事件。"
+				if !st.canRecordFeedback() {
+					desc += " 启用获授权的反馈节点后可录入。"
 				}
 				ui.Text(desc).Style(p16DescStyle(c))
 			})
@@ -1220,8 +1244,8 @@ func liveEventsSignalsSection(st *liveEventsState, c Colors, narrow bool) {
 						st.loadProjectData(st.selectedProj)
 					}), narrow)
 				}
-				btn := kitButton(false, kitBtnSecondary, "录入测试反馈", func() { st.openIngest() })
-				btn.Disabled(func() bool { return !st.watchAuthorized() })
+				btn := kitButton(false, kitBtnSecondary, "录入反馈", func() { st.openIngest() })
+				btn.Disabled(func() bool { return !st.canRecordFeedback() })
 				p16ActionStyle(btn, narrow)
 			}
 			if narrow {
@@ -1263,10 +1287,10 @@ func liveEventsSignalsSection(st *liveEventsState, c Colors, narrow bool) {
 						}, func() {
 							ui.Text("定位来源与交付")
 						}), narrow)
-						p16ActionStyle(kitButtonWith(false, kitBtnSecondary, "查看看板 "+tid, func() {
-							st.locateTask(tid, 4)
+						p16ActionStyle(kitButtonWith(false, kitBtnSecondary, "查看任务 "+tid, func() {
+							st.locateTask(tid)
 						}, func() {
-							ui.Text("打开看板")
+							ui.Text("任务详情")
 						}), narrow)
 					}
 					if narrow {
@@ -1282,7 +1306,7 @@ func liveEventsSignalsSection(st *liveEventsState, c Colors, narrow bool) {
 
 func liveEventsSourcesSection(st *liveEventsState, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "任务来源与回访授权（watch.sources / delivery.followup）")
+		kitSectionTitle(false, "任务来源与回访")
 		if len(st.sources) == 0 {
 			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Text("暂无任务来源记录").Style(p16DescStyle(c))
@@ -1291,15 +1315,7 @@ func liveEventsSourcesSection(st *liveEventsState, c Colors, narrow bool) {
 		}
 		for _, src := range st.sources {
 			src := src
-			node := st.findNode(src.NodeID)
-			var task *liveEventTask
-			if src.TaskID != nil && *src.TaskID != "" {
-				task = st.findTask(*src.TaskID)
-			}
-			canFollowup := st.followupAuthorized() &&
-				node != nil && node.Enabled && node.Reply && node.Channel == src.Channel &&
-				src.Followup != "verified" && src.Followup != "pending" &&
-				task != nil && task.State == "closed"
+
 			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Row().Style(
@@ -1323,7 +1339,7 @@ func liveEventsSourcesSection(st *liveEventsState, c Colors, narrow bool) {
 					if src.TaskID != nil && *src.TaskID != "" {
 						tid := *src.TaskID
 						p16ActionStyle(kitButtonWith(false, kitBtnGhost, "定位来源任务 "+tid, func() {
-							st.locateTask(tid, 11)
+							st.locateTask(tid)
 						}, func() {
 							ui.Text("任务详情")
 						}), narrow)
@@ -1333,7 +1349,7 @@ func liveEventsSourcesSection(st *liveEventsState, c Colors, narrow bool) {
 					}, func() {
 						ui.Text("准备回访核验")
 					})
-					btn.Disabled(func() bool { return !canFollowup })
+					btn.Disabled(func() bool { return st.loading || st.busy || !st.canPrepareFollowup(src) })
 					p16ActionStyle(btn, narrow)
 				}
 				if narrow {
@@ -1348,7 +1364,7 @@ func liveEventsSourcesSection(st *liveEventsState, c Colors, narrow bool) {
 
 func liveEventsDeliveriesSection(st *liveEventsState, c Colors, narrow bool) {
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "交付与回执凭据（delivery.*）")
+		kitSectionTitle(false, "交付与回执")
 		// 列出待核验的已审查通过任务，仅开放本机 deliver 核验请求，不执行真实发布。
 		for _, t := range st.tasks {
 			t := t
@@ -1382,7 +1398,7 @@ func liveEventsDeliveriesSection(st *liveEventsState, c Colors, narrow bool) {
 				}, func() {
 					ui.Text("准备交付核验")
 				})
-				btn.Disabled(func() bool { return !st.deliverAuthorized() })
+				btn.Disabled(func() bool { return st.loading || st.busy || !st.deliverAuthorized() })
 				p16ActionStyle(btn, narrow)
 			})
 		}
@@ -1395,11 +1411,7 @@ func liveEventsDeliveriesSection(st *liveEventsState, c Colors, narrow bool) {
 		}
 		for _, d := range st.deliveries {
 			d := d
-			p := st.project()
-			canVerify := st.deliverAuthorized() &&
-				d.State == "pending" &&
-				p != nil && d.GrantVersion == p.GrantVersion &&
-				(d.SourceID == nil || st.hasPerm("followup"))
+
 			ui.Row().Style(p16RowStyle(c, narrow)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Row().Style(
@@ -1430,7 +1442,7 @@ func liveEventsDeliveriesSection(st *liveEventsState, c Colors, narrow bool) {
 					}, func() {
 						ui.Text("核对本机回执")
 					})
-					btn.Disabled(func() bool { return !canVerify })
+					btn.Disabled(func() bool { return st.loading || st.busy || !st.canVerifyDelivery(d) })
 					p16ActionStyle(btn, narrow)
 				}
 			})
@@ -1470,29 +1482,22 @@ func liveEventsNodeDialog(st *liveEventsState, c Colors, narrow bool) {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				p16FieldLabel("渠道类型", c)
 				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, ch := range []string{"feedback", "inspection", "issue", "manual", "directory"} {
+					for _, ch := range []string{"feedback", "manual", "directory"} {
 						ch := ch
 						kind := kitBtnGhost
 						if st.nodeDlgChannel.Get() == ch {
 							kind = kitBtnPrimary
 						}
-						kitButton(false, kind, liveChannelLabel(ch), func() { st.nodeDlgChannel.Set(ch) })
+						kitButton(false, kind, liveChannelLabel(ch), func() {
+							if st.nodeDlgChannel.Peek() != ch {
+								st.nodeDlgEnabled.Set(false)
+							}
+							st.nodeDlgChannel.Set(ch)
+						})
 					}
 				})
 			})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				p16FieldLabel("触发动作", c)
-				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, act := range []string{"collect", "review", "dispatch"} {
-						act := act
-						kind := kitBtnGhost
-						if st.nodeDlgAction.Get() == act {
-							kind = kitBtnPrimary
-						}
-						kitButton(false, kind, liveActionLabel(act), func() { st.nodeDlgAction.Set(act) })
-					}
-				})
-			})
+			ui.Text("仅在本机收集，不开启项目循环，不派单、不回访。").Style(p16DescStyle(c))
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 				p16FieldLabel("验收条件", c)
 				in := kitInput(false, st.nodeDlgCriteria, "例如：补充复现步骤与回归验证")
@@ -1503,10 +1508,7 @@ func liveEventsNodeDialog(st *liveEventsState, c Colors, narrow bool) {
 				p16FieldLabel("启用监听", c)
 				kitSwitch(false, st.nodeDlgEnabled).Label("启用监听")
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				p16FieldLabel("允许回访授权", c)
-				kitSwitch(false, st.nodeDlgReply).Label("允许回访授权")
-			})
+
 			ui.Dynamic(func() {
 				if !st.nodeDlgTried.Get() {
 					return
@@ -1526,7 +1528,7 @@ func liveEventsNodeDialog(st *liveEventsState, c Colors, narrow bool) {
 
 func liveEventsIngestDialog(st *liveEventsState, c Colors, narrow bool) {
 	ui.Dialog(st.ingestOpen, func(panel ui.Element) {
-		panel.Label("录入测试反馈").Style(
+		panel.Label("录入反馈").Style(
 			s.Width(s.Fill), s.MaxWidth(460), s.MaxHeight(s.Percent(92)),
 			s.Direction(s.Vertical), s.Radius(16),
 			s.Background(c.Card), s.BorderWidth(1), s.BorderColor(c.Strong), s.Font(kitFontSans),
@@ -1535,11 +1537,11 @@ func liveEventsIngestDialog(st *liveEventsState, c Colors, narrow bool) {
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll),
 			s.Padding(18, 18, 12, 18), s.Gap(12),
 		).Children(func() {
-			ui.Text("录入本机测试反馈事件").Style(
+			ui.Text("录入本机反馈").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(15)), s.FontWeight(s.Semibold),
 				s.LineHeight(1.5), s.TextColor(c.Ink),
 			)
-			ui.Text("仅向本机 services/mio 录入合成反馈，不连接外部网络或外发消息。").Style(
+			ui.Text("反馈仅提交给本机 Mio 服务。本机收集节点不会自动派单或发送回复。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5), s.TextColor(c.Subtle),
 			)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
@@ -1547,7 +1549,7 @@ func liveEventsIngestDialog(st *liveEventsState, c Colors, narrow bool) {
 				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
 					for _, n := range st.nodes {
 						n := n
-						if !n.Enabled || n.Channel == "directory" {
+						if !st.canIngest(n) {
 							continue
 						}
 						kind := kitBtnGhost

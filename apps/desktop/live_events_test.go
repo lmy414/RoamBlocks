@@ -70,16 +70,16 @@ func newFakeEventsTransport() *fakeEventsTransport {
 		nodes: map[string][]liveWatchNode{
 			"proj-auth": {
 				{
-					ID:        "node-1",
-					ProjectID: "proj-auth",
-					Revision:  1,
-					Name:      "反馈入口",
-					Channel:   "feedback",
-					Enabled:   true,
-					Action:    "review",
-					Criteria:  "附复现步骤与截图",
-					Reply:     true,
-					Count:     2,
+					ID:              "node-1",
+					ProjectID:       "proj-auth",
+					Revision:        1,
+					Name:            "本机反馈",
+					Channel:         "feedback",
+					Enabled:         true,
+					Action:          "collect",
+					Criteria:        "附复现步骤与截图",
+					LocalCollection: true,
+					Count:           2,
 				},
 			},
 		},
@@ -197,7 +197,7 @@ func (f *fakeEventsTransport) Call(_ context.Context, method, projectID string, 
 	case "project.list":
 		return encode(map[string]any{"items": f.projects})
 	case "node.list":
-		return encode(map[string]any{"items": f.nodes[projectID]})
+		return encode(map[string]any{"items": f.nodes[projectID], "localCollectionAvailable": projectID == "proj-auth"})
 	case "watch.list":
 		return encode(map[string]any{"items": f.signals[projectID]})
 	case "watch.sources":
@@ -305,7 +305,7 @@ func (f *fakeEventsTransport) Call(_ context.Context, method, projectID string, 
 	return nil
 }
 
-func TestLiveEventsPageAndSidebarEntryAndCapture(t *testing.T) {
+func TestLiveEventsPageAndSettingsNavigation(t *testing.T) {
 	t.Cleanup(appearanceResetActive)
 	tr := newFakeEventsTransport()
 	a := NewApp()
@@ -333,19 +333,31 @@ func TestLiveEventsPageAndSidebarEntryAndCapture(t *testing.T) {
 	tt := ui.NewTester(a.View, 1440, 900)
 	t.Cleanup(tt.Close)
 
-	// Verify sidebar entry "节点与监听" routes to page 16.
-	if err := tt.Click("节点与监听"); err != nil {
-		t.Fatalf("click 节点与监听: %v", err)
+	openNodeSettings := func(tr *ui.Tester, app *App, narrow bool) {
+		t.Helper()
+		if narrow {
+			navClick(t, tr, "打开导航菜单")
+		}
+		navAbsent(t, tr, "节点与监听", "节点与渠道")
+		if narrow {
+			navClick(t, tr, "关闭菜单")
+		}
+		navClick(t, tr, "设置")
+		if narrow {
+			navClick(t, tr, "打开导航菜单")
+		}
+		navClick(t, tr, "节点与渠道")
+		if app.Page() != 16 {
+			t.Fatalf("节点与渠道未进入第 16 页：%d", app.Page())
+		}
 	}
-	if a.Page() != 16 {
-		t.Fatalf("expected page 16 after clicking 节点与监听, got %d", a.Page())
-	}
+	openNodeSettings(tt, a, false)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPost()
-		_ = tt.Image()
-		_, hasNode := tt.Find("反馈入口")
+		tt.Frame()
+		_, hasNode := tt.Find("本机反馈")
 		_, hasSig := tt.Find("桌面端节点监听同步异常")
 		if hasNode && hasSig {
 			break
@@ -353,9 +365,9 @@ func TestLiveEventsPageAndSidebarEntryAndCapture(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	drainPost()
-	_ = tt.Image()
+	tt.Frame()
 
-	if _, ok := tt.Find("反馈入口"); !ok {
+	if _, ok := tt.Find("本机反馈"); !ok {
 		t.Fatal("expected live node 反馈入口 on page 16")
 	}
 	if _, ok := tt.Find("prod-srv"); ok {
@@ -367,54 +379,39 @@ func TestLiveEventsPageAndSidebarEntryAndCapture(t *testing.T) {
 
 	// Verify delivery.verify updates receipt in UI.
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 200)
-	_ = tt.Image()
+	tt.Frame()
 	if err := tt.Click("核对回执 del-1"); err != nil {
 		t.Fatalf("click 核对回执 del-1: %v", err)
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		drainPost()
-		_ = tt.Image()
+		tt.Frame()
 		if _, ok := tt.Find("已核实"); ok {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	drainPost()
-	img := tt.Image()
+	tt.Frame()
 	if _, ok := tt.Find("已核实"); !ok {
 		t.Fatal("expected verified delivery state after verify")
 	}
 
-	if shotPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_230")); shotPath != "" {
-		if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Create(shotPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := png.Encode(f, img); err != nil {
-			_ = f.Close()
-			t.Fatal(err)
-		}
-		_ = f.Close()
-	}
-
 	// Switch to unauthorized paused project and ensure ingest/create are blocked.
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, -200)
-	_ = tt.Image()
+	tt.Frame()
 	if err := tt.Click("只读归档项目"); err != nil {
 		t.Fatalf("click 只读归档项目: %v", err)
 	}
 	drainPost()
-	_ = tt.Image()
-	info, ok := tt.AccessByRole(ui.RoleButton, "录入测试反馈")
+	tt.Frame()
+	info, ok := tt.AccessByRole(ui.RoleButton, "录入反馈")
 	if !ok {
-		t.Fatal("expected 录入测试反馈 button")
+		t.Fatal("expected 录入反馈 button")
 	}
 	if !info.Disabled {
-		t.Fatal("expected 录入测试反馈 to be disabled on unauthorized project")
+		t.Fatal("expected 录入反馈 to be disabled on unauthorized project")
 	}
 
 	// Narrow viewport (390x480) renders cleanly without panic or missing title.
@@ -422,21 +419,22 @@ func TestLiveEventsPageAndSidebarEntryAndCapture(t *testing.T) {
 	lcNarrow := attachLiveClient(aNarrow, tr, t.TempDir())
 	defer lcNarrow.Close()
 	lcNarrow.SetPostMain(func(fn func()) { postCh <- fn })
-	aNarrow.GoTo(16)
 	ttNarrow := ui.NewTester(aNarrow.View, 390, 480)
 	t.Cleanup(ttNarrow.Close)
+	openNodeSettings(ttNarrow, aNarrow, true)
 	drainPost()
-	_ = ttNarrow.Image()
+	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("节点监听、来源与交付核验"); !ok {
 		t.Fatal("expected page 16 title in narrow viewport")
 	}
 }
 
 func TestLiveEventsWithRealNodeService(t *testing.T) {
-	cliPath := filepath.Join("..", "..", "services", "mio", "cli.mjs")
-	if _, err := os.Stat(cliPath); err != nil {
-		t.Skipf("real node service cli.mjs not present: %v", err)
-	}
+	const script = `
+import { startConfigured } from "../../services/mio/configured.mjs";
+const server = await startConfigured(process.argv[1], undefined, { desktopManaged: true });
+console.log(server.port);
+`
 	if !hasNodeWSDependency() {
 		t.Skip("ws dependency not found in services/mio/node_modules or NODE_PATH")
 	}
@@ -452,7 +450,7 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "node", cliPath, dataDir)
+	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "--eval", script, "--", dataDir)
 	cmd.Env = append(os.Environ(), "MIO_TOKEN="+token)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -471,13 +469,9 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 	portCh := make(chan int, 1)
 	go func() {
 		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.HasPrefix(line, "Mio 127.0.0.1:") {
-				pStr := strings.TrimPrefix(line, "Mio 127.0.0.1:")
-				if p, err := strconv.Atoi(strings.TrimSpace(pStr)); err == nil {
-					portCh <- p
-					return
-				}
+			if p, err := strconv.Atoi(strings.TrimSpace(scanner.Text())); err == nil {
+				portCh <- p
+				return
 			}
 		}
 	}()
@@ -485,7 +479,7 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 	select {
 	case port = <-portCh:
 	case <-time.After(8 * time.Second):
-		t.Fatal("timed out waiting for cli.mjs port")
+		t.Fatal("timed out waiting for isolated Mio port")
 	}
 
 	client, err := miosvc.New(port, token)
@@ -498,10 +492,7 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 		ID string `json:"id"`
 	}
 	if err := client.Call(ctx, "project.create", "", map[string]any{
-		"name":        "测试项目230",
-		"botName":     "Bot230",
-		"loops":       map[string]any{"development": true, "collection": true, "improvement": true},
-		"permissions": []string{"watch", "review", "deliver", "followup", "execute"},
+		"name": "测试项目230", "botName": "Bot230",
 	}, miosvc.NewKey(), &proj); err != nil {
 		t.Fatalf("project.create: %v", err)
 	}
@@ -521,11 +512,11 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 			}
 		}
 	}
-	lc.Refresh()
 
 	tt := ui.NewTester(a.View, 1440, 900)
 	t.Cleanup(tt.Close)
-	a.GoTo(16)
+	navClick(t, tt, "设置")
+	navClick(t, tt, "节点与渠道")
 
 	st := liveEventsStateOf(a, lc)
 	waitCond := func(desc string, cond func() bool) {
@@ -533,7 +524,7 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 		dl := time.Now().Add(5 * time.Second)
 		for time.Now().Before(dl) {
 			drainPost()
-			_ = tt.Image()
+			tt.Frame()
 			if cond() {
 				return
 			}
@@ -546,31 +537,53 @@ func TestLiveEventsWithRealNodeService(t *testing.T) {
 		return st.selectedProj == proj.ID && !st.loading
 	})
 
-	// Create a watch node via UI state -> real RPC node.create.
-	st.openCreateNode()
+	if !st.localAvailable || st.project().Loops != (liveEventProjectLoops{}) || st.hasPerm("watch") {
+		t.Fatal("本机收集不应要求项目循环或 watch 权限")
+	}
+	navClick(t, tt, "添加节点")
+	if info := p16Access(t, tt, ui.RoleSwitch, "启用监听"); info.Checked {
+		t.Fatal("创建节点时必须默认关闭")
+	}
+	navAbsent(t, tt, "自动派发", "待审批派发", "允许回访授权")
 	st.nodeDlgName.Set("合成反馈节点")
-	st.nodeDlgChannel.Set("feedback")
-	st.nodeDlgAction.Set("dispatch")
 	st.nodeDlgCriteria.Set("附复现与回归验证")
-	st.nodeDlgEnabled.Set(true)
-	st.nodeDlgReply.Set(true)
-	st.submitNode()
-
-	waitCond("created node listed", func() bool {
-		return len(st.nodes) == 1 && st.nodes[0].Name == "合成反馈节点"
-	})
-
-	// Ingest a synthetic defect via real RPC watch.ingest -> auto-dispatched task + source.
-	st.openIngest()
-	st.ingestNodeID.Set(st.nodes[0].ID)
-	st.ingestSource.Set("gh-230")
+	navClick(t, tt, "创建")
+	waitCond("已创建停用节点", func() bool { return len(st.nodes) == 1 && !st.nodes[0].Enabled && !st.loading })
+	if st.canRecordFeedback() {
+		t.Fatal("节点停用时不得录入反馈")
+	}
+	navClick(t, tt, "启用 合成反馈节点")
+	waitCond("节点已启用", func() bool { return len(st.nodes) == 1 && st.nodes[0].Enabled && !st.loading })
+	navClick(t, tt, "录入反馈")
+	st.ingestSource.Set("src-230")
 	st.ingestSubject.Set("sub-230")
-	st.ingestKind.Set("defect")
 	st.ingestTitle.Set("合成缺陷：按钮对齐")
 	st.ingestText.Set("125% 缩放下对不齐")
-	st.submitIngest()
-
-	waitCond("signal & source & task listed", func() bool {
-		return len(st.signals) == 1 && len(st.sources) == 1 && st.signals[0].TaskID != nil
+	navClick(t, tt, "提交")
+	waitCond("服务已收集反馈", func() bool {
+		return len(st.signals) == 1 && len(st.sources) == 1 && !st.loading
 	})
+	if signal := st.signals[0]; signal.State != "collected" || signal.TaskID != nil || signal.ApprovalID != nil || len(st.tasks) != 0 {
+		t.Fatalf("本机收集不得派单或发起审批：%+v", signal)
+	}
+	if shotPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_230")); shotPath != "" {
+		if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(shotPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, tt.Image()); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+
+	navClick(t, tt, "停用 合成反馈节点")
+	waitCond("节点已停用", func() bool { return len(st.nodes) == 1 && !st.nodes[0].Enabled && !st.loading })
+	if st.canRecordFeedback() || len(st.signals) != 1 {
+		t.Fatal("停用后必须禁止录入并保留既有反馈")
+	}
 }

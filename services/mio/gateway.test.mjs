@@ -13,6 +13,7 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	assert.equal((await fetch(url, { headers: { ...headers, origin: "http://example.invalid" } })).status, 403);
 	const { result } = await (await fetch(url, { headers })).json();
 	const all = JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url)));
+	delete all.methods["project.pickRoot"];
 	for (const key of Object.keys(all.methods)) if (key.startsWith("workspace.")) delete all.methods[key];
 	all.websocket.streams.methods = {};
 	assert.deepEqual(result, all);

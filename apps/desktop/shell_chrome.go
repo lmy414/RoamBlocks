@@ -18,7 +18,7 @@ import (
 //   - before #62 registers its chrome (isolated shell tests, early capture),
 //     a minimal fallback row keeps the layout and the panel toggle usable.
 func drawMainHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
-	if isSettingsPage(page) {
+	if shellIsSettingsPage(a, page) {
 		drawSettingsHeader(a, page, th, size)
 		return
 	}
@@ -35,10 +35,11 @@ func drawMainHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
 func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size]) {
 	p := th.p
 	title := "设置"
-	switch page {
-	case ownerPage:
+	switch {
+	case liveFor(a) != nil:
+	case page == ownerPage:
 		title = "站长"
-	case prefsPage:
+	case page == prefsPage:
 		title = "工作台偏好"
 	}
 	ui.Row().Style(s.Of(
@@ -58,7 +59,10 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.TextColor(p.Muted), s.Cursor(s.CursorPointer), shellHoverMotion,
 				s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
-			)).Label("返回工作台").Role(ui.RoleButton).Focusable().OnClick(func() { workspaceOpenSession(a, SessionMioMain) })
+			)).Label("返回工作台").Role(ui.RoleButton).Focusable().OnClick(func() { shellReturnToWorkbench(a) })
+			if liveFor(a) != nil {
+				back.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
 			back.Children(func() {
 				icon("arrow-left", 15, p.Muted)
 				ui.Text("返回工作台").Style(
@@ -73,8 +77,10 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 			)
 		})
 		ui.Spacer()
-		notificationBellButton(a, th.light)
-		connectionToggle(a, th.light)
+		if liveFor(a) == nil {
+			notificationBellButton(a, th.light)
+			connectionToggle(a, th.light)
+		}
 	})
 }
 

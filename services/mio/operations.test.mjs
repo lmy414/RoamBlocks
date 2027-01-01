@@ -168,3 +168,133 @@ test("过期审批退回历史，原编号不得批准，允许新申请和新�
 	assert.equal((await read("approval.list", { state: "expired" })).items[0].id, update.id);
 	assert.equal((await read("approval.inbox")).items.length, 2);
 });
+
+test("本机反馈按节点显式启停，不授予项目循环或派发权限", async (t) => {
+	const { call, read, restart } = await fixture(t, {
+		desktop: { legacyRuntimeProjects: [] },
+		evidenceOnly: [],
+	});
+	const project = await call("project.create", { name: "本机项目", botName: "本机助手" });
+	const other = await call("project.create", { name: "另一项目", botName: "另一助手" });
+	const settings = {
+		name: "本机反馈",
+		channel: "feedback",
+		enabled: false,
+		action: "collect",
+		criteria: "核对复现条件",
+		localCollection: true,
+	};
+	const id = project.id;
+	const node = await call("node.create", settings, id);
+	assert.equal(node.localCollection, true);
+	assert.equal(node.enabled, false);
+	assert.equal((await read("node.list", {}, id)).localCollectionAvailable, true);
+	const event = {
+		nodeId: node.id,
+		source: "manual-one",
+		subject: "layout",
+		kind: "defect",
+		title: "合成反馈",
+		text: "检查按钮布局",
+	};
+	await call("watch.ingest", event, id, "disabled", "FORBIDDEN");
+	for (const attempt of [
+		{ action: "dispatch" },
+		{ action: "review" },
+		{ reply: true },
+		{ channel: "issue" },
+	]) {
+		await call("node.create", { ...settings, ...attempt, enabled: true }, id, undefined, "FORBIDDEN");
+	}
+	const { localCollection: _, ...legacy } = settings;
+	await call("node.create", { ...legacy, enabled: true }, id, "legacy-create", "FORBIDDEN");
+	const update = { id: node.id, revision: node.revision };
+	await call("node.update", { ...legacy, ...update }, id, "legacy-update", "FORBIDDEN");
+	await call(
+		"node.update",
+		{ ...settings, ...update, enabled: true },
+		other.id,
+		"wrong-project",
+		"NOT_FOUND",
+	);
+	await call("node.update", { ...settings, ...update, enabled: true }, id);
+	await restart();
+	const item = (await read("node.list", {}, id)).items[0];
+	assert.equal(item.enabled, true);
+	await call("watch.ingest", event, other.id, "other-project", "NOT_FOUND");
+	const signal = await call("watch.ingest", event, id);
+	assert.equal(signal.state, "collected");
+	assert.equal(signal.taskId, null);
+	assert.equal(signal.approvalId, null);
+	assert.equal((await call("watch.ingest", event, id)).id, signal.id);
+	assert.equal((await read("watch.sources", {}, id)).items[0].followup, "unauthorized");
+	assert.deepEqual((await read("task.list", {}, id)).items, []);
+	assert.deepEqual((await read("approval.list", {}, id)).items, []);
+	assert.deepEqual((await read("delivery.list", {}, id)).items, []);
+	assert.deepEqual(await read("project.get", {}, id), project);
+	const latest = (await read("node.list", {}, id)).items[0];
+	await call("node.update", { ...settings, id: node.id, revision: latest.revision }, id);
+	await call("watch.ingest", { ...event, source: "manual-two" }, id, "stopped", "FORBIDDEN");
+	assert.equal((await read("watch.list", {}, id)).items.length, 1);
+});
+
+test("本机目录收集仅使用显式授权目录，项目状态变化后须重新启用", async (t) => {
+	const { join } = await import("node:path");
+	const { realpathSync, writeFileSync } = await import("node:fs");
+	let picked;
+	const { call, read, root } = await fixture(t, {
+		trustedRoots: [],
+		desktop: { legacyRuntimeProjects: [], pickRoot: () => picked },
+		evidenceOnly: [],
+	});
+	picked = realpathSync.native(root);
+	const settings = {
+		name: "目录变更",
+		channel: "directory",
+		action: "collect",
+		criteria: "仅记录次数",
+		localCollection: true,
+		enabled: true,
+	};
+	const project = await call("project.create", { name: "目录项目", botName: "目录助手" });
+	const id = project.id;
+	await call("node.create", settings, id, "no-root", "INVALID_ARGUMENT");
+	await read("project.pickRoot");
+	const bound = await call(
+		"project.update",
+		{ revision: project.revision, changes: { roots: [picked] } },
+		id,
+	);
+	await call("node.create", settings, id);
+	const current = async () => (await read("node.list", {}, id)).items[0];
+	writeFileSync(join(root, "first.txt"), "样本");
+	await until(current, (n) => n.count > 0);
+	const paused = await call("project.state", { revision: bound.revision, state: "paused" }, id);
+	await call("project.state", { revision: paused.revision, state: "active" }, id);
+	assert.equal((await current()).enabled, false);
+	const count = (await current()).count;
+	writeFileSync(join(root, "second.txt"), "样本");
+	await new Promise((resolve) => setTimeout(resolve, 120));
+	assert.equal((await current()).count, count);
+	assert.deepEqual((await read("task.list", {}, id)).items, []);
+});
+
+test("旧版项目没有本机收集豁免", async (t) => {
+	const { call, read } = await fixture(t, { evidenceOnly: [] });
+	const p = await call("project.create", { name: "独立项目", botName: "旧助手" });
+	assert.equal((await read("node.list", {}, p.id)).localCollectionAvailable, undefined);
+	await call(
+		"node.create",
+		{
+			name: "反馈",
+			channel: "manual",
+			enabled: true,
+			action: "collect",
+			criteria: "核对",
+			localCollection: true,
+		},
+		p.id,
+		"legacy-scope",
+		"FORBIDDEN",
+	);
+});

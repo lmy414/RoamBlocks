@@ -67,6 +67,7 @@
 | `project.create` | 建立项目、Bot 和四个长期会话 | 全局 | 写 | 站长 | 联测 |
 | `project.get` | 读取项目及权限 | 项目 | 读 | 站长 | 联测 |
 | `project.list` | 列出项目和 Bot | 全局 | 读 | 站长 | 联测 |
+| `project.pickRoot` | 从本机桌面原生对话框选择项目目录 | 全局 | 读 | 站长 | 联测 |
 | `project.state` | 暂停、归档或恢复项目 | 项目 | 写 | 站长 | 联测 |
 | `project.template` | 读取默认项目模板 | 全局 | 读 | 站长 | 联测 |
 | `project.update` | 编辑项目资料、目录授权及三个循环 | 项目 | 写 | 站长 | 联测 |
