@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { clean } from "../../coordinator/ledger.ts";
 import { append } from "./chat.mjs";
 import { prepareReviewed, requireDelivery } from "./delivery.mjs";
-import { fields } from "./projects.mjs";
+import { fields, rootsFor } from "./projects.mjs";
 import {
+	arr,
 	bool,
 	check,
 	enumeration,
@@ -19,6 +20,7 @@ import {
 	revision,
 	str,
 } from "./schema.mjs";
+import { taskPaths } from "./task-paths.mjs";
 
 const state = enumeration(
 	"queued",
@@ -35,7 +37,8 @@ const state = enumeration(
 const verdict = enumeration("pass", "revise", "hold");
 const brief = { title: str(160), text: str(), criteria: str(), write: bool };
 export const head = { ...str(64), pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" };
-const task = obj({
+const pathsSchema = { ...arr(str(1024), 32), minItems: 1 };
+const taskFields = {
 	...fields,
 	...brief,
 	botId: id,
@@ -58,7 +61,8 @@ const task = obj({
 	acceptance: nullable(str()),
 	source: nullable(id),
 	grantVersion: int(1),
-});
+};
+const task = obj({ ...taskFields, paths: pathsSchema }, Object.keys(taskFields));
 const step = obj({
 	head: nullable(head),
 	...fields,
@@ -183,6 +187,13 @@ export function assign(ctx, p, source = null) {
 		"FORBIDDEN",
 	);
 	check(!p.write || projectInfo.roots.length, "写入任务需要授权目录", "FORBIDDEN");
+	const dynamic = ctx.service.dynamicRuntime(projectId);
+	if (p.paths !== undefined || (p.write && dynamic)) {
+		check(dynamic && source === null, "此项目使用既有运行时文件策略", "FORBIDDEN");
+		const roots = rootsFor(ctx.service, projectId);
+		check(roots.length === 1, "逐单文件授权需要单一项目目录", "FORBIDDEN");
+		taskPaths(roots[0], p.paths);
+	}
 	const origin = store.get("session", p.originId);
 	check(
 		(origin.projectId === null || origin.projectId === projectId) &&
@@ -218,6 +229,7 @@ export function assign(ctx, p, source = null) {
 			text: clean(p.text),
 			criteria: clean(p.criteria),
 			write: p.write,
+			...(p.paths ? { paths: [...p.paths] } : {}),
 			originId: p.originId,
 			originMessageId,
 			botId: projectInfo.botId,
@@ -259,7 +271,13 @@ export function assign(ctx, p, source = null) {
 register(
 	"task.assign",
 	"明确交办，建立唯一任务和执行会话",
-	obj({ ...brief, originId: id, originMessageId: id }, ["title", "text", "criteria", "write", "originId"]),
+	obj({ ...brief, originId: id, originMessageId: id, paths: pathsSchema }, [
+		"title",
+		"text",
+		"criteria",
+		"write",
+		"originId",
+	]),
 	task,
 	(ctx) => assign(ctx, ctx.params),
 	projectChange,
@@ -446,7 +464,8 @@ register(
 	(ctx) => {
 		const t = current(ctx, ["reviewReady", "hold"]);
 		check(
-			ctx.project.permissions.includes("review") && ctx.project.loops.improvement,
+			ctx.project.permissions.includes("review") &&
+				(ctx.project.loops.improvement || manualDesktopTask(ctx.service, t)),
 			"独立审查未授权",
 			"FORBIDDEN",
 		);
@@ -524,6 +543,9 @@ function queueRework(store, t, project, text) {
 		},
 		text,
 	);
+}
+export function manualDesktopTask(service, task) {
+	return task.source === null && service.desktop?.owns(task.projectId);
 }
 export function finishTask(store, t, job, reply) {
 	const session = store.get("session", job.sessionId, job.projectId);
