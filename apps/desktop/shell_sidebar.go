@@ -579,7 +579,8 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		ui.Column().Style(s.Of(
 			s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4),
 		)).Children(func() {
-			if liveFor(a) == nil {
+			release := desktopReleaseFor(a)
+			if release != nil || liveFor(a) == nil {
 				// 版本更新: download icon with the 6px live dot at the corner.
 				updateCol := p.Muted
 				updateBg := s.Transparent
@@ -595,14 +596,28 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 					s.Background(updateBg),
 					s.TextColor(updateCol), s.Cursor(s.CursorPointer), shellHoverMotion,
 					s.Hover(s.Background(updateHoverBg), s.TextColor(p.Ink)),
-				)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(14) }).Tooltip("版本更新")
+				)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() {
+					if release != nil {
+						release.panel.Set(true)
+					} else {
+						a.GoTo(14)
+					}
+				}).Tooltip("版本更新")
 				update.Children(func() {
 					icon("download", 18, updateCol)
-					ui.Box().Style(s.Of(
-						s.Position(s.Absolute), s.Right(6), s.Top(6),
-						s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
-						s.Background(kitLiveColor),
-					))
+					ui.Show(func() bool {
+						if release == nil {
+							return liveFor(a) == nil
+						}
+						_ = release.rev.Get()
+						return release.latest != nil
+					}, func() {
+						ui.Box().Style(s.Of(
+							s.Position(s.Absolute), s.Right(6), s.Top(6),
+							s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
+							s.Background(kitLiveColor),
+						))
+					})
 				})
 			}
 
@@ -1399,6 +1414,16 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 
 			if lc := liveFor(a); lc != nil {
 				drawLiveSessionRows(a, lc, th, page, kitTouchHeight, closeDrawer)
+				if release := desktopReleaseFor(a); release != nil {
+					ui.Spacer()
+					shellRow(th, kitTouchHeight, false, "版本更新", func() {
+						closeDrawer()
+						release.panel.Set(true)
+					}, func() {
+						shellIconSlot(18, func() { icon("download", 18, p.Muted) })
+						shellRowLabelDynamic(func() string { return "版本更新" }, nil)
+					})
+				}
 				return
 			}
 
