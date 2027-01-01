@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import { isAbsolute, parse, sep } from "node:path";
+import { isAbsolute, parse, resolve, sep } from "node:path";
+import { physical } from "./desktop-roots.mjs";
 import {
 	arr,
 	bool,
@@ -62,6 +63,19 @@ export const projectDefaults = {
 	reviewMode: "manual",
 	maxReworks: 2,
 };
+const desktopDefaults = {
+	...projectDefaults,
+	permissions: [
+		"execute",
+		"write",
+		"review",
+		"workspace.files.read",
+		"workspace.terminal",
+		"workspace.browser",
+	],
+};
+export const pickRootMethod = "project.pickRoot";
+register(pickRootMethod, "从本机桌面原生对话框选择项目目录", obj({}), obj({ path: nullable(str(2048)) }));
 const changes = obj({ ...profile, ...policy }, []);
 function key(path) {
 	return path.normalize("NFC").toLowerCase();
@@ -81,15 +95,22 @@ export function rootsFor(service, projectId) {
 	check(p.state === "active", "项目暂停或归档", "FORBIDDEN");
 	return p.roots.map((path) => {
 		try {
+			if (service.desktop?.valid(projectId, path)) return path;
 			const info = rootInfo(path);
 			if (info.real === path && service.trustedRoots.get(path) === info.identity) return path;
 		} catch {}
 		return check(false, "目录授权失效", "FORBIDDEN");
 	});
 }
-export function trustedRoots(paths, protectedPaths) {
+export function trustedRoots(paths, protectedPaths, desktop = false) {
 	const map = new Map();
-	const protectedRoots = protectedPaths.filter(Boolean).map((p) => key(realpathSync.native(p)));
+	const protectedRoots = paths.length
+		? protectedPaths
+				.filter(Boolean)
+				.flatMap((p) =>
+					desktop ? [key(resolve(p)), key(physical(resolve(p)))] : [key(realpathSync.native(p))],
+				)
+		: [];
 	for (const path of paths) {
 		const { real, identity } = rootInfo(path);
 		check(!protectedRoots.some((p) => overlaps(key(real), p)), "项目根与服务文件或配置重叠", "FORBIDDEN");
@@ -97,11 +118,36 @@ export function trustedRoots(paths, protectedPaths) {
 	}
 	return map;
 }
-function settings(service, values, self) {
+function settings(service, values, previous, changeRoots = true) {
+	const self = previous?.id;
+	let picked;
+	const desktop = service.desktop;
 	const roots = [];
 	const others = service.store.all("project", null, (p) => p.id !== self);
 	const used = others.flatMap((p) => p.roots.map(key));
 	for (const path of values.roots) {
+		if (desktop) {
+			if (changeRoots && desktop.picked(path)) {
+				picked = desktop.claim(path);
+			} else if (!previous?.roots.includes(path)) {
+				check(false, "请通过本机目录选择器选择目录", "FORBIDDEN");
+			} else if (changeRoots && !desktop.valid(self, path)) {
+				try {
+					const info = rootInfo(path);
+					check(
+						info.real === path && service.trustedRoots.get(path) === info.identity,
+						"目录未获本机授权",
+						"FORBIDDEN",
+					);
+				} catch {
+					check(false, "目录授权失效，请重新选择", "FORBIDDEN");
+				}
+			}
+			check(!used.some((other) => overlaps(other, key(path))), "项目目录重叠", "CONFLICT");
+			used.push(key(path));
+			roots.push(path);
+			continue;
+		}
 		let info;
 		try {
 			info = rootInfo(path);
@@ -128,14 +174,28 @@ function settings(service, values, self) {
 		!permissions.includes("workspace.files.write") || permissions.includes("workspace.files.read"),
 		"文件写入需要读取权限",
 	);
-	return { ...values, name, botName, roots };
+	return { data: { ...values, name, botName, roots }, picked };
+}
+function withInteractiveWrite(data, enabled) {
+	data.permissions = data.permissions.filter((item) => item !== "workspace.files.write");
+	if (enabled) data.permissions.push("workspace.files.write");
+}
+function checkDesktopPolicy(params, previous = desktopDefaults) {
+	for (const field of ["permissions", "loops", "release", "reviewMode", "maxReworks"]) {
+		if (Object.hasOwn(params, field))
+			check(
+				JSON.stringify(params[field]) === JSON.stringify(previous[field]),
+				"桌面项目保持既有策略",
+				"FORBIDDEN",
+			);
+	}
 }
 register(
 	"project.template",
 	"读取默认项目模板",
 	obj({}),
 	obj({ ...policy, description: profile.description, avatar: profile.avatar }),
-	() => projectDefaults,
+	({ service }) => (service.desktop ? desktopDefaults : projectDefaults),
 );
 register("project.list", "列出项目和 Bot", page(), list(projectSchema), ({ store }, params) =>
 	store.page("project", null, params),
@@ -148,8 +208,15 @@ register(
 	projectSchema,
 	(ctx) => {
 		const { service, store, params } = ctx;
-		const data = settings(service, { ...projectDefaults, ...params });
+		const defaults = service.desktop ? desktopDefaults : projectDefaults;
+		if (service.desktop) checkDesktopPolicy(params);
+		const { data, picked } = settings(service, { ...defaults, ...params });
+		if (service.desktop) withInteractiveWrite(data, !!picked);
 		const p = store.add("project", null, { ...data, state: "active", botId: randomUUID(), grantVersion: 1 });
+		if (service.desktop) {
+			service.desktop.mark(p.id);
+			service.desktop.refresh(p.id, p.roots, picked, ctx.afterCommit);
+		}
 		for (const [role, title] of Object.entries({
 			main: p.botName,
 			listener: "项目监听",
@@ -170,12 +237,27 @@ register(
 	(ctx) => {
 		const { project: p, store, params, service } = ctx;
 		check(Object.keys(params.changes).length, "缺少修改项");
-		const next = settings(service, { ...p, ...params.changes }, p.id);
-		const changed = ["roots", "permissions", "loops", "release", "reviewMode", "maxReworks"].some(
-			(k) => JSON.stringify(p[k]) !== JSON.stringify(next[k]),
+		const desktopProject = service.desktop?.owns(p.id);
+		if (desktopProject) checkDesktopPolicy(params.changes, p);
+		const { data: next, picked } = settings(
+			service,
+			{ ...p, ...params.changes },
+			p,
+			Object.hasOwn(params.changes, "roots"),
 		);
+		if (desktopProject)
+			withInteractiveWrite(
+				next,
+				next.roots.length > 0 && (!!picked || p.permissions.includes("workspace.files.write")),
+			);
+		const changed =
+			!!picked ||
+			["roots", "permissions", "loops", "release", "reviewMode", "maxReworks"].some(
+				(k) => JSON.stringify(p[k]) !== JSON.stringify(next[k]),
+			);
 		const grantVersion = p.grantVersion + Number(changed);
 		const updated = store.update("project", p, { ...next, grantVersion }, params.revision);
+		service.desktop?.refresh(p.id, next.roots, picked, ctx.afterCommit);
 		if (p.botName !== updated.botName) {
 			const session = store.all("session", p.id, (s) => s.role === "main")[0];
 			store.update("session", session, { title: updated.botName });

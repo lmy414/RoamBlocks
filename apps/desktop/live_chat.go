@@ -81,7 +81,7 @@ func liveChatDraw(a *App) {
 	draftSig := a.Local("live.draft.sig", func() any {
 		return ui.NewSignal(snap0.DraftText)
 	}).(*ui.Signal[string])
-	if *draftScope != curScope0 || (!lc.isDraftDirty() && draftSig.Peek() != snap0.DraftText) {
+	if *draftScope != curScope0 || draftSig.Peek() != snap0.DraftText {
 		*draftScope = curScope0
 		if draftSig.Peek() != snap0.DraftText {
 			draftSig.Set(snap0.DraftText)
@@ -98,7 +98,7 @@ func liveChatDraw(a *App) {
 			}
 			return
 		}
-		if !lc.isDraftDirty() && draftSig.Peek() != snap.DraftText {
+		if draftSig.Peek() != snap.DraftText {
 			draftSig.Set(snap.DraftText)
 		}
 	})
@@ -208,7 +208,7 @@ func liveChatDraw(a *App) {
 		ui.Show(func() bool {
 			_ = lc.Watch()
 			snap := lc.Snapshot()
-			return snap.DraftConflict != "" || snap.SendError != "" ||
+			return snap.DraftConflict != "" || snap.SendError != "" || (snap.PendingSend != nil && !snap.SendInFlight) ||
 				len(snap.DraftAttachments) > 0 || snap.AttachmentError != "" || snap.AttachmentNotice != ""
 		}, func() {
 			ui.Dynamic(func() {
@@ -217,7 +217,7 @@ func liveChatDraw(a *App) {
 				if snap.DraftConflict != "" {
 					liveChatDraftConflictBar(lc, light, p, snap)
 				}
-				if snap.SendError != "" {
+				if snap.SendError != "" || (snap.PendingSend != nil && !snap.SendInFlight) {
 					liveChatSendErrorBar(lc, light, p, snap)
 				}
 				liveChatDraftAttachmentsBar(lc, light, p, snap)
@@ -226,15 +226,6 @@ func liveChatDraw(a *App) {
 
 		liveChatComposer(a, lc, light, p, draftSig)
 	})
-}
-
-func (lc *liveClient) isDraftDirty() bool {
-	if lc == nil {
-		return false
-	}
-	lc.mu.Lock()
-	defer lc.mu.Unlock()
-	return lc.draftDirty
 }
 
 func liveChatStatusBanner(lc *liveClient, light bool, p Colors, snap liveSnapshot) {
@@ -482,7 +473,11 @@ func liveChatSendErrorBar(lc *liveClient, light bool, p Colors, snap liveSnapsho
 		s.Padding(8, 12), s.MarginBottom(8), s.Radius(kitRadiusInner),
 		s.Background(errCol.Alpha(0.1)),
 	)).Children(func() {
-		ui.Text("发送失败："+snap.SendError).Style(
+		label := snap.SendError
+		if label == "" {
+			label = "上一条发送结果未知，可重试原发送"
+		}
+		ui.Text(label).Style(
 			s.Grow(1), s.MinWidth(0),
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(errCol),
 		)

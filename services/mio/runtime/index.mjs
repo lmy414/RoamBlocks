@@ -78,6 +78,17 @@ function requestName(job, owner) {
 	};
 }
 
+// Multiple offers are valid even when no model has been set in the Mio business ledger.
+export function defaultLocalModel(offers = [], requested, order = []) {
+	const available = offers.filter((item) => item.thinking.includes("off"));
+	const match = requested ? available.filter((item) => item.model === requested) : available;
+	if (requested && match.length !== 1) return null;
+	const ordered = (id) => match.filter((item) => item.model === id)
+		.sort((a, b) => (a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0))[0];
+	const item = requested ? match[0] : (order.map(ordered).find(Boolean) ?? match[0]);
+	return item ? { provider: item.provider, model: item.model, thinking: "off" } : null;
+}
+
 export async function createRuntime(options = {}) {
 	const config = { ...options, dir: options.directory ?? options.dir, projects: options.projects ?? {} };
 	let live, db;
@@ -85,6 +96,9 @@ export async function createRuntime(options = {}) {
 	const tasks = new Map();
 	let connecting;
 	let next = 0;
+	let refreshing;
+	let refreshAt = 0;
+	let catalog;
 	function reconnect() {
 		if (closed || connecting || !db || live?.available() || Date.now() < next) return;
 		next = Date.now() + 3000;
@@ -94,6 +108,8 @@ export async function createRuntime(options = {}) {
 			if (closed) await connection.close();
 			else {
 				live = connection;
+				catalog = live.probe.offers;
+				refreshAt = Date.now() + 3000;
 				config.piIdentity = [live.probe.parent, live.probe.machine];
 			}
 		})()
@@ -110,25 +126,32 @@ export async function createRuntime(options = {}) {
 		await reconnect();
 	}
 	const online = () => !closed && db && live?.available();
+	function refresh() {
+		if (!config.managedModels || refreshing || !online() || Date.now() < refreshAt) return;
+		refreshAt = Date.now() + 3000;
+		const connection = live;
+		refreshing = connection.refresh().then((probe) => {
+			if (live === connection && probe.parent === connection.probe.parent && probe.machine === connection.probe.machine)
+				catalog = probe.offers;
+		}).catch(() => { if (live === connection) catalog = []; }).finally(() => { refreshing = undefined; });
+	}
+	function managedDefault() {
+		return config.managedModels ? defaultLocalModel(catalog, config.defaultModelName, config.modelOrder) : null;
+	}
 	function status() {
 		if (!online()) reconnect();
-		return online()
+		else refresh();
+		return online() && (!config.managedModels || managedDefault())
 			? { available: true }
-			: { available: false, reason: "Pi 原生运行时不可用，请核对本机桥接与授权" };
+			: { available: false, reason: "Pi 原生运行时或模型不可用" };
 	}
 	function models() {
 		return online()
-			? live.probe.offers.map(({ provider, model, thinking }) => ({
-					provider,
-					model,
-					thinking: [...thinking],
-				}))
+			? catalog.map(({ provider, model, thinking }) => ({ provider, model, thinking: [...thinking] }))
 			: [];
 	}
 	function select(job) {
-		const choice =
-			job.model ??
-			config.defaultModel ??
+		const choice = job.model ?? config.defaultModel ?? managedDefault() ??
 			(models().length === 1 ? { ...models()[0], thinking: "off" } : null);
 		const offer = models().find((item) => item.provider === choice?.provider && item.model === choice.model);
 		ensure(offer && offer.thinking.includes(choice.thinking ?? "off"), "UNAVAILABLE");
@@ -158,6 +181,7 @@ export async function createRuntime(options = {}) {
 		try {
 			const binding = await db.prepare(job, recover);
 			const choice = recover ? JSON.parse(binding.request.choice) : select(job);
+			const offersAtSubmit = catalog;
 			const { person, request } = requestName(job, config.owner);
 			if (!recover) {
 				validateAttachments(job.attachments);
@@ -225,7 +249,7 @@ export async function createRuntime(options = {}) {
 			ensure(!context.signal.aborted, "CANCELLED");
 			const cleared = recover ? null : await live.invoke("release", body, context.signal);
 			armed = false;
-			usage(receipt.rows, choice, context.emit, live.probe.offers);
+			usage(receipt.rows, choice, context.emit, offersAtSubmit);
 			if (!streamed && receipt.text) context.emit({ type: "delta", text: receipt.text });
 			let head = job.kind === "review" ? binding.checkout?.head : binding.request?.head;
 			if (job.kind === "execute" && binding.checkout) {
