@@ -71,10 +71,41 @@ function authorize(key: string) {
 function local(url: string) {
 	return /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1\/?$/.test(url);
 }
-async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents: "own" | "new") {
+// Desktop-managed Pi uses only the exact local model rows projected into its own models.json.
+// Keep the legacy /v1 and explicit HTTPS policy unchanged for externally configured runtimes.
+function managedRoutes(dataDir: string): Set<string> | undefined {
+	if (process.env.MIO_MANAGED_LOCAL_MODELS !== "1") return;
+	const file = join(dataDir, "models.json");
+	const routes = new Set<string>();
+	try {
+		requireValid(realpathSync.native(file) === file);
+		const { providers } = JSON.parse(readFileSync(file, "utf8")) as {
+			providers: Record<
+				string,
+				{
+					baseUrl: string;
+					models: { id: string; api: string; baseUrl: string }[];
+				}
+			>;
+		};
+		for (const [provider, entry] of Object.entries(providers))
+			for (const model of entry.models) {
+				const root = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})(\/)?$/.exec(model.baseUrl);
+				if (!(local(model.baseUrl) || (model.api === "anthropic-messages" && root && Number(root[1]) <= 65535)))
+					continue;
+				if (new URL(entry.baseUrl).origin !== new URL(model.baseUrl).origin) continue;
+				routes.add(JSON.stringify([provider, model.id, model.api, model.baseUrl]));
+			}
+	} catch {
+		return new Set();
+	}
+	return routes;
+}
+async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents: "own" | "new", dataDir: string) {
 	const models = await ctx.get(SessionModels, { workspace, agents });
 	await until(models.complete, Boolean, ctx);
 	const result = [];
+	const routes = managedRoutes(dataDir);
 	const configured = JSON.parse(process.env.MIO_NATIVE_MODELS ?? "[]") as {
 		provider: string;
 		model: string;
@@ -100,7 +131,9 @@ async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents:
 			const supported = ["openai-completions", "openai-responses", "anthropic-messages"].includes(def.api);
 			if (
 				supported &&
-				(local(def.baseUrl) || (explicitlyAllowed && /^https:\/\/[^@?#]+$/.test(def.baseUrl)))
+				(routes
+					? routes.has(JSON.stringify([group.name, item.model, def.api, def.baseUrl]))
+					: local(def.baseUrl) || (explicitlyAllowed && /^https:\/\/[^@?#]+$/.test(def.baseUrl)))
 			) {
 				result.push({
 					provider: group.provider,
@@ -119,39 +152,40 @@ async function offers(ctx: Ctx<PiRoamPrincipal>, workspace: WorkspaceId, agents:
 	}
 	return result;
 }
-async function verify(ctx: Ctx<PiRoamPrincipal>, id: Identity, update = false) {
+async function verify(ctx: Ctx<PiRoamPrincipal>, id: Identity, dataDir: string, update = false) {
 	const { session, owner, parent, machine, folder, model } = id;
 	const person = { kind: "person", person: owner, name: "Mio" } as const;
 	const caller = callerKey(person);
 	const access = await ctx.get(SessionAccess, { session, callerKey: caller });
 	const answer = await until(access.answer, (v) => v !== undefined, ctx);
 	requireValid(
-		answer?.ticks.includes("send") &&
-			answer.ticks.includes("stop") &&
-			(!id.agent || answer.agentThing === id.agent),
+		answer?.ticks.includes("send") && answer.ticks.includes("stop") && (!id.agent || answer.agentThing === id.agent),
 	);
 	const agentThing = answer!.agentThing;
 	const here = await ctx.get(Workspace, { workspace: session });
 	const state = (await here.info.watch(ctx)).value;
-	requireValid(
-		state.present && state.private && state.kind === SessionWorkspace.name && state.parent === parent,
-	);
+	requireValid(state.present && state.private && state.kind === SessionWorkspace.name && state.parent === parent);
 	for (const thing of [NO_THING, agentThing]) {
 		const share = await ctx.get(ShareList, { workspace: session, thing });
 		const { rows } = (await share.list.watch(ctx)).value;
 		requireValid(
 			rows.some((row) => row.owner && row.party.kind === "person" && row.party.person === owner) &&
 				rows.every(({ party }) =>
-					party.kind === "person"
-						? party.person === owner
-						: party.kind === "agent" && party.session === session,
+					party.kind === "person" ? party.person === owner : party.kind === "agent" && party.session === session,
 				),
 		);
 	}
-	const agents = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+	const agents = await ctx.get(ThingsList, {
+		workspace: session,
+		kind: AgentKind.name,
+		from: "",
+	});
 	const rows = (await agents.list.watch(ctx)).value.rows;
 	requireValid(rows.length === 1 && rows[0].thing === agentThing);
-	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: agentThing });
+	const agent = await ctx.get(AgentKind.contract, {
+		workspace: session,
+		thing: agentThing,
+	});
 	const location = (await agent.location.watch(ctx)).value;
 	requireValid(
 		location?.machine === machine &&
@@ -167,19 +201,12 @@ async function verify(ctx: Ctx<PiRoamPrincipal>, id: Identity, update = false) {
 				(!row.location || (row.location.folder === folder && row.location.machine === machine)),
 		),
 	);
-	const offered = (await offers(ctx, session, "own")).find(
-		(item) =>
-			item.provider === model.provider &&
-			item.model === model.model &&
-			item.thinking.includes(model.thinking),
+	const offered = (await offers(ctx, session, "own", dataDir)).find(
+		(item) => item.provider === model.provider && item.model === model.model && item.thinking.includes(model.thinking),
 	);
 	requireValid(offered);
 	const choice = (await agent.model.watch(ctx)).value;
-	if (
-		choice?.provider !== model.provider ||
-		choice.model !== model.model ||
-		choice.thinking !== model.thinking
-	) {
+	if (choice?.provider !== model.provider || choice.model !== model.model || choice.thinking !== model.thinking) {
 		requireValid(update);
 		const edit = withTicks(agent, "configure");
 		requireValid(edit);
@@ -209,7 +236,7 @@ export default defineFacet((host) => {
 					requireValid(job && job.request === call.request && job.expires > Date.now());
 					const current = job!;
 					const { baseUrl, api } = await runtime.value.host.root(
-						(root) => verify(root, current.identity),
+						(root) => verify(root, current.identity, runtime.value.dataDir),
 						context,
 					);
 					requireValid(
@@ -234,9 +261,7 @@ export default defineFacet((host) => {
 		},
 		{
 			admit: ({ session }, principal) =>
-				constant(
-					principal.kind === "worker" && principal.session === session ? allow({}) : deny("仅限本会话"),
-				),
+				constant(principal.kind === "worker" && principal.session === session ? allow({}) : deny("仅限本会话")),
 		},
 	);
 	host.serve(
@@ -253,7 +278,13 @@ export default defineFacet((host) => {
 						const parent = await things.pi({}, root);
 						const machine = (await root.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
 						requireValid(machine);
-						if (op === "probe") return { owner, parent, machine, offers: await offers(root, parent, "new") };
+						if (op === "probe")
+							return {
+								owner,
+								parent,
+								machine,
+								offers: await offers(root, parent, "new", runtime.value.dataDir),
+							};
 						const args = body as {
 							session: SessionId;
 							folder: string;
@@ -282,26 +313,42 @@ export default defineFacet((host) => {
 								root,
 							);
 							const id = sessionOf(result.workspace);
-							const verified = await verify(root, {
-								owner,
-								parent,
-								machine,
-								session: id,
-								agent: "",
-								folder,
-								model,
-							});
+							const verified = await verify(
+								root,
+								{
+									owner,
+									parent,
+									machine,
+									session: id,
+									agent: "",
+									folder,
+									model,
+								},
+								runtime.value.dataDir,
+							);
 							const dir = join(runtime.value.dataDir, "mio-bridge");
 							mkdirSync(dir, { recursive: true, mode: 0o700 });
 							requireValid(realpathSync.native(dir) === dir);
-							writeFileSync(join(dir, id), verified.agent, { flag: "wx", mode: 0o600, flush: true });
+							writeFileSync(join(dir, id), verified.agent, {
+								flag: "wx",
+								mode: 0o600,
+								flush: true,
+							});
 							return { session: id, agent: verified.agent };
 						}
 						requireValid(
 							/^[a-f0-9-]{36}$/.test(session) &&
 								readFileSync(join(runtime.value.dataDir, "mio-bridge", session), "utf8") === args.agent,
 						);
-						const identity = { session, owner, parent, machine, folder, model, agent: args.agent };
+						const identity = {
+							session,
+							owner,
+							parent,
+							machine,
+							folder,
+							model,
+							agent: args.agent,
+						};
 						const running = active.get(session);
 						if (running && running.expires <= Date.now()) active.delete(session);
 						if (op === "release") {
@@ -312,6 +359,7 @@ export default defineFacet((host) => {
 						await verify(
 							root,
 							identity,
+							runtime.value.dataDir,
 							op === "verify" && !running && (args as { update?: boolean }).update === true,
 						);
 						if (op === "verify") return { ok: true };
@@ -347,7 +395,11 @@ export default defineFacet((host) => {
 						await (await root.get(SessionControl, { session })).send(
 							{
 								conversation: ROOT_MAIN,
-								author: { kind: "plugin", plugin: bridgePlugin.name, name: "Mio" },
+								author: {
+									kind: "plugin",
+									plugin: bridgePlugin.name,
+									name: "Mio",
+								},
 								requestId: request.slice(("inputs:plugin:" + bridgePlugin.name + ":").length),
 								text: args.text,
 								whenBusy: "followUp",
@@ -362,7 +414,9 @@ export default defineFacet((host) => {
 		{
 			admit: (_params, principal, self) => {
 				if (principal.kind !== "person") return constant(deny("仅限站长"));
-				const owner = self.get(OwnerAccess, { callerKey: callerKey(principal) }).owner;
+				const owner = self.get(OwnerAccess, {
+					callerKey: callerKey(principal),
+				}).owner;
 				return self.derive([owner], ([ok]) => (ok ? allow({}) : deny("仅限站长")));
 			},
 		},
