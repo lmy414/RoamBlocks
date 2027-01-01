@@ -123,6 +123,12 @@
 | `workspace.terminal.resize` | 调整行列 | 项目 | 写 | workspace.terminal | 联测 |
 | `workspace.terminal.stop` | 终止终端 | 项目 | 写 | workspace.terminal | 联测 |
 
+## 桌面任务文件授权
+
+桌面逐文件写入交办提交 `paths` 和 `expectedGrantVersion`。`paths` 是本次选中的 1–32 个现有受控文本文件，使用 `/` 分隔的相对路径。授权版本取自选择文件时的项目记录。版本不符时拒绝建单，重新选择后才可提交。只读交办不传这两个字段。
+
+逐文件写入任务绑定原物理目录。恢复、返工、复审和重开都要核对原绑定。目录被换绑、替换或原绑定无法核实，须重新交办并选择文件。旧任务与进度仍可查。既有固定运行时不改变授权规则。
+
 ## 附件与投递状态
 
 先查 `service.status` 的 `attachments`。普通存储限制见 `storage`，原生提及限制见 `runtime`。没有相应声明时返回 `null`。单件上限取 `maxBytesPerItem` 和 `maxBytesTotal` 除以附件数后向下取整的较小值。

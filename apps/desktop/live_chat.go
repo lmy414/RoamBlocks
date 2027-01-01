@@ -523,7 +523,12 @@ func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draftSig *ui
 						s.BorderWidth(1), s.BorderColor(p.Line),
 						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 						s.Cursor(s.CursorPointer),
-					)).Label("交办").OnClick(func() { a.GoTo(11) })
+					)).Label("交办").OnClick(func() {
+						if st := liveTasksFor(a); st != nil {
+							st.SetDetailMode("assign")
+							a.GoTo(11)
+						}
+					})
 
 					ui.Text(func() string {
 						_ = lc.Watch()

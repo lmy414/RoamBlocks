@@ -4860,6 +4860,11 @@
             },
             "maxItems": 32,
             "minItems": 1
+          },
+          "expectedGrantVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "required": [

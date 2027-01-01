@@ -7,6 +7,7 @@ import { rootsFor } from "./projects.mjs";
 import { createRelease } from "./release.mjs";
 import { arr, bool, check, int, obj, str, validate } from "./schema.mjs";
 import { start } from "./server.mjs";
+import { requireTaskFileRoot } from "./tasks.mjs";
 
 function localOrigin(address) {
 	try {
@@ -73,7 +74,12 @@ export async function startConfigured(dir, configFile, options = {}) {
 				api.createRuntime,
 				{
 					...runtime,
-					desktopScope: desktopManaged ? (id) => rootsFor(service, id) : undefined,
+					desktopScope: desktopManaged
+						? (id, taskId) => {
+								if (taskId) requireTaskFileRoot(service, service.store.get("task", taskId, id));
+								return rootsFor(service, id);
+							}
+						: undefined,
 				},
 				{
 					validateAttachments: api.validateAttachments,

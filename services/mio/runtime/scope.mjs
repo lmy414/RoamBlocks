@@ -77,7 +77,7 @@ function policy(options, job, readonly) {
 	} else {
 		ensure(typeof options.desktopScope === "function");
 		if (job.taskId) {
-			const roots = options.desktopScope(job.projectId);
+			const roots = options.desktopScope(job.projectId, job.taskId);
 			ensure(JSON.stringify(roots) === JSON.stringify(job.grant.roots));
 			const root = roots[0];
 			const paths = job.grant.paths;

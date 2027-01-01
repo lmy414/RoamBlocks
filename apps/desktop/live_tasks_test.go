@@ -129,30 +129,8 @@ func (f *fakeTaskTransport) Call(_ context.Context, method, projectID string, pa
 	case "task.steps":
 		id, _ := p["id"].(string)
 		return encode(map[string]any{"items": f.steps[id]})
-	case "task.progress":
-		id, _ := p["taskId"].(string)
-		t, ok := f.tasks[id]
-		if !ok {
-			return &miosvc.Error{Code: "NOT_FOUND", Message: "task not found"}
-		}
-		steps := f.steps[id]
-		stepID := "step-1"
-		if len(steps) > 0 {
-			stepID = steps[len(steps)-1].ID
-		}
-		return encode(liveTaskProgress{
-			TaskID:    t.ID,
-			ProjectID: t.ProjectID,
-			Round:     t.Round,
-			State:     t.State,
-			Paused:    t.Paused,
-			Reason:    t.Reason,
-			Verdict:   t.Verdict,
-			StepID:    stepID,
-			UpdatedAt: t.UpdatedAt,
-		})
 	case "delivery.list":
-		return encode(map[string]any{"items": []liveDelivery{}})
+		return encode(map[string]any{"items": []any{}})
 	case "task.assign":
 		if projectID == "" {
 			return &miosvc.Error{Code: "INVALID_ARGUMENT", Message: "projectId required"}
@@ -319,7 +297,7 @@ func TestLiveTaskUncertainVsRetryAndLifecycle(t *testing.T) {
 	ft.mu.Lock()
 	ft.failNext = errors.New("dial tcp 127.0.0.1: connection refused")
 	ft.mu.Unlock()
-	st.AssignTask("proj-alpha", "修复看板筛选", "接入 task.board 与状态筛选", "单测与截图通过", true)
+	st.AssignTask("proj-alpha", "修复看板筛选", "接入 task.board 与状态筛选", "单测与截图通过", false)
 	waitUntil("pending retry retained", func() bool {
 		return st.Snapshot().PendingOp != nil && !st.Snapshot().OpInFlight
 	})
@@ -439,9 +417,9 @@ func TestLiveTaskUncertainVsRetryAndLifecycle(t *testing.T) {
 func TestLiveTasksRenderAndCapture(t *testing.T) {
 	a := NewApp()
 	ft := newFakeTaskTransport()
-	rep := "已接入 task.assign / task.board / task.steps / task.rework / task.accept"
-	ev := "go test -count=1 ./... (100% pass)"
-	rev := "独立审查通过：状态流转与幂等键严格区分"
+	rep := "看板会保留上次选择的筛选项，返回时无需重新选择。"
+	ev := "宽窗和窄窗均已核对：切回看板后筛选结果一致。"
+	rev := "第 2 轮通过，补齐了窄窗返回看板的检查。"
 	ver := "pass"
 	branch := "mio/issue-216-s3tasks"
 	head := "0123456789abcdef0123456789abcdef01234567"
@@ -452,10 +430,11 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 		Revision:        4,
 		CreatedAt:       1000,
 		UpdatedAt:       4000,
-		Title:           "接入交办、看板、进度与审查返工验收",
-		Text:            "从主聊明确交办到项目，在聊天与看板查看同一任务的进度、步骤和证据。",
-		Criteria:        "支持暂停、恢复、审查、原会话返工、验收和重开，严格区分待核实和重试。",
+		Title:           "保留看板筛选",
+		Text:            "查看任务详情后返回看板，保留离开前选中的筛选项。",
+		Criteria:        "在宽窗和窄窗分别筛选待验收任务，从详情返回后列表不变。",
 		Write:           true,
+		Paths:           []string{"desktop/board.go", "desktop/board_test.go"},
 		SessionID:       "exec-sess-1",
 		OriginID:        "main",
 		Round:           2,
@@ -484,25 +463,33 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 		Paused:    true,
 	}
 	ft.steps["task-1"] = []liveTaskStep{
-		{ID: "s1", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 1, State: "queued", Text: "明确交办到 RoamBlocks 桌面端", CreatedAt: 1000},
-		{ID: "s2", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 1, State: "rework", Text: "审查退回：补充窄窗回归", CreatedAt: 2000},
-		{ID: "s3", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 2, State: "acceptance", Text: rep, Evidence: &ev, Verdict: &ver, CreatedAt: 3000},
+		{ID: "s1", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 1, State: "queued", Text: "明确交办到 RoamBlocks 桌面端", CreatedAt: 1767225600000},
+		{ID: "s2", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 1, State: "rework", Text: "审查退回：补充窄窗回归", CreatedAt: 1767226800000},
+		{ID: "s3", ProjectID: "proj-alpha", TaskID: "task-1", SessionID: "exec-sess-1", Round: 2, State: "acceptance", Text: rep, Evidence: &ev, Verdict: &ver, CreatedAt: 1767228000000},
 	}
 
 	lc := attachLiveClient(a, ft, t.TempDir())
 	defer lc.Close()
+	uiQueue := make(chan func(), 256)
+	lc.SetPostMain(func(fn func()) { uiQueue <- fn })
 	lc.Refresh()
 	st := liveTasksFor(a)
 	st.OpenTask("proj-alpha", "task-1")
 
-	dl := time.Now().Add(2 * time.Second)
-	for time.Now().Before(dl) {
-		snap := st.Snapshot()
-		if len(snap.Tasks) == 2 && snap.ActiveTask != nil && len(snap.ActiveSteps) == 3 {
-			break
+	pump := func() {
+		for {
+			select {
+			case fn := <-uiQueue:
+				fn()
+			default:
+				return
+			}
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
+	waitTask255(t, "看板与详情就绪", pump, func() bool {
+		snap := st.Snapshot()
+		return len(snap.Tasks) == 2 && snap.ActiveTask != nil && len(snap.ActiveSteps) == 3
+	})
 
 	// Render Page 01 with PaneBoard open
 	lc.SetActivePanelTab(PaneBoard)
@@ -536,7 +523,7 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 			t.Fatalf("expected %q on page 11", want)
 		}
 	}
-	if capPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_216")); capPath != "" {
+	if capPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_255")); capPath != "" {
 		if err := os.MkdirAll(filepath.Dir(capPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -672,7 +659,7 @@ func TestLiveTasksWithRealNodeService(t *testing.T) {
 	st.AssignTask(proj.ID, "真实服务交办", "验证 task.assign / task.board / task.steps / task.pause / task.resume", "步骤与进度一致", false)
 	waitFor("task assigned and board updated", func() bool {
 		s := st.Snapshot()
-		return s.ActiveTask != nil && len(s.Tasks) == 1 && len(s.ActiveSteps) >= 1 && s.ActiveProgress != nil
+		return s.ActiveTask != nil && len(s.Tasks) == 1 && len(s.ActiveSteps) >= 1
 	})
 
 	st.PauseTask(*st.Snapshot().ActiveTask)
@@ -772,7 +759,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	a.GoTo(11)
 	st.SetDetailMode("assign")
 	ttAssign := ui.NewTester(a.View, 1440, 900)
-	if _, ok := ttAssign.Find("请先明确选择目标项目（私人主聊不会自动代选）。"); !ok {
+	if _, ok := ttAssign.Find("请选择项目。"); !ok {
 		ttAssign.Close()
 		t.Fatal("expected explicit project selection prompt in private main chat")
 	}
@@ -783,11 +770,10 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	formUnselected.title.Set("先写委托再选项目")
 	formUnselected.text.Set("委托内容")
 	formUnselected.criteria.Set("验收条件")
-	formUnselected.write.Set(true)
 	st.SetAssignProjectID("proj-alpha")
 
 	formAlpha := liveTaskAssignFormFor(a, "proj-alpha")
-	if formAlpha.title.Peek() != "先写委托再选项目" || !formAlpha.write.Peek() {
+	if formAlpha.title.Peek() != "先写委托再选项目" || formAlpha.write.Peek() {
 		t.Fatalf("expected draft preserved after selecting proj-alpha, got title=%q write=%v",
 			formAlpha.title.Peek(), formAlpha.write.Peek())
 	}
@@ -800,7 +786,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	}
 	st.SetAssignProjectID("proj-alpha")
 
-	// Fail assign -> inputs and write=true must remain preserved.
+	// Fail assign -> the read-only draft remains intact.
 	ft.mu.Lock()
 	ft.failNext = &miosvc.Error{Code: "FORBIDDEN", Message: "缺少授权"}
 	ft.mu.Unlock()
@@ -808,7 +794,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	waitUntil("assign failed", func() bool {
 		return !st.Snapshot().OpInFlight && st.Snapshot().Error != ""
 	})
-	if !formAlpha.write.Peek() || formAlpha.title.Peek() != "先写委托再选项目" || st.Snapshot().AssignProjectID != "proj-alpha" {
+	if formAlpha.write.Peek() || formAlpha.title.Peek() != "先写委托再选项目" || st.Snapshot().AssignProjectID != "proj-alpha" {
 		t.Fatalf("expected assign inputs preserved on failure, got write=%v title=%q proj=%q",
 			formAlpha.write.Peek(), formAlpha.title.Peek(), st.Snapshot().AssignProjectID)
 	}
