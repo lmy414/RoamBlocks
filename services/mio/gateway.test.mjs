@@ -13,6 +13,7 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	assert.equal((await fetch(url, { headers: { ...headers, origin: "http://example.invalid" } })).status, 403);
 	const { result } = await (await fetch(url, { headers })).json();
 	const all = JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url)));
+	delete all.methods["project.pickRoot"];
 	for (const key of Object.keys(all.methods)) if (key.startsWith("workspace.")) delete all.methods[key];
 	all.websocket.streams.methods = {};
 	assert.deepEqual(result, all);
@@ -20,6 +21,16 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	await read("session.topic", { title: "主题" }, undefined, "INVALID_ARGUMENT");
 	await read("session.get", { sessionId: "main" }, "other", "NOT_FOUND");
 	await read("project.get", {}, undefined, "INVALID_ARGUMENT");
+});
+test("运行时诊断不进入服务状态", async (t) => {
+	const runtime = {
+		status: () => ({ available: false, reason: "合成内部诊断" }),
+		close: async () => {},
+	};
+	const { read } = await fixture(t, { runtime, evidenceOnly: [] });
+	const status = await read("service.status");
+	assert.equal(status.available, false);
+	assert.equal(status.reason, "运行时暂不可用");
 });
 test("项目模板、目录授权、身份与暂停归档隔离", async (t) => {
 	const { call, read, root, restart } = await fixture(t);

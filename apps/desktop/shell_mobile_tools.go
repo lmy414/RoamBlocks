@@ -194,20 +194,14 @@ func drawMobileToolSheet(a *App, st *shellState, page int, th shellColors, size 
 			if spec.detail {
 				return shellNarrowToolEntryText(spec)
 			}
-			workspaceWatch(a)
+			shellNarrowWatchTool(a)
 			if cur, ok := shellNarrowToolEntry(a, page); ok {
 				return shellNarrowToolEntryText(cur)
 			}
 			return shellNarrowToolEntryText(spec)
 		})
 		panel.Style(s.Of(
-			s.Width(func() float32 {
-				w := size.Get().Width * 0.84
-				if w > shellDrawerMaxW {
-					w = shellDrawerMaxW
-				}
-				return w
-			}),
+			s.Width(func() float32 { return shellToolSheetWidth(size.Get().Width) }),
 			s.Height(s.Fill), s.Direction(s.Vertical), s.Overflow(s.Clip),
 			s.Background(p.Card), s.Radius(0),
 			s.Shadow(s.BoxShadow{X: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.4)}),
@@ -227,8 +221,9 @@ func drawMobileToolSheet(a *App, st *shellState, page int, th shellColors, size 
 			// Tool pages switch tools inside the sheet without closing it or
 			// touching the conversation (#127): the header tabs and the body
 			// both follow the current session's active tool.
-			ui.Dynamic(func() {
-				workspaceWatch(a)
+			ui.DynamicOn(func() string {
+				return shellRightPaneKey(a, page)
+			}, func(string) {
 				if tools := shellToolsFn(); tools != nil {
 					// #62 draws the 52px tools row (tabs + close). Its close
 					// calls App.TogglePanel, which closes this sheet on narrow

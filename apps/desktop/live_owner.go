@@ -1,725 +1,212 @@
 package main
 
-// 实时模式第 19 页「站长」：显示本机服务、原生运行时、模型与项目工具的真实连接状态，
-// 提供 MIO_CONFIG / --config 本机配置指引、未连接排队说明、显式刷新入口、
-// 常用设置跳转（模型/预算/外观）与回到当前会话。
-//
-// 本文件仅在 liveFor(a) != nil 时通过 registerLivePage(ownerPage, ...) 生效，
-// 不修改演示模式 page19_owner.go，不展示或保存真实密钥、连接 URL 或个人路径，
-// 不提供演示重置、测试模型或接管已有实例操作。
-
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
-	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-const liveOwnerLocalKey = "live.owner"
 
 func init() {
 	registerLivePage(ownerPage, liveOwnerDraw)
 }
 
 type liveOwnerModelItem struct {
-	Provider       string   `json:"provider"`
-	Model          string   `json:"model"`
-	Thinking       []string `json:"thinking"`
-	EstimateMicros int64    `json:"estimateMicros"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
-type liveOwnerState struct {
-	app *App
-	lc  *liveClient
-
-	mu               sync.Mutex
-	initialized      bool
-	refreshing       bool
-	catalogLoading   bool
-	catalogLoaded    bool
-	catalogAttempted bool
-	catalogErr       string
-	models           []liveOwnerModelItem
-	lastActionNote   string
-	lastActionTone   kitTone
-
-	rev *ui.Signal[uint64]
+type liveOwnerStatus struct {
+	Available *bool  `json:"available"`
+	Reason    string `json:"reason"`
+	Workspace *bool  `json:"workspace"`
 }
 
-func liveOwnerStateFor(a *App, lc *liveClient) *liveOwnerState {
-	if a == nil {
-		return nil
-	}
-	st, _ := a.Local(liveOwnerLocalKey, func() any {
-		return &liveOwnerState{
-			app: a,
-			lc:  lc,
-			rev: ui.NewSignal(uint64(0)),
-		}
-	}).(*liveOwnerState)
-	if st == nil {
-		return &liveOwnerState{
-			app: a,
-			lc:  lc,
-			rev: ui.NewSignal(uint64(0)),
-		}
-	}
-	if st.lc != lc {
-		st.lc = lc
-	}
-	if st.rev == nil {
-		st.rev = ui.NewSignal(uint64(0))
-	}
-	return st
+type liveOwnerView struct {
+	checking bool
+	status   liveOwnerStatus
+	models   []liveOwnerModelItem
 }
 
-func (st *liveOwnerState) bump() {
-	if st == nil || st.rev == nil {
-		return
-	}
-	st.rev.Set(st.rev.Peek() + 1)
-}
-
-func (st *liveOwnerState) ensureInit() {
-	if st == nil || st.lc == nil {
-		return
-	}
-	st.mu.Lock()
-	if st.initialized {
-		st.mu.Unlock()
-		return
-	}
-	st.initialized = true
-	st.mu.Unlock()
-
-	snap := st.lc.Snapshot()
-	if snap.Status.Connected && snap.Status.Available {
-		st.fetchCatalog()
-	}
-}
-
-func (st *liveOwnerState) refresh() {
-	if st == nil || st.lc == nil {
-		return
-	}
-	st.mu.Lock()
-	if st.refreshing {
-		st.mu.Unlock()
-		return
-	}
-	st.refreshing = true
-	st.catalogAttempted = false
-	st.lastActionNote = "正在核对本机服务与模型状态…"
-	st.lastActionTone = kitToneNeutral
-	st.mu.Unlock()
-	st.bump()
-
-	st.lc.Refresh()
-	st.lc.Call("service.status", "", struct{}{}, "", func(raw json.RawMessage, err error) {
-		if err != nil {
-			st.mu.Lock()
-			st.refreshing = false
-			st.catalogLoaded = false
-			st.models = nil
-			st.catalogErr = ""
-			st.lastActionNote = "未能连接到本机服务：" + liveOwnerSanitizeErr(err)
-			st.lastActionTone = kitToneErr
-			st.mu.Unlock()
-			st.bump()
-			return
-		}
-		var res struct {
-			Available bool   `json:"available"`
-			Reason    string `json:"reason"`
-			Workspace bool   `json:"workspace"`
-			Cursor    int64  `json:"cursor"`
-		}
-		_ = json.Unmarshal(raw, &res)
-
-		st.mu.Lock()
-		st.refreshing = false
-		if !res.Available {
-			st.catalogLoaded = false
-			st.models = nil
-			st.catalogErr = ""
-			st.lastActionNote = "已连接本机数据服务，原生运行时暂未就绪。"
-			st.lastActionTone = kitToneWarn
-			st.mu.Unlock()
-			st.bump()
-			return
-		}
-		st.lastActionNote = "正在核对可用模型目录…"
-		st.lastActionTone = kitToneNeutral
-		st.mu.Unlock()
-		st.bump()
-		st.fetchCatalog()
-	})
-}
-
-func (st *liveOwnerState) fetchCatalog() {
-	if st == nil || st.lc == nil {
-		return
-	}
-	st.mu.Lock()
-	if st.catalogLoading {
-		st.mu.Unlock()
-		return
-	}
-	st.catalogLoading = true
-	st.catalogAttempted = true
-	st.catalogErr = ""
-	st.mu.Unlock()
-	st.bump()
-
-	st.lc.Call("model.catalog", "", struct{}{}, "", func(raw json.RawMessage, err error) {
-		st.mu.Lock()
-		st.catalogLoading = false
-		if err != nil {
-			st.catalogLoaded = false
-			st.models = nil
-			st.catalogErr = liveOwnerSanitizeErr(err)
-			st.lastActionNote = "模型目录读取失败：" + st.catalogErr
-			st.lastActionTone = kitToneWarn
-			st.mu.Unlock()
-			st.bump()
-			return
-		}
-		var items []liveOwnerModelItem
-		if uErr := json.Unmarshal(raw, &items); uErr != nil {
-			st.catalogLoaded = false
-			st.models = nil
-			st.catalogErr = "模型目录格式异常"
-			st.lastActionNote = "模型目录解析失败。"
-			st.lastActionTone = kitToneWarn
-			st.mu.Unlock()
-			st.bump()
-			return
-		}
-		st.catalogLoaded = true
-		st.models = items
-		st.catalogErr = ""
-		if len(items) == 0 {
-			st.lastActionNote = "服务与运行时已连接，但尚未配置可用模型。"
-			st.lastActionTone = kitToneWarn
-		} else {
-			st.lastActionNote = fmt.Sprintf("服务状态已更新，已识别 %d 个可用模型。", len(items))
-			st.lastActionTone = kitToneOK
-		}
-		st.mu.Unlock()
-		st.bump()
-	})
-}
-
-func liveOwnerSanitizeErr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return liveOwnerSanitizeMsg(formatLiveError(err))
-}
-
-func liveOwnerSanitizeMsg(msg string) string {
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
-		return "连接失败"
-	}
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "connectex") || strings.Contains(lower, "dial tcp"):
-		return "本机服务暂不可达（连接被拒绝）"
-	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
-		return "本机服务响应超时"
-	case strings.Contains(lower, "unauthenticated"):
-		return "服务认证失败，请核对 MIO_TOKEN"
-	case strings.Contains(lower, "unavailable"):
-		return "原生运行时暂不可用"
-	case strings.Contains(lower, "127.0.0.1") || strings.Contains(lower, "http://") || strings.Contains(lower, "https://") || strings.Contains(lower, "ws://") || strings.Contains(msg, ":\\") || strings.Contains(msg, ":/"):
-		return "本机服务连接异常，请核对启动参数后重试"
-	default:
-		return msg
-	}
-}
-
+// The page probes on entry and on request. Only the UI thread consumes the
+// results, and leaving the page drops its pending callbacks.
 func liveOwnerDraw(a *App) {
 	lc := liveFor(a)
 	if lc == nil {
 		return
 	}
-	st := liveOwnerStateFor(a, lc)
-	st.ensureInit()
-
-	c := palette(false)
-	size := ui.Current().Size()
-
-	ui.Watch(lc.Watch, func(_, _ uint64) {
-		snap := lc.Snapshot()
-		st.mu.Lock()
-		attempted := st.catalogAttempted
-		loading := st.catalogLoading
-		st.mu.Unlock()
-		if snap.Status.Connected && snap.Status.Available && !attempted && !loading {
-			st.fetchCatalog()
-		}
-	})
-
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		liveOwnerNotice(st, c)
-		ui.ScrollView().Style(s.Of(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
-			s.PaddingTop(func() float32 {
-				if size.Get().Width <= shellNarrowMax {
-					return 20
-				}
-				return 28
-			}),
-			s.PaddingBottom(func() float32 {
-				if size.Get().Width <= shellNarrowMax {
-					return 40
-				}
-				return 48
-			}),
-			s.PaddingLeft(func() float32 {
-				if size.Get().Width <= shellNarrowMax {
-					return 18
-				}
-				return 40
-			}),
-			s.PaddingRight(func() float32 {
-				if size.Get().Width <= shellNarrowMax {
-					return 18
-				}
-				return 40
-			}),
-		)).Children(func() {
-			ui.Column().Style(
-				s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(20),
-			).Children(func() {
-				liveOwnerHeader(a, lc, st, c)
-				liveOwnerStatusSection(lc, st, c)
-				liveOwnerQueueNotice(lc, st, c)
-				liveOwnerConfigGuide(c)
-				liveOwnerNavSection(a, lc, c)
-				liveOwnerAboutSection(c)
-			})
-		})
-	})
-}
-
-func liveOwnerNotice(st *liveOwnerState, c Colors) {
-	ui.Dynamic(func() {
-		_ = st.rev.Get()
-		st.mu.Lock()
-		msg := strings.TrimSpace(st.lastActionNote)
-		tone := st.lastActionTone
-		st.mu.Unlock()
-		if msg == "" {
+	view := ui.NewSignal(&liveOwnerView{checking: true})
+	active, pending := true, false
+	ui.OnCleanup(func() { active = false })
+	check := func() {
+		if !active || pending {
 			return
 		}
-		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.NoShrink(true), s.Direction(s.Horizontal),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Padding(10, 16), s.Background(c.Well),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Strong),
-		)).Children(func() {
-			ui.Row().Style(s.Of(
-				s.Width(s.Fill), s.MaxWidth(720), s.Direction(s.Horizontal),
-				s.Align(s.Center), s.Gap(8),
-			)).Children(func() {
-				kitDot(false, tone)
-				ui.Text(msg).Style(
-					s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-					s.LineHeight(1.5), s.TextColor(kitToneText(false, tone)),
-				)
-			})
-		})
-	})
-}
-
-func liveOwnerHeader(a *App, lc *liveClient, st *liveOwnerState, c Colors) {
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.PaddingBottom(18),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Gap(12), s.Wrap(true),
-	)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(180)).Children(func() {
-			ui.Text("站长").Style(
-				s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
-				s.LineHeight(1.5), s.TextColor(c.Ink),
-			)
-			ui.Text("核对本机数据服务、原生运行时、模型与项目工具状态。").Style(
-				s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
-			)
-		})
-		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.NoShrink(true),
-		)).Children(func() {
-			ui.Dynamic(func() {
-				_ = lc.Watch()
-				_ = st.rev.Get()
-				snap := lc.Snapshot()
-				st.mu.Lock()
-				busy := st.refreshing || st.catalogLoading
-				st.mu.Unlock()
-				btnLabel := "刷新状态"
-				if !snap.Status.Connected && !snap.Status.Connecting {
-					btnLabel = "重试连接"
+		pending = true
+		view.Set(&liveOwnerView{checking: true})
+		finish := func(v liveOwnerView) {
+			pending = false
+			view.Set(&v)
+		}
+		lc.Call("service.status", "", nil, "", func(raw json.RawMessage, err error) {
+			if !active {
+				return
+			}
+			var status liveOwnerStatus
+			if err != nil || json.Unmarshal(raw, &status) != nil || status.Available == nil || status.Workspace == nil {
+				finish(liveOwnerView{})
+				return
+			}
+			if !*status.Available {
+				finish(liveOwnerView{status: status})
+				return
+			}
+			lc.Call("model.catalog", "", nil, "", func(raw json.RawMessage, err error) {
+				if !active {
+					return
 				}
-				kitButtonWith(false, kitBtnSecondary, btnLabel, func() {
-					st.refresh()
-				}, func() {
-					icon("rotate-ccw", 13, c.Muted)
-					ui.Text(btnLabel)
-				}).Disabled(busy)
-			})
-			kitButtonWith(false, kitBtnPrimary, "回到当前会话", func() {
-				a.GoTo(1)
-			}, func() {
-				icon("message-square", 13, c.OnAccent())
-				ui.Text("回到当前会话")
+				var models []liveOwnerModelItem
+				if err != nil || json.Unmarshal(raw, &models) != nil {
+					models = nil
+				}
+				finish(liveOwnerView{status: status, models: models})
 			})
 		})
-	})
-}
+	}
+	ui.Current().Post(check)
 
-func liveOwnerStatusSection(lc *liveClient, st *liveOwnerState, c Colors) {
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "服务与能力状态").Style(s.LineHeight(1.5))
-		ui.Dynamic(func() {
-			_ = lc.Watch()
-			_ = st.rev.Get()
-			snap := lc.Snapshot()
-			status := snap.Status
-
-			st.mu.Lock()
-			catLoading := st.catalogLoading
-			catLoaded := st.catalogLoaded
-			catErr := st.catalogErr
-			models := append([]liveOwnerModelItem(nil), st.models...)
-			st.mu.Unlock()
-
-			overallText, overallTone := liveOwnerOverallBadge(status, catLoaded, len(models))
-			dataText, dataTone := liveOwnerDataBadge(status)
-			runtimeText, runtimeTone := liveOwnerRuntimeBadge(status)
-			modelText, modelTone := liveOwnerModelBadge(status, catLoading, catLoaded, catErr, models)
-			toolsText, toolsTone := liveOwnerToolsBadge(status)
-
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
-				s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong), s.Gap(10),
-			)).Children(func() {
-				ui.Row().Style(s.Of(
-					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-					s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true),
-				)).Children(func() {
-					ui.Text("当前连接概览").Style(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.FontWeight(s.Medium),
-						s.LineHeight(1.5), s.TextColor(c.Ink),
-					)
-					kitStatus(false, overallTone, overallText)
-				})
-
-				liveOwnerStatusRow("数据服务", dataText, dataTone, liveOwnerDataDetail(status), c)
-				liveOwnerStatusRow("原生运行时", runtimeText, runtimeTone, liveOwnerRuntimeDetail(status), c)
-				liveOwnerStatusRow("可用模型", modelText, modelTone, liveOwnerModelDetail(status, catLoading, catLoaded, catErr, models), c)
-				liveOwnerStatusRow("项目工具", toolsText, toolsTone, liveOwnerToolsDetail(status), c)
-			})
-		})
-	})
-}
-
-func liveOwnerStatusRow(label, badge string, tone kitTone, detail string, c Colors) {
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(8, 0),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(c.Line), s.Gap(4),
+	c := palette(false)
+	ui.ScrollView().Style(s.Of(
+		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0),
+		s.Padding(20, 18, 28), s.Background(c.Card), s.Font(kitFontSans),
 	)).Children(func() {
-		ui.Row().Style(s.Of(
-			s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
-		)).Children(func() {
-			ui.Text(label).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
-				s.LineHeight(1.5), s.TextColor(c.Ink),
-			)
-			kitStatus(false, tone, badge)
-		})
-		if detail != "" {
-			ui.Text(detail).Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				s.LineHeight(1.5), s.TextColor(c.Subtle), s.FontFeatures("tnum"),
-			)
-		}
-	})
-}
-
-func liveOwnerOverallBadge(st liveServiceStatus, catLoaded bool, modelCount int) (string, kitTone) {
-	if !st.Connected {
-		if st.Connecting {
-			return "连接中", kitToneNeutral
-		}
-		return "未连接", kitToneErr
-	}
-	if !st.Available {
-		return "仅数据服务", kitToneWarn
-	}
-	if catLoaded && modelCount == 0 {
-		return "已连接（未配置模型）", kitToneWarn
-	}
-	return "已连接", kitToneOK
-}
-
-func liveOwnerDataBadge(st liveServiceStatus) (string, kitTone) {
-	if st.Connected {
-		return "已连接", kitToneOK
-	}
-	if st.Connecting {
-		return "连接中", kitToneNeutral
-	}
-	return "未连接", kitToneErr
-}
-
-func liveOwnerDataDetail(st liveServiceStatus) string {
-	if st.Connected {
-		if st.ContractLoaded {
-			return fmt.Sprintf("本机服务契约已核对，事件游标 %d。", st.Cursor)
-		}
-		return fmt.Sprintf("已连接到本机数据服务，事件游标 %d。", st.Cursor)
-	}
-	if st.Connecting {
-		return "正在向本机独立服务读取契约与状态。"
-	}
-	if strings.TrimSpace(st.LastError) != "" {
-		return "连接异常：" + liveOwnerSanitizeMsg(st.LastError)
-	}
-	return "尚未连接到本机 Mio 数据服务，请确认启动器或服务端口状态后点击重试。"
-}
-
-func liveOwnerRuntimeBadge(st liveServiceStatus) (string, kitTone) {
-	if !st.Connected {
-		return "未知（服务未连接）", kitToneNeutral
-	}
-	if st.Available {
-		return "已就绪", kitToneOK
-	}
-	return "未连接", kitToneWarn
-}
-
-func liveOwnerRuntimeDetail(st liveServiceStatus) string {
-	if !st.Connected {
-		return "需先连接本机数据服务，才能核对原生运行时可用性。"
-	}
-	if st.Available {
-		return "原生会话与模型运行时在线，可正常处理日常对话与交办。"
-	}
-	reason := strings.TrimSpace(st.Reason)
-	if reason == "" {
-		reason = "运行时离线，等待连接"
-	}
-	return "当前状态：" + reason + "。可继续查看历史、管理项目或先发送排队消息。"
-}
-
-func liveOwnerModelBadge(st liveServiceStatus, loading, loaded bool, catErr string, models []liveOwnerModelItem) (string, kitTone) {
-	if !st.Connected {
-		return "未连接", kitToneNeutral
-	}
-	if !st.Available {
-		return "等待运行时", kitToneWarn
-	}
-	if loading {
-		return "读取中", kitToneNeutral
-	}
-	if catErr != "" {
-		return "读取失败", kitToneWarn
-	}
-	if !loaded {
-		return "待刷新", kitToneNeutral
-	}
-	if len(models) == 0 {
-		return "未配置模型", kitToneWarn
-	}
-	return fmt.Sprintf("可用 %d 个", len(models)), kitToneOK
-}
-
-func liveOwnerModelDetail(st liveServiceStatus, loading, loaded bool, catErr string, models []liveOwnerModelItem) string {
-	if !st.Connected {
-		return "数据服务未连接，暂无法读取模型目录。"
-	}
-	if !st.Available {
-		return "原生运行时未就绪时无法列出模型，日常模型消息将进入排队。"
-	}
-	if loading {
-		return "正在通过 model.catalog 核对可用模型…"
-	}
-	if catErr != "" {
-		return "未能读取 model.catalog：" + catErr
-	}
-	if !loaded {
-		return "点击右上角「刷新状态」核对当前可用模型。"
-	}
-	if len(models) == 0 {
-		return "当前未配置可用模型，发送消息将被模型校验拒绝（UNAVAILABLE）；请在服务端配置后刷新。"
-	}
-	limit := len(models)
-	if limit > 4 {
-		limit = 4
-	}
-	names := make([]string, 0, limit)
-	for i := 0; i < limit; i++ {
-		item := models[i]
-		if item.Provider != "" && item.Model != "" {
-			names = append(names, item.Provider+"/"+item.Model)
-		} else if item.Model != "" {
-			names = append(names, item.Model)
-		}
-	}
-	summary := strings.Join(names, "、")
-	if len(models) > limit {
-		summary += fmt.Sprintf(" 等共 %d 个", len(models))
-	}
-	return "当前模型：" + summary
-}
-
-func liveOwnerToolsBadge(st liveServiceStatus) (string, kitTone) {
-	if !st.Connected {
-		return "未知", kitToneNeutral
-	}
-	if st.Workspace {
-		return "已启用", kitToneOK
-	}
-	return "未启用", kitToneNeutral
-}
-
-func liveOwnerToolsDetail(st liveServiceStatus) string {
-	if !st.Connected {
-		return "数据服务未连接，暂无法核对项目工作现场能力。"
-	}
-	if st.Workspace {
-		return "工作现场（文件、受限终端、受限浏览器）已启用，具体权限按各项目授权生效。"
-	}
-	return "当前仅启用数据服务；如需项目工具，请在服务端配置中开启 workspace 与 trustedRoots。"
-}
-
-func liveOwnerQueueNotice(lc *liveClient, st *liveOwnerState, c Colors) {
-	ui.Dynamic(func() {
-		_ = lc.Watch()
-		_ = st.rev.Get()
-		snap := lc.Snapshot()
-		st.mu.Lock()
-		catLoaded := st.catalogLoaded
-		modelCount := len(st.models)
-		st.mu.Unlock()
-
-		tone := kitToneNeutral
-		title := "离线草稿、排队与模型校验说明"
-		body := "服务离线时暂存本地草稿；运行时离线时由数据服务接收消息为「排队中（queued）」；运行时在线但无可用模型时，发送会被模型校验拒绝。"
-		if !snap.Status.Connected {
-			tone = kitToneErr
-			title = "服务离线：保留本地草稿"
-			body = "本机数据服务未连接。未发出的草稿暂存在客户端状态目录中；请核对启动参数后点击「重试连接」。"
-		} else if !snap.Status.Available {
-			tone = kitToneWarn
-			title = "仅数据服务就绪：消息由服务端接收排队"
-			body = "原生运行时尚未连接。此时发送消息由数据服务接收并标记为「排队中（queued）」，待运行时连接后继续处理。"
-		} else if catLoaded && modelCount == 0 {
-			tone = kitToneWarn
-			title = "无可用模型：发送将被校验拒绝"
-			body = "运行时已连接但模型目录为空，发送消息会被服务端校验拒绝（UNAVAILABLE）；请在服务端配置模型后点击「刷新状态」。"
-		}
-
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			kitSectionTitle(false, "排队与重试说明").Style(s.LineHeight(1.5))
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
-				s.Background(c.Well), s.BorderWidth(1),
-				s.BorderColor(kitToneColor(false, tone)), s.Gap(6),
-			)).Children(func() {
-				ui.Row().Style(s.Of(
-					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-				)).Children(func() {
-					kitDot(false, tone)
-					ui.Text(title).Style(
-						s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-						s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(kitToneText(false, tone)),
-					)
-				})
-				ui.Text(body).Style(
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
-					s.TextColor(c.Muted),
-				)
-			})
-		})
-	})
-}
-
-func liveOwnerConfigGuide(c Colors) {
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "本机配置指引").Style(s.LineHeight(1.5))
 		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
-			s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong), s.Gap(8),
+			s.Width(s.Fill), s.MaxWidth(640), s.AlignSelf(s.Center), s.Gap(14),
 		)).Children(func() {
-			p19KVRow("便携启动", "Start-Mio.cmd（仓库开发用 scripts\\start-mio-desktop.cmd）", c)
-			p19KVRow("配置参数", "--config <服务端配置.json> 或环境变量 MIO_CONFIG", c)
-			p19KVRow("连接已有", "--port <端口> 并设置进程环境变量 MIO_TOKEN", c)
-			p19KVRow("默认目录", "%LOCALAPPDATA%\\Mio\\client 与 %LOCALAPPDATA%\\Mio\\service-data", c)
-			ui.Text("通过 --config 或 MIO_CONFIG 指定已授权的服务端配置；连接已有本机服务时传入 --port 与 MIO_TOKEN，不接管或关闭已有实例。仅直接运行已配端口与令牌的程序且未设 MIO_CLIENT_DIR 时，才回退到应用配置目录下的 Mio/live。界面不展示或保存真实密钥、连接 URL 或个人路径。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
-				s.TextColor(c.Subtle), s.MarginTop(4),
-			)
-		})
-	})
-}
-
-func liveOwnerNavSection(a *App, lc *liveClient, c Colors) {
-	snap := lc.Snapshot()
-	sessLabel := snap.SessionID
-	if sessLabel == "" {
-		sessLabel = liveDefaultSession
-	}
-	if snap.ProjectID != "" {
-		sessLabel = snap.ProjectID + " / " + sessLabel
-	}
-
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "常用设置与会话").Style(s.LineHeight(1.5))
-		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
-			s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong), s.Gap(10),
-		)).Children(func() {
-			p19KVRow("当前会话", sessLabel, c)
 			ui.Row().Style(s.Of(
-				s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-				s.Gap(8), s.Wrap(true),
+				s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
 			)).Children(func() {
-				kitButton(false, kitBtnSecondary, "模型设置", func() { a.GoTo(7) })
-				kitButton(false, kitBtnSecondary, "用量与预算", func() { a.GoTo(15) })
-				kitButton(false, kitBtnSecondary, "外观与快捷键", func() { a.GoTo(prefsPage) })
-				kitButton(false, kitBtnSecondary, "返回会话", func() { a.GoTo(1) })
+				ui.Text("服务器与登录").Style(s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.TextColor(c.Ink))
+				kitButton(false, kitBtnPrimary, "重新连接", func() {
+					status := lc.Snapshot().Status
+					if !status.Connecting && (!status.Connected || view.Peek().status.Available == nil) {
+						lc.Refresh()
+					}
+					check()
+				}).Style(s.Height(kitTouchHeight)).Disabled(func() bool { return view.Get().checking })
+			})
+			ui.Dynamic(func() { drawLiveOwnerStatus(*view.Get(), c) })
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Wrap(true))).Children(func() {
+				kitButton(false, kitBtnSecondary, "模型设置", func() { a.GoTo(7) }).Style(s.Height(kitTouchHeight))
+				kitButton(false, kitBtnSecondary, "用量与预算", func() {
+					shellStateFor(a).liveBudgetSelected.Set(true)
+					a.GoTo(15)
+				}).Style(s.Height(kitTouchHeight))
+				kitButton(false, kitBtnSecondary, "外观与快捷键", func() { a.GoTo(prefsPage) }).Style(s.Height(kitTouchHeight))
+				kitButton(false, kitBtnGhost, "回到当前会话", func() { shellReturnToWorkbench(a) }).Style(s.Height(kitTouchHeight))
 			})
 		})
 	})
 }
 
-func liveOwnerAboutSection(c Colors) {
-	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		kitSectionTitle(false, "关于 Mio").Style(s.LineHeight(1.5))
-		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
-			s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong),
-		)).Children(func() {
-			p19KVRow("应用", "Mio 桌面端", c)
-			p19KVRow("运行模式", "实时服务模式（本机服务）", c)
-			p19KVRow("界面", "Windows 原生界面（MyGo）", c)
-			p19KVRow("数据边界", "以本机 Mio 服务为准，不混入演示数据", c)
-			ui.Text("不嵌入 WebView，不修改 Pi Roam 基座，不接管或切换正式实例，不混入本地演示数据。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
-				s.TextColor(c.Subtle), s.MarginTop(8),
-			)
-		})
+func drawLiveOwnerStatus(v liveOwnerView, c Colors) {
+	data, pi, model, tools := "未连接", "未核对", "未核对", "未核对"
+	dataTone, piTone, modelTone, toolsTone := kitToneErr, kitToneNeutral, kitToneNeutral, kitToneNeutral
+	note := "未发出的消息留在草稿中。"
+	switch {
+	case v.checking:
+		data, dataTone = "正在连接", kitToneNeutral
+		note = ""
+	case v.status.Available != nil:
+		data, dataTone = "已连接", kitToneOK
+		tools = "未启用"
+		if *v.status.Workspace {
+			tools, toolsTone = "已启用", kitToneOK
+		}
+		switch {
+		case *v.status.Available:
+			pi, piTone = "已连接", kitToneOK
+			switch {
+			case v.models == nil:
+				model, modelTone = "暂未读到", kitToneWarn
+				note = "可重新连接，再核对 Pi 模型。"
+			case len(v.models) == 0:
+				model, modelTone = "无可用模型", kitToneWarn
+				note = "请先确认 Pi 中有可用模型，再重新连接。"
+			default:
+				model, modelTone = fmt.Sprintf("可用 %d 个", len(v.models)), kitToneOK
+				note = ""
+			}
+		case v.status.Reason == "Pi 无可用默认模型":
+			pi, piTone = "已连接", kitToneOK
+			model, modelTone = "无可用默认模型", kitToneWarn
+			note = "普通启动沿用 Pi 的模型。请先确认 Pi 中有可用模型。"
+		case v.status.Reason == "Pi 未连接" || v.status.Reason == "运行时未连接":
+			pi, piTone = "未连接", kitToneWarn
+			note = "Pi 未连接时，服务收到的消息会排队。"
+		default:
+			pi, piTone = "暂不可用", kitToneWarn
+			note = "可重新连接，再核对 Pi 和模型状态。"
+		}
+	}
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Padding(0, 12, 6), s.Radius(10), s.Background(c.Well),
+	)).Children(func() {
+		drawLiveOwnerRow("数据服务", data, dataTone, c, nil)
+		drawLiveOwnerRow("Pi", pi, piTone, c, nil)
+		drawLiveOwnerRow("模型", model, modelTone, c, liveOwnerModelLabels(v.models))
+		drawLiveOwnerRow("项目工具", tools, toolsTone, c, nil)
+		if note != "" {
+			liveOwnerText(note, c.Muted).Style(s.Padding(4, 0, 6))
+		}
 	})
+}
+
+func drawLiveOwnerRow(label, status string, tone kitTone, c Colors, details []string) {
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Padding(8, 0), s.Gap(3), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	)).Children(func() {
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true))).Children(func() {
+			liveOwnerText(label, c.Ink).Style(s.FontWeight(s.Medium))
+			kitStatus(false, tone, status)
+		})
+		for _, detail := range details {
+			liveOwnerText(detail, c.Muted).Style(s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip), s.NoWrap(true))
+		}
+	})
+}
+
+func liveOwnerText(text string, color s.Color) ui.Element {
+	return ui.Text(text).Style(s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(color))
+}
+
+// Only display short model identifiers, not URLs, paths or arbitrary diagnostics.
+func liveOwnerModelLabels(models []liveOwnerModelItem) []string {
+	labels := make([]string, 0, 4)
+	for _, m := range models {
+		if !liveOwnerModelID(m.Provider) || !liveOwnerModelID(m.Model) {
+			continue
+		}
+		labels = append(labels, m.Provider+" / "+m.Model)
+		if len(labels) == 3 {
+			break
+		}
+	}
+	if len(labels) > 0 && len(models) > len(labels) {
+		labels = append(labels, fmt.Sprintf("另有 %d 个模型", len(models)-len(labels)))
+	}
+	return labels
+}
+
+func liveOwnerModelID(id string) bool {
+	if id == "" || len(id) > 80 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
