@@ -224,6 +224,10 @@ func (lc *liveClient) SetPostMain(post func(func())) {
 		return
 	}
 	lc.mu.Lock()
+	if lc.closed && post != nil {
+		lc.mu.Unlock()
+		return
+	}
 	lc.postMain = post
 	lc.mu.Unlock()
 }
@@ -240,7 +244,15 @@ func (lc *liveClient) dispatchUI(fn func()) {
 		return
 	}
 	if post != nil {
-		post(fn)
+		post(func() {
+			lc.mu.Lock()
+			closed := lc.closed
+			lc.mu.Unlock()
+			if closed {
+				return
+			}
+			fn()
+		})
 		return
 	}
 	fn()
@@ -396,6 +408,7 @@ func (lc *liveClient) Close() error {
 
 	lc.mu.Lock()
 	lc.closed = true
+	lc.postMain = nil
 	cancel := lc.cancel
 	rpc := lc.rpc
 	lc.mu.Unlock()
