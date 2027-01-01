@@ -37,7 +37,7 @@ func desktopReleaseLocalBlock(a *App, lc *liveClient) string {
 	}
 	if st, _ := a.locals[liveProjectsLocalKey].(*liveProjectsState); st != nil {
 		st.mu.Lock()
-		dirty = dirty || st.form.Mode == "create" || st.form.Mode == "edit"
+		dirty = dirty || st.form != nil
 		st.mu.Unlock()
 		dirty = dirty || st.newTopicTitle.Peek() != "" || st.renamingID.Peek() != ""
 	}
