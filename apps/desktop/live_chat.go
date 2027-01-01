@@ -82,11 +82,16 @@ func liveChatDraw(a *App) {
 		return lc.Snapshot()
 	}, nil)
 	draft := a.Local("live.draft.sig", func() any { return ui.NewSignal(snapshot.Peek().DraftText) }).(*ui.Signal[string])
-	draft.Set(snapshot.Peek().DraftText)
+	// Watch applies the current draft on mount and subsequent scope/text
+	// changes. Remounting after settings must not write from the view body.
 	ui.Watch(func() struct{ scope, text string } {
 		snap := snapshot.Get()
 		return struct{ scope, text string }{liveScopeKey(snap.ProjectID, snap.SessionID), snap.DraftText}
-	}, func(next, _ struct{ scope, text string }) { draft.Set(next.text) })
+	}, func(next, _ struct{ scope, text string }) {
+		if draft.Peek() != next.text {
+			draft.Set(next.text)
+		}
+	})
 	location := liveChatLocationFor(a)
 	activeLocation := func() liveChatLocation {
 		loc := location.Get()

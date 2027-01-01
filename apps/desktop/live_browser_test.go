@@ -51,6 +51,8 @@ func makeTestJPEGBase64(t *testing.T, w, h int, c color.RGBA) string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
+const browserConfirmationContract = `{"methods":{"project.pickRoot":{},"workspace.browser.open":{"params":{"properties":{"confirmOrigin":{"type":"boolean","enum":[true]}}}}}}`
+
 type fakeBrowserTransport struct {
 	mu                sync.Mutex
 	calls             []string
@@ -65,6 +67,8 @@ type fakeBrowserTransport struct {
 	inFlight          atomic.Int32
 	eventsCh          chan json.RawMessage
 	requireOrigin     bool
+	invalidDirectory  bool
+	project           liveProject
 	openConfirmations []bool
 }
 
@@ -120,6 +124,11 @@ func (f *fakeBrowserTransport) Call(_ context.Context, method, projectID string,
 			"cursor":    1,
 		})
 	case "session.list":
+		if projectID != "" && projectID == f.project.ID {
+			return encodeOut(map[string]any{"items": []liveSession{
+				{ID: "session", ProjectID: &projectID, Title: f.project.BotName, Role: "main", Revision: 1},
+			}})
+		}
 		return encodeOut(map[string]any{
 			"items": []liveSession{
 				{ID: "main", Title: "Mio 主聊", Role: "private", Revision: 1},
@@ -130,7 +139,18 @@ func (f *fakeBrowserTransport) Call(_ context.Context, method, projectID string,
 		return encodeOut(map[string]any{"items": []liveMessage{}, "next": nil})
 	case "draft.get":
 		return encodeOut(nil)
+	case "project.get":
+		return encodeOut(f.project)
+	case "project.list":
+		items := []liveProject{}
+		if f.project.ID != "" {
+			items = append(items, f.project)
+		}
+		return encodeOut(map[string]any{"items": items})
 	case "workspace.browser.list":
+		if f.invalidDirectory {
+			return &miosvc.Error{Code: "FORBIDDEN", Message: "目录授权失效"}
+		}
 		if projectID == "" {
 			return &miosvc.Error{Code: "FORBIDDEN", Message: "no project"}
 		}
@@ -144,6 +164,9 @@ func (f *fakeBrowserTransport) Call(_ context.Context, method, projectID string,
 	case "workspace.browser.open":
 		confirmed, _ := p["confirmOrigin"].(bool)
 		f.openConfirmations = append(f.openConfirmations, confirmed)
+		if f.invalidDirectory {
+			return &miosvc.Error{Code: "FORBIDDEN", Message: "目录授权失效"}
+		}
 		if f.requireOrigin && !confirmed {
 			return &miosvc.Error{Code: "UNAVAILABLE", Message: "browser not available"}
 		}
@@ -533,7 +556,6 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	defer srv.Close()
 
 	dataDir := t.TempDir()
-	projectRoot := t.TempDir()
 	clientDir := t.TempDir()
 	var tokBytes [32]byte
 	if _, err := rand.Read(tokBytes[:]); err != nil {
@@ -581,15 +603,8 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 		}
 	}
 
-	// Step 1: Create project in dataDir to get its stable projectId.
-	cfg1Path := filepath.Join(t.TempDir(), "mio.init.json")
-	cfg1Bytes, _ := json.Marshal(map[string]any{
-		"trustedRoots": []string{projectRoot},
-	})
-	if err := os.WriteFile(cfg1Path, cfg1Bytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd1, port1 := startNode(cfg1Path)
+	// A legacy project with a fixed origin does not require a directory.
+	cmd1, port1 := startNode("")
 	c1, err := miosvc.New(port1, token)
 	if err != nil {
 		t.Fatal(err)
@@ -600,7 +615,6 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	if err := c1.Call(context.Background(), "project.create", "", map[string]any{
 		"name":        "BrowserTest",
 		"botName":     "Bot",
-		"roots":       []string{projectRoot},
 		"permissions": []string{"workspace.browser"},
 		"loops":       map[string]bool{"development": true, "collection": false, "improvement": true},
 		"reviewMode":  "automatic",
@@ -616,8 +630,7 @@ func TestLiveBrowserWithRealNodeAndChromium(t *testing.T) {
 	// Step 2: Start cli.mjs with workspace + isolated Chromium config.
 	cfgPath := filepath.Join(t.TempDir(), "mio.config.json")
 	cfgBytes, _ := json.Marshal(map[string]any{
-		"workspace":    true,
-		"trustedRoots": []string{projectRoot},
+		"workspace": true,
 		"browser": map[string]any{
 			"executable": browserExe,
 			"origins": map[string][]string{
@@ -745,25 +758,31 @@ func TestLiveBrowserInputRequiredFields(t *testing.T) {
 }
 
 func TestLiveBrowserOriginConfirmation(t *testing.T) {
-	for _, supported := range []bool{false, true} {
-		t.Run(fmt.Sprint(supported), func(t *testing.T) {
+	for _, tc := range []struct{ name, contract string }{
+		{"legacy", `{"methods":{}}`},
+		{"contradictory", strings.Replace(browserConfirmationContract, `"type":"boolean"`, `"type":"string"`, 1)},
+		{"unmanaged", strings.Replace(browserConfirmationContract, `"project.pickRoot":{},`, "", 1)},
+		{"boolean", browserConfirmationContract},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ft := newFakeBrowserTransport()
 			ft.requireOrigin = true
+			ft.project = liveProject{ID: "project", State: "active", Roots: []string{t.TempDir()}, Permissions: []string{"workspace.browser"}}
 			a := NewApp()
 			lc := attachLiveClient(a, ft, t.TempDir())
 			defer lc.Close()
-			if supported {
-				lc.contract = json.RawMessage(`{"methods":{"workspace.browser.open":{"params":{"properties":{"confirmOrigin":{"enum":[true]}}}}}}`)
-			}
+			lc.contract = json.RawMessage(tc.contract)
 			lc.OpenSession("project", "session")
 			lc.SetActivePanelTab(PaneBrowser)
-			tt := ui.NewTester(func() { lc.SetPostMain(ui.Current().Post); a.View() }, 1440, 900)
+			drain := setupLiveTestPost(lc)
+			tt := ui.NewTester(a.View, 1440, 900)
 			defer tt.Close()
 			st := liveBrowserStateFor(a)
 			wait := func(done func() bool) {
 				t.Helper()
 				deadline := time.Now().Add(4 * time.Second)
 				for time.Now().Before(deadline) {
+					drain()
 					tt.Frame()
 					if done() {
 						return
@@ -798,9 +817,9 @@ func TestLiveBrowserOriginConfirmation(t *testing.T) {
 				}
 			}
 			submit("http://127.0.0.1:5173/local")
-			wait(func() bool { return !st.loading && st.errText != "" })
+			wait(func() bool { return !st.loading && (st.errText != "" || st.originRequest.Peek() != nil) })
 			checkCalls(false)
-			if !supported {
+			if tc.name != "boolean" {
 				if _, ok := tt.AccessNamed("授权并打开"); ok {
 					t.Fatal("old service shouldn't show confirmation")
 				}
@@ -809,7 +828,11 @@ func TestLiveBrowserOriginConfirmation(t *testing.T) {
 			if err := tt.Click("取消"); err != nil {
 				t.Fatal(err)
 			}
+			wait(func() bool { _, ok := tt.AccessNamed("授权并打开"); return !ok })
 			checkCalls(false)
+			if _, ok := st.activeTab(); ok {
+				t.Fatal("cancelling created a tab")
+			}
 			submit("http://127.0.0.1:5173/local")
 			wait(func() bool { _, ok := tt.AccessNamed("授权并打开"); return ok })
 			checkCalls(false, false)
@@ -828,6 +851,92 @@ func TestLiveBrowserOriginConfirmation(t *testing.T) {
 			if _, ok := tt.AccessNamed("授权并打开"); ok {
 				t.Fatal("existing address must not be offered for implicit authorization")
 			}
+		})
+	}
+}
+
+func TestLiveBrowserDirectoryGuidanceAndCapture(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height float32
+		invalid       bool
+	}{
+		{"no-directory", 1440, 900, false},
+		{"unavailable-directory-narrow", 390, 796, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ft := newFakeBrowserTransport()
+			ft.requireOrigin = true
+			ft.invalidDirectory = tc.invalid
+			ft.project = liveProject{ID: "project", Revision: 1, Name: "本机示例项目", BotName: "示例 Bot", State: "active", Permissions: []string{"workspace.browser"}}
+			wantAction := "选择目录"
+			if tc.invalid {
+				ft.project.Roots = []string{filepath.Join(t.TempDir(), "示例目录")}
+				wantAction = "更换目录"
+			}
+			a := NewApp()
+			lc := attachLiveClient(a, ft, t.TempDir())
+			defer lc.Close()
+			lc.contract = json.RawMessage(browserConfirmationContract)
+			lc.contractHasMap, lc.contractMethods = parseContractMethods(lc.contract)
+			lc.status = liveServiceStatus{Connected: true, ContractLoaded: true, Workspace: true, Available: true}
+			drain := setupLiveTestPost(lc)
+			lc.OpenSession("project", "session")
+			lc.SetActivePanelTab(PaneBrowser)
+			tt := ui.NewTester(a.View, tc.width, tc.height)
+			defer tt.Close()
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				shellAdvance(t, tt)
+			}
+			if tc.width == 390 {
+				click("打开导航菜单")
+				click("本页工具 · 浏览器")
+			}
+			st := liveBrowserStateFor(a)
+			wait := func(desc string, done func() bool) {
+				t.Helper()
+				switchWaitCondDrain(t, 4*time.Second, drain, func() bool {
+					tt.Frame()
+					return done()
+				}, desc)
+			}
+			wait("browser mounted", func() bool { return st.mounted && !st.loading && tt.HasText("示例 Bot") })
+			if tc.invalid && !tt.HasText(liveBrowserDirectoryHint) {
+				t.Fatal("invalid directory should be reported by list")
+			}
+			if err := tt.Focus("浏览器地址栏"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("127.0.0.1:5173")
+			tt.Key(0, ui.KeyEnter)
+			wait("directory guidance", func() bool { return !st.loading && tt.HasText(liveBrowserDirectoryHint) })
+			if _, ok := tt.AccessNamed("授权并打开"); ok || tt.HasText("FORBIDDEN") || tt.HasText("UNAVAILABLE") {
+				t.Fatal("directory problem offered a grant or exposed an RPC error")
+			}
+			ft.mu.Lock()
+			calls := append([]bool(nil), ft.openConfirmations...)
+			ft.mu.Unlock()
+			if len(calls) != 1 || calls[0] {
+				t.Fatalf("expected exactly one ordinary open, got %v", calls)
+			}
+			if out := os.Getenv("MIO_CAPTURE_269"); out != "" && !tc.invalid {
+				shellAdvance(t, tt)
+				var buf bytes.Buffer
+				if err := png.Encode(&buf, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			click("编辑项目")
+			wait("current project directory settings", func() bool {
+				return a.Page() == 12 && tt.HasText(wantAction)
+			})
 		})
 	}
 }

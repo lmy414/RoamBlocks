@@ -38,6 +38,15 @@ func appearanceSameGround(r, g, b uint8, c Colors) bool {
 	return r == gr && g == gg && b == gb
 }
 
+func prefsTestChoose(t *testing.T, tt *ui.Tester, label, option string, width, height float32) {
+	t.Helper()
+	ownerClickScrolled(t, tt, label, width, height)
+	if err := tt.Click(option); err != nil {
+		t.Fatalf("select %q in %q: %v", option, label, err)
+	}
+	tt.Frame()
+}
+
 func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 	a := appearanceTestApp(t)
 	a.startAt(prefsPage)
@@ -45,10 +54,7 @@ func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"外观", "当前主题", "跟随系统（当前浅色）",
-		"主题模式", "浅色", "深色", "跟随系统",
-		"字号", "标准", "大", "特大", "界面缩放", "100%", "110%", "125%",
-		"减弱动效", "系统默认", "减弱动效", "完整动效",
+		"外观", "主题模式", "跟随系统", "字号", "标准 · 100%", "界面缩放", "100%", "动效", "系统默认",
 	} {
 		if !tt.HasExactText(want) {
 			t.Errorf("appearance section missing %q; texts %q", want, tt.Texts())
@@ -60,10 +66,7 @@ func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 	checkViewClean(t, tt)
 
 	// 深色覆盖所有页面：当前页（20 深色设计）与原本浅色的 01 页都是深色。
-	if err := tt.Click("深色"); err != nil {
-		t.Fatalf("click 深色: %v", err)
-	}
-	tt.Frame()
+	prefsTestChoose(t, tt, "主题模式", "深色", 1440, 900)
 	st := appearanceFor(a)
 	if st.Theme() != appearanceThemeDark {
 		t.Fatalf("theme = %q, want dark", st.Theme())
@@ -76,10 +79,7 @@ func TestAppearanceSectionControlsAndV12Entry(t *testing.T) {
 	}
 
 	// 浅色覆盖所有页面，包括原本深色的 02、08、18 与窄窗。
-	if err := tt.Click("浅色"); err != nil {
-		t.Fatalf("click 浅色: %v", err)
-	}
-	tt.Frame()
+	prefsTestChoose(t, tt, "主题模式", "浅色", 1440, 900)
 	if st.Theme() != appearanceThemeLight || !palette(false).IsLight() || !palette(true).IsLight() {
 		t.Fatalf("light mode not resolved: %q", st.Theme())
 	}
@@ -330,23 +330,23 @@ func TestAppearanceNarrowComposerAndDisplayPrefs(t *testing.T) {
 	// 从设置的外观区块恢复标准字号与 100% 缩放。
 	a.GoTo(prefsPage)
 	tt.Frame()
-	ownerClickScrolled(t, tt, "标准", contentW, contentH)
+	prefsTestChoose(t, tt, "字号", "标准 · 100%", contentW, contentH)
 	tt.Frame()
 	if st.FontPercent() != 100 {
 		t.Errorf("font percent after 标准 = %d, want 100", st.FontPercent())
 	}
-	ownerClickScrolled(t, tt, "100%", 390/1.25, contentH)
+	prefsTestChoose(t, tt, "界面缩放", "100%", 390/1.25, contentH)
 	tt.Frame()
 	if st.ZoomPercent() != 100 {
 		t.Errorf("zoom percent after 100%% = %d, want 100", st.ZoomPercent())
 	}
 	// 110% 与减小动效控件也可点按。
-	ownerClickScrolled(t, tt, "110%", contentW, contentH)
+	prefsTestChoose(t, tt, "界面缩放", "110%", contentW, contentH)
 	tt.Frame()
 	if st.ZoomPercent() != 110 {
 		t.Errorf("zoom percent after click = %d, want 110", st.ZoomPercent())
 	}
-	ownerClickScrolled(t, tt, "减弱动效", 390/1.1, 480/1.1)
+	prefsTestChoose(t, tt, "动效", "减弱动效", 390/1.1, 480/1.1)
 	tt.Frame()
 	if st.Motion() != appearanceMotionReduced {
 		t.Errorf("motion after click = %q, want reduce", st.Motion())
@@ -862,7 +862,7 @@ func TestAppearanceRealModeClientDirPersistence(t *testing.T) {
 	tt := ui.NewTester(func() { DrawAppearancePrefsPage(a3) }, 960, 720)
 	t.Cleanup(tt.Close)
 	tt.Frame()
-	if !tt.HasExactText("工作台偏好") || !tt.HasExactText("浅色") || !tt.HasExactText("深色") || !tt.HasExactText("跟随系统") {
+	if !tt.HasExactText("工作台偏好") || !tt.HasExactText("主题模式") || !tt.HasExactText("跟随系统") || !tt.HasExactText("快捷键") {
 		t.Errorf("DrawAppearancePrefsPage missing controls: %q", tt.Texts())
 	}
 	if tt.HasExactText("v12 定稿对照") || tt.HasExactText("管理本地演示存储") {
