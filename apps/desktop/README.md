@@ -1,8 +1,10 @@
 # Mio Windows 原生客户端
 
-`apps/desktop` 是 Mio Windows 原生前端的 Go 模块，主包为 `main`。界面全部由 MyGo Native UI 绘制，支持通过环境变量或一键启动器接入本机 `services/mio` 独立服务（第三阶段真实模式），同时完整保留第一、第二阶段的本地模拟演示模式与 `-page` / `-capture` 回归。
+Mio 是 Go + MyGo 构建的 Windows 原生工作台。正式模式连接本机 `services/mio`。客户端不直接读取 Pi 配置，也不以 Demo 数据补齐未接线页面。
 
-第三阶段客户端接线范围、#208 至 #236 模块队列与截至 `8b54e21` 的合入状态见[Mio Windows 第三阶段验收清单](../../docs/Mio桌面端第三阶段验收清单.md)，启动、配置、授权与试用步骤见[第三阶段试用指南](docs/第三阶段试用指南.md)。第二阶段范围、30 项交付核对与八条验收流程见[Mio Windows 第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)，演示试用步骤见[试用指南](docs/试用指南.md)。第一阶段逐页合并状态、入口、PR、应用模块说明、原生截图和验证边界见[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)。三个阶段均待站长试用验收。
+使用安装后的 Mio，请先看[第三阶段使用与验收指南](docs/第三阶段试用指南.md)。安装和更新源码见[安装与版本切换](docs/Windows安装与版本切换.md)和[稳定版构建](docs/Windows稳定版构建.md)。正式版本与安装来源见[工程资产清单](../../docs/工程资产清单.md#版本与安装来源)。[第三阶段验收清单](../../docs/Mio桌面端第三阶段验收清单.md)区分主线接线、隔离预检和站长验收。
+
+[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)保留原有 Demo 范围和待验收项。演示操作见[第二阶段试用指南](docs/试用指南.md)。以下为开发和回归入口。
 
 ## 编译
 
@@ -23,6 +25,10 @@ go build -ldflags=-H=windowsgui -o "$env:TEMP\mio-desktop.exe" .
 
 ## 启动
 
+开发使用仓库的 `scripts/start-mio-desktop.cmd`。普通启动托管隔离 Pi，复用本机模型源。显式 `MIO_CONFIG` 用于服务配置。已有本机服务用 `MIO_PORT` 和 `MIO_TOKEN` 接入。开发测试务必另指定服务与客户端目录。完整步骤见[开发与演示入口](docs/第三阶段试用指南.md#开发与演示入口)。正式使用不直接运行开发脚本或版本目录里的程序。
+
+### Demo 与样例参数
+
 ```text
 mio-desktop.exe [-page 1..18] [-width N] [-height N] [-capture out.png]
 ```
@@ -34,12 +40,13 @@ mio-desktop.exe [-page 1..18] [-width N] [-height N] [-capture out.png]
 - `-capture out.png` 用 `ui.NewTester` 离屏渲染一帧 PNG，不打开窗口，不读写折叠偏好文件，目录不存在时会创建。
 - 逐页状态以[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)为准。若某页未注册，仍显示公共占位页，保留返回和页面选择。18 页的应用模块说明为 `docs/01.md` 至 `docs/18.md`，第二阶段各功能模块说明见 `docs/中文功能名.md` 和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。
 
-### 最短探索路径
+### Demo 最短探索路径
 
-1. 按上面的命令编译后运行 `& "$env:TEMP\mio-desktop.exe"`，或设置隔离路径后启动：
+1. 按上面的命令编译后运行 `& "$env:TEMP\mio-desktop.exe"`，先清除 `MIO_PORT`、`MIO_TOKEN`，再设置隔离路径启动：
 
 ```powershell
 $env:MIO_DEMO_PATH = "$env:TEMP\mio-demo-isolated.json"
+$env:MIO_DESKTOP_PREFS = "$env:TEMP\mio-demo-prefs-isolated.json"
 & "$env:TEMP\mio-desktop.exe"
 ```
 
@@ -50,6 +57,8 @@ $env:MIO_DEMO_PATH = "$env:TEMP\mio-demo-isolated.json"
 6. 完整的功能试用顺序见[试用指南](docs/试用指南.md)，包括新建项目 Bot、聊天交办与任务轮次、审批模拟执行与回退、右栏独立工具与项目现场、记忆与计划、模型与用量预算、断线重连与历史草稿、搜索快捷键通知窄窗、重启恢复与安全重置。
 
 ## 页面切换
+
+真实模式见[会话导航](docs/真实会话导航.md)和[真实聊天](docs/真实聊天与历史定位.md)。下列页号和布局用于 Demo 及回归。
 
 - 页面注册：`pageNN*.go` 在 `init()` 调用 `registerPage(id, title, draw)` 注册页面，有右栏的页面再调用 `registerPanel(id, draw)`。外壳由 `shell.go` 的 `init()` 调用 `registerShell` 注册。`NewApp` 创建时快照当前注册表，同一页重复注册或标题、绘制函数为空会 panic。第二阶段新增 19 页站长和 20 页工作台偏好，编号位于定稿 1 至 18 页之后，不改变原生页码。
 - 路由：`App.GoTo(page)` 支持 1 至 18 页和 19、20 页，未注册页显示占位页并保留标题和 18 页选择按钮。`App.Back()` 返回上一页。`-page N` 指定首屏且不写入返回历史。`App.DrawPage(page)` 供测试或独立绘制按指定页画内容，不改变当前页和返回历史。
@@ -154,9 +163,9 @@ go mod verify
 | `internal/miosvc/`、`docs/Mio服务客户端.md` | 本机 `127.0.0.1` HTTP 契约/RPC 与 WebSocket 事件/流客户端 | #208 |
 | `live_client.go`、`live_chat.go`、`docs/实时主聊接入.md` | 真实模式主聊与专题、串行草稿、离线排队、恢复与事件补读去重 | #209 |
 | `appearance.go`、`docs/主题与显示偏好.md` | 启动、会话与各页统一明暗主题，`MIO_CLIENT_DIR/appearance.json` 隔离 | #210 |
-| `scripts/start-mio-desktop.cmd`、`scripts/mio-desktop-launcher.mjs`、`docs/一键启动与服务管理.md` | Windows 一键启动、自管或外接本机服务生命周期与凭据剥离 | #211 |
+| `scripts/start-mio-desktop.cmd`、`scripts/mio-desktop-launcher.mjs`、`docs/一键启动与服务管理.md` | 开发启动、托管或连接已有本机服务 | #211 |
 | `shell.go`、`pane_resize_test.go`、`docs/右栏宽度调整.md` | 右侧工具栏分隔线拖动调宽（`280..720px`）与独立偏好保存 | #212 |
-| `live_projects.go`、`docs/实时项目与会话.md` | 第 12 页实时项目 Bot、多目录与能力授权、私人/项目会话路由 | #213 |
+| `live_projects.go`、`docs/实时项目与会话.md` | 项目与会话服务接线。正式选根和权限另见 [项目目录绑定](docs/项目目录绑定.md) | #213 |
 | `gen_icon.go`、`rsrc_windows_*.syso`、`docs/应用图标.md` | Windows 可执行文件、任务栏与窗口多尺寸 Mio 应用图标 | #214 |
 | `docs/第三阶段试用指南.md` | 第三阶段一键启动、`MIO_PORT`/`MIO_TOKEN`、`MIO_CONFIG` 与试用流程 | #236 |
 | `go.mod`、`go.sum`、`docs/` | 模块声明、同仓 MyGo 替换、页面与公共说明 | #57 至 #82 |
