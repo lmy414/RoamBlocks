@@ -699,7 +699,7 @@ func drawLiveSidebar(a *App, lc *liveClient, th shellColors, page int) {
 			s.Background(th.p.Elevated), s.TextColor(th.p.Ink),
 			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
 			s.Cursor(s.CursorPointer),
-		)).OnClick(func() { a.GoTo(8) })
+		)).OnClick(a.openPalette)
 	})
 
 	scroll := ui.ScrollView().Style(s.Of(
