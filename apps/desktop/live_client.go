@@ -215,6 +215,10 @@ type liveClient struct {
 	nextSubID         uint64
 	loadGen           uint64
 
+	// Protected by mu; version restart stops accepting new local mutations.
+	desktopRestartFence  bool
+	desktopCallsInFlight int
+
 	rev         *ui.Signal[uint64]
 	panelTabSig *ui.Signal[string]
 	scopeSig    *ui.Signal[string]
@@ -442,12 +446,36 @@ func (lc *liveClient) Call(method, projectID string, params any, key string, don
 		}
 		return
 	}
+	// Every service mutation carries an idempotency key. Count it from
+	// enqueue until the UI callback has consumed the result.
+	tracked := key != ""
+	if tracked {
+		lc.mu.Lock()
+		if lc.desktopRestartFence {
+			lc.mu.Unlock()
+			if done != nil {
+				done(nil, errors.New("正在检查是否可以安全重启"))
+			}
+			return
+		}
+		lc.desktopCallsInFlight++
+		lc.mu.Unlock()
+	}
 	go func() {
 		var raw json.RawMessage
 		err := lc.rpc.Call(lc.ctx, method, projectID, params, key, &raw)
-		if done != nil {
+		if done != nil || tracked {
 			lc.dispatchUI(func() {
-				done(raw, err)
+				if tracked {
+					defer func() {
+						lc.mu.Lock()
+						lc.desktopCallsInFlight--
+						lc.mu.Unlock()
+					}()
+				}
+				if done != nil {
+					done(raw, err)
+				}
 			})
 		}
 	}()
@@ -1289,7 +1317,7 @@ func (lc *liveClient) UpdateDraftText(text string) {
 		return
 	}
 	lc.mu.Lock()
-	if lc.closed || lc.draftText == text {
+	if lc.closed || lc.desktopRestartFence || lc.draftText == text {
 		lc.mu.Unlock()
 		return
 	}
@@ -1381,7 +1409,7 @@ func (lc *liveClient) sendMessage(rawText string, retry bool) {
 		return
 	}
 	lc.mu.Lock()
-	if lc.closed || lc.sendInFlight {
+	if lc.closed || lc.desktopRestartFence || lc.sendInFlight {
 		lc.mu.Unlock()
 		return
 	}

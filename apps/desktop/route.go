@@ -263,6 +263,7 @@ func (a *App) View() {
 				drawCurrent()
 			}
 			a.drawPalette()
+			drawDesktopReleaseOverlays(a)
 		})
 	}, func(x, y appearanceKey) bool { return x == y })
 }
