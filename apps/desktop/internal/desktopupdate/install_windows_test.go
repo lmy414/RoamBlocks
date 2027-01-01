@@ -95,6 +95,7 @@ func (x testInstallation) run(t *testing.T, budget time.Duration) (chan testChil
 	t.Helper()
 	launched := make(chan testChild, 8)
 	done := make(chan error, 1)
+	stopped := make(chan struct{})
 	var mu sync.Mutex
 	var active chan error
 	cancel := make(chan struct{})
@@ -108,8 +109,14 @@ func (x testInstallation) run(t *testing.T, budget time.Duration) (chan testChil
 			}
 		}
 		mu.Unlock()
+		select {
+		case <-stopped:
+		case <-time.After(20 * time.Second):
+			t.Error("模拟引导器未退出")
+		}
 	})
 	go func() {
+		defer close(stopped)
 		done <- x.m.launch(func(dir string, env []string) (childProcess, error) {
 			if !strings.HasPrefix(dir, x.root+string(filepath.Separator)) {
 				return nil, ErrInstall
@@ -126,7 +133,10 @@ func (x testInstallation) run(t *testing.T, budget time.Duration) (chan testChil
 			mu.Unlock()
 			select {
 			case <-cancel:
-				c.done <- errors.New("test cleanup")
+				select {
+				case c.done <- errors.New("test cleanup"):
+				default:
+				}
 			default:
 			}
 			launched <- c
@@ -281,12 +291,24 @@ func TestInstallSwitchAndExplicitRollback(t *testing.T) {
 	}
 }
 
+func waitState(t *testing.T, m *Manager, want func(installState) bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		s, err := m.state()
+		if err == nil && want(s) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("等待引导器提交状态超时")
+}
+
 func TestLaunchFailureRollback(t *testing.T) {
 	for _, mode := range []string{"exit without readiness", "readiness timeout", "service exit timeout", "service exit error"} {
 		t.Run(mode, func(t *testing.T) {
 			x := newTestInstallation(t)
 			x.publish(t, "1.1.0")
-			l, d := x.run(t, 250*time.Millisecond)
+			l, d := x.run(t, startBudget)
 			m, old := x.next(t, l, "1.0.0")
 			queue(t, m, "1.1.0")
 			if err := Uninstall(x.root, x.pub, nil); !errors.Is(err, ErrBusy) {
@@ -299,7 +321,7 @@ func TestLaunchFailureRollback(t *testing.T) {
 					if err := m.mutate(func(s *installState) error { s.Pending.Deadline = time.Now().Add(-time.Second); return nil }); err != nil {
 						t.Fatal(err)
 					}
-					time.Sleep(350 * time.Millisecond)
+					waitState(t, m, func(s installState) bool { return s.Pending == nil && s.Running != nil && s.Running.Restart })
 					checkStatus(t, m, "1.0.0", "", "")
 					old.done <- nil
 				} else {
@@ -309,7 +331,10 @@ func TestLaunchFailureRollback(t *testing.T) {
 				old.done <- nil
 				candidate, child := x.next(t, l, "1.1.0")
 				if mode == "readiness timeout" {
-					time.Sleep(500 * time.Millisecond)
+					if err := candidate.mutate(func(s *installState) error { s.Trial.Deadline = time.Now().Add(-time.Second); return nil }); err != nil {
+						t.Fatal(err)
+					}
+					waitState(t, candidate, func(s installState) bool { return s.Trial == nil && s.Running != nil && s.Running.Reverted })
 					checkStatus(t, candidate, "1.0.0", "", "1.1.0")
 					if e := candidate.ConfirmStart(); !errors.Is(e, ErrStale) {
 						t.Fatalf("late readiness accepted: %v", e)
