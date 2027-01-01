@@ -107,8 +107,7 @@ func run(args []string, stderr io.Writer) error {
 			if err := attachClientAppearance(a, cfg.ClientDir); err != nil {
 				fmt.Fprintln(stderr, "mio: appearance:", err)
 			}
-			lc := attachLiveClient(a, client, cfg.ClientDir)
-			lc.Refresh()
+			_ = attachLiveClient(a, client, cfg.ClientDir)
 			return runWindow(a, o)
 		}
 	}
@@ -164,6 +163,7 @@ func runWindow(a *App, o desktopOptions) error {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { flush() })
 	mygo.App.OnQuit(flush)
 	mygo.App.WhenReady(func() {
+		liveRefreshed := false
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Mio",
 			Width:     o.width,
@@ -174,6 +174,10 @@ func runWindow(a *App, o desktopOptions) error {
 			Content: ui.View(func() {
 				if lc := liveFor(a); lc != nil {
 					lc.SetPostMain(ui.Current().Post)
+					if !liveRefreshed {
+						liveRefreshed = true
+						lc.Refresh()
+					}
 				} else if st := workspaceStoreIfPresent(a); st != nil {
 					st.setMainPost(ui.Current().Post)
 				}
