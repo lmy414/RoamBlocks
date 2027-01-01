@@ -745,6 +745,10 @@ func drawLiveSidebar(a *App, lc *liveClient, th shellColors, page int) {
 				shellIconSlot(18, func() { icon("folder", 15, th.p.Muted) })
 				shellRowLabel("项目管理", nil)
 			})
+			shellRow(th, 36, page == 16, "节点与监听", func() { a.GoTo(16) }, func() {
+				shellIconSlot(18, func() { icon("activity", 15, th.p.Muted) })
+				shellRowLabel("节点与监听", nil)
+			})
 			shellRow(th, 36, page == prefsPage, "外观与快捷键", func() { a.GoTo(prefsPage) }, func() {
 				shellIconSlot(18, func() { icon("settings", 15, th.p.Muted) })
 				shellRowLabel("外观与快捷键", nil)
@@ -1187,6 +1191,10 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 					shellRow(th, kitTouchHeight, page == 12, "项目管理", func() { nav(12) }, func() {
 						shellIconSlot(18, func() { icon("folder", 15, p.Muted) })
 						shellRowLabel("项目管理", nil)
+					})
+					shellRow(th, kitTouchHeight, page == 16, "节点与监听", func() { nav(16) }, func() {
+						shellIconSlot(18, func() { icon("activity", 15, p.Muted) })
+						shellRowLabel("节点与监听", nil)
 					})
 					shellRow(th, kitTouchHeight, page == prefsPage, "外观与快捷键", func() { nav(prefsPage) }, func() {
 						shellIconSlot(18, func() { icon("settings", 15, p.Muted) })
