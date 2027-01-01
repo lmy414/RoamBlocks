@@ -54,7 +54,7 @@ func localShellDir(dir string) bool {
 		return false
 	}
 	for at := dir; ; at = filepath.Dir(at) {
-		ptr, err := windows.UTF16PtrFromString(at)
+		ptr, err := windows.UTF16PtrFromString(`\\?\` + at)
 		if err != nil {
 			return false
 		}
@@ -86,37 +86,39 @@ func shortcutLink(dest, target, root string) error {
 }
 
 func removeOwnedLink(path, target string) error {
-	if !localShellDir(filepath.Dir(path)) {
-		return errEntries
-	}
-	ptr, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	a, err := windows.GetFileAttributes(ptr)
-	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if a&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
-		return nil
-	}
-	actual, err := readLink(path)
-	if err != nil || !strings.EqualFold(actual, target) {
-		return nil
-	}
 	for i := 0; i < 10; i++ {
-		err = os.Remove(path)
-		if err == nil || errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+		err := removeOwnedLinkOnce(path, target)
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return err
+		}
+		if i == 9 {
 			return err
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	return nil
+}
+
+func removeOwnedLinkOnce(path, target string) error {
+	// Deny writes and replacement until we finish checking or deleting this
+	// exact file. Do not unlink the pathname after releasing the handle.
+	h, err := openLocalShellFile(path, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, errLink) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	actual, err := readLink(f)
+	if err != nil {
+		return nil
+	}
+	_, err = withSameLauncherFile(actual, target, func() error {
+		remove := byte(1) // FILE_DISPOSITION_INFO.DeleteFile
+		return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
+	})
 	return err
 }
 

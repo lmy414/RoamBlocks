@@ -21,6 +21,8 @@ Windows amd64 安装包供当前用户使用，不需要管理员权限。安装
 
 卸载需要先正常关闭 Mio。卸载器只撤销匹配本次安装的快捷方式和当前用户卸载项，并按文件清单删除安装文件。如果目录里有额外文件或文件内容已被修改，卸载会保留这些文件。卸载不改 Pi 原件、业务数据或发布目录。
 
+快捷方式需要同时匹配 Mio 标记和固定入口的文件身份，路径拼写不同不会影响判断。目标不存在、目标指向其他文件、带启动参数或属于广告链接时，卸载保留快捷方式。校验与删除使用同一个快捷方式句柄，不重新按路径查找。
+
 ## 构建契约
 
 在 `apps/desktop/` 运行下面的命令。`<公钥Base64>` 代表标准 Base64 编码的 Ed25519 公钥。控制台 `mio-builder.exe` 和 GUI 桩必须使用同一公钥，支持 `-trimpath`。正式构建由发布流程执行。不要把签名私钥交给 `go build`，也不要把它放入发布目录。
@@ -54,6 +56,7 @@ ZIP 根必须有 `node/node.exe` 和 `scripts/mio-desktop-launcher.mjs`。桌面
 | [MyGo updater.go](https://github.com/egoist/mygo/blob/e7379af5f85f9be6fd989d05a1e23e03bfb7d1af/updater.go) 的 `Check`、`Install`、`JudgeStart`、`ConfirmStart` | 沿用检查、准备与启动确认分开的做法。`manager.go`、`launch.go` 使用固定本机源和并列版本目录，等待自管 launcher 退出，不就地覆盖，也不使用增量包。 |
 | [MyGo internal/update/update.go](https://github.com/egoist/mygo/blob/e7379af5f85f9be6fd989d05a1e23e03bfb7d1af/internal/update/update.go) 的 `File.Statement`、`VerifyFile` 和 `ExtractArchive` | `release.go` 把不可改写的展示信息也加入签名。`archive.go` 针对 Windows ZIP 检查路径，再用 Go `os.Root` 写入隔离目录。不导入 MyGo 内部包。 |
 | [MyGo nsis.go](https://github.com/egoist/mygo/blob/e7379af5f85f9be6fd989d05a1e23e03bfb7d1af/cmd/mygo/nsis.go) 的用户级安装模板、卸载入口，以及本仓 [Mio 图标生成器](../gen_icon.go) 的 `buildMioIconSyso` | `cmd/mio-setup` 使用系统对话框、当前用户的 Windows Shell Link 和卸载项。不引入 NSIS。资源对象使用现有 Mio 图标和 `asInvoker` 清单，见 `gen_resources.py`。 |
+| Windows SDK `10.0.26100.0` 的 `ShObjIdl_core.h`、`ShlObj_core.h` 和 `winbase.h` | `shortcut_windows.go` 按 `SLGP_RAWPATH` 读取目标，检查链接标志，再按 `FILE_ID_INFO` 核对打开的本地文件。`entries_windows.go` 按已校验句柄删除快捷方式。不调用 `Resolve`，不会启动目标或触发按需安装。 |
 | [#248 的普通托管启动器](https://github.com/lmy414/RoamBlocks/blob/7407ae5dc872bdcd9af0ae8c6b0238e2c9f454d2/scripts/mio-desktop-launcher.mjs) 的 `resolvePaths` | `launch.go` 显式传递同一个 `service-pi-v1` 路径。安装、升级及回退不接管旧试用档案。 |
 | Alma 0.4.3219 `latest` 本机缓存的 `update.zip` 和 `release-notes.json` | 只读核对了整包与独立说明文件的发布形态。Mio 固定本机源，并把说明纳入签名清单。未复用 Alma 源码或安装程序。 |
 
@@ -68,6 +71,6 @@ go -C apps/desktop build ./...
 MIO_TEST_LARGE_WINDOWS_PACKAGE=1 go -C apps/desktop test -count=1 -run TestLargeWindowsPackage ./internal/desktopupdate
 ```
 
-Windows 已实测签名与篡改拦截、并发准备、正常切换、未就绪与超时回退、上一版手动回退、卸载保留业务数据、临时目录 Shell Link，以及超过 160 MiB 的 ZIP 和约 450 MiB 的解压内容。合成安装确认图在隔离系统桌面截取，选择“否”后正常退出。合成排队消息在安装、启动、升级和回退后保持原样。模拟启动验证升级和回退仍使用同一份新档。未写真实注册表、桌面、开始菜单或用户设置。正式签名发布、真实模型冷启和正常关闭的跨单联测仍须验证。
+Windows 已实测签名与篡改拦截、并发准备、正常切换、未就绪与超时回退、上一版手动回退、卸载保留业务数据、临时目录 Shell Link，以及超过 160 MiB 的 ZIP 和约 450 MiB 的解压内容。合成安装确认图在隔离系统桌面截取，选择“否”后正常退出。合成排队消息在安装、启动、升级和回退后保持原样。模拟启动验证升级和回退仍使用同一份新档。临时快捷方式回归覆盖大小写、分隔符、扩展路径、8.3 名称、硬链接、环境变量、错误目标、参数和广告标志。未写真实注册表、桌面、开始菜单或用户设置。正式签名发布、真实模型冷启和正常关闭的跨单联测仍须验证。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
