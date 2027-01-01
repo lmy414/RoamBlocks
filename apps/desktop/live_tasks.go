@@ -98,6 +98,7 @@ type livePendingTaskOp struct {
 	noteKey   string
 	noteValue string
 	editKey   string
+	editInput [3]string
 	viewGen   uint64
 	scope     string
 }
@@ -638,7 +639,10 @@ func (st *liveTaskStore) runTaskMutation(op livePendingTaskOp) {
 		clearConfirmedTaskNote(st.app, op)
 		if op.editKey != "" {
 			edits, _ := st.app.locals["live.task.editForms"].(map[string]*liveTaskFormSignals)
-			delete(edits, op.editKey)
+			// Remove only the revision and input acknowledged by this save.
+			if form := edits[op.editKey]; form != nil && form.input() == op.editInput {
+				delete(edits, op.editKey)
+			}
 		}
 		st.bump()
 		st.RefreshBoard()
@@ -720,6 +724,7 @@ func (st *liveTaskStore) EditTask(t liveTask, title, text, criteria string) {
 		Label:     "编辑委托",
 		Method:    "task.edit",
 		editKey:   liveTaskEditKey(t),
+		editInput: [3]string{title, text, criteria},
 		ProjectID: t.ProjectID,
 		TaskID:    t.ID,
 		Params: map[string]any{
@@ -1398,6 +1403,7 @@ func liveTaskActionNoteSig(a *App, t liveTask) *ui.Signal[string] {
 	return sig
 }
 
+// Keep any newer content typed after the saved operation was sent.
 func clearConfirmedTaskNote(a *App, op livePendingTaskOp) {
 	if op.noteKey == "" {
 		return

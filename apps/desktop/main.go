@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/lmy414/RoamBlocks/apps/desktop/internal/desktopupdate"
 	"github.com/lmy414/RoamBlocks/apps/desktop/internal/miosvc"
 )
 
@@ -165,7 +166,8 @@ func runWindow(a *App, o desktopOptions) error {
 	mygo.App.WhenReady(func() {
 		maxSig := titlebarMaximizedSignal(a)
 		liveRefreshed := false
-		w := mygo.NewWindow(mygo.WindowOptions{
+		var w *mygo.Window
+		w = mygo.NewWindow(mygo.WindowOptions{
 			Title:             "Mio",
 			Width:             o.width,
 			Height:            o.height,
@@ -180,6 +182,9 @@ func runWindow(a *App, o desktopOptions) error {
 					lc.SetPostMain(ui.Current().Post)
 					if !liveRefreshed {
 						liveRefreshed = true
+						if os.Getenv(desktopupdate.InstallRootEnv) != "" && os.Getenv(desktopupdate.StartIDEnv) != "" {
+							bindDesktopReleaseWindow(a, lc, func() { w.Close() })
+						}
 						lc.Refresh()
 					}
 				} else if st := workspaceStoreIfPresent(a); st != nil {
@@ -191,7 +196,17 @@ func runWindow(a *App, o desktopOptions) error {
 		maxSig.Set(w.IsMaximized())
 		w.OnMaximize(func() { maxSig.Set(true) })
 		w.OnUnmaximize(func() { maxSig.Set(false) })
-		w.OnClose(func(*mygo.CloseEvent) { flush() })
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if st := desktopReleaseFor(a); st != nil {
+				if st.phase == releaseGuarding || st.phase == releaseSwitching {
+					e.PreventDefault()
+					st.interrupt()
+					return
+				}
+				st.stop()
+			}
+			flush()
+		})
 	})
 	return mygo.App.Run()
 }
