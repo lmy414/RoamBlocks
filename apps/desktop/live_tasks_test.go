@@ -490,47 +490,59 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
+	// Keep one queue across all mounts. RPC goroutines post work, and only
+	// this test goroutine drains the queue, renders, and closes the windows.
+	drain := setupLiveTestPost(lc)
+	var tt *ui.Tester
+	closeUI := func() {
+		_ = lc.Close()
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		drain()
+	}
+	defer closeUI()
+	show := func(page int, w, h float32) *ui.Tester {
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		a.GoTo(page)
+		tt = ui.NewTester(a.View, w, h)
+		return tt
+	}
+
 	lc.Refresh()
 	st := liveTasksFor(a)
 	st.OpenTask("proj-alpha", "task-1")
 
-	dl := time.Now().Add(2 * time.Second)
-	for time.Now().Before(dl) {
-		snap := st.Snapshot()
-		if len(snap.Tasks) == 2 && snap.ActiveTask != nil && len(snap.ActiveSteps) == 3 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// Render Page 01 with PaneBoard open
+	// Render Page 01 with PaneBoard open before applying the board and detail replies.
 	lc.SetActivePanelTab(PaneBoard)
-	a.GoTo(1)
-	ttBoard := ui.NewTester(a.View, 1440, 900)
+	ttBoard := show(1, 1440, 900)
+	switchWaitCondDrain(t, 2*time.Second, drain, func() bool {
+		snap := st.Snapshot()
+		return len(snap.Tasks) == 2 && snap.ActiveTask != nil && snap.ActiveTask.ID == "task-1" && len(snap.ActiveSteps) == 3
+	}, "task board, detail and steps loaded")
+	ttBoard.Frame()
 	if _, ok := ttBoard.Find("任务看板"); !ok {
-		ttBoard.Close()
 		t.Fatal("expected 任务看板 in right panel on page 1")
 	}
-	ttBoard.Close()
+	if _, ok := ttBoard.Find("核实运行时中断状态"); !ok {
+		t.Fatal("expected refreshed task in right panel on page 1")
+	}
 
-	// Render Page 04 (Global Board)
-	a.GoTo(4)
-	tt04 := ui.NewTester(a.View, 1440, 900)
+	// Render Page 04 (Global Board).
+	tt04 := show(4, 1440, 900)
 	if _, ok := tt04.Find("全局看板"); !ok {
-		tt04.Close()
 		t.Fatal("expected 全局看板 on page 4")
 	}
 	if _, ok := tt04.Find("待核实"); !ok {
-		tt04.Close()
 		t.Fatal("expected 待核实 badge on page 4 for uncertain task")
 	}
-	tt04.Close()
 
-	// Render Page 11 (Task Detail) and capture screenshot
-	a.GoTo(11)
-	tt11 := ui.NewTester(a.View, 1440, 900)
-	defer tt11.Close()
+	// Render Page 11 (Task Detail) with the task and steps ready.
+	tt11 := show(11, 1440, 900)
 	for _, want := range []string{"返回看板", "打开执行会话", "验收结案", "退回原会话返工"} {
 		if _, ok := tt11.Find(want); !ok {
 			t.Fatalf("expected %q on page 11", want)
@@ -551,11 +563,20 @@ func TestLiveTasksRenderAndCapture(t *testing.T) {
 		_ = f.Close()
 	}
 
-	// Narrow window check on Page 11
-	ttNarrow := ui.NewTester(a.View, 390, 480)
-	defer ttNarrow.Close()
+	// Narrow window check on Page 11.
+	ttNarrow := show(11, 390, 480)
 	if _, ok := ttNarrow.Find("返回看板"); !ok {
 		t.Fatal("expected 返回看板 on narrow page 11")
+	}
+
+	// A queued UI update must neither run early nor survive window teardown.
+	lc.dispatchUI(func() { st.SetDetailMode("assign") })
+	if got := st.Snapshot().DetailMode; got != "detail" {
+		t.Fatalf("queued update applied before drain: mode %q", got)
+	}
+	closeUI()
+	if got := st.Snapshot().DetailMode; got != "detail" {
+		t.Fatalf("queued update applied after detail window close: mode %q", got)
 	}
 }
 
