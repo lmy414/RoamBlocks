@@ -277,6 +277,9 @@ test("官方 CLI 原生发送、跨重启续聊、刷新与退出", { skip: !pro
 		await assert.rejects(fetch(before, { signal: AbortSignal.timeout(2000) }));
 		delete env.MIO_PI_DEFAULT_MODEL;
 		await start(installs[1]);
+		const { fixture } = await import("../services/mio/fixture.mjs");
+		const service = await fixture(t, { runtime: native, evidenceOnly: [] });
+		assert.equal((await service.read("service.status")).available, true);
 		const second = job("合成次轮", first.sessionId, first.nativeSessionId);
 		await send(second);
 		assert.equal(second.nativeSessionId, first.nativeSessionId);
@@ -296,6 +299,18 @@ test("官方 CLI 原生发送、跨重启续聊、刷新与退出", { skip: !pro
 		rmSync(source);
 		await until(() => !native.status().available, t.signal);
 		assert.equal(native.models().length, 0);
+		let status = await service.read("service.status");
+		assert.equal(status.available, false);
+		assert.equal(status.reason, "Pi 无可用默认模型");
+		const message = await service.call("message.send", { sessionId: "main", text: "合成排队消息" });
+		assert.equal(message.state, "queued");
+		await pi.close();
+		await until(() => native.status().reason === "Pi 未连接", t.signal);
+		status = await service.read("service.status");
+		assert.equal(status.available, false);
+		assert.equal(status.reason, "Pi 未连接");
+		assert.equal((await service.read("message.get", { sessionId: "main", id: message.id })).state, "queued");
+		await service.close();
 	} finally {
 		await stop();
 		fake.closeAllConnections();
