@@ -24,19 +24,20 @@ import (
 )
 
 type fakeTerminalTransport struct {
-	mu          sync.Mutex
-	calls       []string
-	keys        []string
-	projects    []liveTermProject
-	rootsByProj map[string][]liveTermRoot
-	terminals   map[string]*liveTermInfo
-	inputs      []string
-	opens       [][2]int
-	resizes     [][2]int
-	streamErr   error
-	streamCh    chan json.RawMessage
-	eventCh     chan json.RawMessage
-	revokeAfter bool
+	mu           sync.Mutex
+	calls        []string
+	keys         []string
+	projects     []liveTermProject
+	rootsByProj  map[string][]liveTermRoot
+	terminals    map[string]*liveTermInfo
+	inputs       []string
+	opens        [][2]int
+	resizes      [][2]int
+	streamErr    error
+	streamCh     chan json.RawMessage
+	streamPosted chan struct{} // optional acknowledgement after onEvent returns
+	eventCh      chan json.RawMessage
+	revokeAfter  bool
 }
 
 func newFakeTerminalTransport() *fakeTerminalTransport {
@@ -203,6 +204,13 @@ func (f *fakeTerminalTransport) Stream(ctx context.Context, method, _ string, _ 
 			if err := onEvent(ev); err != nil {
 				return err
 			}
+			if f.streamPosted != nil {
+				select {
+				case f.streamPosted <- struct{}{}:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 		}
 	}
 }
@@ -357,29 +365,58 @@ func TestLiveTerminalProjectSwitchPermissionAndRevocation(t *testing.T) {
 	}, "revocation notice set")
 }
 
-func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
-	rpc := newFakeTerminalTransport()
+type liveTerminalRenderFixture struct {
+	app   *App
+	lc    *liveClient
+	st    *liveTerminalState
+	drain func()
+	tt    *ui.Tester
+}
+
+func newLiveTerminalRenderFixture(t *testing.T, rpc *fakeTerminalTransport) *liveTerminalRenderFixture {
+	t.Helper()
 	a := NewApp()
 	lc := attachLiveClient(a, rpc, t.TempDir())
-	defer lc.Close()
+	// As in #240, producers enqueue and only the test goroutine applies
+	// replies. Keep the same queue before, during and after Tester mounting.
 	drain := setupLiveTestPost(lc)
-	lc.Refresh()
 	lc.SetActivePanelTab(PaneTerminal)
 	st := liveTerminalStateFor(a, lc)
-	defer st.Close()
 	st.selectProject("proj-a")
-	wait := func(cond func() bool, msg string) {
-		t.Helper()
-		switchWaitCondDrain(t, 2*time.Second, drain, cond, msg)
-	}
-	wait(func() bool {
+	f := &liveTerminalRenderFixture{app: a, lc: lc, st: st, drain: drain}
+	t.Cleanup(func() {
+		_ = lc.Close()
+		st.Close()
+		if f.tt != nil {
+			f.tt.Close()
+		}
+		drain() // the closed client discards callbacks that were already queued
+	})
+	return f
+}
+
+func (f *liveTerminalRenderFixture) mount() *ui.Tester {
+	f.tt = ui.NewTester(f.app.View, 1440, 900)
+	return f.tt
+}
+
+func (f *liveTerminalRenderFixture) wait(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	switchWaitCondDrain(t, 2*time.Second, f.drain, cond, msg)
+}
+
+func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
+	rpc := newFakeTerminalTransport()
+	f := newLiveTerminalRenderFixture(t, rpc)
+	a, lc, st := f.app, f.lc, f.st
+	lc.Refresh()
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		return st.selectedRootID == "root-a" && lc.Snapshot().Status.Connected
+		return st.selectedRootID == "root-a" && st.projectsLoaded && !st.listLoading && lc.Snapshot().Status.Connected
 	}, "terminal root ready and test service connected")
 
-	tt := ui.NewTester(a.View, 1440, 900)
-	defer tt.Close()
+	tt := f.mount()
 	shellAdvance(t, tt)
 	click := func(label string) {
 		t.Helper()
@@ -401,7 +438,7 @@ func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
 		t.Fatalf("expected expanded viewport before opening: rect=%+v cells=%v", r, wantOpen)
 	}
 	click("打开终端")
-	wait(func() bool {
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return st.activeID == "term-1"
@@ -415,7 +452,7 @@ func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
 
 	assertResize := func(want [2]int) {
 		t.Helper()
-		wait(func() bool {
+		f.wait(t, func() bool {
 			st.mu.Lock()
 			defer st.mu.Unlock()
 			sess := st.activeSessionLocked()
@@ -440,7 +477,7 @@ func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
 	paneResizeDrag(t, tt, 60)
 	paneResizeDrag(t, tt, -60)
 	time.Sleep(liveTermResizeDelay + 25*time.Millisecond)
-	drain()
+	f.drain()
 	rpc.mu.Lock()
 	countResize := len(rpc.resizes)
 	rpc.mu.Unlock()
@@ -458,9 +495,9 @@ func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
 	shellAdvance(t, tt)
 	assertResize(wantDrag)
 
-	drain()
+	f.drain()
 	rpc.streamCh <- json.RawMessage(`{"type":"output","id":"term-1","seq":1,"data":"mio> preview\r\nTerminal resize preview\r\n"}`)
-	wait(func() bool {
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return st.activeSessionLocked().lastSeq == 1
@@ -492,42 +529,51 @@ func TestLiveTerminalViewportFollowsPaneDrag(t *testing.T) {
 }
 
 func TestLiveTerminalUIRenderAndCapture224(t *testing.T) {
-	dir := t.TempDir()
 	rpc := newFakeTerminalTransport()
-	a := NewApp()
-	lc := attachLiveClient(a, rpc, dir)
-	defer lc.Close()
+	rpc.streamPosted = make(chan struct{}, 1)
+	f := newLiveTerminalRenderFixture(t, rpc)
+	st := f.st
+	queueStreamEvent := func(raw string) {
+		t.Helper()
+		rpc.streamCh <- json.RawMessage(raw)
+		select {
+		case <-rpc.streamPosted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("terminal stream did not dispatch event")
+		}
+	}
 
-	lc.SetActivePanelTab(PaneTerminal)
-	st := liveTerminalStateFor(a, lc)
-	defer st.Close()
-	st.selectProject("proj-a")
-
-	waitTermCond(t, 2*time.Second, func() bool {
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		return st.selectedRootID == "root-a"
+		return st.selectedRootID == "root-a" && st.projectsLoaded && !st.listLoading
 	}, "roots ready")
 
 	st.openTerminal()
-	waitTermCond(t, 2*time.Second, func() bool {
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return st.activeID == "term-1"
 	}, "term opened")
 
-	rpc.streamCh <- json.RawMessage(`{"type":"output","id":"term-1","seq":1,"data":"mio> pwd\r\n/workspace/repo-a\r\nmio> \u001b[32msize\u001b[0m\r\n80x24\r\n"}`)
-	rpc.streamCh <- json.RawMessage(`{"type":"gap","id":"term-1","seq":4}`)
-	rpc.streamCh <- json.RawMessage(`{"type":"output","id":"term-1","seq":5,"data":"mio> "}`)
-	waitTermCond(t, 2*time.Second, func() bool {
+	queueStreamEvent(`{"type":"output","id":"term-1","seq":1,"data":"mio> pwd\r\n/workspace/repo-a\r\nmio> \u001b[32msize\u001b[0m\r\n80x24\r\n"}`)
+	queueStreamEvent(`{"type":"gap","id":"term-1","seq":4}`)
+	queueStreamEvent(`{"type":"output","id":"term-1","seq":5,"data":"mio> "}`)
+	st.mu.Lock()
+	sess := st.sessions["term-1"]
+	beforeMount := sess.lastSeq
+	st.mu.Unlock()
+	if beforeMount != 0 {
+		t.Fatalf("stream applied before test drained the queue: seq %d", beforeMount)
+	}
+	f.wait(t, func() bool {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		s := st.sessions["term-1"]
 		return s != nil && s.lastSeq == 5 && s.hasGap
 	}, "sample output ready")
 
-	tt := ui.NewTester(a.View, 1440, 900)
-	defer tt.Close()
+	tt := f.mount()
 
 	if _, ok := tt.Find("受限终端输出"); !ok {
 		t.Fatalf("expected restricted terminal screen in rendered UI")
@@ -554,6 +600,35 @@ func TestLiveTerminalUIRenderAndCapture224(t *testing.T) {
 		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	queueStreamEvent(`{"type":"output","id":"term-1","seq":6,"data":"\r\nafter mount\r\n"}`)
+	st.mu.Lock()
+	beforeDrain := sess.lastSeq
+	st.mu.Unlock()
+	if beforeDrain != 5 {
+		t.Fatalf("mounted stream applied before test drained the queue: seq %d", beforeDrain)
+	}
+	f.drain()
+	tt.Frame()
+	st.mu.Lock()
+	status := fmt.Sprintf("ConPTY · 运行中 · %d×%d · seq 6", sess.info.Rows, sess.info.Cols)
+	st.mu.Unlock()
+	if !tt.HasExactText(status) || !tt.HasExactText("after mount") {
+		t.Fatal("mounted terminal did not render the queued output and status update")
+	}
+
+	// Close the client with a stream event queued, before disposing the view.
+	queueStreamEvent(`{"type":"exit","id":"term-1","seq":7,"code":0}`)
+	if err := f.lc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.drain()
+	st.mu.Lock()
+	seq, exited := sess.lastSeq, sess.exitCode != nil
+	st.mu.Unlock()
+	if seq != 6 || exited {
+		t.Fatalf("queued stream event was applied after client close: seq %d, exited %v", seq, exited)
 	}
 }
 
