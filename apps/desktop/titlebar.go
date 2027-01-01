@@ -34,6 +34,7 @@ type windowTitleBarActions struct {
 
 type titlebarKey struct {
 	rev        uint64
+	page       int
 	systemDark bool
 	maximized  bool
 	active     bool
@@ -49,13 +50,11 @@ func titlebarMaximizedSignal(a *App) *ui.Signal[bool] {
 	return ui.NewSignal(false)
 }
 
-// titlebarPalette 解析标题栏当前使用的调色板与明暗状态。
-// 独立开发阶段复用 appearanceGlobalLight(appearanceFor(a)) 与 palette；
-// 待 #210 合入后可直接切换为 appearanceTitlebarTheme(a)。
+// titlebarPalette 解析标题栏当前使用的调色板与明暗状态，统一对齐 #210 的
+// appearanceTitlebarTheme(a)，保证标题栏与窗口底色始终一致。
 func titlebarPalette(a *App) (bool, Colors) {
-	light := appearanceGlobalLight(appearanceFor(a))
-	p := palette(light)
-	return p.IsLight(), p
+	info := appearanceTitlebarTheme(a)
+	return info.IsLight, info.Colors
 }
 
 // drawWindowContent 在真实窗口内包裹 a.View：顶部为跟随主题的自绘标题栏，
@@ -98,6 +97,7 @@ func drawWindowTitleBar(a *App, actions *windowTitleBarActions) {
 		}
 		return titlebarKey{
 			rev:        rev,
+			page:       a.Page(),
 			systemDark: dark,
 			maximized:  maxSig.Get(),
 			active:     winActive.Get(),

@@ -127,22 +127,43 @@ func TestTitleBarFollowsThemeAndSystem(t *testing.T) {
 		if got != wantHex {
 			t.Errorf("%s: titlebar pixel(2,2) = #%06X, want #%06X", label, got, wantHex)
 		}
+		// 标题栏与下方窗口底色必须一致，不允许异色。
+		wr, wg, wb, _ := img.At(2, desktopTitleBarHeight+2).RGBA()
+		winHex := (uint32(wr>>8) << 16) | (uint32(wg>>8) << 8) | uint32(wb>>8)
+		if winHex != got {
+			t.Errorf("%s: titlebar #%06X != window ground #%06X", label, got, winHex)
+		}
 	}
 
-	// 默认 v12 深色底（#0A0A0B），无顶部系统白条。
-	expectGround(0x0A0A0B, "v12-default")
+	// #210 默认普通启动为跟随系统：随系统深浅实时切换。
+	tt.SetDark(true)
+	tt.Frame()
+	expectGround(0x0A0A0B, "default-system-dark")
 
-	// 切换浅色（#F3F3F7）。
+	tt.SetDark(false)
+	tt.Frame()
+	expectGround(0xF3F3F7, "default-system-light")
+
+	// 切换浅色（#F3F3F7）与深色（#0A0A0B）。
 	st.SetTheme(appearanceThemeLight)
 	tt.Frame()
 	expectGround(0xF3F3F7, "light")
 
-	// 切换深色（#0A0A0B）。
 	st.SetTheme(appearanceThemeDark)
 	tt.Frame()
 	expectGround(0x0A0A0B, "dark")
 
-	// 跟随系统：深色与浅色切换。
+	// 显式 v12 模式：01 页浅色、02 页深色，切页时标题栏同步跟随。
+	st.SetTheme(appearanceThemeV12)
+	a.GoTo(1)
+	tt.Frame()
+	expectGround(0xF3F3F7, "v12-page01-light")
+
+	a.GoTo(2)
+	tt.Frame()
+	expectGround(0x0A0A0B, "v12-page02-dark")
+
+	// 恢复跟随系统：深色与浅色切换。
 	st.SetTheme(appearanceThemeSystem)
 	tt.SetDark(true)
 	tt.Frame()
@@ -151,6 +172,37 @@ func TestTitleBarFollowsThemeAndSystem(t *testing.T) {
 	tt.SetDark(false)
 	tt.Frame()
 	expectGround(0xF3F3F7, "system-light")
+}
+
+func TestTitleBarRealModeClientAppearance(t *testing.T) {
+	clientDir := t.TempDir()
+	a := appearanceTestApp(t)
+	if err := attachClientAppearance(a, clientDir); err != nil {
+		t.Fatalf("attachClientAppearance: %v", err)
+	}
+	a.startAt(1)
+	tt := titlebarTester(t, a, nil, 960, 640)
+	tt.SetDark(true)
+	tt.Frame()
+	r, g, b, _ := tt.Image().At(2, 2).RGBA()
+	if got := (uint32(r>>8) << 16) | (uint32(g>>8) << 8) | uint32(b>>8); got != 0x0A0A0B {
+		t.Errorf("real mode default system dark = #%06X, want #0A0A0B", got)
+	}
+
+	// 持久化深色偏好后，新 App 挂载同一 MIO_CLIENT_DIR 恢复并与标题栏一致。
+	appearanceFor(a).SetTheme(appearanceThemeDark)
+	bApp := appearanceTestApp(t)
+	if err := attachClientAppearance(bApp, clientDir); err != nil {
+		t.Fatalf("attachClientAppearance(bApp): %v", err)
+	}
+	bApp.startAt(1)
+	tt2 := titlebarTester(t, bApp, nil, 960, 640)
+	tt2.SetDark(false)
+	tt2.Frame()
+	r2, g2, b2, _ := tt2.Image().At(2, 2).RGBA()
+	if got := (uint32(r2>>8) << 16) | (uint32(g2>>8) << 8) | uint32(b2>>8); got != 0x0A0A0B {
+		t.Errorf("real mode restored dark = #%06X, want #0A0A0B", got)
+	}
 }
 
 func TestTitleBarRoutingAndUISwitch(t *testing.T) {
