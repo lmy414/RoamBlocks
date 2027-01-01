@@ -158,6 +158,39 @@ func TestLivePreferencesNativeRecordDispatchAndRestart(t *testing.T) {
 	checkViewClean(t, uu)
 }
 
+func TestLivePreferencesReturnSyncsDraftWithoutRemountWrites(t *testing.T) {
+	a, tt, closeApp := newLivePrefsTestApp(t, t.TempDir(), 1440, 900)
+	defer closeApp()
+	lc := liveFor(a)
+	assertDraft := func(text string) {
+		t.Helper()
+		field, ok := tt.AccessByRole(ui.RoleTextField, "消息")
+		if !ok || field.Value != text || lc.Snapshot().DraftText != text || lc.SessionID() != liveDefaultSession {
+			t.Fatalf("原会话编辑框和草稿未同步：编辑框 %q，草稿 %q", field.Value, lc.Snapshot().DraftText)
+		}
+	}
+	navClick(t, tt, "消息")
+	tt.Type("未发送的")
+	tt.Type("草稿")
+	assertDraft("未发送的草稿")
+	navClick(t, tt, "设置")
+	prefsTestChoose(t, tt, "主题模式", "深色", 1440, 900)
+	navClick(t, tt, "返回工作台")
+	assertDraft("未发送的草稿")
+
+	// The chat watcher no longer exists while settings is open. When it
+	// mounts again, it must apply the latest client snapshot on its first run.
+	navClick(t, tt, "设置")
+	lc.UpdateDraftText("回到会话时的草稿")
+	navClick(t, tt, "返回工作台")
+	assertDraft("回到会话时的草稿")
+	navClick(t, tt, "消息")
+	tt.Key(0, ui.KeyEnd)
+	tt.Type("。")
+	assertDraft("回到会话时的草稿。")
+	checkViewClean(t, tt)
+}
+
 func TestLivePreferencesNativeNarrow(t *testing.T) {
 	a, tt, closeApp := newLivePrefsTestApp(t, t.TempDir(), 390, 480)
 	defer closeApp()
