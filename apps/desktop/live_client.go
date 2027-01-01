@@ -490,12 +490,17 @@ func (lc *liveClient) Stream(ctx context.Context, method, projectID string, para
 }
 
 // SubscribeEvents registers a listener for deduplicated /v1/events payloads
-// delivered on the UI main thread. Returns an unsubscribe function.
+// delivered on the UI main thread. The returned cancellation is idempotent.
+// Subscriptions end when the client closes; a closed client refuses new ones.
 func (lc *liveClient) SubscribeEvents(fn func(json.RawMessage)) func() {
 	if lc == nil || fn == nil {
 		return func() {}
 	}
 	lc.mu.Lock()
+	if lc.closed {
+		lc.mu.Unlock()
+		return func() {}
+	}
 	lc.nextSubID++
 	id := lc.nextSubID
 	lc.subscribers[id] = fn
@@ -555,6 +560,9 @@ func (lc *liveClient) Close() error {
 
 	lc.mu.Lock()
 	lc.closed = true
+	// Window-wide listeners (including the project sidebar) can live for the
+	// entire client lifetime. Release their references at the close boundary.
+	clear(lc.subscribers)
 	lc.postMain = nil
 	cancel := lc.cancel
 	rpc := lc.rpc
@@ -1028,16 +1036,22 @@ func (lc *liveClient) handleEventRaw(raw json.RawMessage) {
 		}
 		projID := lc.projectID
 		sessID := lc.sessionID
-		subs := make([]func(json.RawMessage), 0, len(lc.subscribers))
-		for _, fn := range lc.subscribers {
-			subs = append(subs, fn)
+		subs := make([]uint64, 0, len(lc.subscribers))
+		for id := range lc.subscribers {
+			subs = append(subs, id)
 		}
 		lc.mu.Unlock()
 
 		lc.applyEventLockedSide(ev, projID, sessID)
 		lc.savePersistedState()
-		for _, fn := range subs {
-			fn(raw)
+		for _, id := range subs {
+			// An earlier UI callback may have unsubscribed or closed the client.
+			lc.mu.Lock()
+			fn := lc.subscribers[id]
+			lc.mu.Unlock()
+			if fn != nil {
+				fn(raw)
+			}
 		}
 		lc.bumpUI()
 	})
