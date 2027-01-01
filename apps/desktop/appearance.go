@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -268,7 +269,7 @@ func (st *appearanceState) bump() {
 }
 
 func (st *appearanceState) touch() {
-	if st.app != nil {
+	if st.app != nil && liveFor(st.app) == nil {
 		_ = st.app.WorkspaceStore().Touch()
 	}
 	st.mu.RLock()
@@ -517,6 +518,11 @@ func attachClientAppearance(a *App, clientDir string) error {
 }
 
 func writeAppearanceFile(path string, prefs AppearancePrefs) error {
+	return writeClientPrefsFile(path, prefs)
+}
+
+// writeClientPrefsFile atomically replaces one client-only preference file.
+func writeClientPrefsFile(path string, prefs any) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -529,7 +535,7 @@ func writeAppearanceFile(path string, prefs AppearancePrefs) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".appearance-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".prefs-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -715,169 +721,139 @@ func init() {
 	})
 }
 
-func appearanceThemeSummary(st *appearanceState) string {
-	if st == nil {
-		return "跟随系统（当前深色）"
-	}
-	switch st.Theme() {
-	case appearanceThemeLight:
-		return "所有页面浅色"
-	case appearanceThemeDark:
-		return "所有页面深色"
-	case appearanceThemeV12:
-		return "01 浅色，02 至 18 深色"
-	default:
-		if st.systemIsLight() {
-			return "跟随系统（当前浅色）"
-		}
-		return "跟随系统（当前深色）"
-	}
-}
-
-func appearanceFontLabel(percent int) string {
-	switch percent {
-	case 112:
-		return "大 · 112%"
-	case 125:
-		return "特大 · 125%"
-	default:
-		return "标准 · 100%"
-	}
-}
-
-func appearanceMotionLabel(motion string) string {
-	switch motion {
-	case appearanceMotionReduced:
-		return "减弱动效"
-	case appearanceMotionFull:
-		return "完整动效"
-	default:
-		return "跟随系统"
-	}
-}
-
-func appearanceChoiceButton(light bool, selected bool, label string, onClick func()) ui.Element {
-	kind := kitBtnSecondary
-	if selected {
-		kind = kitBtnPrimary
-	}
-	el := kitButton(light, kind, label, onClick)
-	el.Checked(selected)
-	return el
-}
-
-func appearanceInfoRow(label, value string, mono bool, c Colors) {
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-		s.Justify(s.SpaceBetween), s.Gap(16), s.Padding(4, 0),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-	)).Children(func() {
-		ui.Text(label).Style(
-			s.Grow(1), s.MinWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		style := []s.Attr{
-			s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-			s.LineHeight(1.5), s.TextColor(c.Muted), s.FontFeatures("tnum"),
-		}
-		if mono {
-			style[1] = s.Font(kitFontMono)
-		}
-		ui.Text(value).Style(style...)
-	})
-}
-
-func appearanceChoiceRow(light bool, title string, c Colors, children func()) {
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Wrap(true),
-	)).Children(func() {
-		ui.Text(title).Style(
-			s.Width(64), s.NoShrink(true), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		ui.Row().Style(s.Of(
-			s.Grow(1), s.MinWidth(0), s.Wrap(true), s.Gap(6), s.Align(s.Center),
-		)).Children(children)
-	})
-}
-
-// DrawAppearancePrefs 绘制常规外观与显示偏好区块（主题、字号、界面缩放与减弱动效），
-// 不依赖任何 Demo 业务状态，可供第 20 页及真实模式设置页直接复用。
+// DrawAppearancePrefs renders the shared appearance group without business data.
 func DrawAppearancePrefs(a *App, c Colors) {
 	p20AppearanceSection(a, c)
 }
 
-// DrawAppearancePrefsPage 绘制不依赖 Demo 业务行为的独立外观设置页（供真实模式与 #209 复用）。
+// DrawAppearancePrefsPage is the real-mode settings page. Only Demo's page
+// adds the unrelated workspace storage controls to the shared layout.
 func DrawAppearancePrefsPage(a *App) {
 	c := palette(false)
-	ui.ScrollView().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
-		s.Padding(28, 40, 48),
-		s.Background(c.Card), s.Font(kitFontSans),
+	drawPrefsPage(c, func() {
+		drawPrefsGroup(c, "外观", func() { DrawAppearancePrefs(a, c) })
+		drawPrefsGroup(c, "快捷键", func() { shortcutPrefsSection(a, c) })
+	})
+}
+
+func drawPrefsPage(c Colors, content func()) {
+	size := ui.Current().Size()
+	ui.ScrollView().Label("工作台偏好").Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(c.Card), s.Font(kitFontSans),
+		s.Dynamic(func() s.Attr {
+			if size.Get().Width <= shellNarrowMax {
+				return s.Padding(16, 16, 32)
+			}
+			return s.Padding(32, 40, 40)
+		}),
 	).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(20),
-		).Children(func() {
-			ui.Column().Style(
-				s.Width(s.Fill), s.PaddingBottom(18),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-			).Children(func() {
-				ui.Text("工作台偏好").Style(
-					s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
-					s.LineHeight(1.5), s.TextColor(c.Ink),
-				)
-				ui.Text("外观与显示偏好设置。").Style(
-					s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5),
-					s.TextColor(c.Muted), s.MarginTop(4),
-				)
-			})
-			kitSectionTitle(false, "外观").Style(s.LineHeight(1.5))
-			DrawAppearancePrefs(a, c)
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(16)).Children(func() {
+			kitHeading(c.IsLight(), "工作台偏好").Style(s.FontSize(kitFont(20)))
+			content()
 		})
 	})
 }
 
-// p20AppearanceSection 是第 20 页「外观」区块的正式内容：主题模式（浅色/深色/跟随系统）、
-// 字号、界面缩放与减弱动效，全部即时生效并持久化；普通界面不暴露按页变色的 v12 入口。
+func drawPrefsGroup(c Colors, title string, content func()) {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		kitSectionTitle(c.IsLight(), title).Style(
+			s.PaddingBottom(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+		)
+		content()
+	})
+}
+
+// prefsRow uses the same layout for selections and shortcut recordings.
+func prefsRow(c Colors, label string, control func()) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.MinHeight(56), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Gap(8), s.Padding(5, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
+	).Children(func() {
+		ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(kitFont(kitSizeBody)),
+			s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(c.Ink))
+		control()
+	})
+}
+
+func prefsControlWidth() s.Attr {
+	size := ui.Current().Size()
+	return s.Width(func() float32 {
+		if size.Get().Width <= shellNarrowMax {
+			return 152
+		}
+		return 176
+	})
+}
+
+func prefsSelect(c Colors, label, current string, values []string, name func(string) string, onChange func(string)) {
+	selected := ui.NewSignal(current)
+	prefsRow(c, label, func() {
+		ui.SelectNamed(selected, values, name).Label(label).Style(
+			prefsControlWidth(), s.NoShrink(true), s.Height(44), s.Radius(kitRadiusInner),
+			s.Background(c.Elevated), s.BorderColor(c.Strong),
+			s.FontSize(kitFont(kitSizeBody)), s.FontFeatures("tnum"),
+		).OnChange(func() { onChange(selected.Peek()) })
+	})
+}
+
+func prefsPercentSelect(c Colors, label string, percent int, options []int, name func(string) string, set func(int)) {
+	values := make([]string, 0, len(options))
+	for _, n := range options {
+		values = append(values, strconv.Itoa(n))
+	}
+	prefsSelect(c, label, strconv.Itoa(percent), values, name, func(value string) {
+		if n, err := strconv.Atoi(value); err == nil {
+			set(n)
+		}
+	})
+}
+
+// p20AppearanceSection keeps the three motion modes, including the system
+// default, so a binary switch cannot accidentally force motion back on.
 func p20AppearanceSection(a *App, c Colors) {
 	st := appearanceFor(a)
-	light := c.IsLight()
 	ui.Dynamic(func() {
-		if st != nil && st.rev != nil {
-			_ = st.rev.Get()
+		_ = st.rev.Get()
+		prefs := st.Settings()
+		theme := prefs.Theme
+		if theme == appearanceThemeV12 {
+			// The internal sample theme is not a user preference option.
+			if c.IsLight() {
+				theme = appearanceThemeLight
+			} else {
+				theme = appearanceThemeDark
+			}
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			appearanceInfoRow("当前主题", appearanceThemeSummary(st), false, c)
-			appearanceChoiceRow(light, "主题模式", c, func() {
-				theme := st.Theme()
-				appearanceChoiceButton(light, theme == appearanceThemeLight, "浅色", func() { st.SetTheme(appearanceThemeLight) })
-				appearanceChoiceButton(light, theme == appearanceThemeDark, "深色", func() { st.SetTheme(appearanceThemeDark) })
-				appearanceChoiceButton(light, theme == appearanceThemeSystem, "跟随系统", func() { st.SetTheme(appearanceThemeSystem) })
-			})
-			appearanceChoiceRow(light, "字号", c, func() {
-				font := st.FontPercent()
-				appearanceChoiceButton(light, font == 100, "标准", func() { st.SetFontPercent(100) })
-				appearanceChoiceButton(light, font == 112, "大", func() { st.SetFontPercent(112) })
-				appearanceChoiceButton(light, font == 125, "特大", func() { st.SetFontPercent(125) })
-			})
-			appearanceChoiceRow(light, "界面缩放", c, func() {
-				zoom := st.ZoomPercent()
-				appearanceChoiceButton(light, zoom == 100, "100%", func() { st.SetZoomPercent(100) })
-				appearanceChoiceButton(light, zoom == 110, "110%", func() { st.SetZoomPercent(110) })
-				appearanceChoiceButton(light, zoom == 125, "125%", func() { st.SetZoomPercent(125) })
-			})
-			appearanceChoiceRow(light, "减弱动效", c, func() {
-				motion := st.Motion()
-				appearanceChoiceButton(light, motion == appearanceMotionSystem, "系统默认", func() { st.SetMotion(appearanceMotionSystem) })
-				appearanceChoiceButton(light, motion == appearanceMotionReduced, "减弱动效", func() { st.SetMotion(appearanceMotionReduced) })
-				appearanceChoiceButton(light, motion == appearanceMotionFull, "完整动效", func() { st.SetMotion(appearanceMotionFull) })
-			})
-			ui.Text("当前："+appearanceFontLabel(st.FontPercent())+" · 缩放 "+
-				strings.TrimSpace(fmt.Sprintf("%d%%", st.ZoomPercent()))+" · "+appearanceMotionLabel(st.Motion())+
-				"。默认跟随系统，所有页面与会话全局一致。").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
-				s.TextColor(c.Subtle), s.MarginTop(4),
-			)
-		})
+		prefsSelect(c, "主题模式", theme, []string{appearanceThemeSystem, appearanceThemeLight, appearanceThemeDark}, func(value string) string {
+			switch value {
+			case appearanceThemeLight:
+				return "浅色"
+			case appearanceThemeDark:
+				return "深色"
+			default:
+				return "跟随系统"
+			}
+		}, st.SetTheme)
+		prefsPercentSelect(c, "字号", prefs.FontPercent, appearanceFontPercents, func(value string) string {
+			label := "标准"
+			switch value {
+			case "112":
+				label = "大"
+			case "125":
+				label = "特大"
+			}
+			return label + " · " + value + "%"
+		}, st.SetFontPercent)
+		prefsPercentSelect(c, "界面缩放", prefs.ZoomPercent, appearanceZoomPercents, func(value string) string { return value + "%" }, st.SetZoomPercent)
+		prefsSelect(c, "动效", prefs.Motion, []string{appearanceMotionSystem, appearanceMotionReduced, appearanceMotionFull}, func(value string) string {
+			switch value {
+			case appearanceMotionReduced:
+				return "减弱动效"
+			case appearanceMotionFull:
+				return "完整动效"
+			default:
+				return "系统默认"
+			}
+		}, st.SetMotion)
 	})
 }

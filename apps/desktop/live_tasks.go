@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -248,7 +249,8 @@ func (st *liveTaskStore) onEvent(raw json.RawMessage) {
 				TaskID string `json:"taskId"`
 			}
 			_ = json.Unmarshal(env.Data, &d)
-			if d.ID == active.ID || d.TaskID == active.ID || strings.HasPrefix(env.Type, "delivery.") {
+			if d.ID == active.ID || d.TaskID == active.ID || strings.HasPrefix(env.Type, "delivery.") ||
+				(env.Type == "project.changed" && d.ID == active.ProjectID) {
 				st.OpenTask(active.ProjectID, active.ID)
 			}
 		}
@@ -502,7 +504,8 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 	if clearError {
 		st.lastError = ""
 	}
-	if st.activeTask == nil || st.activeTask.ID != taskID {
+	if st.activeTask == nil || st.activeTask.ID != taskID || st.activeTask.ProjectID != projectID {
+		st.activeTask = nil
 		st.activeSteps = nil
 		st.activeProgress = nil
 		st.activeDeliveries = nil
@@ -517,13 +520,18 @@ func (st *liveTaskStore) openTask(projectID, taskID string, clearError bool) {
 			return
 		}
 		st.loadingDetail = false
+		var task liveTask
+		if err == nil {
+			err = json.Unmarshal(raw, &task)
+			if err == nil && (task.ID != taskID || task.ProjectID != projectID) {
+				err = errors.New("服务返回的任务与请求不匹配")
+			}
+		}
 		if err != nil {
+			st.activeTask = nil
 			st.lastError = formatLiveError(err)
 		} else {
-			var t liveTask
-			if uErr := json.Unmarshal(raw, &t); uErr == nil {
-				st.activeTask = &t
-			}
+			st.activeTask = &task
 		}
 		st.mu.Unlock()
 		st.bump()
@@ -1511,9 +1519,16 @@ func liveTaskPageDraw(a *App) {
 						})
 					}
 
-					if snap.DetailMode == "assign" || snap.ActiveTask == nil {
+					if snap.DetailMode == "assign" {
 						form := liveTaskAssignFormFor(a, snap.AssignProjectID)
 						liveTaskAssignView(a, lc, st, c, snap, form.title, form.text, form.criteria, form.write)
+						return
+					}
+					if snap.LoadingDetail {
+						ui.Text("正在读取任务详情…").Style(s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted))
+						return
+					}
+					if snap.ActiveTask == nil {
 						return
 					}
 					t := *snap.ActiveTask
@@ -1696,6 +1711,7 @@ func liveTaskDetailView(
 					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(c.Muted),
 				)
 			})
+			kitButton(false, kitBtnGhost, "审批队列", func() { openLiveApprovalQueue(a, t.ProjectID, "") })
 			ui.Button("刷新").Style(s.Of(
 				s.Padding(4, 10), s.Radius(kitRadiusInner),
 				s.Background(c.Card), s.TextColor(c.Ink),

@@ -105,46 +105,18 @@ func workbenchPrefsByKey(key string) (workbenchPrefsSection, bool) {
 func p20Draw(a *App) {
 	c := palette(false)
 	admin := adminStateFor(a)
-	ui.ScrollView().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
-		s.Padding(28, 40, 48),
-		s.Background(c.Card), s.Font(kitFontSans),
-	).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(20),
-		).Children(func() {
-			p20Header(c)
-			for _, sec := range workbenchPrefsSnapshot() {
-				sec := sec
-				ui.Column().Style(s.Width(s.Fill)).Children(func() {
-					kitSectionTitle(false, sec.Title).Style(s.LineHeight(1.5))
-					ui.Dynamic(func() {
-						_ = admin.rev.Get()
-						cur, ok := workbenchPrefsByKey(sec.Key)
-						if !ok {
-							return
-						}
+	drawPrefsPage(c, func() {
+		for _, sec := range workbenchPrefsSnapshot() {
+			drawPrefsGroup(c, sec.Title, func() {
+				ui.Dynamic(func() {
+					_ = admin.rev.Get()
+					if cur, ok := workbenchPrefsByKey(sec.Key); ok {
 						cur.Draw(a, c)
-					})
+					}
 				})
-			}
-			p20DataSection(a, admin, c)
-		})
-	})
-}
-
-func p20Header(c Colors) {
-	ui.Column().Style(
-		s.Width(s.Fill), s.PaddingBottom(18),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(c.Line),
-	).Children(func() {
-		ui.Text("工作台偏好").Style(
-			s.FontSize(kitFont(20)), s.FontWeight(s.Semibold), s.LetterSpacing(-0.4),
-			s.LineHeight(1.5), s.TextColor(c.Ink),
-		)
-		ui.Text("外观与快捷键的共享设置入口。").Style(
-			s.FontSize(kitFont(13)), s.LineHeight(1.5), s.TextColor(c.Subtle), s.MarginTop(4),
-		)
+			})
+		}
+		p20DataSection(a, admin, c)
 	})
 }
 

@@ -441,6 +441,7 @@ func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
 				})
 			})
 		})
+		notificationBellButton(a, page == 1)
 		ui.Show(func() bool { return !narrow() && a.HasPanel() }, func() { tabsPaneToggle(a, p) })
 	})
 }

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fixture } from "./fixture.mjs";
+import { Gateway } from "./gateway.mjs";
 import { obj, str } from "./schema.mjs";
+import * as workspace from "./workspace/index.mjs";
 
 test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) => {
 	const { address, headers, call, read } = await fixture(t);
@@ -22,6 +27,142 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	await read("session.get", { sessionId: "main" }, "other", "NOT_FOUND");
 	await read("project.get", {}, undefined, "INVALID_ARGUMENT");
 });
+test("运行时诊断不进入服务状态", async (t) => {
+	const runtime = {
+		status: () => ({ available: false, reason: "合成内部诊断" }),
+		close: async () => {},
+	};
+	const { read } = await fixture(t, { runtime, evidenceOnly: [] });
+	const status = await read("service.status");
+	assert.equal(status.available, false);
+	assert.equal(status.reason, "运行时暂不可用");
+});
+test("网关与工作现场只接受省略或布尔 true 的单标签确认", async (t) => {
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "mio-browser-contract-")));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const root = join(dir, "project");
+	const data = join(dir, "data");
+	mkdirSync(root);
+	mkdirSync(data);
+	const url = "http://127.0.0.1:1234/";
+	const gateway = new Gateway({
+		file: join(data, "db"),
+		workspace,
+		browser: { executable: process.execPath },
+		desktop: { pickRoot: () => root, blockedBrowserOrigins: new Set([new URL(url).origin]) },
+	});
+	try {
+		const signal = new AbortController().signal;
+		const rpc = (method, params, projectId, write = true) =>
+			gateway.call(
+				{ method, params, ...(projectId ? { projectId } : {}) },
+				write ? randomUUID() : null,
+				signal,
+			);
+		await rpc("project.pickRoot", {}, null, false);
+		const project = await rpc("project.create", { name: "合成项目", botName: "合成 Bot", roots: [root] });
+		const params = { url, width: 640, height: 400 };
+		const open = (extra = {}) => rpc("workspace.browser.open", { ...params, ...extra }, project.id);
+		await assert.rejects(open(), { code: "UNAVAILABLE" });
+		// A true confirmation gets through both validators, but cannot grant a protected port.
+		await assert.rejects(open({ confirmOrigin: true }), { code: "FORBIDDEN" });
+		for (const confirmOrigin of [false, "true", "false", 1, null])
+			await assert.rejects(open({ confirmOrigin }), { code: "INVALID_ARGUMENT" });
+	} finally {
+		await gateway.close();
+	}
+});
+
+test(
+	"桌面浏览器经本机 HTTP 获取契约，单标签确认为一次性",
+	{
+		skip: !process.env.MIO_BROWSER,
+		timeout: 45000,
+	},
+	async (t) => {
+		let visited = 0;
+		const site = createServer((_req, res) => {
+			visited++;
+			res.setHeader("content-type", "text/html; charset=utf-8");
+			res.end("<p>合成回环站点</p>");
+		});
+		site.listen(0, "127.0.0.1");
+		await once(site, "listening");
+		t.after(() => site.close());
+		let choice;
+		const otherOrigin = "http://127.0.0.1:1";
+		const { address, headers, call, read, root } = await fixture(t, {
+			desktop: { pickRoot: () => choice, blockedBrowserOrigins: new Set([otherOrigin]) },
+			workspace,
+			browser: { executable: process.env.MIO_BROWSER },
+			evidenceOnly: [],
+		});
+		const res = await fetch(`http://${address()}/v1/contract`, {
+			headers,
+			signal: AbortSignal.timeout(5000),
+		});
+		assert.equal(res.status, 200);
+		const { result: api } = await res.json();
+		const published = JSON.parse(readFileSync(new URL("./api.v1.json", import.meta.url)));
+		const schema = api.methods["workspace.browser.open"].params;
+		assert.deepEqual(schema, published.methods["workspace.browser.open"].params);
+		assert.deepEqual(schema.properties.confirmOrigin, { type: "boolean", enum: [true] });
+		assert.ok(!schema.required.includes("confirmOrigin"));
+
+		const noRoot = await call("project.create", { name: "无目录项目", botName: "合成 Bot 一" });
+		choice = realpathSync.native(root);
+		assert.deepEqual(await read("project.pickRoot"), { path: choice });
+		const scoped = await call("project.create", {
+			name: "已选目录项目",
+			botName: "合成 Bot 二",
+			roots: [choice],
+		});
+		const url = `http://127.0.0.1:${site.address().port}/`;
+		const params = { url, width: 640, height: 400 };
+		const confirmed = { ...params, confirmOrigin: true };
+		const open = (project, params, error) =>
+			call("workspace.browser.open", params, project.id, randomUUID(), error);
+		const list = (project) => read("workspace.browser.list", {}, project.id);
+
+		await open(noRoot, params, "UNAVAILABLE");
+		await open(noRoot, confirmed, "UNAVAILABLE");
+		assert.deepEqual(await list(noRoot), []);
+		for (const confirmOrigin of [false, "true"])
+			await open(scoped, { ...params, confirmOrigin }, "INVALID_ARGUMENT");
+		await open(scoped, { ...confirmed, url: `http://${address()}/` }, "FORBIDDEN");
+		await open(scoped, { ...confirmed, url: otherOrigin }, "FORBIDDEN");
+		await open(scoped, params, "UNAVAILABLE");
+		// Cancelling the desktop prompt sends no confirmation. An unconfirmed retry must still fail.
+		await open(scoped, params, "UNAVAILABLE");
+		assert.deepEqual(await list(scoped), []);
+		assert.equal(visited, 0);
+
+		const tab = await open(scoped, confirmed);
+		assert.equal(tab.url, url);
+		assert.ok(visited > 0);
+		assert.deepEqual(
+			(await list(scoped)).map(({ id }) => id),
+			[tab.id],
+		);
+		assert.deepEqual(await list(noRoot), []);
+		await open(scoped, params, "UNAVAILABLE");
+		await call("workspace.browser.close", { id: tab.id }, noRoot.id, randomUUID(), "NOT_FOUND");
+		await call("workspace.browser.close", { id: tab.id }, scoped.id);
+		assert.deepEqual(await list(scoped), []);
+		await open(scoped, params, "UNAVAILABLE");
+
+		renameSync(choice, `${choice}-moved`);
+		const missing = await fetch(`http://${address()}/v1/rpc`, {
+			headers,
+			method: "POST",
+			body: JSON.stringify({ method: "workspace.browser.list", params: {}, projectId: scoped.id }),
+			signal: AbortSignal.timeout(5000),
+		});
+		assert.equal(missing.status, 403);
+		assert.deepEqual((await missing.json()).error, { code: "FORBIDDEN", message: "目录授权失效" });
+	},
+);
+
 test("项目模板、目录授权、身份与暂停归档隔离", async (t) => {
 	const { call, read, root, restart } = await fixture(t);
 	const p = await call("project.create", {
