@@ -772,10 +772,7 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
-		// The local notification fixture belongs to Demo only.
-		if liveFor(a) == nil {
-			notificationDialog(a, light)
-		}
+		notificationDialog(a, light)
 	})
 }
 
