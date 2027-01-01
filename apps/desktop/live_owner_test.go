@@ -176,9 +176,9 @@ func TestLiveOwnerStatesAndExplicitRefresh(t *testing.T) {
 
 	// 1. 未连接态：不可落入未接线警告或演示重置，且不泄露本机地址或凭据。
 	ownerWaitFor(t, tt, "disconnected status", func() bool {
-		return tt.HasText("重试连接") && tt.HasText("当前未连接：消息与草稿保护")
+		return tt.HasText("重试连接") && tt.HasText("服务离线：保留本地草稿")
 	})
-	for _, forbidden := range []string{"尚未接入实时服务", "重置演示数据", "测试模型", "127.0.0.1", "49999"} {
+	for _, forbidden := range []string{"尚未接入实时服务", "重置演示数据", "测试模型", "127.0.0.1", "49999", "不会丢失"} {
 		if tt.HasText(forbidden) {
 			t.Errorf("unexpected text %q in disconnected live owner page; texts=%q", forbidden, tt.Texts())
 		}
@@ -191,9 +191,11 @@ func TestLiveOwnerStatesAndExplicitRefresh(t *testing.T) {
 			t.Errorf("missing %q in disconnected state; texts=%q", want, tt.Texts())
 		}
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "MIO_CONFIG") ||
-		!strings.Contains(strings.Join(tt.Texts(), "\n"), "--config") {
-		t.Errorf("missing MIO_CONFIG / --config guidance; texts=%q", tt.Texts())
+	guideJoined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"Start-Mio.cmd", "Mio\\client", "Mio\\service-data", "MIO_CONFIG", "--config"} {
+		if !strings.Contains(guideJoined, want) {
+			t.Errorf("missing %q in config guidance; texts=%q", want, tt.Texts())
+		}
 	}
 
 	// 2. 仅数据服务态（Connected=true, Available=false）。
@@ -210,7 +212,7 @@ func TestLiveOwnerStatesAndExplicitRefresh(t *testing.T) {
 		t.Fatalf("click 重试连接: %v", err)
 	}
 	ownerWaitFor(t, tt, "data-service-only state", func() bool {
-		return tt.HasText("仅数据服务") && tt.HasText("仅数据服务就绪：日常模型消息会排队")
+		return tt.HasText("仅数据服务") && tt.HasText("仅数据服务就绪：消息由服务端接收排队")
 	})
 	for _, want := range []string{"已连接", "运行时未连接", "未启用", "等待运行时"} {
 		if !tt.HasText(want) {
@@ -218,11 +220,24 @@ func TestLiveOwnerStatesAndExplicitRefresh(t *testing.T) {
 		}
 	}
 
-	// 3. 已连接态（Connected=true, Available=true, Workspace=true, 有模型）。
+	// 3. 已连接但无可用模型态（Connected=true, Available=true, models=[]）。
 	rpc.mu.Lock()
 	rpc.available = true
 	rpc.reason = ""
 	rpc.workspace = true
+	rpc.cursor = 10
+	rpc.models = nil
+	rpc.mu.Unlock()
+
+	if err := tt.Click("刷新状态"); err != nil {
+		t.Fatalf("click 刷新状态 (no models): %v", err)
+	}
+	ownerWaitFor(t, tt, "connected without models", func() bool {
+		return tt.HasText("未配置模型") && tt.HasText("无可用模型：发送将被校验拒绝")
+	})
+
+	// 4. 已连接且有可用模型态（Connected=true, Available=true, Workspace=true, 有模型）。
+	rpc.mu.Lock()
 	rpc.cursor = 12
 	rpc.models = []liveOwnerModelItem{
 		{Provider: "anthropic", Model: "claude-sonnet-4", Thinking: []string{"low", "medium"}},
@@ -237,7 +252,7 @@ func TestLiveOwnerStatesAndExplicitRefresh(t *testing.T) {
 		return tt.HasText("可用 2 个") && tt.HasText("已就绪")
 	})
 	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"anthropic/claude-sonnet-4", "openai/gpt-5", "已启用", "消息排队与恢复机制"} {
+	for _, want := range []string{"anthropic/claude-sonnet-4", "openai/gpt-5", "已启用", "离线草稿、排队与模型校验说明"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in connected state; texts=%q", want, tt.Texts())
 		}
@@ -339,7 +354,7 @@ func TestLiveOwnerUIThreadConsumptionAndCloseSafety(t *testing.T) {
 	st.refresh()
 
 	ownerWaitFor(t, tt, "ui-thread dispatched refresh", func() bool {
-		return mainThreadCalls.Load() >= 2 && tt.HasText("未发现可用日常模型")
+		return mainThreadCalls.Load() >= 2 && tt.HasText("无可用模型：发送将被校验拒绝")
 	})
 
 	// 关闭后迟到回调不可 panic 或污染状态。

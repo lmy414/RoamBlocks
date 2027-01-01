@@ -562,7 +562,7 @@ func liveOwnerModelDetail(st liveServiceStatus, loading, loaded bool, catErr str
 		return "点击右上角「刷新状态」核对当前可用模型。"
 	}
 	if len(models) == 0 {
-		return "未发现可用日常模型。请在服务端配置 runtime 后刷新，未配置前消息会排队。"
+		return "当前未配置可用模型，发送消息将被模型校验拒绝（UNAVAILABLE）；请在服务端配置后刷新。"
 	}
 	limit := len(models)
 	if limit > 4 {
@@ -614,24 +614,22 @@ func liveOwnerQueueNotice(lc *liveClient, st *liveOwnerState, c Colors) {
 		modelCount := len(st.models)
 		st.mu.Unlock()
 
-		showWarn := !snap.Status.Connected || !snap.Status.Available || (catLoaded && modelCount == 0)
 		tone := kitToneNeutral
-		title := "消息排队与恢复机制"
-		body := "当原生运行时暂时离线或未配置日常模型时，发送的消息会以「排队中（queued）」保存在当前会话中，不会丢失，待运行时就绪后自动投递。"
+		title := "离线草稿、排队与模型校验说明"
+		body := "服务离线时暂存本地草稿；运行时离线时由数据服务接收消息为「排队中（queued）」；运行时在线但无可用模型时，发送会被模型校验拒绝。"
 		if !snap.Status.Connected {
 			tone = kitToneErr
-			title = "当前未连接：消息与草稿保护"
-			body = "本机数据服务未连接。草稿会暂存在独立客户端目录中；请核对启动参数后点击「重试连接」，连接恢复后可继续发送。"
+			title = "服务离线：保留本地草稿"
+			body = "本机数据服务未连接。未发出的草稿暂存在客户端状态目录中；请核对启动参数后点击「重试连接」。"
 		} else if !snap.Status.Available {
 			tone = kitToneWarn
-			title = "仅数据服务就绪：日常模型消息会排队"
-			body = "原生运行时尚未连接或未配置日常模型。此时在会话中发送消息不会报错丢弃，而是以「排队中（queued）」留在原会话，待运行时与模型就绪后继续处理。"
+			title = "仅数据服务就绪：消息由服务端接收排队"
+			body = "原生运行时尚未连接。此时发送消息由数据服务接收并标记为「排队中（queued）」，待运行时连接后继续处理。"
 		} else if catLoaded && modelCount == 0 {
 			tone = kitToneWarn
-			title = "未配置日常模型：消息会进入排队"
-			body = "未检测到可用模型，发送的日常消息将保持排队等待；请在服务端配置有效模型后点击「刷新状态」。"
+			title = "无可用模型：发送将被校验拒绝"
+			body = "运行时已连接但模型目录为空，发送消息会被服务端校验拒绝（UNAVAILABLE）；请在服务端配置模型后点击「刷新状态」。"
 		}
-		_ = showWarn
 
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			kitSectionTitle(false, "排队与重试说明").Style(s.LineHeight(1.5))
@@ -665,11 +663,11 @@ func liveOwnerConfigGuide(c Colors) {
 			s.Width(s.Fill), s.Padding(14, 16), s.Radius(10),
 			s.Background(c.Well), s.BorderWidth(1), s.BorderColor(c.Strong), s.Gap(8),
 		)).Children(func() {
+			p19KVRow("便携启动", "Start-Mio.cmd（仓库开发用 scripts\\start-mio-desktop.cmd）", c)
 			p19KVRow("配置参数", "--config <服务端配置.json> 或环境变量 MIO_CONFIG", c)
 			p19KVRow("连接已有", "--port <端口> 并设置进程环境变量 MIO_TOKEN", c)
-			p19KVRow("启动入口", "scripts\\start-mio-desktop.cmd", c)
-			p19KVRow("状态目录", "MIO_CLIENT_DIR（默认应用配置目录下的 Mio/live）", c)
-			ui.Text("未配置运行时或项目工具时，将已授权的服务端 JSON 配置路径通过 --config 或 MIO_CONFIG 传入启动器；若需连接已运行的本机服务，传入 --port 与 MIO_TOKEN 即可，不会接管或关闭已有实例。界面绝不展示或保存真实密钥、连接 URL 或个人本机路径。").Style(
+			p19KVRow("默认目录", "%LOCALAPPDATA%\\Mio\\client 与 %LOCALAPPDATA%\\Mio\\service-data", c)
+			ui.Text("通过 --config 或 MIO_CONFIG 指定已授权的服务端配置；连接已有本机服务时传入 --port 与 MIO_TOKEN，不接管或关闭已有实例。仅直接运行已配端口与令牌的程序且未设 MIO_CLIENT_DIR 时，才回退到应用配置目录下的 Mio/live。界面不展示或保存真实密钥、连接 URL 或个人路径。").Style(
 				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.LineHeight(1.5),
 				s.TextColor(c.Subtle), s.MarginTop(4),
 			)
