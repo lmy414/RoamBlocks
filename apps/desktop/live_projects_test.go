@@ -271,10 +271,32 @@ func (f *fakeProjectsTransport) Call(_ context.Context, method, projectID string
 	}
 }
 
+func newLiveProjectsTester(a *App, lc *liveClient, w, h float32) (*ui.Tester, func()) {
+	tr := ui.NewTester(func() {
+		if lc != nil {
+			lc.SetPostMain(ui.Current().Post)
+		} else if st := workspaceStoreIfPresent(a); st != nil {
+			st.setMainPost(ui.Current().Post)
+		}
+		a.View()
+	}, w, h)
+	cleanup := func() {
+		if lc != nil {
+			_ = lc.Close()
+			lc.SetPostMain(nil)
+		} else if st := workspaceStoreIfPresent(a); st != nil {
+			st.setMainPost(nil)
+		}
+		tr.Close()
+	}
+	return tr, cleanup
+}
+
 func waitUntilText(t *testing.T, tr *ui.Tester, text string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		tr.Frame()
 		if _, ok := tr.Find(text); ok {
 			return
 		}
@@ -283,10 +305,11 @@ func waitUntilText(t *testing.T, tr *ui.Tester, text string, timeout time.Durati
 	t.Fatalf("timed out waiting for UI text %q", text)
 }
 
-func waitCond(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+func waitCond(t *testing.T, tr *ui.Tester, timeout time.Duration, cond func() bool, desc string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		tr.Frame()
 		if cond() {
 			return
 		}
@@ -299,17 +322,17 @@ func TestLiveProjectsEmptyGuideAndCreateFailurePreservesInput(t *testing.T) {
 	a := NewApp()
 	rpc := newFakeProjectsTransport()
 	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
 
 	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
-	defer lc.Close()
+	tr, cleanup := newLiveProjectsTester(a, lc, 1200, 820)
+	defer cleanup()
+	lc.Refresh()
 
 	// Empty service shows creation guide.
 	waitUntilText(t, tr, "服务中暂无项目 Bot", 2*time.Second)
 
 	st := liveProjectsStateOf(a, lc)
+	defer st.dispose()
 	st.startCreateProject()
 
 	// Fill form and simulate server failure -> input must be preserved and error shown.
@@ -384,17 +407,17 @@ func TestLiveProjectsEditPauseResumeAndSessionIsolation(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
 
 	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
-	defer lc.Close()
+	tr, cleanup := newLiveProjectsTester(a, lc, 1200, 820)
+	defer cleanup()
+	lc.Refresh()
 
 	waitUntilText(t, tr, "RoamBlocks 工程 Bot", 2*time.Second)
 	waitUntilText(t, tr, "项目统筹", 2*time.Second)
 
 	st := liveProjectsStateOf(a, lc)
+	defer st.dispose()
 
 	// Create, rename, and archive a private topic.
 	st.newTopicTitle.Set("发布复盘专题")
@@ -450,7 +473,7 @@ func TestLiveProjectsEditPauseResumeAndSessionIsolation(t *testing.T) {
 
 	// Enter project main chat via session.get + OpenSession -> page 1 shows isolated project history.
 	st.openVerifiedSession(pid, "sess-1-main")
-	waitCond(t, 2*time.Second, func() bool {
+	waitCond(t, tr, 2*time.Second, func() bool {
 		return a.Page() == 1 && lc.ProjectID() == pid && lc.SessionID() == "sess-1-main"
 	}, "open project main session")
 	waitUntilText(t, tr, "项目主聊历史消息", 2*time.Second)
@@ -460,7 +483,7 @@ func TestLiveProjectsEditPauseResumeAndSessionIsolation(t *testing.T) {
 
 	// Switch back to private main chat -> isolated private history.
 	lc.OpenSession("", "main")
-	waitCond(t, 2*time.Second, func() bool {
+	waitCond(t, tr, 2*time.Second, func() bool {
 		return lc.ProjectID() == "" && lc.SessionID() == "main"
 	}, "switch back to private main session")
 	waitUntilText(t, tr, "私人主聊历史消息", 2*time.Second)
@@ -485,8 +508,9 @@ func TestLiveProjectsDemoModeRemainsIsolated(t *testing.T) {
 		t.Fatal("expected nil liveClient in demo mode")
 	}
 	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1200, 820)
-	defer tr.Close()
+	tr, cleanup := newLiveProjectsTester(a, nil, 1200, 820)
+	defer cleanup()
+	tr.Frame()
 
 	// Demo page 12 must still render its demo content, not liveProjectsPageDraw.
 	if _, ok := tr.Find("项目与会话工作台"); ok {
@@ -549,12 +573,11 @@ func TestLiveProjectsShowcase(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, rpc, t.TempDir())
-	lc.Refresh()
 
 	a.GoTo(12)
-	tr := ui.NewTester(a.View, 1440, 900)
-	defer tr.Close()
-	defer lc.Close()
+	tr, cleanup := newLiveProjectsTester(a, lc, 1440, 900)
+	defer cleanup()
+	lc.Refresh()
 
 	waitUntilText(t, tr, "第三期桌面接线专题", 2*time.Second)
 	waitUntilText(t, tr, "进入项目主聊", 2*time.Second)
