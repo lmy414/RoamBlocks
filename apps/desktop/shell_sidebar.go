@@ -579,34 +579,34 @@ func drawRail(a *App, th shellColors, st *shellState, page int, geom func() shel
 		ui.Column().Style(s.Of(
 			s.Direction(s.Vertical), s.Align(s.Center), s.Gap(4),
 		)).Children(func() {
-			// 版本更新: download icon with the 6px live dot at the corner.
-			updateCol := p.Muted
-			updateBg := s.Transparent
-			updateHoverBg := p.Hover()
-			if section == "update" {
-				updateCol = p.Ink
-				updateBg = p.Active()
-				updateHoverBg = p.Active()
-			}
-			update := ui.Row().Style(s.Of(
-				s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(updateBg),
-				s.TextColor(updateCol), s.Cursor(s.CursorPointer), shellHoverMotion,
-				s.Hover(s.Background(updateHoverBg), s.TextColor(p.Ink)),
-			)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(14) }).Tooltip("版本更新")
-			update.Children(func() {
-				icon("download", 18, updateCol)
-				if liveFor(a) == nil {
+			if liveFor(a) == nil {
+				// 版本更新: download icon with the 6px live dot at the corner.
+				updateCol := p.Muted
+				updateBg := s.Transparent
+				updateHoverBg := p.Hover()
+				if section == "update" {
+					updateCol = p.Ink
+					updateBg = p.Active()
+					updateHoverBg = p.Active()
+				}
+				update := ui.Row().Style(s.Of(
+					s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(updateBg),
+					s.TextColor(updateCol), s.Cursor(s.CursorPointer), shellHoverMotion,
+					s.Hover(s.Background(updateHoverBg), s.TextColor(p.Ink)),
+				)).Label("版本更新").Role(ui.RoleButton).Focusable().OnClick(func() { a.GoTo(14) }).Tooltip("版本更新")
+				update.Children(func() {
+					icon("download", 18, updateCol)
 					ui.Box().Style(s.Of(
 						s.Position(s.Absolute), s.Right(6), s.Top(6),
 						s.Width(6), s.Height(6), s.Radius(kitRadiusPill),
 						s.Background(kitLiveColor),
 					))
-				}
-			})
+				})
+			}
 
-			shellRailButton(th, section == "settings", "设置", "settings", func() { a.GoTo(7) })
+			shellRailButton(th, section == "settings", "设置", "settings", a.openSettings)
 			if liveFor(a) == nil {
 				drawOwnerButton(a, th, page)
 			}
@@ -1238,8 +1238,11 @@ func drawMobileBar(a *App, th shellColors, page int, safe ui.Reader[ui.Insets]) 
 				weight = s.Medium
 			}
 			onClick := func() { a.GoTo(t.page) }
-			if t.section == "chat" {
+			switch t.section {
+			case "chat":
 				onClick = func() { tabsActivate(a, SessionMioMain) }
+			case "settings":
+				onClick = a.openSettings
 			}
 			btn := ui.Column().Style(s.Of(
 				s.Grow(1), s.MinHeight(kitTouchHeight),
@@ -1314,6 +1317,9 @@ func drawMobileDrawer(a *App, st *shellState, page int, th shellColors, size ui.
 		// #147 抽屉是模态层，窗口根快捷入口会让位于它；在抽屉层内按当前绑定
 		// 原位打开或关闭命令面板，取消后焦点回到抽屉里的「搜索」入口。
 		shortcutBind(a, shortcutActionOpenPalette, a.openPalette)
+		if liveFor(a) != nil {
+			shortcutBind(a, shortcutActionFoldSidebar, closeDrawer)
+		}
 		backdrop.Style(s.Of(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Background(s.RGBA(0, 0, 0, 0.52)),

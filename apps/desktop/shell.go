@@ -732,7 +732,13 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 	th := newShellColors(light)
 
 	// #147 统一快捷键：折叠侧栏只在外壳页面生效，文本输入与中文组词期间跳过。
-	shortcutBind(a, shortcutActionFoldSidebar, a.ToggleFold)
+	shortcutBind(a, shortcutActionFoldSidebar, func() {
+		if liveFor(a) != nil && st.lastWidth > 0 && st.lastWidth <= shellNarrowMax {
+			a.ToggleDrawer()
+			return
+		}
+		a.ToggleFold()
+	})
 
 	ui.Themed(kitTheme(light)).Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(th.p.Ground),
@@ -772,10 +778,7 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
-		// The local notification fixture belongs to Demo only.
-		if liveFor(a) == nil {
-			notificationDialog(a, light)
-		}
+		notificationDialog(a, light)
 	})
 }
 
