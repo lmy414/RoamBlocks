@@ -31,6 +31,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -270,8 +271,7 @@ func tabsActivate(a *App, sessionID string) {
 	}
 	if lc := liveFor(a); lc != nil {
 		if sessionID == SessionMioMain || sessionID == liveDefaultSession {
-			lc.OpenSession("", liveDefaultSession)
-			a.GoTo(1)
+			shellLiveOpenSession(a, liveNavSession{id: liveDefaultSession})
 		}
 		return
 	}
@@ -333,10 +333,7 @@ func init() {
 // at a closed tab's page (sidebar, Ctrl+K, tool tab) updates the strip.
 func tabsTopChrome(a *App) {
 	if lc := liveFor(a); lc != nil {
-		ui.Dynamic(func() {
-			_ = lc.Watch()
-			tabsDrawLiveTop(a, a.Page(), lc)
-		})
+		tabsDrawLiveTop(a, a.page.Peek(), lc)
 		return
 	}
 	sessionManageDialogs(a)
@@ -391,11 +388,12 @@ func tabsToolsChrome(a *App) {
 // Main-card header
 
 func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
-	light := page == 1
-	p := palette(light)
+	p := palette(page == 1)
+	st := liveProjectsStateOf(a, lc)
 	size := ui.Current().Size()
 	narrow := func() bool { return size.Get().Width <= tabsNarrowMax }
-	snap := lc.Snapshot()
+	focus := shellStateFor(a).liveFocusWorkbench
+	shellStateFor(a).liveFocusWorkbench = false
 
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),
@@ -404,58 +402,204 @@ func tabsDrawLiveTop(a *App, page int, lc *liveClient) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
 	)).Children(func() {
 		ui.Show(narrow, func() {
-			tabsMenuButton(a, p)
+			menu := tabsMenuButton(a, p)
+			if focus {
+				menu.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			}
+			ui.Text(func() string {
+				_ = st.watch()
+				_ = lc.Watch()
+				return tabsLiveSessionTitle(lc, st)
+			}).Style(s.Grow(1), s.MinWidth(0), s.MarginRight(44), s.Font(kitFontSans), s.FontWeight(s.Semibold), s.TextColor(p.Ink), s.TextAlign(s.Center), s.MaxLines(1), s.Ellipsis("…"))
 		})
 		ui.Show(func() bool { return !narrow() }, func() {
 			ui.Row().Style(s.Of(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
 				s.Grow(1), s.MinWidth(0),
 			)).Children(func() {
-				tabsHomeTab(a, p, page == 1 && snap.ProjectID == "" && snap.SessionID == liveDefaultSession)
-				if snap.ProjectID != "" || (snap.SessionID != "" && snap.SessionID != liveDefaultSession) {
-					tabsTabSeparator(p)
-					activeTitle := liveActiveSessionTitle(snap)
-					ui.Row().Style(tabsTabPillStyle(p, page == 1, false)).
-						Role(ui.RoleTab).Label(activeTitle).Checked(page == 1).Focusable().
-						OnClick(func() { a.GoTo(1) }).
-						Children(func() {
-							ui.Text(activeTitle).Style(
-								s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-								s.FontWeight(s.Medium), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"),
-							)
+				mio := liveNavSession{id: liveDefaultSession}
+				home := ui.Row().Style(s.Dynamic(func() s.Attr {
+					return tabsTabPillStyle(p, page == 1 && lc.WatchScope() == mio.scope(), false)
+				})).Role(ui.RoleButton).Label("Mio").Focusable().OnClick(func() { shellLiveOpenSession(a, mio) }).Children(func() {
+					avatar(true, 16)
+					ui.Text("Mio").Style(s.NoWrap(true))
+				})
+				if focus {
+					home.AutoFocus(ui.FocusOptions{PreventScroll: true})
+				}
+				tabsDrawLiveSessionStrip(a, lc, st, p, page)
+				tabsPlusButtonWith(p, "工作会话", func(m *ui.Menu) {
+					m.MaxWidth(300)
+					m.Item("新建项目 Bot").OnClick(func() { shellOpenLiveProject(a, "") })
+					items := tabsLiveSessions(lc, st)
+					if len(items) > 0 {
+						m.Separator()
+					}
+					for _, n := range items {
+						m.Item(n.title).Checked(lc.WatchScope() == n.scope()).OnClick(func() { shellLiveOpenSession(a, n) })
+					}
+				})
+			})
+		})
+		ui.Show(func() bool { return !narrow() && a.HasPanel() }, func() { tabsPaneToggle(a, p) })
+	})
+}
+
+func tabsLiveSessionTitle(lc *liveClient, st *liveProjectsState) string {
+	active := liveScopeKey(lc.ProjectID(), lc.SessionID())
+	for _, n := range tabsLiveSessions(lc, st) {
+		if n.scope() == active {
+			return n.title
+		}
+	}
+	return liveActiveSessionTitle(lc.Snapshot())
+}
+
+func tabsLiveSessions(lc *liveClient, st *liveProjectsState) []liveNavSession {
+	cat := readLiveNavCatalog(st)
+	rows := cat.topics
+	known := make(map[string]bool)
+	for _, n := range rows {
+		known[n.scope()] = true
+	}
+	for _, proj := range cat.projects {
+		if proj.main.id != "" {
+			rows = append(rows, proj.main)
+			known[proj.main.scope()] = true
+		}
+		for _, n := range proj.children {
+			rows = append(rows, n)
+			known[n.scope()] = true
+		}
+	}
+	// A restored conversation can load before the project list. Use its real
+	// session record until the corresponding catalog arrives.
+	lc.mu.Lock()
+	projectID, sessionID := lc.projectID, lc.sessionID
+	var active liveSession
+	for _, sess := range lc.sessions {
+		if sess.ID == sessionID {
+			active = sess
+			break
+		}
+	}
+	lc.mu.Unlock()
+	if projectID == "" && sessionID == liveDefaultSession {
+		return rows
+	}
+	if projectID != "" {
+		st.mu.Lock()
+		proj := st.findProjectLocked(projectID)
+		st.mu.Unlock()
+		if proj != nil && proj.State == "archived" {
+			return rows
+		}
+	}
+	if active.ID != "" && !active.Archived {
+		n := liveNavSessionOf(active)
+		if n.projectID == projectID && !known[n.scope()] {
+			rows = append(rows, n)
+		}
+	}
+	return rows
+}
+
+// A tab is a window-local handle onto a real conversation, not a synthetic
+// session. Closing it hides the handle without archiving the conversation.
+type tabsLiveState struct {
+	order []string
+	rev   *ui.Signal[uint64]
+}
+
+func tabsLiveStateFor(a *App) *tabsLiveState {
+	return a.Local("tabs.live", func() any { return &tabsLiveState{rev: ui.NewSignal(uint64(0))} }).(*tabsLiveState)
+}
+
+func tabsWatchLiveScope(a *App, lc *liveClient) {
+	st := tabsLiveStateFor(a)
+	ui.Watch(lc.WatchScope, func(scope, _ string) {
+		if scope == (liveNavSession{id: liveDefaultSession}).scope() || slices.Contains(st.order, scope) {
+			return
+		}
+		st.order = append(st.order, scope)
+		st.rev.Set(st.rev.Peek() + 1)
+	})
+}
+
+func tabsDrawLiveSessionStrip(a *App, lc *liveClient, st *liveProjectsState, p Colors, page int) {
+	local := tabsLiveStateFor(a)
+	ui.DynamicOnFunc(func() []liveNavSession {
+		_ = st.watch()
+		_ = lc.Watch()
+		_ = local.rev.Get()
+		catalog := tabsLiveSessions(lc, st)
+		var items []liveNavSession
+		for _, scope := range local.order {
+			for _, n := range catalog {
+				if n.scope() == scope {
+					items = append(items, n)
+					break
+				}
+			}
+		}
+		return items
+	}, func(items []liveNavSession) {
+		if len(items) == 0 {
+			return
+		}
+		tabsTabSeparator(p)
+		ui.Box().Style(s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Height(tabsTabH),
+			s.Shrink(1), s.MinWidth(0), s.Overflow(s.ScrollX),
+		)).Scrollbars(false).Children(func() {
+			ui.Row().Style(s.Of(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.Height(tabsTabH), s.NoShrink(true),
+			)).Role(ui.RoleTabList).Label("工作会话标签").Children(func() {
+				for i, n := range items {
+					selected := func() bool { return page == 1 && lc.WatchScope() == n.scope() }
+					closable := n.role != "main" && n.role != "listener"
+					closeTab := func() {
+						local.order = slices.DeleteFunc(local.order, func(scope string) bool { return scope == n.scope() })
+						local.rev.Set(local.rev.Peek() + 1)
+						if lc.WatchScope() != n.scope() {
+							return
+						}
+						switch {
+						case i+1 < len(items):
+							shellLiveOpenSession(a, items[i+1])
+						case i > 0:
+							shellLiveOpenSession(a, items[i-1])
+						default:
+							shellLiveOpenSession(a, liveNavSession{id: liveDefaultSession})
+						}
+					}
+					tab := ui.Row().Style(s.Dynamic(func() s.Attr { return tabsTabPillStyle(p, selected(), closable) })).
+						Role(ui.RoleTab).Label(n.title).Checked(selected).Focusable().OnClick(func() { shellLiveOpenSession(a, n) })
+					if closable {
+						tab = tab.Group().OnKey(func(k ui.KeyEvent) bool {
+							if k.Mods == 0 && (k.Key == ui.KeyDelete || k.Key == ui.KeyBackspace) {
+								closeTab()
+								return true
+							}
+							return false
 						})
+					}
+					tab.Children(func() {
+						liveNavSessionIcon(shellColors{p: p}, n, 14)
+						ui.Text(n.title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.Ellipsis("…"))
+						if closable {
+							tabsTabClose(a, p, false, func() string { return n.title }, closeTab)
+						}
+					})
+					ui.Watch(selected, func(active, _ bool) {
+						if active {
+							tab.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+						}
+					})
 				}
 			})
 		})
-
-		ui.Row().Style(s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true),
-		)).Children(func() {
-			statusLabel := "未连接"
-			statusCol := kitToneColor(light, kitToneErr)
-			if snap.Status.Connected && snap.Status.Available {
-				statusLabel = "已连接"
-				statusCol = kitToneColor(light, kitToneLive)
-			} else if snap.Status.Connected {
-				statusLabel = "运行时未连接"
-				statusCol = kitToneColor(light, kitToneWarn)
-			}
-			ui.Row().Style(s.Of(
-				s.Padding(4, 10), s.Radius(kitRadiusPill), s.Background(p.Elevated),
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			)).Children(func() {
-				ui.Box().Style(s.Of(
-					s.Width(6), s.Height(6), s.Radius(kitRadiusPill), s.Background(statusCol),
-				))
-				ui.Text(statusLabel).Style(
-					s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Ink),
-				)
-			})
-			ui.Show(func() bool { return !narrow() && a.HasPanel() }, func() {
-				tabsPaneToggle(a, p)
-			})
-		})
-	})
+	}, slices.Equal)
 }
 
 func tabsDrawTop(a *App, page int, st *tabsState) {
@@ -711,6 +855,10 @@ func tabsTabClose(a *App, p Colors, active bool, title func() string, onClose fu
 // menu of the existing sessions and recently closed tabs; no session or
 // project is created from thin air.
 func tabsPlusButton(a *App, p Colors) {
+	tabsPlusButtonWith(p, "新建工作会话", func(m *ui.Menu) { tabsBuildPlusMenu(a, m) })
+}
+
+func tabsPlusButtonWith(p Colors, label string, fill func(*ui.Menu)) {
 	el := ui.Row().Style(s.Of(
 		s.Width(36), s.Height(36), s.Radius(kitRadiusInner), s.NoShrink(true),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
@@ -718,8 +866,8 @@ func tabsPlusButton(a *App, p Colors) {
 		kitButtonMotion,
 		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 		s.Pressed(s.Background(p.Active()), s.TextColor(p.Ink), s.Scale(0.96)),
-	)).Role(ui.RoleButton).Focusable().Label("新建工作会话").
-		PopoverMenuButton(func(m *ui.Menu) { tabsBuildPlusMenu(a, m) },
+	)).Role(ui.RoleButton).Focusable().Label(label).
+		PopoverMenuButton(fill,
 			ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Offset: 6}})
 	el.Children(func() {
 		icon("plus", 16, p.Muted)
@@ -861,8 +1009,7 @@ func tabsDrawTools(a *App, page int) {
 	p := palette(light)
 	if lc := liveFor(a); lc != nil {
 		ui.Dynamic(func() {
-			_ = lc.Watch()
-			active := lc.ActivePanelTab()
+			active := lc.WatchPanelTab()
 			ui.Row().Style(s.Of(
 				s.Width(s.Fill), s.Height(tabsHeaderH), s.NoShrink(true),
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(2),

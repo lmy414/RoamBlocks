@@ -564,8 +564,8 @@ func TestLiveModelEventSubscriptionAndCleanup(t *testing.T) {
 	lc.mu.Lock()
 	subCount := len(lc.subscribers)
 	lc.mu.Unlock()
-	if subCount == 0 {
-		t.Fatal("expected active event subscriber on liveClient")
+	if subCount < 2 {
+		t.Fatalf("expected both model and window-wide project subscriptions, got %d", subCount)
 	}
 
 	before := rpc.countMethod("budget.get")
@@ -585,17 +585,80 @@ func TestLiveModelEventSubscriptionAndCleanup(t *testing.T) {
 	if err := lc.Close(); err != nil {
 		t.Fatalf("lc.Close error: %v", err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		lc.mu.Lock()
-		rem := len(lc.subscribers)
-		lc.mu.Unlock()
-		if rem == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	lc.mu.Lock()
+	remaining := len(lc.subscribers)
+	lc.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("Close retained %d subscriptions", remaining)
 	}
-	t.Fatal("expected liveModelState to unregister event subscriber on close")
+}
+
+func TestLiveClientEventSubscriptionLifetime(t *testing.T) {
+	_, lc := newLiveModelTestApp(t, newMockModelRPC())
+	var pending []func()
+	lc.SetPostMain(func(fn func()) { pending = append(pending, fn) })
+	drain := func() {
+		for _, fn := range pending {
+			fn()
+		}
+		pending = nil
+	}
+	subscriberCount := func() int {
+		lc.mu.Lock()
+		defer lc.mu.Unlock()
+		return len(lc.subscribers)
+	}
+	var called, canceled int
+	unsubscribe := lc.SubscribeEvents(func(json.RawMessage) { canceled++ })
+	keep := lc.SubscribeEvents(func(json.RawMessage) { called++ })
+	lc.handleEventRaw(json.RawMessage(`{"seq":1,"type":"model.changed"}`))
+	unsubscribe()
+	unsubscribe()
+	drain()
+	if called != 1 || canceled != 0 || subscriberCount() != 1 {
+		t.Fatalf("unsubscribe: active=%d canceled=%d listeners=%d", called, canceled, subscriberCount())
+	}
+
+	lc.handleEventRaw(json.RawMessage(`{"seq":2,"type":"model.changed"}`))
+	if len(pending) != 1 {
+		t.Fatal("event was not queued before close")
+	}
+	if err := lc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if subscriberCount() != 0 {
+		t.Fatal("Close did not release all subscribers")
+	}
+	keep()
+	keep()
+	rejected := lc.SubscribeEvents(func(json.RawMessage) { t.Error("closed client accepted events") })
+	if subscriberCount() != 0 {
+		t.Fatal("closed client accepted a subscriber")
+	}
+	rejected()
+	rejected()
+	lc.handleEventRaw(json.RawMessage(`{"seq":3,"type":"model.changed"}`))
+	drain()
+	if called != 1 || canceled != 0 || lc.Snapshot().LastSeq != 1 {
+		t.Fatalf("event delivered past Close: active=%d canceled=%d cursor=%d", called, canceled, lc.Snapshot().LastSeq)
+	}
+}
+
+func TestLiveClientEventCloseDuringDelivery(t *testing.T) {
+	_, lc := newLiveModelTestApp(t, newMockModelRPC())
+	called := 0
+	closeOnEvent := func(json.RawMessage) {
+		called++
+		if err := lc.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	lc.SubscribeEvents(closeOnEvent)
+	lc.SubscribeEvents(closeOnEvent)
+	lc.handleEventRaw(json.RawMessage(`{"seq":1,"type":"model.changed"}`))
+	if called != 1 {
+		t.Fatalf("expected delivery to stop when a subscriber closes the client, ran %d callbacks", called)
+	}
 }
 
 func TestLiveModelPrivateScopeKeepsEmptyProjectAndMatchesSession(t *testing.T) {
@@ -758,7 +821,7 @@ func TestLiveModelRenderScreenshot(t *testing.T) {
 	lc.OpenSession("proj-1", "sess-1")
 	st := liveModelStateOf(a, lc)
 	waitForModelLoaded(t, st, tt, func() bool {
-		return len(st.catalog) == 2 && st.budget != nil && st.usageSummary != nil
+		return len(st.catalog) == 2 && st.budget != nil && st.usageSummary != nil && len(st.usageItems) == 2
 	})
 	img := tt.Image()
 
