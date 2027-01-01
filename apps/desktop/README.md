@@ -1,98 +1,76 @@
 # Mio Windows 原生客户端
 
-Mio 是 Go + MyGo 构建的 Windows 原生工作台。正式模式连接本机 `services/mio`。客户端不直接读取 Pi 配置，也不以 Demo 数据补齐未接线页面。
+Mio 是以 Go + MyGo 实现的 Windows 原生工作台。正式客户端连接本机 `services/mio`，不直接读取 Pi 模型配置，不用 Demo 数据填补未接线页面。
 
-使用安装后的 Mio，请先看[第三阶段使用与验收指南](docs/第三阶段试用指南.md)。安装和更新源码见[安装与版本切换](docs/Windows安装与版本切换.md)和[稳定版构建](docs/Windows稳定版构建.md)。正式版本与安装来源见[工程资产清单](../../docs/工程资产清单.md#版本与安装来源)。[第三阶段验收清单](../../docs/Mio桌面端第三阶段验收清单.md)区分主线接线、隔离预检和站长验收。
+## 文档导航
 
-[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)保留原有 Demo 范围和待验收项。演示操作见[第二阶段试用指南](docs/试用指南.md)。以下为开发和回归入口。
+| 用途 | 入口 |
+| --- | --- |
+| 正式 Windows 客户端 | 已首装并开始试用，尚未通过站长产品验收。日常打开开始菜单中的 Mio，见[使用与验收指南](docs/第三阶段试用指南.md)。发行版本和来源见[工程资产清单](../../docs/工程资产清单.md#版本与安装来源)。 |
+| 第三阶段实现与验证 | [验收清单](../../docs/Mio桌面端第三阶段验收清单.md)、[安装与切版](docs/Windows安装与版本切换.md)、[稳定版构建](docs/Windows稳定版构建.md)。 |
+| 第一阶段逐页回归 | [18 页验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)索引 `docs/01.md` 至 `docs/18.md` 的定稿、原生截图和初版验证记录。 |
+| 第二阶段离线交互 Demo | [试用指南](docs/试用指南.md)、[八条隔离路径实测](docs/八条验收路径实测.md)和[分模块回归索引](../../docs/Mio桌面端第二阶段验收清单.md)。旧交办、记忆候选、模拟模型和升级操作仅在该期数据边界内复核。 |
+| Pi 宿主与网页预览 | [Pi 原生界面与旧插件](../../docs/原生Pi界面.md)、[React 预览及工程基线](../../docs/工程规范.md#技术栈与构建)。两者不是独立客户端的试用入口。 |
+
+站长确认的 v12 定稿另存。仓库的[设计文档](../../design/mio-ui/DESIGN.md)是较早的 v10。仓库不含 v12 的 `inset-shell.mjs`，不能重跑该定稿脚本。用 Go 源码、逐页测试和归档的原生截图复核桌面行为。
 
 ## 编译
 
 模块使用 Go 1.27.3，主包为 `main`，通过 `replace github.com/egoist/mygo => ../../vendor/mygo` 引用同仓 MyGo。不要改回远程模块。构建时设置 `GOWORK=off` 和 `CGO_ENABLED=0`，CI 还使用 `GOTOOLCHAIN=local` 与 `GOFLAGS=-mod=readonly`。
 
-在仓库根目录打开 PowerShell：
+在仓库根目录用 PowerShell 执行。编译前须已有锁定的 Go 工具链和模块缓存。
 
 ```powershell
 Set-Location apps/desktop
 $env:GOWORK = "off"
+$env:GOTOOLCHAIN = "local"
+$env:GOPROXY = "off"
 $env:CGO_ENABLED = "0"
 $env:GOFLAGS = "-mod=readonly"
 go mod verify
 go build -ldflags=-H=windowsgui -o "$env:TEMP\mio-desktop.exe" .
 ```
 
-构建产物只放在临时目录或不入库的位置，不提交到仓库。CI 的 `desktop` 任务位于 [.github/workflows/ci.yml](../../.github/workflows/ci.yml)，在 `windows-latest` 上核对 `go list -m -json github.com/egoist/mygo` 指向同仓 `vendor/mygo`，运行 `go test ./...`、`go build -ldflags=-H=windowsgui`、`go mod verify` 和 `git diff --exit-code -- go.mod go.sum`。
+构建产物只放在临时目录或不入库的位置，不提交到仓库。非纯文档改动的 CI `desktop` 任务位于 [.github/workflows/ci.yml](../../.github/workflows/ci.yml)，在 `windows-latest` 上核对 `go list -m -json github.com/egoist/mygo` 指向同仓 `vendor/mygo`，运行 `go test ./...`、`go build -ldflags=-H=windowsgui`、`go mod verify` 和 `git diff --exit-code -- go.mod go.sum`。
 
 ## 启动
 
-开发使用仓库的 `scripts/start-mio-desktop.cmd`。普通启动托管隔离 Pi，复用本机模型源。显式 `MIO_CONFIG` 用于服务配置。已有本机服务用 `MIO_PORT` 和 `MIO_TOKEN` 接入。开发测试务必另指定服务与客户端目录。完整步骤见[开发与演示入口](docs/第三阶段试用指南.md#开发与演示入口)。正式使用不直接运行开发脚本或版本目录里的程序。
+日常使用安装后的固定入口。开发联调用[仓库启动器](docs/一键启动与服务管理.md)。普通启动会尝试托管 Pi，也可显式配置服务或连接已有本机服务。隔离联调默认使用不含 `runtime` 的显式配置，并指定互不重叠的服务和客户端目录。仅换数据目录不会阻止默认托管查找现用模型源。
 
 ### Demo 与样例参数
 
-```text
-mio-desktop.exe [-page 1..18] [-width N] [-height N] [-capture out.png]
-```
+`mio-desktop.exe [-page 1..18] [-width N] [-height N] [-capture out.png]`
 
-- 首次普通启动且没有演示文件时默认打开 01 页，窗口 1440×900，最小 390×480，标题为 `Mio`。普通启动使用 MyGo 的 `StateKey` `main` 记住窗口位置和大小。显式传入 `-width` 或 `-height` 时不用保存的窗口状态，按指定尺寸打开。
-- 已有演示文件时，普通启动恢复上次的会话、工具和任务入口，不覆盖为样例页。首次启动、显式 `-page` 和 `-capture` 仍按参数打开样例页。`-page` 只接受 1 至 18。`-width` 和 `-height` 必须为正数。
-- 在 `apps/desktop` 下也可以用 `go run . -page 6` 启动，运行前先设置上面的 `GOWORK` 和 `CGO_ENABLED`。
-- 普通窗口默认把本地演示数据保存到 `%AppData%\Mio\desktop-demo.json`。设置 `MIO_DEMO_PATH` 可以指定隔离文件，便于试用和并行演示。该变量只对普通窗口生效，`NewApp()`、测试二进制和 `-capture` 不读也不写演示文件。
-- `-capture out.png` 用 `ui.NewTester` 离屏渲染一帧 PNG，不打开窗口，不读写折叠偏好文件，目录不存在时会创建。
-- 逐页状态以[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)为准。若某页未注册，仍显示公共占位页，保留返回和页面选择。18 页的应用模块说明为 `docs/01.md` 至 `docs/18.md`，第二阶段各功能模块说明见 `docs/中文功能名.md` 和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。
+- 无模式参数也无服务端口和令牌的程序直启进入 Demo。仅提供一项服务连接参数时启动报错，不降级为 Demo。
+- `-page` 跳过服务连接，按页进入原生样例。`-capture` 只绘制一帧 PNG，不打开窗口。宽高参数必须为正数，显式指定尺寸时不恢复上次的窗口尺寸。
+- 普通 Demo 首次打开第 01 页。再次打开可恢复演示存档中的会话、任务和工具。普通 Windows 窗口的默认尺寸受主屏工作区限制，最小 390 × 480 DIP。
 
 ### Demo 最短探索路径
 
-1. 按上面的命令编译后运行 `& "$env:TEMP\mio-desktop.exe"`，先清除 `MIO_PORT`、`MIO_TOKEN`，再设置隔离路径启动：
-
-```powershell
-$env:MIO_DEMO_PATH = "$env:TEMP\mio-demo-isolated.json"
-$env:MIO_DESKTOP_PREFS = "$env:TEMP\mio-demo-prefs-isolated.json"
-& "$env:TEMP\mio-desktop.exe"
-```
-
-2. 左侧 52px 工作台栏依次是对话（01）、看板（04）、定时（06）、记忆（13）、版本更新（14）、设置（07）和站长头像（19）。设置侧栏另有外观与快捷键（20）、服务器与登录（16）、站长菜单（19）、模型供应商（15）、角色与推理（07）、用量与预算（15）、Bot 与权限（12）和渠道与监听（16）。
-3. 任意页按当前命令面板绑定（默认 `Ctrl+K`）在当前视图上方原位打开命令面板，不改变当前会话、历史、草稿和窄窗抽屉。输入对象名称、命令或页码后回车定位，`Esc` 取消并恢复原焦点。08 页保留为定稿样例。
-4. 按 `Ctrl+\` 收起或展开 240px 侧栏，文本输入框聚焦时不触发。手动折叠状态保存在 `%AppData%\Mio\desktop-prefs.json`，重启后保留。
-5. 把窗口宽度缩到 768px 以下，或缩到 390px 宽，可核对底部五栏导航和 84vw、上限 360px 的抽屉。用 `-page 18 -width 390 -height 796` 可直接打开 18 页窄窗三态。抽屉顶部仅为 01/02/05/09/10/17 显示「本页工具」，为 06/11 显示「本页详情」。13/14 窄窗内联详情，08/12 为整窗弹层，18 自绘整窗，均不显示入口。
-6. 完整的功能试用顺序见[试用指南](docs/试用指南.md)，包括新建项目 Bot、聊天交办与任务轮次、审批模拟执行与回退、右栏独立工具与项目现场、记忆与计划、模型与用量预算、断线重连与历史草稿、搜索快捷键通知窄窗、重启恢复与安全重置。
+按[第二阶段 Demo 指南](docs/试用指南.md)设置独立演示存档和偏好。用 `-page 18 -width 390 -height 796` 可直接核对窄窗三态。演示表单和回复只改变合成状态。
 
 ## 页面切换
 
-真实模式见[会话导航](docs/真实会话导航.md)和[真实聊天](docs/真实聊天与历史定位.md)。下列页号和布局用于 Demo 及回归。
+真实模式用[会话导航](docs/真实会话导航.md)、[真实聊天](docs/真实聊天与历史定位.md)和[服务搜索](docs/全局搜索与历史定位.md)。切换项目时，右栏工具回到“历史”。工具页签出现不表示有可用项目或权限。
 
-- 页面注册：`pageNN*.go` 在 `init()` 调用 `registerPage(id, title, draw)` 注册页面，有右栏的页面再调用 `registerPanel(id, draw)`。外壳由 `shell.go` 的 `init()` 调用 `registerShell` 注册。`NewApp` 创建时快照当前注册表，同一页重复注册或标题、绘制函数为空会 panic。第二阶段新增 19 页站长和 20 页工作台偏好，编号位于定稿 1 至 18 页之后，不改变原生页码。
-- 路由：`App.GoTo(page)` 支持 1 至 18 页和 19、20 页，未注册页显示占位页并保留标题和 18 页选择按钮。`App.Back()` 返回上一页。`-page N` 指定首屏且不写入返回历史。`App.DrawPage(page)` 供测试或独立绘制按指定页画内容，不改变当前页和返回历史。
-- 左侧 52px 工作台栏：对话进入 01，看板进入 04，定时进入 06，记忆进入 13，版本更新进入 14，设置进入 07，站长头像进入 19。设置侧栏路由到 20、16、15、07、14、19、12 等页面。会话侧栏的 Mio、RoamBlocks 工程 Bot、统筹、开发、独立审查和新建项目 Bot 分别进入 01、05、02、10、03、12。项目 Bot 主聊、监听、执行和独立审查动态会话经统一入口打开。窄窗从底部「设置」打开导航抽屉也能到达站长菜单。
-- 外壳快捷键：`Ctrl+\` 收起或展开 240px 侧栏，文本输入框聚焦时不触发。窗口宽度不超过 768px 时切换为底部五栏导航和 84vw、上限 360px 的会话抽屉。侧栏与抽屉的动效和减弱动效规则见 [docs/侧栏动效.md](docs/侧栏动效.md)。
-- 右栏与外壳钩子：`registerPanel` 注册后由外壳绘制 328px 右卡，切换页面时右卡恢复打开。主区不足 560px 时侧栏自动折叠，右卡改为浮层。`tabs.go` 通过 `registerChrome(top, tools)` 注册会话标签与右侧工具页签，`registerOverlay(id, fn)`、`TogglePanel`、`ToggleDrawer` 和 `ToggleFold` 供公共外壳联动使用。第二阶段 #127 把看板、历史、浏览器、终端和文件改为右栏独立工具，切换工具保持当前会话、对话、滚动和草稿，见 [docs/右栏独立.md](docs/右栏独立.md)。#199 让未展开的整窗浮层容器忽略输入，右栏切到浏览器或终端时主聊滚轮不被空容器吞掉，浮层展开时保持模态隔离，见 [docs/右栏滚轮命中.md](docs/右栏滚轮命中.md)。
-- 命令面板：`Ctrl+K` 由 #146 改为在当前视图上方原位打开命令面板（`openPalette`），不切换页面、不写入返回历史。在 08 页样例本身按 `Ctrl+K` 仍关闭浮层并返回前页。08 页、`-page 8` 和页码回归保留。命令面板支持搜索 Bot、会话、任务、文件、记忆、计划、设置、模型和命令，以及 1 至 18 页页码或别名。`Esc` 关闭后恢复原焦点与草稿。见 [docs/命令面板与全局搜索.md](docs/命令面板与全局搜索.md)。
-- 窄窗统一流程：#149 让第 18 页对话、抽屉和详情读取共享工作台状态，发送统一走共享输入器的提交链路，带待发附件、离线保护、本地用量和场景化回复。390×480 至桌面宽度的临界宽度、弹层约束和小窗布局见 [docs/窄窗统一流程.md](docs/窄窗统一流程.md)。
-- 窄窗口抽屉工具入口：`#94` 已由 PR #114 修复。390 至 768px 下，抽屉顶部仅为 01/02/05/09/10/17 显示「本页工具」，为 06/11 显示「本页详情」，打开同宽左侧 sheet 并复用对应页面与工具页签。13/14 窄窗内联详情，08/12 为整窗弹层，18 自绘整窗，均不显示入口。详见 [docs/窄窗口工具.md](docs/窄窗口工具.md)。
-- 原生页码回归：第二阶段保留 `-page 1..18`、`-capture`、逐页测试、窄窗抽屉入口和同窗跨页回归，20 页偏好和 19 页站长不进入 `-page` 范围。这些入口继续作为回归基线，见[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。
+`route.go` 分开注册样例与真实内容。Demo 的 19 页站长和 20 页工作台偏好可从界面打开，不在 `-page` 范围内。第 08 页保留命令面板样例。日常 Demo 按 `Ctrl+K` 打开原位面板。页码组合及窄窗入口见[跨页回归](docs/跨页回归.md)和[窄窗统一流程](docs/窄窗统一流程.md)。
 
 ## 模拟数据与边界
 
-- `demo.go` 只依赖 Go 标准库，提供合成联系人、会话、21 项任务、历史记录、待批事项和版本快照。默认值来自 v12 定稿，固定标识包括 `ContactMioID`、`ContactBotID`、`SessionMioMain`、`SessionBotMain`、`SessionCoord`、`SessionDev` 和 `SessionReview`。第二阶段由 #128 至 #148 扩展任务流程、多项目 Bot、历史会话、记忆、计划、审批流程、模型配置、用量预算、节点监听、通知和快捷键等本地模拟状态。
-- `demo_app.go` 把唯一的 `Demo` 挂在 `App.Local("demo")`，通过 `DemoVersion` 信号通知重绘。页面自己的信号、弹层和临时状态放在各自的 `App.Local("pageNN")` 等键下，每次 `NewApp` 和每个测试实例互不影响。
-- 18 条模拟记忆及其版本历史由 `page06_memory.go` 的 `MemoryStore` 单独提供，挂在 `App.Local("memory.store")`，06 页与 13 页共用。
-- 本地演示存储由 #130 提供，实现见 `workspace_store.go` 和 [docs/本地演示存储.md](docs/本地演示存储.md)。#204 只为测试收尾停止演示存储去抖定时器并补回归说明，未改生产代码与正式客户端行为。普通窗口使用独立文件保存 `Demo` 导出字段和各模块显式注册的 JSON 扩展，扩展键包括 `memory`、`schedule`、`connection`、`projectTools`、`nodes`、`delegate`、`sessionWorkspace`、`notifications`、`shortcuts` 和 `appearance`。修改扩展状态后调用 `Touch()` 合并落盘，默认 250ms 去抖，窗口关闭和立即退出时 `Flush()`。文件损坏或版本过新时进入只读诊断状态，只有显式重置才备份并恢复初始数据。测试、`NewApp()` 和 `-capture` 不读写用户演示文件。
-- 演示重置界面由 #137 提供：左侧站长头像进入 19 页「站长」，显示关于、偏好、存储状态、异常原因和安全重置确认。也可从设置侧栏「外观与快捷键」进入 20 页「工作台偏好」。#164 保证重置失败时保留原文件和扩展状态，#175 保证连续快速编辑按末次修改合并保存并丢弃过期回调。
-- 发送消息、模拟回复、停止生成、附件、模型菜单、审批、任务、计划、历史、用量、预算、节点、监听、通知、快捷键和版本升级与回退都只修改本地演示状态，不访问真实项目文件、目录、工作树、Pi Roam 数据、协调服务数据库、GitHub、模型接口、SSH、PTY 或正式插件。
-- 聊天消息由 #144 共享渲染与操作：Markdown、代码块复制、表格、引用、合成附件芯片、长输出展开、编辑重发、复制、重试、重新生成、停止生成、回到最新和场景化模拟回复。交办来源与回报、计划结果、通知和记忆来源等业务消息只保留复制并显示来源标签，编辑重发保留后续轮次。编辑重发与主动重新生成各记一笔本地模拟用量，见 [docs/消息操作与场景化模拟回复.md](docs/消息操作与场景化模拟回复.md) 和 [PM-015](../../postmortem/015-chat-edit-truncated-records.md)。
-- 外观由 #145 的 `appearance` 扩展保存主题模式（浅色、深色、跟随系统、v12 定稿对照）、字号、界面缩放和减弱动效，重启恢复，站长页安全重置回到默认。聊天、外壳和窄窗共用解析后的调色板与字号，见 [docs/主题与显示偏好.md](docs/主题与显示偏好.md) 和 [docs/窄窗交办弹层.md](docs/窄窗交办弹层.md)。
-- 存储文件不保存真实凭据、密码或终端输入。终端屏幕上键入的字符只存在当次内存。更新、回退、审批、热更新确认、节点连接和终端内容只作为演示状态，不执行命令或安装包。
-- 界面全部原生绘制，不嵌入 WebView，不使用静态截图充当界面。公开截图只使用合成或脱敏数据。
+`demo.go` 提供合成联系人、会话与业务记录。`demo_app.go` 为每个 App 保留独立状态，`workspace_store.go` 管理演示存档。读写、备份和坏档恢复见[本地演示存储](docs/本地演示存储.md)。`-capture` 和测试默认不读写用户演示文件。
+
+Demo 任务、模型目录、文件、终端和审批都不接入本机服务，也不访问真实项目或模型。界面用 MyGo 原生绘制，不使用 WebView 或静态截图代替控件。
 
 ## 折叠偏好隔离
 
-- 外壳只持久化用户手动折叠 240px 侧栏的状态，字段为 `version` 和 `sidebarFolded`。普通窗口默认写入 `%AppData%\Mio\desktop-prefs.json`，路径通过 `os.UserConfigDir()` 取得，不写入 Pi Roam 目录。该文件与 #130 的 `desktop-demo.json` 分开。
+- 外壳偏好保存手动折叠左侧栏与[右栏宽度](docs/右栏宽度调整.md)，不保存右栏的收起状态。正式客户端使用 `MIO_CLIENT_DIR` 下的 `desktop-prefs.json`。普通 Demo 的默认文件在 `%AppData%\Mio`，与演示业务存档分开。
 - 自动折叠不写入偏好文件。手动展开会把手动偏好写回 `false`，并在需要时临时覆盖自动折叠，直到窗口宽度或右栏状态变化。
-- 以下运行只在内存保留折叠状态，不读也不写用户偏好：测试二进制（`*.test`、`*.test.exe`）和带 `-capture` 的截图运行。`MIO_DESKTOP_PREFS` 可以显式指定偏好文件，供隔离验证使用。
-- 删除 `%AppData%\Mio\desktop-prefs.json` 即可恢复默认展开。不要改动或清理 Pi Roam 的数据目录。
+- 测试二进制和 `-capture` 默认不读写外壳偏好。`MIO_DESKTOP_PREFS` 显式指定的路径优先。隔离验证不能把它指向现用档案。
+- 隔离回归应指定单独的偏好文件。折叠左侧栏的偏好不代表右侧工具栏状态已持久化。
 
 ## 截图
 
-- 用 `-capture` 调用页面真实绘制函数，默认 1440×900，可加 `-width`、`-height`。离屏模式不打开窗口，不读取或写入折叠偏好与演示文件。
+- 用 `-capture` 调用页面真实绘制函数，默认 1440×900，可加 `-width`、`-height`。离屏模式不打开窗口，不读写演示文件。默认也不读写外壳偏好。
 - 示例：
 
 ```powershell
@@ -102,7 +80,7 @@ $env:CGO_ENABLED = "0"
 go run . -page 6 -capture out.png
 ```
 
-- 界面 PR 把实际渲染截图存为 `docs/images/desktop/issue-编号.png`，在 PR 正文用分支 raw 链接引用。第一阶段逐页原生截图列在[第一阶段验收清单](../../docs/Mio桌面端18页原生前端验收清单.md)。第二阶段原生脱敏截图共 24 张，涉及 23 个有截图的 Issue（#146 两张，#150 一张），包括 `issue-127.png`、`issue-128.png`、`issue-131.png` 至 `issue-150.png`、`issue-146-narrow.png` 和 `issue-199.png`，分别记录页面、回归和验收状态，不全是界面改动截图，具体操作和状态见各模块说明和[第二阶段验收清单](../../docs/Mio桌面端第二阶段验收清单.md)。#126、#129、#130、#151、#164、#175 和 #204 没有独立界面截图。截图使用合成或脱敏数据，裁掉无关窗口。纯文档 PR 不需要截图。
+界面 PR 的截图按[工程规范](../../docs/工程规范.md#界面选版与截图)处理。阶段截图按上面的导航回查。
 
 ## 自测
 
@@ -164,7 +142,7 @@ go mod verify
 | `live_client.go`、`live_chat.go`、`docs/实时主聊接入.md` | 真实模式主聊与专题、串行草稿、离线排队、恢复与事件补读去重 | #209 |
 | `appearance.go`、`docs/主题与显示偏好.md` | 启动、会话与各页统一明暗主题，`MIO_CLIENT_DIR/appearance.json` 隔离 | #210 |
 | `scripts/start-mio-desktop.cmd`、`scripts/mio-desktop-launcher.mjs`、`docs/一键启动与服务管理.md` | 开发启动、托管或连接已有本机服务 | #211 |
-| `shell.go`、`pane_resize_test.go`、`docs/右栏宽度调整.md` | 右侧工具栏分隔线拖动调宽（`280..720px`）与独立偏好保存 | #212 |
+| `shell.go`、`pane_resize_test.go`、`docs/右栏宽度调整.md` | 右侧工具栏拖动调宽、随工作区钳位与独立偏好保存 | #212 |
 | `live_projects.go`、`docs/实时项目与会话.md` | 项目与会话服务接线。正式选根和权限另见 [项目目录绑定](docs/项目目录绑定.md) | #213 |
 | `gen_icon.go`、`rsrc_windows_*.syso`、`docs/应用图标.md` | Windows 可执行文件、任务栏与窗口多尺寸 Mio 应用图标 | #214 |
 | `docs/第三阶段试用指南.md` | 正式安装与本机使用、候选验收及开发联调入口 | #236 |

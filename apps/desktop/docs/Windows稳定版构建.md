@@ -2,6 +2,8 @@
 
 ## 开始前
 
+这是经授权后构建和提升发布源的维护手册，不是日常启动指南。现行正式包的状态和来源见[工程资产清单](../../../docs/工程资产清单.md#版本与安装来源)。
+
 使用 Windows AMD64、Python 3.13、Go 1.27.3 和本机锁定的 Node 26.15.1。将锁定的 Node 所在目录放在 `PATH` 首位，保留同发行版的 `LICENSE`。Go 模块缓存须已具备 `go.mod` 和 `go.sum` 锁定的版本。脚本不下载运行依赖。
 
 在 GitHub 核对本次放行的完整 SHA、对应 PR 的审查和 CI。确认新版启动器、`cmd/mio-setup` 和本脚本都已合入。更新本仓库的 `origin/main`，从该 SHA 新建干净的 detached worktree。脚本核对工作树、`origin/main` 和本仓库 HTTPS 远端 `refs/heads/main`。它不能代替人工核对审查或 CI，也不会替你变更 Git 引用。
@@ -19,14 +21,14 @@ export GOMODCACHE="$(go env GOMODCACHE)"
 # 可选：复用已经存在的本机编译缓存。否则在临时构建目录新建缓存。
 # export GOCACHE="$(go env GOCACHE)"
 python -B scripts/mio-windows-release.py build \
-  --commit "$REVIEWED_SHA" --version 1.0.0 --out "$OUT" \
+  --commit "$REVIEWED_SHA" --version "$NEW_VERSION" --out "$OUT" \
   --notes-file "$NOTES_FILE" --key-file "$KEY_FILE" --public-key "$PUBLIC_KEY" \
   --npm-modules "$PINNED_NPM_MODULES" --browser "$MIO_BROWSER"
 ```
 
 缓存变量必须指向已存在、无重定向的本机绝对目录。构建子进程固定 `GOENV=off`、`GOPROXY=off`、`GOVCS=*:off` 和 `GOFLAGS=-mod=readonly`。除两个缓存路径外，不接受外部 Go 设置。模块缺失或校验失败时停止。
 
-构建下一版时只递增末位，例如改成 `--version 1.0.1`，并追加 `--previous "$CHANNEL/latest"`。每次使用新的 `OUT`。脚本会验签上一版，再检查版本号。
+`NEW_VERSION` 使用批准的三段版本号。日常修复按工程规范递增末位，同时追加 `--previous "$CHANNEL/latest"`。每次使用新的 `OUT`。脚本会验签上一版，再检查版本号。
 
 | 产物 | 复核内容 |
 | --- | --- |
@@ -39,15 +41,15 @@ python -B scripts/mio-windows-release.py build \
 
 ## 提升本机更新源
 
-构建不改变正在使用的版本。在摘要、签名和隐私复核后，由主助手执行提升。`CHANNEL` 是已存在的 `.local/mio-windows-releases`，传渠道根而非 `latest` 子目录。首次提升用刚审查的 CLI。以后继续用同公钥、已复核的 CLI，并从独立留存的已复核摘要记录填入 `VERIFIER_SHA256`，不要只相信待提升候选自带的摘要。
+构建不改变正在使用的版本。在摘要、签名和隐私复核后，由获发布授权的维护者执行提升。`CHANNEL` 是已存在的 `.local/mio-windows-releases`，传渠道根而非 `latest` 子目录。首次提升用刚审查的 CLI。以后继续用同公钥、已复核的 CLI，并从独立留存的已复核摘要记录填入 `VERIFIER_SHA256`，不要只相信待提升候选自带的摘要。
 
 ```bash
 python -B scripts/mio-windows-release.py promote \
-  --channel "$CHANNEL" --source "$OUT/latest" --confirm-version 1.0.0 \
+  --channel "$CHANNEL" --source "$OUT/latest" --confirm-version "$NEW_VERSION" \
   --verifier "$REVIEWED_VERIFIER" --verifier-sha256 "$VERIFIER_SHA256"
 ```
 
-下一次将 `--confirm-version` 改成新版本。脚本验签候选，将两个文件复制到渠道同盘私有目录，落盘并再次验签和核对摘要。旧 `latest` 整目录移至 `history/<旧版本>`，再将新目录重命名为 `latest`。每次重命名是原子的，不会暴露只复制了一半的更新源。两次重命名之间读方可能短暂看不到 `latest`，此时应稍后重查。历史目录存在同版本或检测到并发时拒绝覆盖。
+确认参数须与候选签名清单的版本完全一致。脚本验签候选，将两个文件复制到渠道同盘私有目录，落盘并再次验签和核对摘要。旧 `latest` 整目录移至 `history/<旧版本>`，再将新目录重命名为 `latest`。每次重命名是原子的，不会暴露只复制了一半的更新源。两次重命名之间读方可能短暂看不到 `latest`，此时应稍后重查。历史目录存在同版本或检测到并发时拒绝覆盖。
 
 切换失败时脚本尝试把旧目录改回 `latest`。如果进程中断或系统重启后 `latest` 缺失，先确认没有提升进程，再用已复核 CLI 校验 `history/<旧版本>` 中的清单和 ZIP。确认版本后把整个已验目录改名为 `latest`，只删除本次中断留下的锁和暂存目录。不要把旧文件混入新的 `latest`。恢复更新源不改变已安装客户端，也不会触发降级。
 
@@ -61,6 +63,6 @@ python -B scripts/mio-windows-release.py promote \
 
 补测使用已合入的 `d57a1f5`。用 `go env GOMODCACHE` 取得模块缓存后，离线模块校验、桌面和原生工具编译均通过。新启动器运行到本机工作现场 API。Pi 不可用和桌面子进程用合成夹具模拟。
 
-本单不改界面，不操作正式桌面，不用正式签名私钥，不生成或提升正式稳定源。本单未跑正式安装器的签名、组包和更新切换联测。真实 Pi 模型继承、安装和更新切换由集成验收验证。回退代码时只回退本单提交，保留已验证版本的更新源、安装状态和业务数据。
+上述为 #258 的构建和隔离测试记录，当时未签发或提升正式包。后续正式包状态见[工程资产清单](../../../docs/工程资产清单.md#版本与安装来源)。回退代码时只回退本单提交，保留已验证版本的更新源、安装状态和业务数据。
 
 <a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>

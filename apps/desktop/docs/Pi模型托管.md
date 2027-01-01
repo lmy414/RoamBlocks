@@ -2,9 +2,9 @@
 
 ## 启动方式
 
-执行 [`scripts/start-mio-desktop.cmd`](../../../scripts/start-mio-desktop.cmd)。普通启动使用 `%LOCALAPPDATA%\Mio\service-pi-v1`，保留原试用版 `service-data`，不迁移或发出旧排队消息。重启沿用同一目录下的业务库、Pi 会话库和绑定库。客户端仍通过 Mio 服务读写业务数据，不读取 Pi 配置。
+日常从[正式安装的固定入口](第三阶段试用指南.md#首次安装与日常启动)打开。仓库开发启动使用 [`scripts/start-mio-desktop.cmd`](../../../scripts/start-mio-desktop.cmd)。开发联调默认使用无运行时的显式配置。另设服务与客户端目录并不隔离模型源。普通启动使用 `%LOCALAPPDATA%\Mio\service-pi-v1`，保留原试用版 `service-data`，不迁移或发出旧排队消息。重启沿用同一目录下的业务库、Pi 会话库和绑定库。客户端仍通过 Mio 服务读写业务数据，不读取 Pi 配置。
 
-仓库内启动可按启动器的上级目录找到 `.local` 依赖。独立安装包可传入 `MIO_PI_ROOT` 和 `MIO_PI_MODELS`，分别指向 Pi Roam 1.11.0 包根和本机已有的 `models.json`。两者使用规范绝对路径，不传模型密钥。`MIO_PI_DEFAULT_MODEL` 可指定唯一的模型 ID。未指定时，按源清单顺序选首个 Pi 可用模型。Mio 显式会话模型仍优先。
+仓库内启动可按启动器的上级目录找到 `.local` 依赖。独立安装包可传入 `MIO_PI_ROOT` 和 `MIO_PI_MODELS`，分别指向 Pi 发行包根和已配置的模型文件。现行加载来源见[工程资产清单](../../../docs/工程资产清单.md#版本与安装来源)。两者使用规范绝对路径，不传模型密钥。在授权的隔离托管联测中，两项都应明确指向隔离依赖和合成回环模型清单。只传其中一项时，另一项仍可回落到自动发现。`MIO_PI_DEFAULT_MODEL` 可指定唯一的模型 ID。未指定时，按源清单顺序选首个 Pi 可用模型。Mio 显式会话模型仍优先。
 
 `--config` 或 `MIO_CONFIG` 继续走显式服务配置。`--port` 或 `MIO_PORT` 继续连接已有服务，退出时不关闭它。`-page` 和 `-capture` 不启动或连接服务。Pi 或模型不可用时，普通启动仍连接业务数据服务，不切回演示。
 

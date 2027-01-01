@@ -1,6 +1,6 @@
 # 事后分析
 
-出事了写一份，留在仓库里，给下一个人和下一个 Agent 看。
+复盘记录故障影响、根因和防复发措施。动手前先查同类记录。
 
 ## 什么时候写
 
@@ -12,9 +12,14 @@
 
 ## 怎么写
 
-1. 复制 `000-template.md`，文件名 `NNN-短标题.md`，编号接着现有最大编号加 1。
+1. 复制[复盘模板](000-template.md)，文件名用 `NNN-短标题.md`，编号在现有最大编号上加 1。
 2. 按模板填。根因要写到具体的文件和代码，不写「疏忽了」这种话。
 3. 预防措施分「已落地」和「待办」。已落地的写清落在哪个测试、哪条规则里。
+
+## 历史编号
+
+- [PM-009 浏览器入口](009-browser-entry.md)记录隔离测试入口丢失。独立预览侧栏的[原稿](009-tone-preview-sidebar.md)也曾用 009，整合版见 [PM-010 预览侧栏](010-tone-preview-sidebar.md)。
+- 011 有两份历史记录。[PM-011 终端弹窗](011-test-terminal-popups.md)记录集成测试期间的终端弹窗。[PM-011 Windows 焦点](011-windows-test-focus.md)记录后台测试和子进程抢占焦点。保留原件，引用时带短名和链接，不只写编号。
 
 ## 写完之后
 
@@ -23,3 +28,5 @@
 - 改动大到要定一个新做法，在 `docs/决策记录.md` 记一条。
 
 改代码前先搜这个目录。修同一个区域时，先读相关的事后分析。
+
+<a href="https://github.com/lmy414/RoamBlocks"><img src="https://raw.githubusercontent.com/lmy414/RoamBlocks/main/docs/images/powered-by-mio.png" alt="Powered by Mio" width="160" height="44"></a>
