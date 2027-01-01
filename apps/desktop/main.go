@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -164,13 +165,17 @@ func runWindow(a *App, o desktopOptions) error {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { flush() })
 	mygo.App.OnQuit(flush)
 	mygo.App.WhenReady(func() {
+		width, height := o.width, o.height
+		if runtime.GOOS == "windows" {
+			width, height = initialWindowSize(o, mygo.Screen.PrimaryDisplay)
+		}
 		maxSig := titlebarMaximizedSignal(a)
 		liveRefreshed := false
 		var w *mygo.Window
 		w = mygo.NewWindow(mygo.WindowOptions{
 			Title:             "Mio",
-			Width:             o.width,
-			Height:            o.height,
+			Width:             width,
+			Height:            height,
 			MinWidth:          390,
 			MinHeight:         480,
 			TitleBarStyle:     mygo.TitleBarHidden,
@@ -209,6 +214,28 @@ func runWindow(a *App, o desktopOptions) error {
 		})
 	})
 	return mygo.App.Run()
+}
+
+// initialWindowSize fits only the ordinary Windows defaults. MyGo centers
+// these outer dimensions on the primary work area and lets StateKey override
+// them when a saved window exists. Leave positioning and restoration to MyGo.
+func initialWindowSize(o desktopOptions, primaryDisplay func() mygo.Display) (width, height int) {
+	if o.pageSet || o.capture != "" || o.widthSet || o.heightSet {
+		return o.width, o.height
+	}
+	d := primaryDisplay()
+	area := d.WorkArea // Windows already reports DIPs; do not divide by DPI again.
+	if area.Width <= 0 || area.Height <= 0 {
+		return o.width, o.height
+	}
+	// WorkArea dimensions are rounded to the nearest DIP. At fractional
+	// pixel boundaries, leave one DIP when fitting to avoid rounding past
+	// the physical work area when MyGo converts the size back to pixels.
+	if d.ScaleFactor > 1 {
+		area.Width = max(1, area.Width-1)
+		area.Height = max(1, area.Height-1)
+	}
+	return min(o.width, area.Width), min(o.height, area.Height)
 }
 
 // windowStateKey returns StateKey "main" so normal launches remember the
