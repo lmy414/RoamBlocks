@@ -40,8 +40,9 @@ Mio 只做站长基于 Pi Roam 的个人工作台。站长决定项目方向、�
 - 每项任务在独立目录工作。执行者不能批准、合并或安装。派单、审查和执行分离。
 - 收到第三轮失败、来源不符或权限变化的通知时，先复核证据。
 - 禁止直接推主干、强推、删除他人的工作树或代替站长批准重大变更。
-- 正式包从已同步主线的干净独立工作树运行 `node scripts/release.mjs stage --stage-for <安装仓库>`。见 [PM-007](postmortem/007-release-source.md)。
+- Pi 插件正式包从已同步主线的干净独立工作树运行 `node scripts/release.mjs stage --stage-for <安装仓库>`。见 [PM-007](postmortem/007-release-source.md)。Windows 桌面正式包另按[本机稳定版构建](apps/desktop/docs/Windows稳定版构建.md)处理。
 - 整理文档、记录流程或完成检查都不授予发布、联网或更新权限。自动路径只做准备，激活仍由站长升级触发，见[升级与授权](docs/产品需求.md#升级与授权)。
+
 ## 工程约定与隐私
 
 - 源码放在本仓库。Pi Roam 本地启动脚本为 `scripts\start-pi-roam.cmd`。
@@ -70,19 +71,20 @@ Mio 在获授权交付中新建的提交、PR、Issue、评论，以及新建或
 
 ## 新版工作台
 
-- 功能开发、界面开发和工程 Bot 自迭代都先读[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。先和站长确认产品范围、业务语义和操作流程，再做界面设计和迁移。Windows 18 页原生前端只使用本地模拟数据，真实接入待站长另行决定，页面清单和状态见[验收清单](docs/Mio桌面端18页原生前端验收清单.md)。旧选版只作历史参考。
-- Windows 18 页原生前端按具体需求点拆 Issue、分支和 PR，首批基础工作是 #56 至 #60。界面只用本地模拟数据，不接入真实会话，不安装或热更新正式环境，不用 WebView 或静态截图代替原生界面。页面代码平铺为 `apps/desktop/pageNN*.go`，页面说明统一为 `apps/desktop/docs/NN.md`，公共模块说明整合进 `apps/desktop/README.md`，编译和最短试用见该说明。清单由统筹安排专人维护，可后续按单更新。
-- Mio 工作台自主实现完整界面，复用 Mio 协调服务和 Pi Roam 运行能力。独立前端通过统一客户端和桥接插件通信。禁止嵌入整块 `SessionFrame` 作为新版日常界面。
+- 功能开发、界面开发和工程 Bot 自迭代都先读[新版工作台工程基线](docs/工程规范.md#新版工作台工程基线)。先和站长确认产品范围、业务语义和操作流程，再做界面设计和迁移。Windows 第三阶段已接入本机 Mio 服务，按[第三阶段验收清单](docs/Mio桌面端第三阶段验收清单.md)核对正式应用。前两期的离线 Demo、Pi 宿主窗口和 React 预览分开验证。
+- Windows 工作台用 MyGo 原生控件。禁止用 WebView 或静态截图代替原生界面。真实模式按服务契约读写，不用 Demo 补缺。页码、模块说明和测试入口继续用于回归，见[原生客户端说明](apps/desktop/README.md)。
+- 独立客户端通过本机 Mio API 访问业务记录。Mio 服务通过桥接插件使用隔离 Pi 运行时。禁止嵌入整块 `SessionFrame` 作为新版日常界面。
 - 迁移前核对旧插件的业务依赖、数据和回退入口。未验收的能力保留原入口。不得直接删除旧插件或把实验路由装入正式环境。
 
 ## 改插件和 UI
 
 - 改造对象仅限 RoamBlocks，禁止修改 Pi Roam 基座。插件组件要有错误边界，出错时退回内置界面。见 `postmortem/001-shell-plugin-blanked-the-page.md`。
-- 新版只交付一套连续可用的界面。默认进入 Mio，保留旧会话和任务的返回路径。
-- 站长正在用的窗口是正式环境。先在隔离环境测试，获准后再用 `pi-roam --dir .localpi-roam apply` 热更新。按差异检查类型、格式、测试和构建，保留上一版，加载后核对页面错误和实际控件。回退流程见 `docs/工程规范.md`。
+- Windows 工作台只交付一套连续可用的界面，默认进入 Mio 主聊。Pi 宿主使用原生界面。按各自的回退规则保留旧会话和任务的返回路径。
+- 不在站长正在使用的正式窗口或真实数据上测试。使用隔离环境自测。Windows 客户端和 Pi 插件分别按[发布规则](docs/工程规范.md#发布)切换。隔离测试通过不授权安装、热更新或切版。
 - 界面方向未定或站长要求探索时，按[界面选版与截图](docs/工程规范.md#界面选版与截图)在隔离环境做几版并发实图。选版只适用于当次确认的场景。改动界面的 PR 都要附脱敏截图。
 - 宿主插件的 Base UI 只支持 `@base-ui/react/` 下的 `accordion`、`autocomplete`、`button`、`collapsible`、`context-menu`、`popover` 和 `tooltip`。Pi 插件禁止动态 `import()` 和直接导入 Chord。Web facet 只用 `/v1/web` 的导出。
-- 旧版宿主适配使用组件旁的 CSS Modules 和 Elanor 变量。React 预览使用 Tone UI、Tailwind CSS 4 和组件旁的 CSS Modules。Windows 插件安装可能因符号链接报 `EPERM`，本机用目录联接挂到 `.localpi-roamplugins`。
+- 旧版宿主适配使用组件旁的 CSS Modules 和 Elanor 变量。React 预览使用 Tone UI、Tailwind CSS 4 和组件旁的 CSS Modules。Windows 插件安装可能因符号链接报 `EPERM`，本机用目录联接挂到 `.local/pi-roam/plugins`。
+
 ## 怎么改我
 
 站长要调 Agent 的行为，改这些文件。它们都在同一个仓库里，走同一套门禁，改错了能回退。
