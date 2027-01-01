@@ -41,6 +41,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,11 +61,11 @@ const (
 	// sidebar folds itself and, failing that, the right card floats over the
 	// stage (design/source/inset-shell.mjs applyLayout).
 	shellMainMinWidth = 560
-	// shellPaneMinWidth and shellPaneMaxWidth bound user-resized right-card
-	// widths while keeping the default kitPaneWidth (328) intact.
+	// User resizing can take up to 80% of the stage (excluding rail,
+	// sidebar, and gaps). The v12 default remains 328 DIPs.
 	shellPaneMinWidth = 280
-	shellPaneMaxWidth = 720
-	shellPaneHandleW  = 10
+	shellPaneMaxShare = 0.8
+	shellPaneHandleW  = kitInsetGap
 	// shellNarrowMax is the <= 768px single-column layout.
 	shellNarrowMax = 768
 	// shellMobileBarH is the five-tab bar at the foot of the narrow layout.
@@ -92,6 +93,12 @@ const (
 // settings layout and sidebar.
 func isSettingsPage(page int) bool {
 	return page == 7 || page == 15 || page == 16 || page == ownerPage || page == prefsPage
+}
+
+// Real project and version pages are settings destinations. Keep the sample
+// page roles intact for -page/-capture and the isolated demo.
+func shellIsSettingsPage(a *App, page int) bool {
+	return isSettingsPage(page) || (liveFor(a) != nil && (page == 12 || page == 14))
 }
 
 // shellPageHasTools reports whether the right card shows the shared tools
@@ -122,6 +129,13 @@ func shellRailSection(page int) string {
 		return "settings"
 	}
 	return ""
+}
+
+func shellNavSection(a *App, page int) string {
+	if shellIsSettingsPage(a, page) {
+		return "settings"
+	}
+	return shellRailSection(page)
 }
 
 // shellColors bundles the palette of one appearance with its light flag.
@@ -277,6 +291,11 @@ type shellState struct {
 	prefsPath string
 	prefsMu   sync.Mutex
 
+	// The settings selection distinguishes the two entries sharing page 15.
+	liveBudgetSelected *ui.Signal[bool]
+	// Restore focus to the workbench header after leaving settings.
+	liveFocusWorkbench bool
+
 	// lastWidth is the last window width the shell laid out, kept as a plain
 	// field for ToggleFold/SidebarFolded called from handlers.
 	lastWidth float32
@@ -290,14 +309,15 @@ func newShellState() *shellState {
 	path := shellPrefsPath()
 	prefs := readShellPrefs(path)
 	return &shellState{
-		folded:       ui.NewSignal(prefs.SidebarFolded),
-		paneWidth:    ui.NewSignal(normalizeStoredPaneWidth(prefs.PaneWidth)),
-		paneDragging: ui.NewSignal(false),
-		drawerOpen:   ui.NewSignal(false),
-		toolViewOpen: ui.NewSignal(false),
-		closedPage:   ui.NewSignal(0),
-		unfoldKey:    ui.NewSignal(shellUnfoldKey{}),
-		prefsPath:    path,
+		folded:             ui.NewSignal(prefs.SidebarFolded),
+		paneWidth:          ui.NewSignal(normalizeStoredPaneWidth(prefs.PaneWidth)),
+		paneDragging:       ui.NewSignal(false),
+		drawerOpen:         ui.NewSignal(false),
+		toolViewOpen:       ui.NewSignal(false),
+		closedPage:         ui.NewSignal(0),
+		unfoldKey:          ui.NewSignal(shellUnfoldKey{}),
+		prefsPath:          path,
+		liveBudgetSelected: ui.NewSignal(false),
 	}
 }
 
@@ -377,23 +397,17 @@ func readShellPrefs(path string) shellPrefs {
 }
 
 func normalizeStoredPaneWidth(w float32) float32 {
-	if w <= 0 {
+	if w <= 0 || math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
 		return 0
 	}
-	if w < shellPaneMinWidth {
-		return shellPaneMinWidth
-	}
-	if w > shellPaneMaxWidth {
-		return shellPaneMaxWidth
-	}
-	return w
+	return max(w, shellPaneMinWidth)
 }
 
 func normalizePaneTargetWidth(w float32) float32 {
-	if w <= 0 {
+	if w = normalizeStoredPaneWidth(w); w == 0 {
 		return kitPaneWidth
 	}
-	return normalizeStoredPaneWidth(w)
+	return w
 }
 
 func (st *shellState) persistPrefs() {
@@ -442,29 +456,19 @@ type shellGeom struct {
 	paneWidth    float32 // width of the right card when shown, 0 when closed
 }
 
-// shellPaneMaxFor returns the maximum right-card width allowed at the given
-// window and sidebar widths while keeping the main card >= shellMainMinWidth
-// (side-by-side) or inside the stage (overlay).
-func shellPaneMaxFor(width, sidebarWidth float32, overlay bool) float32 {
-	var maxW float32
-	if overlay {
-		maxW = width - kitRailWidth - sidebarWidth - 2*kitInsetGap
-	} else {
-		maxW = width - kitRailWidth - sidebarWidth - 2*kitInsetGap - shellMainMinWidth
+// Resolve the upper bound without using the current auto-fold state. Otherwise
+// a drag is capped by the expanded sidebar before it can reach the threshold
+// that folds it. An explicit unfold override does reserve the sidebar space.
+func shellPaneMaxFor(width float32, keepSidebar bool) float32 {
+	stage := width - kitRailWidth - 2*kitInsetGap
+	if keepSidebar {
+		stage -= kitSidebarWidth
 	}
-	if maxW > shellPaneMaxWidth {
-		maxW = shellPaneMaxWidth
-	}
-	if maxW < shellPaneMinWidth {
-		if overlay {
-			if maxW < 0 {
-				return 0
-			}
-			return maxW
-		}
-		return shellPaneMinWidth
-	}
-	return maxW
+	return max(0, stage*shellPaneMaxShare)
+}
+
+func shellClampPaneWidth(w, limit float32) float32 {
+	return min(max(w, shellPaneMinWidth), limit)
 }
 
 // shellGeomAt mirrors applyLayout of design/mio-ui/source/inset-shell.mjs
@@ -473,54 +477,43 @@ func shellGeomAt(width float32, userFolded, paneShown bool, unfold shellUnfoldKe
 	return shellGeomAtWidth(width, userFolded, paneShown, unfold, kitPaneWidth)
 }
 
-// shellGeomAtWidth resolves the desktop shell layout for a desired right-card
-// width, preserving shellMainMinWidth (560px) on side-by-side layouts and
-// adapting to sidebar auto-fold and floating overlay modes.
+// shellGeomAtWidth keeps the v12 default layout and floating threshold.
+// Above that threshold, an explicitly wider pane first folds the session
+// sidebar, then shares the stage with the main card instead of covering it.
 func shellGeomAtWidth(width float32, userFolded, paneShown bool, unfold shellUnfoldKey, desiredPaneW float32) shellGeom {
-	g := shellGeom{paneShown: paneShown}
-	if width <= shellNarrowMax {
-		g.narrow = true
+	g := shellGeom{paneShown: paneShown, narrow: width <= shellNarrowMax}
+	if g.narrow {
 		return g
 	}
-	targetPaneW := normalizePaneTargetWidth(desiredPaneW)
-	paneW := float32(0)
+	suppressed := unfold.width == width && unfold.pane == paneShown
 	if paneShown {
-		paneW = targetPaneW
+		keepSidebar := suppressed && !userFolded
+		g.paneWidth = shellClampPaneWidth(normalizePaneTargetWidth(desiredPaneW), shellPaneMaxFor(width, keepSidebar))
+		// A wide tool must not move over the main card just because the drag
+		// crosses the 560-DIP comfort threshold. Float only when the v12
+		// default panel (or a deliberately narrower one) cannot sit beside it.
+		g.paneOverlay = width-kitRailWidth-2*kitInsetGap-min(g.paneWidth, kitPaneWidth) < shellMainMinWidth
 	}
 	gaps := float32(kitInsetGap)
-	if paneW > 0 {
-		gaps = 2 * kitInsetGap
+	if paneShown {
+		gaps += kitInsetGap
 	}
-	g.autoFold = (paneW > 0 && width-kitRailWidth-kitSidebarWidth-paneW-gaps < shellMainMinWidth) ||
-		(paneW == 0 && width-kitRailWidth-kitSidebarWidth-kitInsetGap < shellMainMinWidth)
-	suppressed := unfold.width == width && unfold.pane == paneShown
+	g.autoFold = width-kitRailWidth-kitSidebarWidth-gaps-g.paneWidth < shellMainMinWidth ||
+		(paneShown && g.paneWidth > shellPaneMaxFor(width, true))
 	g.folded = userFolded || (g.autoFold && !suppressed)
 	if !g.folded {
 		g.sidebarWidth = kitSidebarWidth
 	}
-	g.paneOverlay = paneW > 0 && width-kitRailWidth-paneW-gaps < shellMainMinWidth
-	if paneShown {
-		if g.paneOverlay {
-			stage := width - kitRailWidth - g.sidebarWidth
-			w := stage - 2*kitInsetGap
-			if w > targetPaneW {
-				w = targetPaneW
-			}
-			if w < 0 {
-				w = 0
-			}
-			g.paneWidth = w
-		} else {
-			g.paneWidth = targetPaneW
-		}
-	}
 	return g
+}
+
+func shellToolSheetWidth(width float32) float32 {
+	return min(width*0.84, shellDrawerMaxW)
 }
 
 // geom resolves the geometry inside a binding: it reads the window size, the
 // fold signals, the panel state and the current page signal.
 func (st *shellState) geom(a *App, page int, width float32) shellGeom {
-	st.lastWidth = width
 	paneOpen := a.HasPanel() && st.closedPage.Get() != page
 	return shellGeomAtWidth(width, st.folded.Get(), paneOpen, st.unfoldKey.Get(), st.paneWidth.Get())
 }
@@ -545,28 +538,29 @@ func (a *App) PaneWidth() float32 {
 	return normalizePaneTargetWidth(shellStateFor(a).paneWidth.Get())
 }
 
-// SetPaneWidth updates the right card's target width, clamped to the current
-// window's main-card minimum width constraint, and persists it as a local UI
-// preference.
+// EffectivePaneWidth returns the resolved content width (not the saved
+// preference) at the given logical window width. Tools that need the actual
+// viewport inside the card, including transitions, should read Element.Size.
+func (a *App) EffectivePaneWidth(width float32) float32 {
+	st := shellStateFor(a)
+	if width <= shellNarrowMax {
+		if width > 0 && st.toolViewOpen.Get() {
+			return shellToolSheetWidth(width)
+		}
+		return 0
+	}
+	g := st.geom(a, a.Page(), width)
+	if g.paneOverlay {
+		return max(0, g.paneWidth-2) // floating card has a 1-DIP border on each side
+	}
+	return g.paneWidth
+}
+
+// SetPaneWidth updates the saved width in DIPs. Layout applies the current
+// window limit without overwriting this preference when the window shrinks.
 func (a *App) SetPaneWidth(w float32) {
 	st := shellStateFor(a)
-	winW := st.lastWidth
-	if winW <= 0 {
-		winW = 1440
-	}
-	g := st.geomNow(a, a.Page())
-	maxW := shellPaneMaxFor(winW, g.sidebarWidth, g.paneOverlay)
-	minW := float32(shellPaneMinWidth)
-	if maxW < minW {
-		minW = maxW
-	}
-	if w < minW {
-		w = minW
-	}
-	if w > maxW {
-		w = maxW
-	}
-	st.paneWidth.Set(w)
+	st.paneWidth.Set(normalizeStoredPaneWidth(w))
 	st.persistPrefs()
 }
 
@@ -676,12 +670,22 @@ func init() {
 func shellView(a *App, next func()) {
 	st := shellStateFor(a)
 	size := ui.Current().Size()
+	if lc := liveFor(a); lc != nil {
+		watchLiveSidebarProjects(a, lc)
+		tabsWatchLiveScope(a, lc)
+	}
 
 	// Changing page resets the right card to open (design: switching pages
 	// leaves the panel at its default).
 	ui.Watch(func() int { return a.Page() }, func(page, prev int) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
+			if liveFor(a) != nil {
+				st.drawerOpen.Set(false)
+				if page != 15 {
+					st.liveBudgetSelected.Set(false)
+				}
+			}
 			// A page switch closes the narrow tools/details sheet and returns
 			// to the page's original layout, unless a #141 file locate just
 			// opened this page to show its tool sheet.
@@ -768,8 +772,10 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
-		// Notification panel (#148) sits above the shell on every page.
-		notificationDialog(a, light)
+		// The local notification fixture belongs to Demo only.
+		if liveFor(a) == nil {
+			notificationDialog(a, light)
+		}
 	})
 }
 
@@ -784,7 +790,7 @@ func drawDesktopShell(a *App, st *shellState, page int, next func(), th shellCol
 		s.Background(th.p.Ground), s.Overflow(s.Clip),
 	)).Children(func() {
 		drawRail(a, th, st, page, geom)
-		drawSidebar(a, th, page, geom)
+		drawSidebar(a, th, page, geom, st.paneDragging.Get)
 		ui.Box().Style(s.Of(
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 			s.Direction(s.Stacked), s.Align(s.Stretch), s.Justify(s.Stretch),
@@ -819,9 +825,8 @@ func drawDesktopShell(a *App, st *shellState, page int, next func(), th shellCol
 }
 
 // drawPaneResizeHandle draws the interactive divider handle on the left edge
-// of the right card (in the 8px inset gap so it never blocks scrolling inside
-// the right-pane tools or main card). Dragging resizes the right card within
-// the main-card minimum width constraint; double-clicking resets to default.
+// of the right card, inside the inset gap. Its position tracks the same
+// width as the card; only actual horizontal motion changes the preference.
 func drawPaneResizeHandle(a *App, st *shellState, th shellColors, size ui.Reader[ui.Size], geom func() shellGeom) {
 	p := th.p
 	visible := func() bool {
@@ -832,9 +837,22 @@ func drawPaneResizeHandle(a *App, st *shellState, th shellColors, size ui.Reader
 
 	var (
 		activeDrag bool
+		changed    bool
 		startX     float32
 		startW     float32
+		startWinW  float32
 	)
+	finish := func() {
+		if !activeDrag {
+			return
+		}
+		activeDrag = false
+		st.paneDragging.Set(false)
+		if changed {
+			st.persistPrefs()
+		}
+	}
+	ui.OnCleanup(finish)
 
 	handle := ui.Box().Style(s.Of(
 		s.Position(s.Absolute),
@@ -845,7 +863,7 @@ func drawPaneResizeHandle(a *App, st *shellState, th shellColors, size ui.Reader
 			if !g.paneShown {
 				return 0
 			}
-			return g.paneWidth - 1
+			return kitInsetGap + g.paneWidth
 		}),
 		s.ZIndex(shellPaneOverlayZ+2),
 		s.Direction(s.Vertical), s.Align(s.Center), s.Justify(s.Center),
@@ -873,41 +891,34 @@ func drawPaneResizeHandle(a *App, st *shellState, th shellColors, size ui.Reader
 				return
 			}
 			activeDrag = true
+			changed = false
 			startX = ev.Window.X
 			startW = g.paneWidth
+			startWinW = size.Peek().Width
 			st.paneDragging.Set(true)
 		case ui.PointerMove:
 			if !activeDrag {
 				return
 			}
 			winW := size.Peek().Width
-			if winW <= 0 {
-				winW = st.lastWidth
-			}
-			if winW <= 0 {
-				winW = 1440
-			}
-			g := st.geomNow(a, a.Page())
-			maxW := shellPaneMaxFor(winW, g.sidebarWidth, g.paneOverlay)
-			minW := float32(shellPaneMinWidth)
-			if maxW < minW {
-				minW = maxW
-			}
-			nextW := startW + (startX - ev.Window.X)
-			if nextW < minW {
-				nextW = minW
-			}
-			if nextW > maxW {
-				nextW = maxW
-			}
-			st.paneWidth.Set(nextW)
-		case ui.PointerRelease, ui.PointerCancel:
-			if !activeDrag {
+			if !visible() || winW <= shellNarrowMax {
+				finish()
 				return
 			}
-			activeDrag = false
-			st.paneDragging.Set(false)
-			st.persistPrefs()
+			unfold := st.unfoldKey.Peek()
+			keepSidebar := !st.folded.Peek() && unfold.width == winW && unfold.pane
+			// Anchor the drag to the card's right edge, not to the stage's
+			// left edge (which moves as the session sidebar folds).
+			delta := (startX - ev.Window.X) + (winW - startWinW)
+			if delta != 0 || changed {
+				nextW := shellClampPaneWidth(startW+delta, shellPaneMaxFor(winW, keepSidebar))
+				if nextW != st.paneWidth.Peek() {
+					st.paneWidth.Set(nextW)
+					changed = true
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			finish()
 		}
 	})
 
@@ -946,7 +957,9 @@ func drawMainCard(a *App, st *shellState, page int, next func(), th shellColors,
 	)).Children(func() {
 		drawMainHeader(a, page, th, size)
 		// 共享连接横幅（#138）：断线或重连失败时显示在所有页面的主卡片顶部。
-		connectionBannerDynamic(a, th.light)
+		if liveFor(a) == nil {
+			connectionBannerDynamic(a, th.light)
+		}
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
@@ -981,7 +994,7 @@ func drawPaneOverlayDismiss(a *App, th shellColors, page int, size ui.Reader[ui.
 			if !overlayOpen() {
 				return 0
 			}
-			return geom().paneWidth
+			return kitInsetGap + geom().paneWidth
 		}),
 		s.ZIndex(shellPaneOverlayZ-1), s.Background(s.Transparent),
 	))
@@ -1170,7 +1183,9 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 		)).Children(func() {
 			drawMainHeader(a, page, th, size)
 			// 窄窗顶部同样显示共享连接横幅，断线限制与桌面一致。
-			connectionBannerDynamic(a, th.light)
+			if liveFor(a) == nil {
+				connectionBannerDynamic(a, th.light)
+			}
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 				s.Direction(s.Vertical), s.Overflow(s.Clip),
