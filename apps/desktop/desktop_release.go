@@ -39,7 +39,7 @@ type desktopReleaseState struct {
 	latest                    *desktopupdate.Release
 	prepared                  *desktopupdate.Prepared
 	phase                     desktopReleasePhase
-	progress                  desktopupdate.Progress
+	progress                  *ui.Signal[desktopupdate.Progress]
 	notice, startupError      string
 	ready, confirming, closed bool
 	cancel                    context.CancelFunc
@@ -58,7 +58,8 @@ func desktopReleaseFor(a *App) *desktopReleaseState {
 func newDesktopReleaseState(a *App, post func(func()), closeWindow func()) *desktopReleaseState {
 	st := &desktopReleaseState{
 		rev: ui.NewSignal(uint64(0)), panel: ui.NewSignal(false), dialog: ui.NewSignal(false),
-		post: post, closeWindow: closeWindow, notice: "正在读取当前版本…",
+		progress: ui.NewSignal(desktopupdate.Progress{}),
+		post:     post, closeWindow: closeWindow, notice: "正在读取当前版本…",
 	}
 	a.locals[desktopReleaseLocalKey] = st
 	return st
@@ -179,7 +180,8 @@ func (st *desktopReleaseState) prepare() {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := st.latest
 	st.phase, st.cancel = releasePreparing, cancel
-	st.progress, st.notice = desktopupdate.Progress{}, "正在准备更新…"
+	st.progress.Set(desktopupdate.Progress{})
+	st.notice = "正在准备更新…"
 	st.touch()
 	go func() {
 		p, err := st.manager.Prepare(ctx, r)

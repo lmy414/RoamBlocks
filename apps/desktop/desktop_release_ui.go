@@ -10,15 +10,16 @@ import (
 	"github.com/lmy414/RoamBlocks/apps/desktop/internal/desktopupdate"
 )
 
+func init() { registerDesktopReleasePage(drawDesktopReleasePage) }
+
 func desktopReleaseVersion(r *desktopupdate.Release) string { return "v" + r.Version }
 
 // Drawn by the settings route; the lightweight entry uses the same state.
 func drawDesktopReleasePage(a *App) {
 	st := desktopReleaseFor(a)
 	light := palette(false).IsLight()
-	p := palette(light)
 	ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(20, 24, 28))).Children(func() {
-		ui.Column().Style(s.Of(s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(16))).Children(func() {
+		ui.Column().Style(s.Of(s.Width(s.Fill), s.MaxWidth(720), s.AlignSelf(s.Center), s.Gap(14))).Children(func() {
 			kitTitle(light, "版本与更新")
 			ui.Dynamic(func() {
 				if st == nil {
@@ -28,7 +29,6 @@ func drawDesktopReleasePage(a *App) {
 				_ = st.rev.Get()
 				drawDesktopReleaseSummary(st, light, false)
 				if st.latest != nil {
-					desktopReleaseRule(p)
 					kitSectionTitle(light, "更新说明")
 					if notes := strings.TrimSpace(st.latest.Notes); notes != "" {
 						kitBody(light, notes).Style(s.Width(s.Fill))
@@ -37,22 +37,19 @@ func drawDesktopReleasePage(a *App) {
 					}
 				}
 				if prev := st.status.Previous; prev != nil {
-					desktopReleaseRule(p)
 					kitSectionTitle(light, "上一版本")
-					desktopReleaseVersionRow(light, prev)
-					desktopReleaseAction(light, kitBtnSecondary, "回退到此版本", st.ready && st.phase == releaseIdle, func() { st.openConfirm(true) })
+					ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true))).Children(func() {
+						desktopReleaseVersionRow(light, prev)
+						desktopReleaseAction(light, kitBtnSecondary, "回退到此版本", st.ready && st.phase == releaseIdle, func() { st.openConfirm(true) })
+					})
 				}
 			})
 		})
 	})
 }
 
-func desktopReleaseRule(p Colors) {
-	ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Line)))
-}
-
 func desktopReleaseVersionRow(light bool, release *desktopupdate.Release) {
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+	ui.Row().Style(s.Of(s.Grow(1), s.MinWidth(105), s.Align(s.Center), s.Gap(8))).Children(func() {
 		kitLabel(light, desktopReleaseVersion(release))
 		if release.Commit != "" {
 			kitMono(light, release.Commit[:min(8, len(release.Commit))])
@@ -69,12 +66,18 @@ func drawDesktopReleaseSummary(st *desktopReleaseState, light, compact bool) {
 		}
 		return
 	}
-	kitSub(light, "当前版本 · 稳定通道")
-	desktopReleaseVersionRow(light, st.status.Current)
-	if st.latest != nil {
-		kitSub(light, "可用版本")
-		desktopReleaseVersionRow(light, st.latest)
-	}
+	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Wrap(true))).Children(func() {
+		ui.Column().Style(s.Of(s.MinWidth(132), s.Gap(4))).Children(func() {
+			kitSub(light, "当前版本 · 稳定通道")
+			desktopReleaseVersionRow(light, st.status.Current)
+		})
+		if st.latest != nil {
+			ui.Column().Style(s.Of(s.MinWidth(104), s.Gap(4))).Children(func() {
+				kitSub(light, "可用版本")
+				desktopReleaseVersionRow(light, st.latest)
+			})
+		}
+	})
 	if st.status.RolledBack != "" {
 		kitBody(light, "v"+st.status.RolledBack+" 未能就绪，已恢复到原版本。")
 	}
@@ -82,32 +85,44 @@ func drawDesktopReleaseSummary(st *desktopReleaseState, light, compact bool) {
 		kitBody(light, st.startupError)
 	}
 	if st.notice != "" {
-		kitBody(light, desktopReleaseNotice(st))
+		kitBody(light, func() string { return desktopReleaseNotice(st) })
+	}
+	if st.phase == releasePreparing {
+		ui.ProgressBar(func() float64 {
+			progress := st.progress.Get()
+			if progress.Phase == "copy" && progress.Total > 0 {
+				return float64(progress.Bytes) / float64(progress.Total)
+			}
+			return -1
+		}).Label("更新准备进度").Style(s.Width(s.Fill))
 	}
 	enabled := st.phase == releaseIdle
 	if st.phase == releaseChecking || st.phase == releasePreparing {
 		desktopReleaseAction(light, kitBtnSecondary, "取消", true, st.interrupt)
 		return
 	}
-	switch {
-	case st.prepared != nil:
-		desktopReleaseAction(light, kitBtnPrimary, "重启更新…", enabled && st.ready, func() { st.openConfirm(false) })
-	case st.latest != nil:
-		desktopReleaseAction(light, kitBtnPrimary, "准备更新", enabled && st.ready, st.prepare)
-	default:
-		desktopReleaseAction(light, kitBtnPrimary, "检查更新", enabled, st.check)
-	}
-	if st.latest != nil && !compact {
-		desktopReleaseAction(light, kitBtnGhost, "重新检查", enabled, st.check)
-	}
+	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true))).Children(func() {
+		switch {
+		case st.prepared != nil:
+			desktopReleaseAction(light, kitBtnPrimary, "重启更新…", enabled && st.ready, func() { st.openConfirm(false) })
+		case st.latest != nil:
+			desktopReleaseAction(light, kitBtnPrimary, "准备更新", enabled && st.ready, st.prepare)
+		default:
+			desktopReleaseAction(light, kitBtnPrimary, "检查更新", enabled, st.check)
+		}
+		if st.latest != nil && !compact {
+			desktopReleaseAction(light, kitBtnGhost, "重新检查", enabled, st.check)
+		}
+	})
 }
 
 func desktopReleaseNotice(st *desktopReleaseState) string {
 	if st.phase == releasePreparing {
-		switch st.progress.Phase {
+		progress := st.progress.Get()
+		switch progress.Phase {
 		case "copy":
-			if st.progress.Total > 0 {
-				return fmt.Sprintf("正在复制更新包… %d%%", min(100, 100*st.progress.Bytes/st.progress.Total))
+			if progress.Total > 0 {
+				return fmt.Sprintf("正在复制更新包… %d%%", min(100, 100*progress.Bytes/progress.Total))
 			}
 			return "正在复制更新包…"
 		case "verify":
@@ -120,7 +135,7 @@ func desktopReleaseNotice(st *desktopReleaseState) string {
 }
 
 func desktopReleaseAction(light bool, kind kitButtonKind, label string, enabled bool, click func()) {
-	kitTouchButton(light, kind, label, click).Disabled(!enabled).Style(s.AlignSelf(s.Start))
+	kitButton(light, kind, label, click).Disabled(!enabled).Style(s.AlignSelf(s.Start), s.MinHeight(kitTouchHeight))
 }
 
 func drawDesktopReleaseOverlays(a *App) {
@@ -135,10 +150,15 @@ func drawDesktopReleaseOverlays(a *App) {
 		if st.phase != releasePreparing {
 			return
 		}
-		ui.OnCleanup(c.After(120*time.Millisecond, func() {
-			st.progress = st.manager.Progress()
-			st.touch()
-		}))
+		const interval = 120 * time.Millisecond
+		var cancel func()
+		var poll func()
+		poll = func() {
+			st.progress.Set(st.manager.Progress())
+			cancel = c.After(interval, poll)
+		}
+		cancel = c.After(interval, poll)
+		ui.OnCleanup(func() { cancel() })
 	})
 	light := palette(false).IsLight()
 	p := palette(light)
@@ -159,7 +179,7 @@ func drawDesktopReleaseOverlays(a *App) {
 				_ = st.rev.Get()
 				drawDesktopReleaseSummary(st, light, true)
 			})
-			kitTouchButton(light, kitBtnGhost, "版本详情", func() {
+			desktopReleaseAction(light, kitBtnGhost, "版本详情", true, func() {
 				st.panel.Set(false)
 				a.GoTo(14)
 			})
