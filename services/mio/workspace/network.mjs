@@ -1,7 +1,7 @@
 import { request } from "node:http";
 import { fail } from "./access.mjs";
 
-export function target(value, allowed) {
+export function localTarget(value) {
 	let url;
 	try {
 		url = new URL(value);
@@ -14,11 +14,16 @@ export function target(value, allowed) {
 		!url.port ||
 		url.username ||
 		url.password ||
-		!allowed.includes(url.origin) ||
 		url.href.length > 2048 ||
 		(!value.startsWith(url.origin + "/") && value !== url.origin)
 	)
 		fail("FORBIDDEN");
+	return url;
+}
+
+export function target(value, allowed) {
+	const url = localTarget(value);
+	if (!allowed.includes(url.origin)) fail("FORBIDDEN");
 	return url;
 }
 
