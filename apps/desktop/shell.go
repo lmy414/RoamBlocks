@@ -94,6 +94,12 @@ func isSettingsPage(page int) bool {
 	return page == 7 || page == 15 || page == 16 || page == ownerPage || page == prefsPage
 }
 
+// Real project and version pages are settings destinations. Keep the sample
+// page roles intact for -page/-capture and the isolated demo.
+func shellIsSettingsPage(a *App, page int) bool {
+	return isSettingsPage(page) || (liveFor(a) != nil && (page == 12 || page == 14))
+}
+
 // shellPageHasTools reports whether the right card shows the shared tools
 // header (the Bot panel tabs of #62) rather than letting the panel draw its
 // own title: 01, 02, 05, 08, 09, 10 and 17.
@@ -122,6 +128,13 @@ func shellRailSection(page int) string {
 		return "settings"
 	}
 	return ""
+}
+
+func shellNavSection(a *App, page int) string {
+	if shellIsSettingsPage(a, page) {
+		return "settings"
+	}
+	return shellRailSection(page)
 }
 
 // shellColors bundles the palette of one appearance with its light flag.
@@ -277,6 +290,11 @@ type shellState struct {
 	prefsPath string
 	prefsMu   sync.Mutex
 
+	// The settings selection distinguishes the two entries sharing page 15.
+	liveBudgetSelected *ui.Signal[bool]
+	// Restore focus to the workbench header after leaving settings.
+	liveFocusWorkbench bool
+
 	// lastWidth is the last window width the shell laid out, kept as a plain
 	// field for ToggleFold/SidebarFolded called from handlers.
 	lastWidth float32
@@ -290,14 +308,15 @@ func newShellState() *shellState {
 	path := shellPrefsPath()
 	prefs := readShellPrefs(path)
 	return &shellState{
-		folded:       ui.NewSignal(prefs.SidebarFolded),
-		paneWidth:    ui.NewSignal(normalizeStoredPaneWidth(prefs.PaneWidth)),
-		paneDragging: ui.NewSignal(false),
-		drawerOpen:   ui.NewSignal(false),
-		toolViewOpen: ui.NewSignal(false),
-		closedPage:   ui.NewSignal(0),
-		unfoldKey:    ui.NewSignal(shellUnfoldKey{}),
-		prefsPath:    path,
+		folded:             ui.NewSignal(prefs.SidebarFolded),
+		paneWidth:          ui.NewSignal(normalizeStoredPaneWidth(prefs.PaneWidth)),
+		paneDragging:       ui.NewSignal(false),
+		drawerOpen:         ui.NewSignal(false),
+		toolViewOpen:       ui.NewSignal(false),
+		closedPage:         ui.NewSignal(0),
+		unfoldKey:          ui.NewSignal(shellUnfoldKey{}),
+		prefsPath:          path,
+		liveBudgetSelected: ui.NewSignal(false),
 	}
 }
 
@@ -676,12 +695,22 @@ func init() {
 func shellView(a *App, next func()) {
 	st := shellStateFor(a)
 	size := ui.Current().Size()
+	if lc := liveFor(a); lc != nil {
+		watchLiveSidebarProjects(a, lc)
+		tabsWatchLiveScope(a, lc)
+	}
 
 	// Changing page resets the right card to open (design: switching pages
 	// leaves the panel at its default).
 	ui.Watch(func() int { return a.Page() }, func(page, prev int) {
 		if prev != 0 && page != prev {
 			st.closedPage.Set(0)
+			if liveFor(a) != nil {
+				st.drawerOpen.Set(false)
+				if page != 15 {
+					st.liveBudgetSelected.Set(false)
+				}
+			}
 			// A page switch closes the narrow tools/details sheet and returns
 			// to the page's original layout, unless a #141 file locate just
 			// opened this page to show its tool sheet.
@@ -768,8 +797,10 @@ func drawShell(a *App, st *shellState, page int, next func()) {
 				}
 			})
 		})
-		// Notification panel (#148) sits above the shell on every page.
-		notificationDialog(a, light)
+		// The local notification fixture belongs to Demo only.
+		if liveFor(a) == nil {
+			notificationDialog(a, light)
+		}
 	})
 }
 
@@ -946,7 +977,9 @@ func drawMainCard(a *App, st *shellState, page int, next func(), th shellColors,
 	)).Children(func() {
 		drawMainHeader(a, page, th, size)
 		// 共享连接横幅（#138）：断线或重连失败时显示在所有页面的主卡片顶部。
-		connectionBannerDynamic(a, th.light)
+		if liveFor(a) == nil {
+			connectionBannerDynamic(a, th.light)
+		}
 		ui.Column().Style(s.Of(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
@@ -1170,7 +1203,9 @@ func drawMobileShell(a *App, st *shellState, page int, next func(), th shellColo
 		)).Children(func() {
 			drawMainHeader(a, page, th, size)
 			// 窄窗顶部同样显示共享连接横幅，断线限制与桌面一致。
-			connectionBannerDynamic(a, th.light)
+			if liveFor(a) == nil {
+				connectionBannerDynamic(a, th.light)
+			}
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 				s.Direction(s.Vertical), s.Overflow(s.Clip),
