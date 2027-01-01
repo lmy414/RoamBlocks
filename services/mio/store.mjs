@@ -39,9 +39,8 @@ export class Store {
 					);
 					check(this.db.prepare("PRAGMA quick_check").get().quick_check === "ok", "Mio 数据库损坏");
 					this.get("session", "main", null);
-					return;
-				}
-				this.db.exec(`
+				} else {
+					this.db.exec(`
     PRAGMA application_id=0x4d494f31;
     PRAGMA user_version=1;
     CREATE TABLE records(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL,id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(kind,id));
@@ -50,12 +49,15 @@ export class Store {
     CREATE TABLE requests(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, scope TEXT NOT NULL, grantVersion INTEGER NOT NULL, result TEXT);
     CREATE TABLE attachments(id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
     `);
-				this.add(
-					"session",
-					null,
-					{ title: "Mio", role: "private", nativeSessionId: null, taskId: null, archived: false },
-					"main",
-				);
+					this.add(
+						"session",
+						null,
+						{ title: "Mio", role: "private", nativeSessionId: null, taskId: null, archived: false },
+						"main",
+					);
+				}
+				this.db.exec(`CREATE INDEX IF NOT EXISTS records_chat_page
+					ON records (scope, json_extract(data, '$.sessionId'), seq) WHERE kind='message'`);
 			});
 		} catch (e) {
 			this.db.close();
@@ -147,6 +149,31 @@ export class Store {
 		}
 		return { items, next: null };
 	}
+	recentMessages(scope, sessionId, limit, after, anchorId) {
+		const clauses = `kind='message' AND scope=? AND json_extract(data, '$.sessionId')=?
+			AND json_extract(data, '$.hidden') IS NOT 1`;
+		const params = [scope ?? "", sessionId];
+		let range = "";
+		if (anchorId) {
+			const anchor = this.db
+				.prepare(`SELECT seq FROM records WHERE ${clauses} AND id=?`)
+				.get(...params, anchorId);
+			check(anchor, "消息不可见", "NOT_FOUND");
+			range = " AND seq<=?";
+			params.push(anchor.seq);
+		} else if (after !== undefined) {
+			range = " AND seq<?";
+			params.push(after);
+		}
+		const rows = this.db
+			.prepare(`SELECT seq,data FROM records WHERE ${clauses}${range} ORDER BY seq DESC LIMIT ?`)
+			.all(...params, limit + 1);
+		return {
+			items: rows.slice(0, limit).map((r) => JSON.parse(r.data)),
+			next: rows.length > limit ? rows[limit - 1].seq : null,
+		};
+	}
+
 	emit(scope, type, data) {
 		this.db
 			.prepare("INSERT INTO events(scope,type,at,data) VALUES(?,?,?,?)")
