@@ -77,8 +77,8 @@ func drawSettingsHeader(a *App, page int, th shellColors, size ui.Reader[ui.Size
 			)
 		})
 		ui.Spacer()
+		notificationBellButton(a, th.light)
 		if liveFor(a) == nil {
-			notificationBellButton(a, th.light)
 			connectionToggle(a, th.light)
 		}
 	})
