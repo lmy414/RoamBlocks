@@ -80,6 +80,15 @@ func shellNarrowToolSpecNow(a *App, page int) (shellNarrowToolSpec, bool) {
 	if page == 8 || !shellPageHasTools(page) {
 		return shellNarrowToolSpec{}, false
 	}
+	if lc := liveFor(a); lc != nil {
+		tab := livePanelKey(lc.ActivePanelTab())
+		for _, spec := range tabsToolSpecs {
+			if spec.pane == tab {
+				return shellNarrowToolSpec{label: spec.label, icon: spec.icon}, true
+			}
+		}
+		return shellNarrowToolSpec{label: "历史", icon: "history"}, true
+	}
 	spec, ok := workspaceToolByPane(workspaceActiveToolNow(a, page))
 	if !ok {
 		return shellNarrowToolSpec{}, false
@@ -113,6 +122,9 @@ func shellNarrowToolEntry(a *App, page int) (shellNarrowToolSpec, bool) {
 		if !appPanelRegistered(a, page) {
 			return shellNarrowToolSpec{}, false
 		}
+		return spec, true
+	}
+	if liveFor(a) != nil {
 		return spec, true
 	}
 	if workspacePanelPageNow(a, page) == 0 {

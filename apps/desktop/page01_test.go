@@ -553,7 +553,10 @@ func TestP01SendMessage(t *testing.T) {
 }
 
 func TestP01DarkBackgroundFor08(t *testing.T) {
+	appearanceResetActive()
+	t.Cleanup(appearanceResetActive)
 	a := NewApp()
+	appearanceFor(a).SetTheme(appearanceThemeV12)
 	a.startAt(8)
 	tt := ui.NewTester(p01DarkView(a), 804, 832)
 	defer tt.Close()
@@ -570,7 +573,9 @@ func TestP01DarkBackgroundFor08(t *testing.T) {
 	}
 
 	// 页面本身（page==1）仍是浅色卡片。
+	appearanceResetActive()
 	lightApp := NewApp()
+	appearanceFor(lightApp).SetTheme(appearanceThemeV12)
 	lightApp.startAt(1)
 	ltt := ui.NewTester(p01PageView(lightApp), 804, 832)
 	defer ltt.Close()
