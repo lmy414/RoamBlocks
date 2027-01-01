@@ -1,5 +1,6 @@
 import { watch } from "node:fs";
 import { append } from "./chat.mjs";
+import { canWatchNode, revokeLocalNode } from "./operations.mjs";
 import { rootsFor } from "./projects.mjs";
 import { notify } from "./tasks.mjs";
 
@@ -12,17 +13,17 @@ export class Watchers {
 	}
 	refresh() {
 		const { store } = this.service;
-		const enabled = store.all("node", undefined, (n) => n.channel === "directory" && n.enabled);
+		const nodes = store.all("node", undefined, (n) => n.channel === "directory");
 		for (const [id, entry] of this.open) {
-			const n = enabled.find((n) => n.id === id);
+			const n = nodes.find((n) => n.id === id);
 			const project = store.get("project", entry.projectId, null);
-			if (!n || project.grantVersion !== entry.grantVersion || n.channel !== "directory") this.stop(id);
+			if (!n || project.grantVersion !== entry.grantVersion || !canWatchNode(this.service, project, n))
+				this.stop(id);
 		}
-		for (const n of enabled) {
+		for (const n of nodes) {
 			if (this.open.has(n.id)) continue;
 			const project = store.get("project", n.projectId, null);
-			if (project.state !== "active" || !project.loops.collection || !project.permissions.includes("watch"))
-				continue;
+			if (!canWatchNode(this.service, project, n)) continue;
 			const entry = { projectId: n.projectId, grantVersion: project.grantVersion, handles: [] };
 			this.open.set(n.id, entry);
 			try {
@@ -49,6 +50,7 @@ export class Watchers {
 		const { store } = this.service;
 		store.transaction(() => {
 			const n = store.get("node", id, entry.projectId);
+			revokeLocalNode(store, id);
 			store.update("node", n, { enabled: false });
 			notify(store, n.projectId, "watch", n.id, "目录监听已停止，请核对授权");
 		});
@@ -60,7 +62,12 @@ export class Watchers {
 		try {
 			const n = store.get("node", id, entry.projectId);
 			const project = store.get("project", n.projectId, null);
-			if (!n.enabled || project.grantVersion !== entry.grantVersion) return;
+			if (
+				n.channel !== "directory" ||
+				project.grantVersion !== entry.grantVersion ||
+				!canWatchNode(this.service, project, n)
+			)
+				return;
 			rootsFor(this.service, n.projectId);
 			store.transaction(() => {
 				store.update("node", n, { lastAt: store.now(), count: n.count + 1 });
