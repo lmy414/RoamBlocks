@@ -729,7 +729,17 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	}
 
 	lc := attachLiveClient(a, ft, t.TempDir())
-	defer lc.Close()
+	drain := setupLiveTestPost(lc)
+	var tt *ui.Tester
+	closeUI := func() {
+		_ = lc.Close()
+		if tt != nil {
+			tt.Close()
+			tt = nil
+		}
+		drain()
+	}
+	defer closeUI()
 	lc.Refresh()
 	st := liveTasksFor(a)
 	st.OpenTask("proj-alpha", "task-acc")
@@ -738,6 +748,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 		t.Helper()
 		dl := time.Now().Add(2 * time.Second)
 		for time.Now().Before(dl) {
+			drain()
 			if cond() {
 				return
 			}
@@ -789,15 +800,34 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 		t.Fatalf("expected empty AssignProjectID in private main chat, got %q", got)
 	}
 
-	// Render assign view in private main chat before project selection.
-	a.GoTo(11)
-	st.SetDetailMode("assign")
-	ttAssign := ui.NewTester(a.View, 1440, 900)
-	if _, ok := ttAssign.Find("请先明确选择目标项目（私人主聊不会自动代选）。"); !ok {
-		ttAssign.Close()
+	// Refresh the mounted board before opening the assign view in private main chat.
+	a.GoTo(4)
+	tt = ui.NewTester(a.View, 1440, 900)
+	const refreshedTitle = "已刷新验收任务"
+	ft.mu.Lock()
+	refreshed := ft.tasks["task-acc"]
+	refreshed.Title = refreshedTitle
+	ft.tasks["task-acc"] = refreshed
+	ft.mu.Unlock()
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText(refreshedTitle) {
+		t.Fatal("board refresh rendered before draining UI callbacks")
+	}
+	waitUntil("refreshed board rendered", func() bool {
+		tt.Frame()
+		return tt.HasText(refreshedTitle)
+	})
+	if err := tt.Click("新建交办"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.page.Peek(); got != 11 {
+		t.Fatalf("new assignment did not open page 11: got page %d", got)
+	}
+	if _, ok := tt.Find("请先明确选择目标项目（私人主聊不会自动代选）。"); !ok {
 		t.Fatal("expected explicit project selection prompt in private main chat")
 	}
-	ttAssign.Close()
 
 	// Typing before selecting a project must NOT be lost when selecting proj-alpha.
 	formUnselected := liveTaskAssignFormFor(a, "")
@@ -806,6 +836,7 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	formUnselected.criteria.Set("验收条件")
 	formUnselected.write.Set(true)
 	st.SetAssignProjectID("proj-alpha")
+	drain() // SetAssignProjectID posts the migration of the unassigned draft.
 
 	formAlpha := liveTaskAssignFormFor(a, "proj-alpha")
 	if formAlpha.title.Peek() != "先写委托再选项目" || !formAlpha.write.Peek() {
@@ -870,6 +901,13 @@ func TestLiveTaskInputIsolationAndPreservation(t *testing.T) {
 	st.SetDetailMode("assign")
 	if got := st.Snapshot().AssignProjectID; got != "" {
 		t.Fatalf("expected switching to private session to clear AssignProjectID, got %q", got)
+	}
+
+	// Leave a selection callback queued at teardown and check it is discarded.
+	lc.dispatchUI(func() { st.SetAssignProjectID("proj-alpha") })
+	closeUI()
+	if got := st.Snapshot().AssignProjectID; got != "" {
+		t.Fatalf("queued project selection applied at window teardown: %q", got)
 	}
 }
 
