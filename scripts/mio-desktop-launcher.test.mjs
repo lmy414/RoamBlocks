@@ -19,7 +19,10 @@ function makeTempDir(prefix) {
 	return mkdtempSync(path.join(tmpdir(), prefix));
 }
 
-function createMockServiceModule(dir, { available = false, reason = "运行时未连接", workspace = false, failConfig = false } = {}) {
+function createMockServiceModule(
+	dir,
+	{ available = false, reason = "运行时未连接", workspace = false, failConfig = false } = {},
+) {
 	const stateFile = path.join(dir, "mock-service-state.json");
 	const entry = path.join(dir, "mock-configured.mjs");
 	const code = `
@@ -87,7 +90,11 @@ test("自管启动隔离目录、剥离敏感变量、不落盘 token 并在退�
 	const desktopExe = path.join(dir, "mio-desktop.exe");
 	writeFileSync(desktopExe, "stub");
 
-	const { entry, stateFile } = createMockServiceModule(dir, { available: true, reason: "", workspace: true });
+	const { entry, stateFile } = createMockServiceModule(dir, {
+		available: true,
+		reason: "",
+		workspace: true,
+	});
 	const logs = [];
 	let capturedEnv;
 	let lockDuringRun;
@@ -96,7 +103,11 @@ test("自管启动隔离目录、剥离敏感变量、不落盘 token 并在退�
 		["--data-dir", dataDir, "--client-dir", clientDir, "--desktop", desktopExe, "--service-entry", entry],
 		{
 			skipSignals: true,
-			env: { ...process.env, MIO_PI_TOKEN: "placeholder-pi-token", MIO_BRIDGE_KEY: "placeholder-bridge-key" },
+			env: {
+				...process.env,
+				MIO_PI_TOKEN: "placeholder-pi-token",
+				MIO_BRIDGE_KEY: "placeholder-bridge-key",
+			},
 			log: (m) => logs.push(m),
 			error: (m) => logs.push(m),
 			spawn: (_cmd, _args, opts) => {
@@ -201,7 +212,18 @@ test("配置失败不启动桌面且不留下锁或孤立服务", async (t) => {
 	let spawned = false;
 	await assert.rejects(
 		runLauncher(
-			["--data-dir", dataDir, "--client-dir", clientDir, "--config", badConfig, "--desktop", desktopExe, "--service-entry", entry],
+			[
+				"--data-dir",
+				dataDir,
+				"--client-dir",
+				clientDir,
+				"--config",
+				badConfig,
+				"--desktop",
+				desktopExe,
+				"--service-entry",
+				entry,
+			],
 			{
 				skipSignals: true,
 				log: () => {},
@@ -231,7 +253,11 @@ test("连接已启用本机服务：区分数据就绪与模型未就绪，退�
 		}
 		res.setHeader("Content-Type", "application/json");
 		if (req.url === "/v1/contract") return res.end(JSON.stringify({ result: { version: 1 } }));
-		return res.end(JSON.stringify({ result: { available: false, reason: "运行时未连接", workspace: false } }));
+		return res.end(
+			JSON.stringify({
+				result: { available: false, reason: "运行时未连接", workspace: false },
+			}),
+		);
 	});
 	srv.on("close", () => {
 		closed = true;
@@ -246,7 +272,11 @@ test("连接已启用本机服务：区分数据就绪与模型未就绪，退�
 
 	const code = await runLauncher(["--client-dir", clientDir, "--desktop", desktopExe], {
 		skipSignals: true,
-		env: { ...process.env, MIO_PORT: String(srv.address().port), MIO_TOKEN: token },
+		env: {
+			...process.env,
+			MIO_PORT: String(srv.address().port),
+			MIO_TOKEN: token,
+		},
 		log: (m) => logs.push(m),
 		error: (m) => logs.push(m),
 		spawn: (_cmd, _args, opts) => {
@@ -269,7 +299,11 @@ test("连接已启用本机服务：区分数据就绪与模型未就绪，退�
 	await assert.rejects(
 		runLauncher(["--client-dir", clientDir, "--desktop", desktopExe], {
 			skipSignals: true,
-			env: { ...process.env, MIO_PORT: String(srv.address().port), MIO_TOKEN: "short" },
+			env: {
+				...process.env,
+				MIO_PORT: String(srv.address().port),
+				MIO_TOKEN: "short",
+			},
 			log: () => {},
 			error: () => {},
 		}),
@@ -293,4 +327,92 @@ test("可分发独立包路径解析", (t) => {
 	const env = buildClientEnv({ MIO_PI_TOKEN: "secret" }, { port: 9000, token: "tok", clientDir: paths.clientDir });
 	assert.equal(env.MIO_PI_TOKEN, undefined);
 	assert.equal(env.MIO_PORT, "9000");
+});
+
+test("正常启动交接 Pi 独立数据、浏览器和终端，样例不启动本机服务", async (t) => {
+	const rootDir = makeTempDir("mio-launch-desktop-");
+	t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+	const env = {
+		LOCALAPPDATA: rootDir,
+		MIO_PI_ROOT: "private-pi-root",
+		MIO_PI_MODELS: "private-pi-models",
+		MIO_PI_DEFAULT_MODEL: "fixture-model",
+		MIO_DESKTOP_INSTALL_ROOT: "fixture-install",
+		MIO_DESKTOP_START_ID: "fixture-start",
+	};
+	const serviceDir = path.join(rootDir, "services", "mio");
+	const old = path.join(rootDir, "Mio", "service-data");
+	const terminal = path.join(rootDir, "tools", "mio-terminal.exe");
+	const browser = path.join(rootDir, "tools", "browser", "chrome-headless-shell.exe");
+	mkdirSync(serviceDir, { recursive: true });
+	mkdirSync(old, { recursive: true });
+	mkdirSync(path.dirname(browser), { recursive: true });
+	for (const fixture of [path.join(old, "unchanged"), terminal, browser, path.join(rootDir, "mio-desktop.exe")])
+		writeFileSync(fixture, "fixture");
+	const { entry } = createMockServiceModule(serviceDir, { available: true });
+	writeFileSync(
+		path.join(serviceDir, "configured.mjs"),
+		readFileSync(entry, "utf8").replace(
+			"startConfigured(dataDir, configFile) {",
+			`startConfigured(dataDir, configFile, options) {
+		writeFileSync(${JSON.stringify(path.join(serviceDir, "options.json"))}, JSON.stringify({ dataDir, options }));`,
+		),
+	);
+	let piStarted = 0,
+		closed = 0;
+	const io = {
+		rootDir,
+		env,
+		skipSignals: true,
+		log() {},
+		error() {},
+		async startPi() {
+			piStarted++;
+			return {
+				runtime: { managedModels: true },
+				protectedPaths: [browser],
+				async close() {
+					closed++;
+				},
+			};
+		},
+		spawn(_cmd, _args, opts) {
+			assert.equal(opts.env.MIO_DESKTOP_INSTALL_ROOT, env.MIO_DESKTOP_INSTALL_ROOT);
+			assert.equal(opts.env.MIO_DESKTOP_START_ID, env.MIO_DESKTOP_START_ID);
+			for (const key of Object.keys(env).filter((key) => key.startsWith("MIO_PI_")))
+				assert.equal(opts.env[key], undefined);
+			return {
+				exitCode: null,
+				once(event, callback) {
+					if (event === "exit") queueMicrotask(() => callback(0));
+				},
+			};
+		},
+	};
+	assert.equal(await runLauncher([], io), 0);
+	const actual = JSON.parse(readFileSync(path.join(serviceDir, "options.json"), "utf8"));
+	assert.equal(actual.dataDir, path.join(rootDir, "Mio", "service-pi-v1"));
+	assert.deepEqual(actual.options, {
+		desktopManaged: true,
+		runtime: { managedModels: true },
+		protectedPaths: [browser],
+		terminalExecutable: terminal,
+		browserExecutable: browser,
+	});
+	assert.equal(readFileSync(path.join(old, "unchanged"), "utf8"), "fixture");
+	assert.equal(
+		await runLauncher(["--", "-page=12", "-capture", "fixture.png"], {
+			...io,
+			env: { ...env, MIO_PORT: "not an attached port", MIO_TOKEN: "fixture" },
+			spawn: (cmd, args, opts) => {
+				assert.deepEqual(args, ["-page=12", "-capture", "fixture.png"]);
+				assert.equal(opts.env.MIO_PORT, undefined);
+				assert.equal(opts.env.MIO_TOKEN, undefined);
+				return io.spawn(cmd, args, opts);
+			},
+		}),
+		0,
+	);
+	assert.equal(piStarted, 1);
+	assert.equal(closed, 1);
 });

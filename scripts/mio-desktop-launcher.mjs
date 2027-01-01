@@ -1,19 +1,15 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { protectPiSources, startDesktopPi } from "./mio-desktop-pi.mjs";
+import { canonicalPath } from "./mio-pi-models.mjs";
 
 const LOCK_FILE = "launcher.lock.json";
 const TOKEN_RE = /^[\w-]{32,128}$/;
@@ -77,7 +73,11 @@ export function parseArgs(argv) {
 
 export function resolvePaths(opts = {}, env = process.env, rootDir = resolveRootDir()) {
 	const localAppData = env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local");
-	const dataDir = path.resolve(opts.dataDir || env.MIO_DATA_DIR || path.join(localAppData, "Mio", "service-data"));
+	const dataDir = path.resolve(
+		opts.dataDir ||
+			env.MIO_DATA_DIR ||
+			path.join(localAppData, "Mio", opts.desktopManaged ? "service-pi-v1" : "service-data"),
+	);
 	const clientDir = path.resolve(opts.clientDir || env.MIO_CLIENT_DIR || path.join(localAppData, "Mio", "client"));
 	const configRaw = opts.configFile ?? env.MIO_CONFIG;
 	const configFile = configRaw ? path.resolve(configRaw) : undefined;
@@ -112,7 +112,11 @@ function isProcessAlive(pid) {
 export function acquireLock(dataDir, pid = process.pid) {
 	mkdirSync(dataDir, { recursive: true });
 	const lockPath = path.join(dataDir, LOCK_FILE);
-	const payload = JSON.stringify({ pid, port: 0, startedAt: new Date().toISOString() });
+	const payload = JSON.stringify({
+		pid,
+		port: 0,
+		startedAt: new Date().toISOString(),
+	});
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			// Write via exclusive create with full payload in one write call.
@@ -125,19 +129,13 @@ export function acquireLock(dataDir, pid = process.pid) {
 				existing = JSON.parse(readFileSync(lockPath, "utf8"));
 			} catch {
 				// Empty or partial/corrupt lock: do NOT delete blindly (could belong to a concurrent starter).
-				throw new Error(
-					`服务实例锁文件存在且无法解析 (${lockPath})，为避免破坏已有服务，请确认无运行实例后手动清理`,
-				);
+				throw new Error(`服务实例锁文件存在且无法解析 (${lockPath})，为避免破坏已有服务，请确认无运行实例后手动清理`);
 			}
 			if (!existing || !Number.isInteger(existing.pid) || existing.pid <= 0) {
-				throw new Error(
-					`服务实例锁文件格式无效 (${lockPath})，为避免破坏已有服务，请确认无运行实例后手动清理`,
-				);
+				throw new Error(`服务实例锁文件格式无效 (${lockPath})，为避免破坏已有服务，请确认无运行实例后手动清理`);
 			}
 			if (isProcessAlive(existing.pid)) {
-				throw new Error(
-					`已有运行中的 Mio 服务实例 (PID ${existing.pid})，请先关闭或使用独立 --data-dir`,
-				);
+				throw new Error(`已有运行中的 Mio 服务实例 (PID ${existing.pid})，请先关闭或使用独立 --data-dir`);
 			}
 			// Stale lock from dead PID: remove and retry once.
 			rmSync(lockPath, { force: true });
@@ -149,7 +147,11 @@ export function acquireLock(dataDir, pid = process.pid) {
 export function updateLockPort(lockPath, port, pid = process.pid) {
 	if (!lockPath) return;
 	const tmpPath = `${lockPath}.tmp.${pid}`;
-	const payload = JSON.stringify({ pid, port, startedAt: new Date().toISOString() });
+	const payload = JSON.stringify({
+		pid,
+		port,
+		startedAt: new Date().toISOString(),
+	});
 	writeFileSync(tmpPath, payload, { encoding: "utf8" });
 	renameSync(tmpPath, lockPath);
 }
@@ -245,13 +247,16 @@ export async function probeService(port, token) {
 export function buildClientEnv(baseEnv, { port, token, clientDir }) {
 	const env = { ...baseEnv };
 	// Strip service-only secrets and config paths from the GUI process.
-	delete env.MIO_PI_TOKEN;
-	delete env.MIO_BRIDGE_KEY;
-	delete env.MIO_DATA_DIR;
-	delete env.MIO_CONFIG;
-	delete env.MIO_SERVICE_ENTRY;
-	env.MIO_PORT = String(port);
-	env.MIO_TOKEN = token;
+	for (const key of Object.keys(env)) {
+		if (
+			/^(MIO_PI_|MIO_BRIDGE_|MIO_MANAGED_)|^MIO_(NATIVE_MODELS|DATA_DIR|CONFIG|SERVICE_ENTRY|TOKEN|PORT|CLIENT_DIR)$/i.test(
+				key,
+			)
+		)
+			delete env[key];
+	}
+	if (port !== undefined) env.MIO_PORT = String(port);
+	if (token !== undefined) env.MIO_TOKEN = token;
 	env.MIO_CLIENT_DIR = clientDir;
 	return env;
 }
@@ -282,108 +287,117 @@ export async function runLauncher(argv = process.argv.slice(2), io = {}) {
 		return 0;
 	}
 
-	const paths = resolvePaths(opts, env, io.rootDir || resolveRootDir());
-	if (isNestedOrEqual(paths.dataDir, paths.clientDir)) {
+	const attachPort = opts.port ?? (env.MIO_PORT ? Number(env.MIO_PORT) : undefined);
+	const sample = opts.desktopArgs.some((arg) => /^-{1,2}(page|capture|h|help)(=|$)/.test(arg));
+	const desktopManaged =
+		!sample &&
+		attachPort === undefined &&
+		!opts.configFile &&
+		!env.MIO_CONFIG &&
+		!opts.serviceEntry &&
+		!env.MIO_SERVICE_ENTRY;
+	const paths = resolvePaths({ ...opts, desktopManaged }, env, io.rootDir || resolveRootDir());
+	if (!sample && isNestedOrEqual(paths.dataDir, paths.clientDir)) {
 		throw new Error("服务数据目录与客户端目录不能重叠");
 	}
-	if (!existsSync(paths.desktopExe)) {
-		throw new Error(`找不到桌面客户端程序: ${paths.desktopExe}`);
+	if (desktopManaged) {
+		// Refuse junctions before creating either private directory or the launcher lock.
+		for (const folder of [paths.clientDir, paths.dataDir]) {
+			let parent = folder;
+			while (!existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+			canonicalPath(parent, "dir");
+		}
 	}
+	const sourceProtection = desktopManaged ? protectPiSources(paths, env).filter((entry) => existsSync(entry)) : [];
+	if (!existsSync(paths.desktopExe)) throw new Error("找不到桌面客户端程序");
 	mkdirSync(paths.clientDir, { recursive: true });
-
-	const attachPort = opts.port ?? (env.MIO_PORT ? Number(env.MIO_PORT) : undefined);
-	let port;
-	let token;
-	let service;
-	let lockPath;
-	let managed = false;
-
-	if (attachPort !== undefined) {
-		if (!Number.isInteger(attachPort) || attachPort < 1 || attachPort > 65535) {
-			throw new Error(`无效的 MIO_PORT: ${attachPort}`);
-		}
-		token = env.MIO_TOKEN;
-		if (!token || !TOKEN_RE.test(token)) {
-			throw new Error("连接已有本机服务时必须在环境中提供有效的 MIO_TOKEN（32-128 位字母数字或 _-）");
-		}
-		port = attachPort;
-		const status = await probeService(port, token);
+	let port, token, lockPath, service, pi, child;
+	const controller = new AbortController();
+	const onSignal = () => {
+		controller.abort();
+		if (child?.exitCode === null && child.signalCode == null) child.kill();
+	};
+	if (!io.skipSignals) for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, onSignal);
+	const announce = (status, action) => {
+		const reason =
+			desktopManaged && !status.modelReady
+				? " (本机 Pi 模型不可用)"
+				: !status.modelReady && status.modelReason === "运行时未连接"
+					? " (运行时未连接)"
+					: "";
 		log(
-			`已连接本机 Mio 数据服务 (127.0.0.1:${port})；模型就绪: ${status.modelReady ? "是" : "否"}${status.modelReason ? ` (${status.modelReason})` : ""}；工作现场: ${status.workspaceReady ? "已启用" : "未启用"}`,
+			`${action}；模型就绪: ${status.modelReady ? "是" : "否"}${reason}；工作现场: ${status.workspaceReady ? "已启用" : "未启用"}`,
 		);
-	} else {
-		managed = true;
-		validateConfigFile(paths.configFile);
-		if (!existsSync(paths.serviceEntry)) {
-			throw new Error(`找不到服务入口: ${paths.serviceEntry}`);
-		}
-		lockPath = acquireLock(paths.dataDir);
-		try {
+	};
+	try {
+		if (sample) {
+			// -page and -capture must never start or attach to a real service.
+		} else if (attachPort !== undefined) {
+			if (!Number.isInteger(attachPort) || attachPort < 1 || attachPort > 65535) throw new Error("无效的 MIO_PORT");
 			token = env.MIO_TOKEN;
-			if (!token) {
-				token = randomBytes(32).toString("hex");
-			} else if (!TOKEN_RE.test(token)) {
-				throw new Error("环境变量 MIO_TOKEN 格式无效（需 32-128 位字母数字或 _-）");
+			if (!token || !TOKEN_RE.test(token)) {
+				throw new Error("连接已有本机服务时必须在环境中提供有效的 MIO_TOKEN（32-128 位字母数字或 _-）");
 			}
+			port = attachPort;
+			announce(await probeService(port, token), "已连接本机 Mio 数据服务");
+		} else {
+			validateConfigFile(paths.configFile);
+			if (!existsSync(paths.serviceEntry)) throw new Error("找不到服务入口");
+			lockPath = acquireLock(paths.dataDir);
+			token = env.MIO_TOKEN || randomBytes(32).toString("hex");
+			if (!TOKEN_RE.test(token)) throw new Error("环境变量 MIO_TOKEN 格式无效（需 32-128 位字母数字或 _-）");
+			if (desktopManaged) {
+				try {
+					pi = await (io.startPi || startDesktopPi)(paths, env, controller.signal);
+				} catch (error) {
+					if (!controller.signal.aborted) {
+						const detail =
+							error.message === "无法核对 Mio 专用 Pi 目录的私有 ACL"
+								? "无法核对专用目录的私有 ACL"
+								: "请核对 Pi 发行包和本机模型文件";
+						log(`本机 Pi 模型未就绪（${detail}），仍可打开 Mio 查看数据`);
+					}
+				}
+			}
+			controller.signal.throwIfAborted();
+			const terminal = path.join(paths.rootDir, "tools", "mio-terminal.exe");
+			const browser = path.join(paths.rootDir, "tools", "browser", "chrome-headless-shell.exe");
+			const options = desktopManaged
+				? {
+						desktopManaged,
+						runtime: pi?.runtime,
+						protectedPaths: [...sourceProtection, ...(pi?.protectedPaths ?? [])],
+						...(existsSync(terminal) ? { terminalExecutable: canonicalPath(terminal, "file") } : {}),
+						...(existsSync(browser) ? { browserExecutable: canonicalPath(browser, "file") } : {}),
+					}
+				: undefined;
 			const prevToken = process.env.MIO_TOKEN;
 			process.env.MIO_TOKEN = token;
 			try {
 				const mod = await import(pathToFileURL(paths.serviceEntry).href);
-				service = await mod.startConfigured(paths.dataDir, paths.configFile);
+				service = await mod.startConfigured(paths.dataDir, paths.configFile, options);
 			} finally {
 				if (prevToken === undefined) delete process.env.MIO_TOKEN;
 				else process.env.MIO_TOKEN = prevToken;
 			}
 			port = service.port;
 			updateLockPort(lockPath, port);
-			const status = await probeService(port, token);
-			log(
-				`Mio 数据服务已就绪 (127.0.0.1:${port})；模型就绪: ${status.modelReady ? "是" : "否"}${status.modelReason ? ` (${status.modelReason})` : ""}；工作现场: ${status.workspaceReady ? "已启用" : "未启用"}`,
-			);
-		} catch (err) {
-			if (service) {
-				await Promise.race([
-					service.close().catch(() => {}),
-					new Promise((r) => setTimeout(r, 5000)),
-				]);
+			let status = await probeService(port, token);
+			if (pi && !status.modelReady) {
+				const until = Date.now() + 6000;
+				while (!status.modelReady && Date.now() < until && !controller.signal.aborted) {
+					await delay(150);
+					status = await probeService(port, token);
+				}
 			}
-			releaseLock(lockPath);
-			throw err;
+			announce(status, "Mio 数据服务已就绪");
 		}
-	}
-
-	let child;
-	let closing = false;
-	const cleanup = async () => {
-		if (closing) return;
-		closing = true;
-		if (child && child.exitCode === null) {
-			try {
-				child.kill();
-			} catch {
-				// Ignore kill failure if already exited.
-			}
-		}
-		if (managed && service) {
-			await Promise.race([
-				service.close().catch(() => {}),
-				new Promise((r) => setTimeout(r, 5000)),
-			]);
-		}
-		if (managed) releaseLock(lockPath);
-	};
-
-	const onSignal = () => {
-		void cleanup().finally(() => process.exit(130));
-	};
-	if (!io.skipSignals) {
-		for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-			process.once(sig, onSignal);
-		}
-	}
-
-	try {
-		const clientEnv = buildClientEnv(env, { port, token, clientDir: paths.clientDir });
+		controller.signal.throwIfAborted();
+		const clientEnv = buildClientEnv(env, {
+			port,
+			token,
+			clientDir: paths.clientDir,
+		});
 		child = spawnFn(paths.desktopExe, opts.desktopArgs, {
 			env: clientEnv,
 			stdio: "inherit",
@@ -391,22 +405,20 @@ export async function runLauncher(argv = process.argv.slice(2), io = {}) {
 		});
 		const code = await new Promise((resolve, reject) => {
 			child.once("error", reject);
-			child.once("exit", (exitCode, signal) => {
-				if (signal) resolve(1);
-				else resolve(exitCode ?? 1);
-			});
+			child.once("exit", (exitCode, signal) => resolve(signal ? 1 : (exitCode ?? 1)));
 		});
-		await cleanup();
-		return code;
+		return controller.signal.aborted ? 130 : code;
 	} catch (err) {
-		errorLog(`启动桌面客户端失败: ${err.message}`);
-		await cleanup();
+		if (controller.signal.aborted) return 130;
+		errorLog("Mio 启动未完成");
 		throw err;
 	} finally {
-		if (!io.skipSignals) {
-			for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-				process.off(sig, onSignal);
-			}
+		if (service) await Promise.race([service.close().catch(() => {}), delay(12000, undefined, { ref: false })]);
+		try {
+			await pi?.close();
+		} finally {
+			releaseLock(lockPath);
+			if (!io.skipSignals) for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, onSignal);
 		}
 	}
 }
@@ -415,8 +427,8 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
 	runLauncher().then(
 		(code) => process.exit(code),
-		(err) => {
-			console.error(`Mio 启动失败: ${err.message}`);
+		() => {
+			console.error("Mio 启动失败，请核对本机参数和服务配置");
 			process.exit(1);
 		},
 	);
