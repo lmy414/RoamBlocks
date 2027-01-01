@@ -2,7 +2,12 @@ package main
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui/markdown"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -72,349 +77,469 @@ func liveChatDraw(a *App) {
 	light := a.Page() == 1
 	p := palette(light)
 
-	snap0 := lc.Snapshot()
-	curScope0 := liveScopeKey(snap0.ProjectID, snap0.SessionID)
-	draftScope := a.Local("live.draft.scope", func() any {
-		s := curScope0
-		return &s
-	}).(*string)
-	draftSig := a.Local("live.draft.sig", func() any {
-		return ui.NewSignal(snap0.DraftText)
-	}).(*ui.Signal[string])
-	if *draftScope != curScope0 || draftSig.Peek() != snap0.DraftText {
-		*draftScope = curScope0
-		if draftSig.Peek() != snap0.DraftText {
-			draftSig.Set(snap0.DraftText)
+	snapshot := ui.NewMemoFunc(func() liveSnapshot {
+		_ = lc.Watch()
+		return lc.Snapshot()
+	}, nil)
+	draft := a.Local("live.draft.sig", func() any { return ui.NewSignal(snapshot.Peek().DraftText) }).(*ui.Signal[string])
+	draft.Set(snapshot.Peek().DraftText)
+	ui.Watch(func() struct{ scope, text string } {
+		snap := snapshot.Get()
+		return struct{ scope, text string }{liveScopeKey(snap.ProjectID, snap.SessionID), snap.DraftText}
+	}, func(next, _ struct{ scope, text string }) { draft.Set(next.text) })
+	location := liveChatLocationFor(a)
+	activeLocation := func() liveChatLocation {
+		loc := location.Get()
+		if loc.Scope == lc.WatchScope() {
+			return loc
 		}
+		return liveChatLocation{}
 	}
+	windowKey := func() string {
+		key := lc.WatchScope()
+		if loc := activeLocation(); loc.Window != nil {
+			key += "/" + loc.ID
+		}
+		return key
+	}
+	scroll := func(key string) *ui.ScrollState {
+		return a.Local("live.chat.scroll/"+key, func() any { return ui.NewScrollState() }).(*ui.ScrollState)
+	}
+	width := ui.Current().Size()
+	narrow := func() bool { return width.Get().Width <= shellNarrowMax }
+	gutter := s.Dynamic(func() s.Attr {
+		pad := float32(composerGutter)
+		if narrow() {
+			pad = 14
+		}
+		return s.Of(s.PaddingLeft(pad), s.PaddingRight(pad))
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Background(p.Card)).Children(func() {
+		ui.DynamicOn(func() liveChatStatus { return liveChatStatusFor(lc, snapshot.Get()) }, func(status liveChatStatus) {
+			liveChatStatusBanner(lc, light, p, status)
+		})
+		ui.DynamicOn(windowKey, func(key string) {
+			readLocation := func() liveChatLocation { return activeLocation() }
+			liveChatTimeline(a, lc, light, p, narrow, gutter, scroll(key), snapshot.Get, readLocation)
+		})
+		ui.Column().Style(s.Of(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), gutter,
+			s.PaddingBottom(composerBottom), s.Gap(8),
+		)).Children(func() {
+			chatLatestButton(light, func() bool {
+				return activeLocation().Window != nil || !chatScrollAtLatest(scroll(windowKey()))
+			}, func() {
+				location.Set(liveChatLocation{Seq: location.Peek().Seq + 1})
+				chatScrollToLatest(scroll(windowKey()))
+			})
+			ui.DynamicOnFunc(func() liveChatFeedback { return liveChatFeedbackFor(snapshot.Get()) },
+				func(feedback liveChatFeedback) {
+					snap := snapshot.Peek()
+					if feedback.conflict != "" {
+						liveChatDraftConflictBar(lc, light, p, snap)
+					} else if feedback.sendError != "" || feedback.pending {
+						liveChatSendErrorBar(lc, light, p, snap)
+					}
+					snap.AttachmentNotice = ""
+					liveChatDraftAttachmentsBar(lc, light, p, snap)
+				}, func(m, n liveChatFeedback) bool { return reflect.DeepEqual(m, n) })
+			liveChatComposer(a, lc, light, p, draft, narrow, snapshot.Get)
+		})
+	})
+}
 
-	ui.Watch(lc.Watch, func(_, _ uint64) {
-		snap := lc.Snapshot()
-		curScope := liveScopeKey(snap.ProjectID, snap.SessionID)
-		if *draftScope != curScope {
-			*draftScope = curScope
-			if draftSig.Peek() != snap.DraftText {
-				draftSig.Set(snap.DraftText)
+type liveChatFeedback struct {
+	conflict, conflictText, sendError, attachmentError string
+	pending                                            bool
+	attachments                                        []liveChatAttachmentView
+}
+
+type liveChatAttachmentView struct{ id, name, meta, problem string }
+
+func liveChatAttachmentViews(snap liveSnapshot, ids []string) []liveChatAttachmentView {
+	if len(ids) == 0 {
+		return nil
+	}
+	views := make([]liveChatAttachmentView, 0, len(ids))
+	for _, id := range ids {
+		name, meta, problem := liveAttachmentLabel(snap, id)
+		views = append(views, liveChatAttachmentView{id, name, meta, problem})
+	}
+	return views
+}
+
+func liveChatFeedbackFor(snap liveSnapshot) liveChatFeedback {
+	return liveChatFeedback{snap.DraftConflict, snap.DraftConflictText, snap.SendError,
+		snap.AttachmentError, snap.PendingSend != nil && !snap.SendInFlight,
+		liveChatAttachmentViews(snap, snap.DraftAttachments)}
+}
+
+type liveChatStatus struct {
+	text  string
+	tone  kitTone
+	retry bool
+}
+
+func liveChatStatusFor(lc *liveClient, snap liveSnapshot) liveChatStatus {
+	st := snap.Status
+	switch {
+	case !st.Connected && st.Connecting:
+		return liveChatStatus{"正在连接 Mio…", kitToneNeutral, false}
+	case !st.Connected:
+		return liveChatStatus{"Mio 已离线", kitToneWarn, true}
+	case !st.Available:
+		if lc.HasMethod("message.send") {
+			return liveChatStatus{"Pi 未连接 · 消息将排队", kitToneWarn, true}
+		}
+		return liveChatStatus{"Pi 未连接", kitToneWarn, true}
+	case st.LastError != "":
+		return liveChatStatus{"暂时无法同步会话", kitToneWarn, true}
+	default:
+		return liveChatStatus{}
+	}
+}
+
+func liveChatStatusBanner(lc *liveClient, light bool, p Colors, status liveChatStatus) {
+	if status.text == "" {
+		return
+	}
+	fg := kitToneText(light, status.tone)
+	ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8),
+		s.Padding(6, 14), s.Background(fg.Alpha(0.08)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
+	)).Children(func() {
+		kitDot(light, status.tone)
+		ui.Text(status.text).Style(kitMutedStyle(light), s.TextColor(fg), s.Grow(1), s.MinWidth(0))
+		if status.retry {
+			liveInlineAction(p, "立即重连", lc.Refresh)
+		}
+	})
+}
+
+type liveChatRowView struct {
+	message             liveMessage
+	attachments         []liveChatAttachmentView
+	stop, recover, hide bool
+}
+
+func liveChatTimeline(a *App, lc *liveClient, light bool, p Colors, narrow func() bool, gutter s.Attr, scroll *ui.ScrollState, read func() liveSnapshot, readLocation func() liveChatLocation) {
+	locSig := liveChatLocationFor(a)
+	readRows := ui.NewMemoFunc(func() []liveMessage {
+		snap := read()
+		messages := snap.Messages
+		if loc := readLocation(); loc.Window != nil {
+			messages = loc.Window.Items
+			// Apply newer state to IDs already in that window. Do not join
+			// the newest messages to a disjoint history window.
+			current := make(map[string]liveMessage, len(snap.Messages)+len(snap.HiddenMessages))
+			for _, batch := range [][]liveMessage{snap.Messages, snap.HiddenMessages} {
+				for _, m := range batch {
+					current[m.ID] = m
+				}
+			}
+			messages = slices.Clone(messages)
+			for i, m := range messages {
+				if update, ok := current[m.ID]; ok && update.Revision >= m.Revision {
+					messages[i] = update
+				}
+			}
+		}
+		out := make([]liveMessage, 0, len(messages))
+		for _, m := range messages {
+			if !m.Hidden {
+				out = append(out, m)
+			}
+		}
+		return out
+	}, nil)
+	byID := ui.NewMemoFunc(func() map[string]liveMessage {
+		rows := readRows.Get()
+		out := make(map[string]liveMessage, len(rows))
+		for _, m := range rows {
+			out[m.ID] = m
+		}
+		return out
+	}, nil)
+	finalJobs := ui.NewMemoFunc(func() map[string]bool {
+		out := map[string]bool{}
+		for _, m := range readRows.Get() {
+			if m.Role == "assistant" && m.JobID != nil {
+				out[*m.JobID] = true
+			}
+		}
+		return out
+	}, nil)
+	displayAuthor := ui.NewMemo(func() liveChatAuthor { return liveChatAuthorFor(a, lc, read().ProjectID) })
+	byIDElements := map[string]ui.Element{}
+	var preserveID string
+	loadOlder := func() {
+		if rows := readRows.Peek(); len(rows) > 0 {
+			preserveID = rows[0].ID
+		}
+		if loc := locSig.Peek(); loc.Window != nil && loc.Window.Next != nil {
+			if !loc.Loading {
+				loc.Loading = true
+				locSig.Set(loc)
+				loadLiveChatLocation(lc, locSig, loc, lc.ProjectID(), lc.SessionID(), loc.Window.Next)
 			}
 			return
 		}
-		if draftSig.Peek() != snap.DraftText {
-			draftSig.Set(snap.DraftText)
-		}
-	})
-
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Height(s.Fill),
-		s.Direction(s.Vertical), s.Background(p.Card), s.MinHeight(0),
+		lc.LoadMoreMessages()
+	}
+	ui.ScrollView().FollowEnd().TrackScroll(scroll).Style(s.Of(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Shrink(1),
+		s.PaddingTop(16), s.PaddingBottom(12), gutter,
 	)).Children(func() {
-		ui.Dynamic(func() {
-			_ = lc.Watch()
-			snap := lc.Snapshot()
-			liveChatStatusBanner(lc, light, p, snap)
-		})
-
-		ui.ScrollView().Style(s.Of(
-			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Shrink(1),
-			s.Padding(16, 28, 12),
-		)).Children(func() {
-			ui.Column().Style(s.Of(
-				s.Width(s.Fill), s.MaxWidth(p01ChatWidth), s.AlignSelf(s.Center),
-				s.Direction(s.Vertical), s.Gap(16),
-			)).Children(func() {
-				ui.Show(func() bool {
-					_ = lc.Watch()
-					return len(lc.Snapshot().HiddenMessages) > 0
-				}, func() {
-					ui.Dynamic(func() {
-						_ = lc.Watch()
-						liveChatHiddenBanner(a, lc, light, p, lc.Snapshot())
-					})
-				})
-				ui.Show(func() bool {
-					_ = lc.Watch()
-					for _, m := range lc.Snapshot().Messages {
-						if !m.Hidden {
-							return false
-						}
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(p01ChatWidth), s.AlignSelf(s.Center), s.Gap(16)).Children(func() {
+			ui.DynamicOn(func() [2]int {
+				snap, loc := read(), readLocation()
+				if loc.Window != nil && loc.Window.Next != nil || loc.Window == nil && snap.HasMoreMessages && snap.MsgNewest {
+					if loc.Loading || snap.MsgLoadingMore {
+						return [2]int{1, 1}
 					}
-					return true
-				}, func() {
-					ui.Dynamic(func() {
-						_ = lc.Watch()
-						liveChatEmptyState(p, lc.Snapshot())
-					})
-				})
-				ui.For(func() []liveMessage {
-					_ = lc.Watch()
-					snap := lc.Snapshot()
-					out := make([]liveMessage, 0, len(snap.Messages))
-					for _, m := range snap.Messages {
-						if !m.Hidden {
-							out = append(out, m)
-						}
+					if !snap.Status.Connected || snap.Status.Connecting {
+						return [2]int{1, 2}
 					}
-					return out
-				}, func(m liveMessage) string {
-					return m.ID
-				}, func(m liveMessage) {
-					msgID := m.ID
-					ui.DynamicOn(func() string {
-						_ = lc.Watch()
-						_ = liveSearchFocusVersion(a)
-						snap := lc.Snapshot()
-						for _, cur := range snap.Messages {
-							if cur.ID == msgID {
-								prog := ""
-								if cur.State == "running" && cur.JobID != nil {
-									prog = snap.ProgressByJob[*cur.JobID]
-								}
-								resolved := 0
-								errored := 0
-								for _, aid := range cur.Attachments {
-									if _, ok := snap.AttachmentsByID[aid]; ok {
-										resolved++
-									}
-									if snap.AttachmentErrors[aid] != "" {
-										errored++
-									}
-								}
-								focused := liveFocusedMessageID(a) == msgID
-								return fmt.Sprintf("%d:%s:%d:%d:%d:%v", cur.Revision, cur.State, len(prog), resolved, errored, focused)
-							}
-						}
-						return ""
-					}, func(string) {
-						snap := lc.Snapshot()
-						for _, cur := range snap.Messages {
-							if cur.ID == msgID {
-								liveChatMessageRow(a, lc, light, p, cur, snap)
-								return
-							}
-						}
-					})
-				})
-				ui.Show(func() bool {
-					_ = lc.Watch()
-					return lc.Snapshot().HasMoreMessages
-				}, func() {
-					ui.Dynamic(func() {
-						_ = lc.Watch()
-						liveChatLoadMoreMessagesBar(lc, p, lc.Snapshot())
-					})
+					return [2]int{1, 0}
+				}
+				return [2]int{}
+			}, func(state [2]int) {
+				if state[0] != 0 {
+					liveChatOlderButton(light, state[1], loadOlder)
+				}
+			})
+			ui.DynamicOn(func() string {
+				snap, loc := read(), readLocation()
+				switch {
+				case loc.Error != "":
+					return loc.Error
+				case loc.Loading && loc.Window == nil:
+					return "正在定位消息…"
+				case snap.MsgPageError != "":
+					return snap.MsgPageError
+				case len(readRows.Get()) == 0 && snap.MessagesLoaded:
+					return "还没有消息"
+				default:
+					return ""
+				}
+			}, func(text string) {
+				if text != "" {
+					ui.Text(text).Style(kitSubStyle(light), s.AlignSelf(s.Center), s.MarginTop(12))
+				}
+			})
+			ui.Show(func() bool { return len(read().HiddenMessages) > 0 }, func() {
+				ui.DynamicOnFunc(read, func(snap liveSnapshot) { liveChatHiddenBanner(a, lc, light, p, snap) }, func(m, n liveSnapshot) bool {
+					return m.LastHiddenID == n.LastHiddenID && reflect.DeepEqual(m.HiddenMessages, n.HiddenMessages)
 				})
 			})
-		})
-
-		ui.Show(func() bool {
-			_ = lc.Watch()
-			snap := lc.Snapshot()
-			return snap.DraftConflict != "" || snap.SendError != "" || (snap.PendingSend != nil && !snap.SendInFlight) ||
-				len(snap.DraftAttachments) > 0 || snap.AttachmentError != "" || snap.AttachmentNotice != ""
-		}, func() {
-			ui.Dynamic(func() {
-				_ = lc.Watch()
-				snap := lc.Snapshot()
-				if snap.DraftConflict != "" {
-					liveChatDraftConflictBar(lc, light, p, snap)
+			ui.For(func() []string {
+				rows := readRows.Get()
+				ids := make([]string, len(rows))
+				for i, m := range rows {
+					ids[i] = m.ID
 				}
-				if snap.SendError != "" || (snap.PendingSend != nil && !snap.SendInFlight) {
-					liveChatSendErrorBar(lc, light, p, snap)
+				return ids
+			}, func(id string) string { return id }, func(id string) {
+				row := ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Dynamic(func() s.Attr {
+					if readLocation().ID == id && !readLocation().Loading && readLocation().Error == "" {
+						return s.Of(s.Background(p.Veil(0.035)), s.Radius(kitRadiusInner))
+					}
+					return s.Background(s.Transparent)
+				})).Children(func() {
+					ui.DynamicOnFunc(func() liveChatRowView {
+						m, snap := byID.Get()[id], read()
+						return liveChatRowView{m, liveChatAttachmentViews(snap, m.Attachments),
+							lc.HasMethod("message.stop"), lc.HasMethod("message.recover"), lc.HasMethod("message.hide")}
+					}, func(view liveChatRowView) {
+						liveChatMessageRow(a, lc, light, p, narrow, displayAuthor, view, read())
+					}, func(m, n liveChatRowView) bool { return reflect.DeepEqual(m, n) })
+					liveChatStream(a, light, p, displayAuthor, narrow, func() liveChatStreamView {
+						m, snap := byID.Get()[id], read()
+						if m.Role != "owner" || m.JobID == nil || finalJobs.Get()[*m.JobID] ||
+							(!liveMessageKeepsProgress(m) && m.State != "completed") {
+							return liveChatStreamView{}
+						}
+						return liveChatStreamView{snap.ProgressByJob[*m.JobID], m.State == "running" && snap.Status.Connected && snap.Status.Available}
+					})
+				})
+				byIDElements[id] = row
+				ui.OnCleanup(func() { delete(byIDElements, id) })
+				ui.Watch(func() uint64 {
+					loc := readLocation()
+					if loc.ID == id && !loc.Loading && loc.Error == "" {
+						return loc.Seq
+					}
+					return 0
+				}, func(seq, _ uint64) {
+					if seq > 0 {
+						row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+					}
+				})
+			})
+			ui.Watch(func() string {
+				if rows := readRows.Get(); len(rows) > 0 {
+					return rows[0].ID
 				}
-				liveChatDraftAttachmentsBar(lc, light, p, snap)
+				return ""
+			}, func(first, _ string) {
+				if preserveID != "" && first != preserveID {
+					byIDElements[preserveID].ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true})
+					preserveID = ""
+				}
+			})
+			// An older API only accepts an ascending cursor. Keep its manual
+			// paging action rather than trying to enumerate all history.
+			ui.DynamicOn(func() [2]bool {
+				snap := read()
+				return [2]bool{snap.HasMoreMessages && !snap.MsgNewest, snap.MsgLoadingMore}
+			}, func(state [2]bool) {
+				if state[0] {
+					liveChatLoadMoreMessagesBar(lc, p, liveSnapshot{HasMoreMessages: true, MsgLoadingMore: state[1]})
+				}
 			})
 		})
-
-		liveChatComposer(a, lc, light, p, draftSig)
 	})
 }
 
-func liveChatStatusBanner(lc *liveClient, light bool, p Colors, snap liveSnapshot) {
-	st := snap.Status
-	if st.Connected && st.Available && st.LastError == "" {
-		return
+func liveChatOlderButton(light bool, state int, click func()) {
+	label := "加载更早消息"
+	if state == 1 {
+		label = "正在加载…"
 	}
-	var bg, fg s.Color
-	var msg string
-	showRetry := false
-	switch {
-	case st.Connecting && !st.Connected:
-		bg = p.Elevated
-		fg = p.Muted
-		msg = "正在连接本机 Mio 服务..."
-	case !st.Connected:
-		fg = kitToneText(light, kitToneErr)
-		bg = fg.Alpha(0.1)
-		if st.LastError != "" {
-			msg = "服务未连接：" + st.LastError
+	kitButton(light, kitBtnGhost, label, click).Style(s.AlignSelf(s.Center)).Disabled(state != 0)
+}
+
+type liveChatAuthor struct{ name, avatar string }
+
+func liveChatAuthorFor(a *App, lc *liveClient, project string) liveChatAuthor {
+	if project == "" {
+		return liveChatAuthor{name: "Mio"}
+	}
+	// The shell already loads project identity. Do not fetch on each chunk.
+	if st, ok := a.locals[liveProjectsLocalKey].(*liveProjectsState); ok && st.lc == lc {
+		st.watch()
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if p := st.findProjectLocked(project); p != nil {
+			return liveChatAuthor{name: p.BotName, avatar: p.Avatar}
+		}
+	}
+	return liveChatAuthor{name: "项目 Bot", avatar: p12AvatarEng}
+}
+
+func liveChatAuthorHeader(p Colors, who liveChatAuthor, at int64) {
+	timeLabel := ""
+	if at > 0 {
+		timeLabel = time.UnixMilli(at).Local().Format("15:04")
+	}
+	chatAuthorLine(p, who.name, timeLabel, func() {
+		if who.name == "Mio" {
+			avatar(true, 24)
 		} else {
-			msg = "服务未连接，等待重连"
+			p12Avatar(who.avatar, 24)
 		}
-		showRetry = true
-	case !st.Available:
-		fg = kitToneText(light, kitToneWarn)
-		bg = fg.Alpha(0.1)
-		reason := strings.TrimSpace(st.Reason)
-		if reason == "" {
-			reason = "运行时未连接"
-		}
-		msg = "运行时未配置或未连接（" + reason + "）：可查看历史、编辑草稿，发送消息将留在服务端排队。"
-	case st.LastError != "":
-		fg = kitToneText(light, kitToneErr)
-		bg = fg.Alpha(0.1)
-		msg = st.LastError
-		showRetry = true
-	}
-	if msg == "" {
-		return
-	}
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.NoShrink(true),
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-		s.Padding(8, 20), s.Background(bg),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Line),
-	)).Children(func() {
-		ui.Text(msg).Style(
-			s.Grow(1), s.MinWidth(0),
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(fg),
-		)
-		if showRetry {
-			ui.Button("重试连接").Style(s.Of(
-				s.Padding(4, 10), s.Radius(kitRadiusInner),
-				s.Background(p.Card), s.TextColor(p.Ink),
-				s.BorderWidth(1), s.BorderColor(p.Line),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-				s.Cursor(s.CursorPointer),
-			)).OnClick(lc.Refresh)
-		}
-	})
+	}, nil)
 }
 
-func liveChatEmptyState(p Colors, snap liveSnapshot) {
-	text := "当前会话暂无消息，输入内容并点击发送即可开始。"
-	if !snap.Status.Connected {
-		text = "等待连接本机 Mio 服务后加载会话历史。"
-	}
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.Padding(40, 16), s.Align(s.Center), s.Gap(6),
-	)).Children(func() {
-		ui.Text(text).Style(
-			s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Subtle),
-		)
-	})
+func liveChatReplyBody(narrow func() bool, body func()) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
+		if narrow() {
+			return s.PaddingLeft(0)
+		}
+		return s.PaddingLeft(32)
+	})).Children(body)
 }
 
-func liveChatMessageRow(a *App, lc *liveClient, light bool, p Colors, m liveMessage, snap liveSnapshot) {
-	isOwner := m.Role == "owner"
-	displayText := m.Text
-	if m.State == "running" && m.JobID != nil {
-		if prog, ok := snap.ProgressByJob[*m.JobID]; ok && prog != "" {
-			displayText = prog
-		}
-	}
-
-	focused := liveFocusedMessageID(a) == m.ID
-	var rowStyle []s.Attr
-	if focused {
-		rowStyle = []s.Attr{
-			s.Padding(8, 12), s.Radius(12),
-			s.Background(p.Active()),
-			s.BorderWidth(1), s.BorderColor(p.Ink.Alpha(0.35)),
-		}
-	}
-
-	if isOwner {
-		el := ui.Column().Style(s.Of(
-			append([]s.Attr{s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.End), s.Gap(4)}, rowStyle...)...,
-		))
-		el.Children(func() {
-			ui.Column().Style(s.Of(
-				s.MaxWidth(p01UserBubbleMax),
-				s.Padding(10, 14), s.Radius(14), s.Gap(6),
-				s.Background(p.Elevated),
-			)).Children(func() {
-				if displayText != "" {
-					ui.Text(displayText).Style(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)),
-						s.LineHeight(1.55), s.TextColor(p.Ink),
-					)
+func liveChatMessageRow(a *App, lc *liveClient, light bool, p Colors, narrow func() bool, author *ui.Memo[liveChatAuthor], view liveChatRowView, snap liveSnapshot) {
+	m := view.message
+	if m.Role == "owner" {
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
+			chatUserBubble(p, func() {
+				if m.Text != "" {
+					ui.Text(m.Text).Style(kitBodyStyle(light))
 				}
 				liveChatMessageAttachments(lc, p, snap, m)
 			})
-			liveMessageMetaRow(a, lc, light, p, m, displayText, true)
+			liveMessageMetaRow(a, lc, light, p, view, true)
 		})
-		if focused && liveShouldScrollMessage(a, m.ID) {
-			el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-		}
 		return
 	}
-
-	el := ui.Column().Style(s.Of(
-		append([]s.Attr{s.Width(s.Fill), s.Direction(s.Vertical), s.Align(s.Start), s.Gap(6)}, rowStyle...)...,
-	))
-	el.Children(func() {
-		if displayText != "" {
-			chatMarkdownView(a, light, displayText, m.State == "running")
-		} else if m.State == "running" {
-			ui.Text("正在生成回复...").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Muted),
-			)
-		} else if m.State == "queued" {
-			ui.Text("已排队等待处理").Style(
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.TextColor(p.Muted),
-			)
-		}
-		liveChatMessageAttachments(lc, p, snap, m)
-		liveMessageMetaRow(a, lc, light, p, m, displayText, false)
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.DynamicOn(author.Get, func(who liveChatAuthor) {
+			if m.Role == "system" {
+				who = liveChatAuthor{name: "系统消息", avatar: p12AvatarEng}
+			}
+			liveChatAuthorHeader(p, who, m.CreatedAt)
+		})
+		liveChatReplyBody(narrow, func() {
+			if m.Text != "" {
+				chatMarkdownView(a, light, m.Text, false)
+			}
+			liveChatMessageAttachments(lc, p, snap, m)
+			liveMessageMetaRow(a, lc, light, p, view, false)
+		})
 	})
-	if focused && liveShouldScrollMessage(a, m.ID) {
-		el.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-	}
 }
 
-func liveMessageMetaRow(a *App, lc *liveClient, light bool, p Colors, m liveMessage, copyText string, alignEnd bool) {
+type liveChatStreamView struct {
+	text      string
+	streaming bool
+}
+
+func liveChatStream(a *App, light bool, p Colors, author *ui.Memo[liveChatAuthor], narrow func() bool, source func() liveChatStreamView) {
+	view := ui.NewMemo(source)
+	ui.Show(func() bool { v := view.Get(); return v.streaming || v.text != "" }, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.DynamicOn(author.Get, func(who liveChatAuthor) { liveChatAuthorHeader(p, who, 0) })
+			liveChatReplyBody(narrow, func() {
+				ui.Show(func() bool { return view.Get().text != "" }, func() {
+					// Update the native Markdown view in place; do not append a
+					// cursor to the source (it would contaminate code copies).
+					markdown.View(func() string { return view.Get().text }, chatMarkdownOptions(a, light))
+				})
+				ui.Show(func() bool { return view.Get().streaming }, func() {
+					ui.Text("正在回复…").Style(kitSubStyle(light))
+				})
+			})
+		})
+	})
+}
+
+func liveMessageMetaRow(a *App, lc *liveClient, light bool, p Colors, view liveChatRowView, alignEnd bool) {
+	m := view.message
 	justify := s.Start
 	if alignEnd {
 		justify = s.End
 	}
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center),
-		s.Justify(justify), s.Gap(8), s.Wrap(true),
-	)).Children(func() {
-		if liveFocusedMessageID(a) == m.ID {
-			kitStatus(light, kitToneLive, "已定位")
-		}
+	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(justify), s.Gap(4), s.Wrap(true))).Children(func() {
 		switch m.State {
 		case "queued":
 			kitStatus(light, kitToneWarn, "排队中")
-			liveInlineAction(p, "取消排队", func() { lc.StopMessage(m.ID, m.Revision) })
-		case "running":
-			kitStatus(light, kitToneLive, "生成中")
-			liveInlineAction(p, "停止", func() { lc.StopMessage(m.ID, m.Revision) })
+			if view.stop {
+				liveInlineAction(p, "取消排队", func() { lc.StopMessage(m.ID, m.Revision) })
+			}
 		case "stopped":
 			kitStatus(light, kitToneNeutral, "已停止")
 		case "failed":
 			label := "发送失败"
-			if m.FailureCode != "" {
-				label = "失败 · " + m.FailureCode
-			}
 			if m.Reason != nil && *m.Reason != "" {
-				label += "：" + *m.Reason
+				label = *m.Reason
 			}
-			kitStatus(light, kitToneErr, label)
+			ui.Text(label).Style(kitSubStyle(light), s.MaxLines(2), s.TextColor(kitToneText(light, kitToneErr)))
 		case "uncertain":
-			kitStatus(light, kitToneWarn, "投递结果未知")
-			liveInlineAction(p, "核对结果", func() { lc.RecoverMessage(m.ID, m.Revision) })
+			kitStatus(light, kitToneWarn, "结果待核对")
+			if view.recover {
+				liveInlineAction(p, "核对结果", func() { lc.RecoverMessage(m.ID, m.Revision) })
+			}
 		}
 		if m.Role == "owner" && (m.State == "stopped" || m.State == "failed") {
 			liveInlineAction(p, "恢复到草稿", func() { lc.RestoreMessageToDraft(m) })
 		}
-		if copyText != "" {
+		if m.Text != "" {
 			c := ui.Current()
-			liveInlineAction(p, "复制", func() {
-				c.WriteClipboard(copyText)
-			})
+			chatActionButton(light, "复制", "copy", func() { c.WriteClipboard(m.Text) })
 		}
-		if m.State != "queued" && m.State != "running" && m.State != "uncertain" {
+		if view.hide && m.State != "queued" && m.State != "running" && m.State != "uncertain" {
 			liveInlineAction(p, "隐藏", func() { lc.HideMessage(m.ID, m.Revision, true) })
 		}
 		for _, hook := range liveMessageActionHooks {
@@ -423,14 +548,11 @@ func liveMessageMetaRow(a *App, lc *liveClient, light bool, p Colors, m liveMess
 	})
 }
 
-func liveInlineAction(p Colors, label string, onClick func()) {
-	ui.Button(label).Style(s.Of(
-		s.Padding(2, 8), s.Radius(kitRadiusInner),
-		s.Background(s.Transparent), s.TextColor(p.Muted),
-		s.BorderWidth(1), s.BorderColor(p.Line),
-		s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
+func liveInlineAction(p Colors, label string, onClick func()) ui.Element {
+	return ui.Button(label).Style(s.Of(
+		s.Padding(3, 8), s.Radius(kitRadiusInner), s.Background(s.Transparent), s.TextColor(p.Muted),
+		s.BorderWidth(0), s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
+		s.Cursor(s.CursorPointer), s.Hover(s.Background(p.Hover()), s.TextColor(p.Ink)),
 	)).OnClick(onClick)
 }
 
@@ -493,131 +615,66 @@ func liveChatSendErrorBar(lc *liveClient, light bool, p Colors, snap liveSnapsho
 	})
 }
 
-func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draftSig *ui.Signal[string]) {
-	ui.Column().Style(s.Of(
-		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
-		s.PaddingTop(8), s.PaddingLeft(composerGutter), s.PaddingRight(composerGutter), s.PaddingBottom(composerBottom),
-	)).Children(func() {
-		ui.Column().Style(s.Of(
-			s.Width(s.Fill), s.MaxWidth(composerMaxWidth), s.Height(composerHeight), s.NoShrink(true),
-			s.Direction(s.Vertical),
-			s.PaddingTop(12), s.PaddingRight(12), s.PaddingBottom(8), s.PaddingLeft(12), s.Gap(12),
-			s.Radius(composerRadius),
-			s.Background(p.Elevated),
-			s.BorderWidth(1), s.BorderColor(p.Strong),
-		)).Children(func() {
-			field := ui.TextArea(draftSig).Placeholder("发消息，@ 或 /")
-			field.Label("消息")
-			field.Style(s.Of(
-				s.Width(s.Fill), s.Height(composerInputH), s.MinHeight(0), s.MinWidth(0), s.NoShrink(true),
-				s.Padding(0, 4), s.Radius(0), s.Overflow(s.Clip),
-				s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent),
-				s.Hover(s.BorderColor(s.Transparent)),
-				s.Focused(s.BorderColor(s.Transparent)),
-				s.Font(kitFontSans), s.FontSize(kitFont(kitSizeBody)), s.LineHeight(1.5), s.TextColor(p.Ink),
-				s.PlaceholderColor(p.Subtle), s.CaretColor(p.Ink), s.SelectionColor(p.Ink.Alpha(0.2)),
-			))
-			field.OnChange(func() {
-				lc.UpdateDraftText(draftSig.Peek())
-			})
-			field.OnTextKey(func(k ui.TextKey) bool {
-				if k.Key != ui.KeyEnter || (k.Mods != 0 && k.Mods != ui.Cmd) {
-					return false
+type liveRunningMessage struct {
+	id       string
+	revision int64
+}
+
+func liveChatComposer(a *App, lc *liveClient, light bool, p Colors, draft *ui.Signal[string], narrow func() bool, read func() liveSnapshot) {
+	running := ui.NewMemo(func() liveRunningMessage {
+		snap := read()
+		for i := len(snap.Messages) - 1; i >= 0; i-- {
+			m := snap.Messages[i]
+			if m.Role == "owner" && m.State == "running" && !m.Hidden {
+				return liveRunningMessage{m.ID, m.Revision}
+			}
+		}
+		return liveRunningMessage{}
+	})
+	canSend := func() bool {
+		snap := read()
+		return running.Get().id == "" && lc.HasMethod("message.send") && !snap.SendInFlight &&
+			!snap.UploadInFlight && snap.DraftConflict == "" && snap.PendingSend == nil &&
+			(strings.TrimSpace(draft.Get()) != "" || len(snap.DraftAttachments) > 0)
+	}
+	model := liveChatModel(a, lc, read)
+	composerCard(p, func() {
+		field := composerTextArea(draft, p, "发消息…", kitFont(kitSizeBody))
+		field.Style(s.FontSize(func() float32 {
+			if narrow() {
+				return max(kitFont(kitSizeBody), 16)
+			}
+			return kitFont(kitSizeBody)
+		}))
+		field.OnChange(func() { lc.UpdateDraftText(draft.Peek()) })
+		field.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key != ui.KeyEnter || (k.Mods != 0 && k.Mods != ui.Cmd) {
+				return false
+			}
+			if canSend() {
+				lc.SendMessage(k.Text())
+			}
+			return true
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Height(composerBarH), s.Align(s.Center), s.Gap(6)).Children(func() {
+			liveChatAttachButton(lc, light, p)
+			if _, ready := a.routes.livePages[11]; ready {
+				liveInlineAction(p, "交办", func() { a.GoTo(11) }).Style(s.Height(28), s.NoShrink(true))
+			}
+			ui.Box().Style(s.Grow(1), s.MinWidth(0))
+			liveChatModelButton(a, light, p, model)
+			composerPrimary(p, func() bool { return running.Get().id != "" }, func() bool {
+				if running.Get().id != "" {
+					return lc.HasMethod("message.stop")
 				}
-				txt := k.Text()
-				if strings.TrimSpace(txt) == "" && len(lc.Snapshot().DraftAttachments) == 0 {
-					return true
+				return canSend()
+			}, "停止生成", 32, func() {
+				if m := running.Peek(); m.id != "" {
+					lc.StopMessage(m.id, m.revision)
+				} else if canSend() {
+					lc.SendMessage(draft.Peek())
 				}
-				lc.SendMessage(txt)
-				return true
-			})
-
-			ui.Row().Style(s.Of(
-				s.Width(s.Fill), s.Height(composerBarH), s.NoShrink(true),
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			)).Children(func() {
-				ui.Row().Style(s.Of(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true),
-				)).Children(func() {
-					liveChatAttachButton(lc, light, p)
-					ui.Button("交办").Style(s.Of(
-						s.Height(28), s.Padding(0, 10), s.Radius(kitRadiusInner),
-						s.Background(p.Card), s.TextColor(p.Ink),
-						s.BorderWidth(1), s.BorderColor(p.Line),
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)),
-						s.Cursor(s.CursorPointer),
-					)).Label("交办").OnClick(func() { a.GoTo(11) })
-
-					ui.Text(func() string {
-						_ = lc.Watch()
-						snap := lc.Snapshot()
-						if !snap.Status.Connected {
-							return "未连接"
-						}
-						if snap.Status.Available {
-							return "运行时就绪"
-						}
-						return "仅数据排队"
-					}).Style(
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.TextColor(p.Subtle),
-						s.NoWrap(true),
-					)
-				})
-
-				ui.DynamicOn(func() string {
-					_ = lc.Watch()
-					snap := lc.Snapshot()
-					for i := len(snap.Messages) - 1; i >= 0; i-- {
-						if snap.Messages[i].State == "running" {
-							return fmt.Sprintf("%s:%d", snap.Messages[i].ID, snap.Messages[i].Revision)
-						}
-					}
-					return ""
-				}, func(runningKey string) {
-					if runningKey != "" {
-						snap := lc.Snapshot()
-						var rm liveMessage
-						for i := len(snap.Messages) - 1; i >= 0; i-- {
-							if snap.Messages[i].State == "running" {
-								rm = snap.Messages[i]
-								break
-							}
-						}
-						ui.Button("停止").Style(s.Of(
-							s.Height(28), s.Padding(0, 14), s.Radius(kitRadiusInner),
-							s.Background(kitToneColor(light, kitToneErr)), s.TextColor(p.OnAccent()),
-							s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
-							s.Cursor(s.CursorPointer),
-						)).Label("停止").OnClick(func() {
-							lc.StopMessage(rm.ID, rm.Revision)
-						})
-						return
-					}
-					canSend := func() bool {
-						_ = lc.Watch()
-						snap := lc.Snapshot()
-						return !snap.SendInFlight && (strings.TrimSpace(draftSig.Get()) != "" || len(snap.DraftAttachments) > 0)
-					}
-					ui.Button("发送").Style(s.Of(
-						s.Height(28), s.Padding(0, 14), s.Radius(kitRadiusInner),
-						s.Background(func() s.Color {
-							if canSend() {
-								return p.Ink
-							}
-							return p.Card
-						}),
-						s.TextColor(func() s.Color {
-							if canSend() {
-								return p.OnAccent()
-							}
-							return p.Subtle
-						}),
-						s.Font(kitFontSans), s.FontSize(kitFont(kitSizeCaption)), s.FontWeight(s.Medium),
-						s.Cursor(s.CursorPointer),
-					)).Label("发送").Disabled(func() bool { return !canSend() }).OnClick(func() {
-						lc.SendMessage(draftSig.Peek())
-					})
-				})
+				field.Focus()
 			})
 		})
 	})

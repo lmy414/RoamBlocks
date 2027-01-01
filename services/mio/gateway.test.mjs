@@ -178,3 +178,49 @@ test("离线专题、停止、隐藏与记忆合并通过同一接口恢复", as
 	assert.equal((await read("memory.list", { sessionId, state: "active" })).items.length, 1);
 	assert.equal((await read("plan.list", { sessionId })).items.length, 0);
 });
+
+test("聊天从最新分页，按可见消息定位到原会话", async (t) => {
+	const { call, read, restart } = await fixture(t, { evidenceOnly: ["message.list"] });
+	const main = { sessionId: "main" };
+	const topic = await call("session.topic", { title: "另一个专题" });
+	const send = (text, sessionId = "main") => call("message.send", { sessionId, text });
+	const first = await send("最早");
+	const hidden = await send("隐藏");
+	const foreign = await send("不属于主聊", topic.id);
+	const third = await send("第三条");
+	const fourth = await send("第四条");
+	const fifth = await send("第五条");
+	const cancelled = await call("message.stop", { ...main, id: hidden.id, revision: hidden.revision });
+	await call("message.hide", { ...main, id: hidden.id, revision: cancelled.revision, hidden: true });
+	await call("draft.save", { ...main, revision: 0, text: "未发的草稿", attachments: [] });
+	await restart();
+
+	const ids = (page) => page.items.map(({ id }) => id);
+	const older = await read("message.list", { ...main, limit: 2 });
+	assert.deepEqual(ids(older), [first.id, third.id]);
+	assert.deepEqual(ids(await read("message.list", { ...main, after: older.next })), [fourth.id, fifth.id]);
+	const latest = await read("message.list", { ...main, newest: true, limit: 2 });
+	assert.deepEqual(ids(latest), [fifth.id, fourth.id]);
+	const subsequent = await send("翻页期间新增");
+	const previous = await read("message.list", { ...main, newest: true, after: latest.next, limit: 2 });
+	assert.deepEqual(ids(previous), [third.id, first.id]);
+	assert.equal(previous.next, null);
+	assert.deepEqual(ids(await read("message.list", { ...main, newest: true, limit: 1 })), [subsequent.id]);
+
+	const anchor = await read("message.list", { ...main, newest: true, anchorId: fourth.id, limit: 2 });
+	assert.deepEqual(ids(anchor), [fourth.id, third.id]);
+	assert.deepEqual(ids(await read("message.list", { ...main, newest: true, after: anchor.next })), [
+		first.id,
+	]);
+	for (const anchorId of [hidden.id, foreign.id]) {
+		await read("message.list", { ...main, newest: true, anchorId }, undefined, "NOT_FOUND");
+	}
+	await read("message.list", { ...main, anchorId: first.id }, undefined, "INVALID_ARGUMENT");
+	await read(
+		"message.list",
+		{ ...main, newest: true, anchorId: first.id, after: 10 },
+		undefined,
+		"INVALID_ARGUMENT",
+	);
+	assert.equal((await read("draft.get", main)).text, "未发的草稿");
+});

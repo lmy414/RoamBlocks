@@ -36,7 +36,6 @@ const (
 	liveHistoryLimit     = 25
 	liveHistoryScopeProj = "当前项目"
 	liveHistoryScopeAll  = "全部项目"
-	liveSearchFocusKey   = "live.search.focus"
 	livePaletteStateKey  = "live.palette.state"
 	liveHistoryStateKey  = "live.history.state"
 )
@@ -69,93 +68,6 @@ type liveSearchFilesResp struct {
 type liveSessionListResp struct {
 	Items []liveSession `json:"items"`
 	Next  *int64        `json:"next"`
-}
-
-// liveSearchFocus 保存最近一次从服务搜索定位到的稳定目标，供页面/右栏衔接。
-type liveSearchFocus struct {
-	mu                sync.Mutex
-	rev               *ui.Signal[uint64]
-	MessageID         string
-	ScrolledMessageID string
-	TaskProjectID     string
-	TaskID            string
-	FileProjectID     string
-	FileRootID        string
-	FilePath          string
-}
-
-func liveSearchFocusFor(a *App) *liveSearchFocus {
-	if a == nil {
-		return nil
-	}
-	return a.Local(liveSearchFocusKey, func() any {
-		return &liveSearchFocus{rev: ui.NewSignal(uint64(0))}
-	}).(*liveSearchFocus)
-}
-
-func liveSearchFocusVersion(a *App) uint64 {
-	if f := liveSearchFocusFor(a); f != nil && f.rev != nil {
-		return f.rev.Get()
-	}
-	return 0
-}
-
-func liveFocusedMessageID(a *App) string {
-	if f := liveSearchFocusFor(a); f != nil {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.MessageID
-	}
-	return ""
-}
-
-func liveShouldScrollMessage(a *App, msgID string) bool {
-	if f := liveSearchFocusFor(a); f != nil && msgID != "" {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.MessageID == msgID && f.ScrolledMessageID != msgID {
-			f.ScrolledMessageID = msgID
-			return true
-		}
-	}
-	return false
-}
-
-func liveSetFocusMessage(a *App, msgID string) {
-	if f := liveSearchFocusFor(a); f != nil {
-		f.mu.Lock()
-		f.MessageID = strings.TrimSpace(msgID)
-		f.ScrolledMessageID = ""
-		f.mu.Unlock()
-		if f.rev != nil {
-			f.rev.Set(f.rev.Peek() + 1)
-		}
-	}
-}
-
-func liveSetFocusTask(a *App, projectID, taskID string) {
-	if f := liveSearchFocusFor(a); f != nil {
-		f.mu.Lock()
-		f.TaskProjectID = strings.TrimSpace(projectID)
-		f.TaskID = strings.TrimSpace(taskID)
-		f.mu.Unlock()
-		if f.rev != nil {
-			f.rev.Set(f.rev.Peek() + 1)
-		}
-	}
-}
-
-func liveSetFocusFile(a *App, projectID, rootID, path string) {
-	if f := liveSearchFocusFor(a); f != nil {
-		f.mu.Lock()
-		f.FileProjectID = strings.TrimSpace(projectID)
-		f.FileRootID = strings.TrimSpace(rootID)
-		f.FilePath = strings.TrimSpace(path)
-		f.mu.Unlock()
-		if f.rev != nil {
-			f.rev.Set(f.rev.Peek() + 1)
-		}
-	}
 }
 
 // liveSearchRow 表示一条可执行的实时搜索或快捷跳转条目。
@@ -356,12 +268,9 @@ func liveLocateHit(a *App, lc *liveClient, hit liveSearchHit) bool {
 		if sessID == "" || hit.ID == "" {
 			return false
 		}
-		lc.openSession(projID, sessID, hit.ID)
-		liveSetFocusMessage(a, hit.ID)
-		a.GoTo(1)
+		a.LocateLiveChatMessage(projID, sessID, hit.ID)
 		return true
 	case "task":
-		liveSetFocusTask(a, projID, hit.ID)
 		liveTasksFor(a).OpenTask(projID, hit.ID)
 		a.GoTo(11)
 		return true
@@ -390,7 +299,6 @@ func liveLocateFile(a *App, lc *liveClient, projID string, f liveFileHit) bool {
 	if a == nil || lc == nil || f.Path == "" || f.RootID == "" || projID == "" || projID != lc.ProjectID() {
 		return false
 	}
-	liveSetFocusFile(a, projID, f.RootID, f.Path)
 	liveFilesStateFor(a, lc).openLocatedFile(projID, f.RootID, f.Path)
 	lc.SetActivePanelTab(PaneFiles)
 	a.GoTo(1)
