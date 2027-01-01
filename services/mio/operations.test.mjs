@@ -298,3 +298,63 @@ test("旧版项目没有本机收集豁免", async (t) => {
 		"FORBIDDEN",
 	);
 });
+
+test("同一项目的本机收集与既有派发规则不合单", async (t) => {
+	let store;
+	const { call, read } = await fixture(t, {
+		desktop: { legacyRuntimeProjects: [] },
+		runtimeFactory: (service) => {
+			store = service.store;
+		},
+		evidenceOnly: [],
+	});
+	const project = await call("project.create", { name: "兼容项目", botName: "兼容助手" });
+	// Reproduce a migrated project with an existing, explicitly granted legacy policy.
+	const snapshot = store.transaction(() =>
+		store.update("project", project, {
+			permissions: [...project.permissions, "watch"],
+			loops: { ...project.loops, collection: true, development: true },
+			grantVersion: project.grantVersion + 1,
+		}),
+	);
+	const params = { channel: "feedback", enabled: true, criteria: "核对复现条件" };
+	const legacy = await call(
+		"node.create",
+		{ ...params, name: "既有派发节点", action: "dispatch" },
+		project.id,
+	);
+	const local = await call(
+		"node.create",
+		{ ...params, name: "本机收集节点", action: "collect", localCollection: true },
+		project.id,
+	);
+	const ingest = (node, subject) =>
+		call(
+			"watch.ingest",
+			{ nodeId: node.id, subject, source: subject, kind: "defect", title: "合成缺陷", text: "合成反馈" },
+			project.id,
+		);
+	for (const [subject, first, second] of [
+		["legacy-first", legacy, local],
+		["local-first", local, legacy],
+	]) {
+		const byNode = new Map();
+		for (const n of [first, second]) byNode.set(n.id, await ingest(n, subject));
+		const localSignal = byNode.get(local.id);
+		const legacySignal = byNode.get(legacy.id);
+		assert.notEqual(localSignal.id, legacySignal.id);
+		assert.equal(localSignal.state, "collected");
+		assert.equal(localSignal.taskId, null);
+		assert.equal(localSignal.approvalId, null);
+		assert.equal(legacySignal.state, "assigned");
+		assert.ok(legacySignal.taskId);
+		assert.deepEqual((await ingest(local, subject)).related, [subject]);
+		assert.deepEqual((await ingest(legacy, subject)).related, [subject]);
+	}
+	const sources = (await read("watch.sources", { nodeId: local.id }, project.id)).items;
+	assert.equal(sources.length, 2);
+	assert.ok(sources.every((source) => source.taskId === null && source.followup === "unauthorized"));
+	assert.equal((await read("task.list", {}, project.id)).items.length, 2);
+	assert.deepEqual((await read("approval.list", {}, project.id)).items, []);
+	assert.deepEqual(await read("project.get", {}, project.id), snapshot);
+});

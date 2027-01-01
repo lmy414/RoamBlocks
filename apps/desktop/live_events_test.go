@@ -44,11 +44,11 @@ func newFakeEventsTransport() *fakeEventsTransport {
 			{
 				ID:           "proj-auth",
 				Revision:     1,
-				Name:         "RoamBlocks 核心",
+				Name:         "样本项目",
 				BotName:      "Mio-Core",
 				State:        "active",
 				GrantVersion: 2,
-				Permissions:  []string{"watch", "review", "deliver", "followup", "execute"},
+				Permissions:  []string{"watch", "review", "deliver", "followup", "execute", "workspace.files.read"},
 				Release:      "manual",
 				Loops: liveEventProjectLoops{
 					Development: true,
@@ -59,7 +59,7 @@ func newFakeEventsTransport() *fakeEventsTransport {
 			{
 				ID:           "proj-readonly",
 				Revision:     1,
-				Name:         "只读归档项目",
+				Name:         "只读项目",
 				BotName:      "Mio-RO",
 				State:        "paused",
 				GrantVersion: 1,
@@ -377,11 +377,46 @@ func TestLiveEventsPageAndSettingsNavigation(t *testing.T) {
 		t.Fatal("demo data owner/RoamBlocks leaked into live page 16")
 	}
 
+	for _, text := range []string{
+		"使用中 · 可配置本机收集 · 可核对交付 · 可核对回访",
+		"本机反馈 · 1 条来源 · 接入节点监听与交付凭据", "缺陷", "交付核验",
+	} {
+		navRequire(t, tt, text)
+	}
+	assertNoKeys := func() {
+		t.Helper()
+		for _, text := range tt.Texts() {
+			for _, forbidden := range []string{"proj-auth", "node-1", "task-230", "sig-1", "del-1", "issue-230",
+				"workspace.files.read", "active", "授权版本", "defect", "node.list", "watch.sources", "delivery.verify"} {
+				if strings.Contains(text, forbidden) {
+					t.Errorf("界面暴露内部表示 %q：%q", forbidden, text)
+				}
+			}
+		}
+	}
+	assertNoKeys()
+	navClick(t, tt, "筛选事件 本机反馈")
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		drainPost()
+		tt.Frame()
+		if !liveEventsStateOf(a, lc).loading {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	navRequire(t, tt, "仅显示「本机反馈」的事件。")
+	assertNoKeys()
+
 	// Verify delivery.verify updates receipt in UI.
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 200)
 	tt.Frame()
-	if err := tt.Click("核对回执 del-1"); err != nil {
-		t.Fatalf("click 核对回执 del-1: %v", err)
+	navAbsent(t, tt, "0123456789ab…")
+	navClick(t, tt, "凭据摘要")
+	navRequire(t, tt, "0123456789ab…")
+	navAbsent(t, tt, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	navClick(t, tt, "凭据摘要")
+	if err := tt.Click("核对本机回执 · 接入节点监听与交付凭据"); err != nil {
+		t.Fatal(err)
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -398,11 +433,13 @@ func TestLiveEventsPageAndSettingsNavigation(t *testing.T) {
 		t.Fatal("expected verified delivery state after verify")
 	}
 
+	assertNoKeys()
+
 	// Switch to unauthorized paused project and ensure ingest/create are blocked.
 	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, -200)
 	tt.Frame()
-	if err := tt.Click("只读归档项目"); err != nil {
-		t.Fatalf("click 只读归档项目: %v", err)
+	if err := tt.Click("只读项目"); err != nil {
+		t.Fatalf("click 只读项目: %v", err)
 	}
 	drainPost()
 	tt.Frame()
@@ -413,6 +450,8 @@ func TestLiveEventsPageAndSettingsNavigation(t *testing.T) {
 	if !info.Disabled {
 		t.Fatal("expected 录入反馈 to be disabled on unauthorized project")
 	}
+
+	navRequire(t, tt, "已暂停 · 仅查看记录")
 
 	// Narrow viewport (390x480) renders cleanly without panic or missing title.
 	aNarrow := NewApp()
@@ -426,6 +465,44 @@ func TestLiveEventsPageAndSettingsNavigation(t *testing.T) {
 	ttNarrow.Frame()
 	if _, ok := ttNarrow.Find("节点监听、来源与交付核验"); !ok {
 		t.Fatal("expected page 16 title in narrow viewport")
+	}
+}
+
+func TestLiveEventsEmptyOpensBotAndProjectSettings(t *testing.T) {
+	t.Cleanup(appearanceResetActive)
+	tr := newFakeEventsTransport()
+	tr.projects = nil
+	a := NewApp()
+	lc := attachLiveClient(a, tr, t.TempDir())
+	defer lc.Close()
+	posted := make(chan func(), 64)
+	lc.SetPostMain(func(fn func()) { posted <- fn })
+	tt := ui.NewTester(a.View, 1440, 900)
+	defer tt.Close()
+	navClick(t, tt, "设置")
+	navClick(t, tt, "节点与渠道")
+	timeout := time.After(3 * time.Second)
+	for liveEventsStateOf(a, lc).loading {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-timeout:
+			t.Fatal("等待项目空态超时")
+		}
+	}
+	tt.Frame()
+	navRequire(t, tt, "暂无项目")
+	navAbsent(t, tt, "暂无服务端项目", "前往项目管理")
+	navClick(t, tt, "前往 Bot 与项目")
+	if a.Page() != 12 || !shellIsSettingsPage(a, a.Page()) {
+		t.Fatalf("空态未进入 Bot 与项目设置：%d", a.Page())
+	}
+}
+
+func TestLiveEventsErrorsDoNotExposeServiceDetails(t *testing.T) {
+	err := &miosvc.Error{Code: "INVALID_ARGUMENT", Message: "watch.ingest params.nodeId 无效"}
+	if got := liveEventsError(err); got != "提交内容不符合要求，请检查后重试。" {
+		t.Fatal(got)
 	}
 }
 
@@ -566,6 +643,16 @@ console.log(server.port);
 	if signal := st.signals[0]; signal.State != "collected" || signal.TaskID != nil || signal.ApprovalID != nil || len(st.tasks) != 0 {
 		t.Fatalf("本机收集不得派单或发起审批：%+v", signal)
 	}
+	navRequire(t, tt, "使用中 · 可配置本机收集")
+	navRequire(t, tt, "合成反馈节点 · 1 条来源")
+	for _, text := range tt.Texts() {
+		for _, hidden := range []string{proj.ID, st.nodes[0].ID, st.signals[0].ID, "workspace.files.read", "defect", "src-230"} {
+			if strings.Contains(text, hidden) {
+				t.Fatalf("本机反馈展示了内部表示：%q", text)
+			}
+		}
+	}
+
 	if shotPath := strings.TrimSpace(os.Getenv("MIO_CAPTURE_230")); shotPath != "" {
 		if err := os.MkdirAll(filepath.Dir(shotPath), 0o755); err != nil {
 			t.Fatal(err)
