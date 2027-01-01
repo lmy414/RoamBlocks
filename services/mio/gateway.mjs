@@ -177,7 +177,13 @@ export class Gateway {
 		try {
 			const status = this.runtime?.status();
 			if (!status) return { available: false, reason: "运行时未连接" };
-			return status.available === true ? { available: true } : { available: false, reason: "运行时暂不可用" };
+			if (status.available === true) return { available: true };
+			// Only pass through the fixed Pi states, never adapter diagnostics.
+			const reason = status.reason;
+			return {
+				available: false,
+				reason: reason === "Pi 未连接" || reason === "Pi 无可用默认模型" ? reason : "运行时暂不可用",
+			};
 		} catch {
 			return { available: false, reason: "运行时不可用" };
 		}

@@ -27,6 +27,16 @@ test("仅接受本地身份，拒绝越权字段和未声明权限", async (t) =
 	await read("session.get", { sessionId: "main" }, "other", "NOT_FOUND");
 	await read("project.get", {}, undefined, "INVALID_ARGUMENT");
 });
+test("运行时诊断不进入服务状态", async (t) => {
+	const runtime = {
+		status: () => ({ available: false, reason: "合成内部诊断" }),
+		close: async () => {},
+	};
+	const { read } = await fixture(t, { runtime, evidenceOnly: [] });
+	const status = await read("service.status");
+	assert.equal(status.available, false);
+	assert.equal(status.reason, "运行时暂不可用");
+});
 test("网关与工作现场只接受省略或布尔 true 的单标签确认", async (t) => {
 	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "mio-browser-contract-")));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

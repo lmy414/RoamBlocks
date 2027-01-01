@@ -233,7 +233,8 @@ func TestShortcutRestoreIgnoresConflictingBindings(t *testing.T) {
 		Version: shortcutSchemaVersion,
 		Bindings: map[string]string{
 			shortcutActionFoldSidebar:  "Ctrl+K", // 与命令面板默认绑定冲突
-			shortcutActionOpenPalette:  "Ctrl+J",
+			shortcutActionNewBot:       "Ctrl+J",
+			shortcutActionOpenSettings: "Ctrl+J",
 			shortcutActionCloseOverlay: "Ctrl+Escape",
 			"unknown":                  "Ctrl+U",
 		},
@@ -265,8 +266,11 @@ func TestShortcutRestoreIgnoresConflictingBindings(t *testing.T) {
 	if st.bindingNow(shortcutActionFoldSidebar) != shortcutDefaultFold() {
 		t.Errorf("conflicting fold override was applied: %v", st.bindingNow(shortcutActionFoldSidebar))
 	}
-	if want := (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyJ}); st.bindingNow(shortcutActionOpenPalette) != want {
-		t.Errorf("valid palette override = %v, want %v", st.bindingNow(shortcutActionOpenPalette), want)
+	if want := (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyJ}); st.bindingNow(shortcutActionNewBot) != want {
+		t.Errorf("valid new project override = %v, want %v", st.bindingNow(shortcutActionNewBot), want)
+	}
+	if st.IsCustom(shortcutActionOpenSettings) {
+		t.Error("duplicate custom binding survived restoration")
 	}
 	if st.bindingNow(shortcutActionCloseOverlay) != (ui.KeyShortcut{Key: ui.KeyEscape}) {
 		t.Errorf("fixed close override changed: %v", st.bindingNow(shortcutActionCloseOverlay))
@@ -299,7 +303,7 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 	for _, want := range []string{
 		"快捷键", "折叠或展开侧栏", "Ctrl+\\", "命令面板", "Ctrl+K",
 		"切换内置浏览器", "Ctrl+B", "新建项目 Bot", "Ctrl+N", "进入设置", "Ctrl+,",
-		"关闭浮层", "Esc", "固定", "恢复默认快捷键",
+		"关闭浮层", "Esc", "恢复默认快捷键",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("shortcuts section missing %q; texts %q", want, tt.Texts())
@@ -333,7 +337,7 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 		t.Fatalf("Esc cancel: capturing=%v focused=%v binding=%v", tt.CapturingKeys(), tt.Focused("折叠或展开侧栏 快捷键"), st.bindingNow(shortcutActionFoldSidebar))
 	}
 
-	// 修改命令面板为 Ctrl+Shift+K，界面显示新绑定和结果提示。
+	// 修改命令面板为 Ctrl+Shift+K，录制框显示新绑定。
 	if err := tt.Click("命令面板 快捷键"); err != nil {
 		t.Fatalf("click palette recorder: %v", err)
 	}
@@ -343,10 +347,8 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 	if st.bindingNow(shortcutActionOpenPalette) != wantPalette {
 		t.Fatalf("palette after record = %v, want %v", st.bindingNow(shortcutActionOpenPalette), wantPalette)
 	}
-	for _, want := range []string{"Ctrl+Shift+K", "已更新「命令面板」为 Ctrl+Shift+K。", "自定义"} {
-		if !tt.HasText(want) {
-			t.Errorf("after palette edit missing %q; texts %q", want, tt.Texts())
-		}
+	if !tt.HasText("Ctrl+Shift+K") {
+		t.Errorf("after palette edit missing new binding: %q", tt.Texts())
 	}
 
 	// 再用折叠侧栏录制刚被占用的 Ctrl+Shift+K 仍提示冲突。
@@ -369,9 +371,6 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 	if !st.bindingNow(shortcutActionToggleBrowser).IsZero() || !tt.HasText("未绑定") {
 		t.Fatalf("browser clear failed: binding=%v texts=%q", st.bindingNow(shortcutActionToggleBrowser), tt.Texts())
 	}
-	if !tt.HasText("已清除「切换内置浏览器」的绑定。") {
-		t.Errorf("clear notice missing; texts %q", tt.Texts())
-	}
 
 	// 恢复默认按钮一次还原所有修改。
 	if err := tt.Click("恢复默认快捷键"); err != nil {
@@ -383,7 +382,7 @@ func TestShortcutSettingsUIDefaultsEditConflictCancelAndReset(t *testing.T) {
 		st.bindingNow(shortcutActionToggleBrowser) != shortcutDefaultBrowser() {
 		t.Fatalf("reset button did not restore defaults")
 	}
-	if !tt.HasText("已恢复默认快捷键。") || !tt.HasText("Ctrl+\\") || !tt.HasText("Ctrl+K") || !tt.HasText("Ctrl+B") {
+	if !tt.HasText("Ctrl+\\") || !tt.HasText("Ctrl+K") || !tt.HasText("Ctrl+B") {
 		t.Errorf("reset defaults UI missing; texts %q", tt.Texts())
 	}
 	if countText(tt.Texts(), "自定义") != 0 {

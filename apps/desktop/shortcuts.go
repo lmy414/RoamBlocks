@@ -1,21 +1,15 @@
 package main
 
-// Windows 快捷键配置与冲突检测（#147）。
-//
-// 本模块统一登记可配置的全局快捷键动作、默认绑定、当前绑定和冲突检查，
-// 通过 #130 的 WorkspaceExtension（Key "shortcuts"、App.Local 键
-// "shortcuts.store"）只保存用户改过的本地模拟绑定，重启后恢复，
-// a.ResetWorkspace() 恢复默认。这里不连接真实模型、终端、文件、后端或会话，
-// 也不保存凭据、终端输入或会话原文。
-//
-// 界面通过 MyGo 的 ui.ShortcutRecorder 录制按键，录制期间按键由控件独占，
-// 不会触发窗口快捷键；这里的登记表负责默认绑定、冲突提示与重置，并在注册
-// 实际快捷键时让 MyGo 的 ui.Shortcut 处理输入态、中文组词和模态弹层优先级。
+// 快捷键登记、录制校验和实时分发。真实模式只读写客户端偏好，
+// Demo 模式继续使用独立工作台扩展。
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -32,16 +26,17 @@ const (
 	shortcutActionCloseOverlay  = "close-overlay"
 
 	shortcutLocalKey      = "shortcuts.store"
+	shortcutLiveLocalKey  = "shortcuts.live.store"
+	shortcutClientFile    = "shortcuts.json"
 	shortcutExtKey        = "shortcuts"
 	shortcutSchemaVersion = 1
 )
 
 // shortcutAction 是一个可登记、可显示绑定的快捷键动作。
 type shortcutAction struct {
-	ID          string
-	Label       string
-	Description string
-	Default     ui.KeyShortcut
+	ID      string
+	Label   string
+	Default ui.KeyShortcut
 	// Fixed 为 true 时只展示并参与冲突检查，不允许修改或清除。
 	Fixed bool
 	// SkipInText 为 true 时，文本输入框聚焦（包括中文组词）期间不触发，
@@ -58,7 +53,6 @@ var (
 func normalizeShortcutAction(act shortcutAction) shortcutAction {
 	act.ID = strings.TrimSpace(act.ID)
 	act.Label = strings.TrimSpace(act.Label)
-	act.Description = strings.TrimSpace(act.Description)
 	if act.ID == "" {
 		panic("shortcut action: id is empty")
 	}
@@ -141,42 +135,36 @@ func shortcutActionLabel(id string) string {
 
 func init() {
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionFoldSidebar,
-		Label:       "折叠或展开侧栏",
-		Description: "收起或展开左侧 240px 侧栏；输入与中文组词时不触发。",
-		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash},
-		SkipInText:  true,
+		ID:         shortcutActionFoldSidebar,
+		Label:      "折叠或展开侧栏",
+		Default:    ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash},
+		SkipInText: true,
 	})
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionOpenPalette,
-		Label:       "命令面板",
-		Description: "打开或关闭全局命令面板。",
-		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK},
+		ID:      shortcutActionOpenPalette,
+		Label:   "命令面板",
+		Default: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK},
 	})
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionToggleBrowser,
-		Label:       "切换内置浏览器",
-		Description: "把当前会话右栏切换到内置浏览器工具。",
-		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB},
+		ID:      shortcutActionToggleBrowser,
+		Label:   "切换内置浏览器",
+		Default: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB},
 	})
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionNewBot,
-		Label:       "新建项目 Bot",
-		Description: "打开新建项目 Bot 表单。",
-		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyN},
+		ID:      shortcutActionNewBot,
+		Label:   "新建项目 Bot",
+		Default: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyN},
 	})
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionOpenSettings,
-		Label:       "进入设置",
-		Description: "进入设置页的角色与推理。",
-		Default:     ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma},
+		ID:      shortcutActionOpenSettings,
+		Label:   "进入设置",
+		Default: ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma},
 	})
 	registerShortcutActionDefault(shortcutAction{
-		ID:          shortcutActionCloseOverlay,
-		Label:       "关闭浮层",
-		Description: "关闭命令面板、菜单或弹窗；固定保留，不参与修改。",
-		Default:     ui.KeyShortcut{Key: ui.KeyEscape},
-		Fixed:       true,
+		ID:      shortcutActionCloseOverlay,
+		Label:   "关闭浮层",
+		Default: ui.KeyShortcut{Key: ui.KeyEscape},
+		Fixed:   true,
 	})
 }
 
@@ -235,7 +223,7 @@ type ShortcutStore struct {
 
 	overrides    map[string]ui.KeyShortcut
 	notes        []string
-	loaded       bool
+	clientPath   string
 	loadErr      error
 	initializing bool
 }
@@ -243,6 +231,11 @@ type ShortcutStore struct {
 // shortcutStoreFor 返回当前 App 唯一的快捷键存储；首次初始化时创建默认状态
 // 并注册一次工作台扩展，不在每次绘制或每次修改时重复注册。
 func shortcutStoreFor(a *App) *ShortcutStore {
+	if lc := liveFor(a); lc != nil {
+		return a.Local(shortcutLiveLocalKey, func() any {
+			return newClientShortcutStore(lc.clientDir)
+		}).(*ShortcutStore)
+	}
 	if a == nil {
 		return newShortcutStore(nil)
 	}
@@ -281,6 +274,30 @@ func newShortcutStore(a *App) *ShortcutStore {
 		s.loadErr = err
 	}
 	return s
+}
+
+// newClientShortcutStore loads before the first shortcut is registered. It
+// has no App/WorkspaceStore reference, even when persistence is unavailable.
+func newClientShortcutStore(clientDir string) *ShortcutStore {
+	st := newShortcutStore(nil)
+	if clientDir == "" {
+		return st
+	}
+	st.clientPath = filepath.Join(clientDir, shortcutClientFile)
+	data, err := os.ReadFile(st.clientPath)
+	if os.IsNotExist(err) {
+		return st
+	}
+	if err == nil {
+		st.initializing = true
+		err = st.restore(data)
+		st.initializing = false
+	}
+	if err != nil {
+		// Preserve a damaged or newer file rather than replacing it with defaults.
+		st.loadErr = errors.New("无法读取快捷键设置，暂用默认绑定")
+	}
+	return st
 }
 
 func (s *ShortcutStore) Version() *ui.Signal[uint64] {
@@ -455,43 +472,57 @@ func (s *ShortcutStore) SetBinding(actionID string, k ui.KeyShortcut) error {
 		return err
 	}
 	if s.bindingNow(actionID) == k {
-		// 值没变时仍整理一次覆盖表，确保与默认值相同的覆盖不会残留。
-		s.normalizeOverride(actionID, act, k)
 		return nil
 	}
-	s.normalizeOverride(actionID, act, k)
+	next := maps.Clone(s.overrides)
+	if k == act.Default {
+		delete(next, actionID)
+	} else {
+		next[actionID] = k
+	}
+	if err := s.saveClientBindings(next); err != nil {
+		return err
+	}
+	s.overrides = next
 	s.syncSignal(actionID)
 	s.bump()
 	_ = s.Touch()
 	return nil
 }
 
-func (s *ShortcutStore) normalizeOverride(actionID string, act shortcutAction, k ui.KeyShortcut) {
-	if k == act.Default {
-		delete(s.overrides, actionID)
-		return
+func (s *ShortcutStore) saveClientBindings(next map[string]ui.KeyShortcut) error {
+	if s.clientPath == "" {
+		return nil
 	}
-	s.overrides[actionID] = k
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if err := writeClientPrefsFile(s.clientPath, shortcutSnapshotOf(next)); err != nil {
+		return errors.New("无法保存快捷键设置，请检查客户端目录是否可写")
+	}
+	return nil
 }
 
-// ResetDefaults 把所有动作恢复为默认绑定并清除恢复提示；报告是否有修改被重置。
+// ResetDefaults restores all default bindings and clears recovery warnings.
 func (s *ShortcutStore) ResetDefaults() bool {
-	if s == nil {
-		return false
+	changed, _ := s.resetUserBindings()
+	return changed
+}
+
+func (s *ShortcutStore) resetUserBindings() (bool, error) {
+	if s == nil || len(s.overrides) == 0 && len(s.notes) == 0 {
+		return false, nil
 	}
-	hadOverride := len(s.overrides) > 0
-	hadNotes := len(s.notes) > 0
-	if !hadOverride && !hadNotes {
-		return false
+	if err := s.saveClientBindings(nil); err != nil {
+		return false, err
 	}
+	changed := len(s.overrides) > 0
 	s.overrides = map[string]ui.KeyShortcut{}
 	s.notes = nil
 	s.syncSignals()
 	s.bump()
-	if hadOverride {
-		_ = s.Touch()
-	}
-	return hadOverride
+	_ = s.Touch()
+	return changed, nil
 }
 
 func (s *ShortcutStore) resetDefaults() {
@@ -501,7 +532,6 @@ func (s *ShortcutStore) resetDefaults() {
 	changed := len(s.overrides) > 0 || len(s.notes) > 0
 	s.overrides = map[string]ui.KeyShortcut{}
 	s.notes = nil
-	s.loaded = false
 	s.loadErr = nil
 	s.syncSignals()
 	if changed && !s.initializing {
@@ -510,17 +540,16 @@ func (s *ShortcutStore) resetDefaults() {
 }
 
 func (s *ShortcutStore) snapshot() shortcutSnapshot {
+	return shortcutSnapshotOf(s.overrides)
+}
+
+func shortcutSnapshotOf(overrides map[string]ui.KeyShortcut) shortcutSnapshot {
 	snap := shortcutSnapshot{Version: shortcutSchemaVersion}
-	if s == nil || len(s.overrides) == 0 {
-		return snap
-	}
-	snap.Bindings = map[string]string{}
-	for _, act := range shortcutActionsSnapshot() {
-		k, ok := s.overrides[act.ID]
-		if !ok {
-			continue
+	if len(overrides) > 0 {
+		snap.Bindings = make(map[string]string, len(overrides))
+		for id, k := range overrides {
+			snap.Bindings[id] = k.Accelerator()
 		}
-		snap.Bindings[act.ID] = k.Accelerator()
 	}
 	return snap
 }
@@ -534,10 +563,6 @@ func (s *ShortcutStore) restore(raw json.RawMessage) error {
 		return fmt.Errorf("快捷键配置版本 %d 不受支持", snap.Version)
 	}
 	actions := shortcutActionsSnapshot()
-	eff := map[string]ui.KeyShortcut{}
-	for _, act := range actions {
-		eff[act.ID] = act.Default
-	}
 	overrides := map[string]ui.KeyShortcut{}
 	var notes []string
 	for _, act := range actions {
@@ -556,28 +581,49 @@ func (s *ShortcutStore) restore(raw json.RawMessage) error {
 			notes = append(notes, "已忽略固定命令「"+act.Label+"」的自定义绑定。")
 			continue
 		}
-		conflict := ""
-		for _, other := range actions {
-			if other.ID == act.ID {
-				continue
-			}
-			if !k.IsZero() && eff[other.ID] == k {
-				conflict = other.Label
-				break
-			}
-		}
-		if conflict != "" {
-			notes = append(notes, "已忽略与「"+conflict+"」冲突的绑定："+shortcutBindingText(k))
-			continue
-		}
-		eff[act.ID] = k
 		if k != act.Default {
 			overrides[act.ID] = k
 		}
 	}
+	// Compare final bindings, not intermediate defaults. A user can move an
+	// action away from its default, then give that old key to another action.
+	// If the file really contains duplicates, prefer a default over an override
+	// and otherwise prefer registry order. Restart after dropping an override
+	// because the default it falls back to can introduce another collision.
+	for {
+		seen := make(map[ui.KeyShortcut]shortcutAction, len(actions))
+		dropped := false
+		for _, act := range actions {
+			k, custom := overrides[act.ID]
+			if !custom {
+				k = act.Default
+			}
+			if k.IsZero() {
+				continue
+			}
+			prev, duplicate := seen[k]
+			if !duplicate {
+				seen[k] = act
+				continue
+			}
+			loser, winner := act, prev
+			if !custom {
+				if _, prevCustom := overrides[prev.ID]; !prevCustom {
+					continue
+				}
+				loser, winner = prev, act
+			}
+			delete(overrides, loser.ID)
+			notes = append(notes, "已忽略与「"+winner.Label+"」冲突的绑定："+shortcutBindingText(k))
+			dropped = true
+			break
+		}
+		if !dropped {
+			break
+		}
+	}
 	s.overrides = overrides
 	s.notes = notes
-	s.loaded = true
 	s.loadErr = nil
 	s.syncSignals()
 	if !s.initializing {
@@ -680,6 +726,16 @@ func shortcutToolLabelFunc(a *App, actionID, label string) func() string {
 	}
 }
 
+// openSettings keeps the real rail, narrow bar and shortcut on the same
+// usable settings destination. The isolated v12 samples keep page 07.
+func (a *App) openSettings() {
+	if liveFor(a) != nil {
+		a.GoTo(prefsPage)
+		return
+	}
+	a.GoTo(7)
+}
+
 // shortcutRunCommand 通过 #146 的全局命令注册表执行命令，命令缺失时忽略。
 func shortcutRunCommand(a *App, id string) {
 	if a == nil {
@@ -688,9 +744,9 @@ func shortcutRunCommand(a *App, id string) {
 	if liveFor(a) != nil {
 		switch id {
 		case "cmd:new-bot":
-			a.GoTo(12)
+			shellOpenLiveProject(a, "")
 		case "cmd:settings":
-			a.GoTo(7)
+			a.openSettings()
 		}
 		return
 	}
@@ -707,8 +763,15 @@ func shortcutToggleBrowser(a *App) {
 	}
 	if lc := liveFor(a); lc != nil {
 		lc.SetActivePanelTab(PaneBrowser)
-		if a.HasPanel() && !a.PanelOpen() {
-			a.TogglePanel()
+		if a.HasPanel() {
+			st := shellStateFor(a)
+			if st.lastWidth > 0 && st.lastWidth <= shellNarrowMax {
+				if _, available := a.routes.livePanels[PaneBrowser]; available {
+					st.toolViewOpen.Set(true)
+				}
+			} else if !a.PanelOpen() {
+				a.TogglePanel()
+			}
 		}
 		return
 	}
