@@ -1,0 +1,182 @@
+.shell {
+  --gap: 8px;
+  --radius-card: 12px;
+  --ground: color-mix(in srgb, var(--tone-bg-stage) 95%, var(--tone-ink));
+  --card-border: rgba(0, 0, 0, 0.08);
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100dvh;
+  padding: var(--gap);
+  background: var(--ground);
+  color: var(--tone-ink);
+  overflow: clip;
+  font-size: 13px;
+  line-height: 20px;
+}
+:global(.dark) .shell {
+  --ground: var(--tone-bg);
+  --card-border: rgba(255, 255, 255, 0.08);
+}
+
+.panes {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.panes[data-dragging="true"] {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.leftSlot,
+.rightSlot {
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: clip;
+  display: flex;
+  align-items: stretch;
+}
+.leftSlot[inert] {
+  opacity: 0;
+  pointer-events: none;
+}
+.rightSlot {
+  justify-content: flex-start;
+}
+.rightSlot[inert] {
+  pointer-events: none;
+}
+.paneInner {
+  flex: none;
+  width: 100%;
+  height: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Right card glides out from / back into the right edge without text reflow or early opacity cut. */
+.rightInner {
+  flex: none;
+  height: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  opacity: clamp(0, calc(var(--right-progress, 0) * 1.35), 1);
+  transform: translateX(calc((1 - var(--right-progress, 0)) * 24px)) scale(calc(0.988 + var(--right-progress, 0) * 0.012));
+  transform-origin: right center;
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rightInner {
+    transform: none;
+    will-change: auto;
+  }
+}
+
+.centerCard {
+  position: relative;
+  min-inline-size: 0;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--card-border);
+  background: var(--tone-bg-surface);
+  overflow: clip;
+  container-type: inline-size;
+}
+
+.expandLeftBtn {
+  position: absolute;
+  top: 14px;
+  left: 12px;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--tone-bg-popover);
+  color: var(--tone-ink-muted);
+  cursor: pointer;
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.08);
+}
+:global(.dark) .expandLeftBtn {
+  box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.45);
+}
+.expandLeftBtn:hover {
+  color: var(--tone-ink);
+  background: color-mix(in srgb, var(--tone-ink) 6%, var(--tone-bg-popover));
+}
+.expandLeftBtn:focus-visible {
+  outline: 2px solid var(--tone-info-ink);
+  outline-offset: -1px;
+}
+.expandLeftBtn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.divider {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  z-index: 4;
+}
+.divider::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inline-size: 16px;
+}
+.divider::after {
+  content: '';
+  width: 2px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--tone-ink-muted);
+  opacity: 0;
+}
+.divider:is(:hover, :focus-visible, :active)::after {
+  opacity: 0.45;
+}
+.divider[data-tugging="true"]::after {
+  opacity: 0.85;
+  height: 64px;
+  background: var(--tone-ink);
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .centerCard,
+  .expandLeftBtn {
+    corner-shape: superellipse(1.25);
+  }
+}
+
+/* Note: both column widths are driven by our JS damped spring — NO CSS grid-template-columns transition! */
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-tone-motion="instant"])) .shell[data-ready="true"] .leftSlot {
+    transition: opacity 150ms var(--tone-ease-out);
+  }
+  :global(html:not([data-tone-motion="instant"])) .divider::after {
+    transition: opacity 140ms var(--tone-ease-out), height 160ms var(--tone-ease-out), background-color 140ms var(--tone-ease-out);
+  }
+  :global(html:not([data-tone-motion="instant"])) .expandLeftBtn {
+    transition: background-color 110ms var(--tone-ease-out), color 110ms var(--tone-ease-out);
+  }
+}
+
+@media (forced-colors: active) {
+  .centerCard,
+  .expandLeftBtn {
+    border-color: CanvasText;
+  }
+}

@@ -1,0 +1,217 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  padding: min(15vh, 110px) 16px 16px;
+  background: rgba(0, 0, 0, 0.24);
+}
+:global(.dark) .backdrop {
+  background: rgba(0, 0, 0, 0.52);
+}
+
+.dialog {
+  width: min(520px, 100%);
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  border-radius: 12px;
+  background: var(--tone-bg-popover);
+  color: var(--tone-ink);
+  box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.2), 0 4px 12px -2px rgba(0, 0, 0, 0.08);
+  overflow: clip;
+}
+:global(.dark) .dialog {
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 20px 48px -10px rgba(0, 0, 0, 0.65), 0 4px 14px -2px rgba(0, 0, 0, 0.48);
+}
+
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding-inline: 14px 10px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+:global(.dark) .searchRow {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+.searchIcon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--tone-ink-faint);
+}
+.searchInput {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tone-ink);
+  font-size: 14px;
+}
+.searchInput::placeholder {
+  color: var(--tone-ink-faint);
+}
+.closeBtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tone-ink-muted);
+  cursor: pointer;
+}
+.closeBtn:hover {
+  color: var(--tone-ink);
+  background: color-mix(in srgb, var(--tone-ink) 6%, transparent);
+}
+.smallIcon {
+  width: 14px;
+  height: 14px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(320px, 52dvh);
+  overflow-y: auto;
+  padding: 6px;
+}
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tone-ink-secondary);
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+.item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--tone-ink) 7%, transparent);
+  color: var(--tone-ink);
+}
+.itemIcon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--tone-ink-muted);
+}
+.itemLabel {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.itemMeta {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--tone-ink-faint);
+}
+.empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--tone-ink-faint);
+}
+
+.modal {
+  width: min(400px, 100%);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.modalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.modalTitle {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tone-ink-secondary);
+}
+.textInput {
+  height: 34px;
+  padding-inline: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 7px;
+  background: var(--tone-bg-surface);
+  color: var(--tone-ink);
+  font-size: 13px;
+}
+:global(.dark) .textInput {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--tone-bg-input);
+}
+.textInput:focus-visible {
+  outline: 2px solid var(--tone-info-ink);
+  outline-offset: -1px;
+}
+.modalFoot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+.cancelBtn,
+.submitBtn {
+  height: 32px;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.cancelBtn {
+  background: transparent;
+  color: var(--tone-ink-secondary);
+}
+.cancelBtn:hover {
+  color: var(--tone-ink);
+  background: color-mix(in srgb, var(--tone-ink) 5%, transparent);
+}
+.submitBtn {
+  background: var(--tone-primary);
+  color: var(--tone-ink-on-primary);
+}
+.submitBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .dialog,
+  .textInput,
+  .cancelBtn,
+  .submitBtn {
+    corner-shape: superellipse(1.25);
+  }
+}

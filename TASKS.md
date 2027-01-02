@@ -11,6 +11,12 @@
 
 - [x] #292 已记录站长确认的[Mio 命名与项目 Bot 管理范围](docs/决策记录.md#2027-01-01--mio-命名与项目-bot-管理范围)。仅更新文档，未开发、未切版。
 
+## 首页交互原型
+
+- [x] [#302](https://github.com/lmy414/RoamBlocks/issues/302) 已把[圆角与间距](docs/Mio圆角与间距.md)写入原型规范。用[检查命令](docs/Mio圆角与间距.md#执行检查)对照首页原版和独立样例。见[测量记录](docs/体验记录.md#首页圆角检查302)。
+
+- [x] [#300](https://github.com/lmy414/RoamBlocks/issues/300) 站长在侧栏确认[首页第一层骨架](docs/决策记录.md#2027-01-02--首页第一层骨架)。[预览 Skill](.agents/skills/mio-home-preview/SKILL.md) 和 [React 入口](ui/tone/lab/Home.tsx) 随仓库维护。三栏先留白，等站长指定下一处。见[试用记录](docs/体验记录.md#首页骨架试用300)。
+
 ## Windows 第三阶段正式桌面产品（#236，试用中）
 
 站长授权接入本机 `services/mio`，随后扩展到正式 Windows 应用。此前已合入接线、首装和应用内切版，详见[第三阶段验收清单](docs/Mio桌面端第三阶段验收清单.md)和[第三阶段试用指南](apps/desktop/docs/第三阶段试用指南.md)。隔离联测和窗口预检按各自的测试条件解读。旧试用队列不迁入正式业务记录。
