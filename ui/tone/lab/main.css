@@ -1,0 +1,43 @@
+@layer preflight, tone.tokens, tone.base, tone.components, tone.utilities;
+@import "tailwindcss/preflight.css" layer(preflight);
+@import "../styles/tone.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--tone-font-sans);
+  background: var(--tone-bg);
+  color: var(--tone-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Linear-style quiet hairline scrollbars inside cards and lists. */
+.linear-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--tone-ink) 18%, transparent) transparent;
+}
+.linear-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.linear-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.linear-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--tone-ink) 18%, transparent);
+  border-radius: 9999px;
+}
+.linear-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--tone-ink) 28%, transparent);
+}
+@media (forced-colors: active) {
+  .linear-scroll {
+    scrollbar-color: auto;
+  }
+}
